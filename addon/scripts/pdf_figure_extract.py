@@ -937,7 +937,10 @@ def score_candidate(
     reasons: list[str],
     page: dict[str, Any],
     target: Target,
+    framed: bool = False,
 ) -> Candidate:
+    """`framed`: the candidate is a drawn frame and all inside it, so the
+    text it holds is the figure's content, not body text."""
     confidence = 0.64 if source == "pdf-image-object" else 0.48
     area_ratio = rect.area / max(1.0, page["width"] * page["height"])
     confidence += min(0.08, area_ratio * 0.55)
@@ -962,6 +965,9 @@ def score_candidate(
     if box_count > 1:
         confidence += 0.04
     warnings: list[str] = []
+    if framed:
+        reasons.append("text framed against caption")
+        return Candidate(source, rect, max(0.0, min(1.0, confidence)), tuple(reasons), tuple(warnings))
     # The ink fallback deliberately removed text during component detection.
     # Restored short axis/panel labels are figure evidence, not body-text noise.
     overlap = (paragraph_text_overlap_ratio(rect, page, target)
@@ -1485,6 +1491,67 @@ def caption_y_window(
     return top, bottom
 
 
+def side_caption_window(
+    page: dict[str, Any],
+    target: Target,
+    page_targets: list[Target],
+    content_left: float,
+    content_right: float,
+) -> tuple[tuple[float, float], tuple[float, float], Rect] | None:
+    """Where a figure beside its caption can be: the x and y windows and the
+    caption paragraph the figure sits level with.
+
+    Some journals set a legend in a narrow column beside the figure instead
+    of below it (Cell Press, many preprints). The figure then fills the rest
+    of the page's width, level with the legend, and can run above or below
+    it, up to the page's header, footer, body text or another caption.
+    """
+    paragraph = caption_paragraph_extent(page, target)
+    if not paragraph:
+        return None
+    content_width = max(1.0, content_right - content_left)
+    if paragraph.width > content_width * 0.45:
+        return None
+    gap = 6.0
+    if paragraph.left >= content_left + content_width * 0.5:
+        x_window = (content_left, paragraph.left - gap)
+    elif paragraph.right <= content_left + content_width * 0.5:
+        x_window = (paragraph.right + gap, content_right)
+    else:
+        return None
+    left, right = x_window
+    window = Rect(left, 0, right - left, page["height"])
+    top = page.get("header_bottom", page["height"] * 0.05 - 4.0) + 4.0
+    bottom = page.get("footer_top", page["height"] * 0.95 + 4.0) - 4.0
+    others = [
+        item.caption_box for item in page_targets if item.caption_box and item is not target
+    ] + table_caption_lines(page)
+    for other in others:
+        if intersect_area(window, other) <= 0:
+            continue
+        if other.bottom <= paragraph.top:
+            top = max(top, other.bottom + 12.0)
+        else:
+            bottom = min(bottom, other.top - 4.0)
+    # Body text beside the legend is a text column, not a figure; above or
+    # below the legend it bounds the figure.
+    for box in page["texts"]:
+        rect = box.rect
+        if intersect_area(window, rect) / max(1.0, rect.area) < 0.65:
+            continue
+        if not is_paragraph_like_box(box, window) or rect.height > 32:
+            continue
+        if rect.bottom <= paragraph.top + 2.0:
+            top = max(top, rect.bottom + 4.0)
+        elif rect.top >= paragraph.bottom - 2.0:
+            bottom = min(bottom, rect.top - 4.0)
+        else:
+            return None
+    if bottom - top < page["height"] * 0.05:
+        return None
+    return x_window, (top, bottom), paragraph
+
+
 def trim_leading_header_rows(
     row_counts: np.ndarray,
     start: int,
@@ -1610,9 +1677,15 @@ def choose_caption_region_candidate(
     def build_candidate(
         x_window: tuple[float, float],
         reason: str | None = None,
+        y_window: tuple[float, float] | None = None,
+        level_with: Rect | None = None,
     ) -> Candidate | None:
+        """The ink in a window next to the caption. Above the caption, the
+        figure is the ink cluster nearest it; beside the caption
+        (`level_with` its paragraph), the cluster level with it, grown up
+        and down."""
         x_left, x_right = x_window
-        y_top, y_bottom = caption_y_window(
+        y_top, y_bottom = y_window or caption_y_window(
             page,
             target,
             page_targets,
@@ -1639,12 +1712,26 @@ def choose_caption_region_candidate(
         if not intervals:
             return None
 
-        start, end = intervals[-1]
         max_cluster_gap = max(8, int(36 * sy))
-        for prev_start, prev_end in reversed(intervals[:-1]):
+        if level_with is None:
+            seeds = [intervals[-1]]
+        else:
+            level_top = level_with.top * sy - y0
+            level_bottom = level_with.bottom * sy - y0
+            seeds = [
+                (s, e) for s, e in intervals if e >= level_top and s <= level_bottom
+            ]
+            if not seeds:
+                return None
+        start, end = seeds[0][0], seeds[-1][1]
+        for prev_start, prev_end in reversed([iv for iv in intervals if iv[1] <= start]):
             if start - prev_end > max_cluster_gap:
                 break
             start = prev_start
+        for next_start, next_end in [iv for iv in intervals if iv[0] >= end]:
+            if next_start - end > max_cluster_gap:
+                break
+            end = next_end
         start = trim_leading_header_rows(row_counts, start, end, window.shape[1], sy)
         pad_y = max(2, int(3 * sy))
         start = max(0, start - pad_y)
@@ -1763,7 +1850,6 @@ def choose_caption_region_candidate(
         content_left,
         content_right,
     )
-    default_candidate = build_candidate(default_window)
     column_window = caption_column_window(page, target, content_left, content_right)
     column_candidate = None
     if column_window and (
@@ -1771,6 +1857,34 @@ def choose_caption_region_candidate(
         or abs(column_window[1] - default_window[1]) > 4
     ):
         column_candidate = build_candidate(column_window, "detected text column")
+    candidate = prefer_window_candidate(
+        build_candidate(default_window), column_candidate, len(page_targets)
+    )
+    if candidate and candidate.confidence >= MIN_ACCEPTED_CONFIDENCE:
+        return candidate
+    # Nothing confident above the caption: the figure may be beside it.
+    side = side_caption_window(page, target, page_targets, content_left, content_right)
+    if side:
+        x_window, y_window, paragraph = side
+        side_candidate = build_candidate(x_window, "beside caption", y_window, paragraph)
+        if side_candidate and not any(
+            other is not target
+            and other.caption_box
+            and vertical_gap(side_candidate.rect, other.caption_box) <= page["height"] * 0.12
+            and horizontal_overlap_ratio(side_candidate.rect, other.caption_box) >= 0.10
+            for other in page_targets
+        ) and (not candidate or side_candidate.confidence > candidate.confidence):
+            return side_candidate
+    return candidate
+
+
+def prefer_window_candidate(
+    default_candidate: Candidate | None,
+    column_candidate: Candidate | None,
+    page_target_count: int,
+) -> Candidate | None:
+    """Between the regions above the caption in its own window and in its
+    text column's window, the one that better holds the figure."""
     if not default_candidate:
         return column_candidate
     if not column_candidate:
@@ -1781,7 +1895,7 @@ def choose_caption_region_candidate(
     ):
         return column_candidate
     if (
-        len(page_targets) > 1
+        page_target_count > 1
         and column_candidate.confidence >= default_candidate.confidence - 0.08
         and (
             column_candidate.rect.area >= default_candidate.rect.area * 1.12
@@ -1843,6 +1957,7 @@ def choose_ink_candidate(
     # Words of a vector-drawn label: too small to place a figure, but part
     # of one when they sit beside it.
     small_marks: list[Rect] = []
+    frames: list[Rect] = []
     for index in range(count):
         slc = slices[index] if index < len(slices) else None
         if slc is None:
@@ -1871,6 +1986,14 @@ def choose_ink_candidate(
             below = rect.top >= caption.bottom and rect.top - caption.bottom <= page["height"] * 0.40
             if not same_column or not (above or below):
                 continue
+            # A frame drawn right against the caption is the figure's edge:
+            # an algorithm or a listing set as text in a box.
+            if (
+                vertical_gap(rect, caption) <= page["height"] * 0.04
+                and horizontal_overlap_ratio(rect, caption) >= 0.80
+                and is_drawn_frame(labeled[slc] == index + 1)
+            ):
+                frames.append(rect)
         boxes.append(rect)
     if not boxes:
         return None
@@ -1914,7 +2037,31 @@ def choose_ink_candidate(
         ["compound rendered ink component group"],
         page,
         target,
+        framed=any(
+            frame.left <= union.left + 1.0
+            and frame.top <= union.top + 1.0
+            and frame.right >= union.right - 1.0
+            and frame.bottom >= union.bottom - 1.0
+            for frame in frames
+        ),
     )
+
+
+def is_drawn_frame(component: np.ndarray) -> bool:
+    """Whether a component's ink is a rectangle's outline: its four edges
+    drawn, its inside empty once text is masked."""
+    height, width = component.shape
+    if height < 40 or width < 40:
+        return False
+    edge = 3
+    edges = (
+        component[:edge, :].any(axis=0).mean(),
+        component[-edge:, :].any(axis=0).mean(),
+        component[:, :edge].any(axis=1).mean(),
+        component[:, -edge:].any(axis=1).mean(),
+    )
+    inside = component[edge * 2 : -edge * 2, edge * 2 : -edge * 2]
+    return min(edges) >= 0.85 and inside.mean() <= 0.05
 
 
 def target_for_candidate_page(target: Target, page_number: int) -> Target:

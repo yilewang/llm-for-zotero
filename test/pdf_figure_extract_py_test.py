@@ -97,6 +97,63 @@ class CaptionWindowTests(unittest.TestCase):
             ],
         ]
 
+    def side_caption_page(self, beside):
+        # Lakshminarasimhan et al. 2020 (Neuron): the legend is a narrow
+        # column at the top right, the figure fills the width beside it.
+        caption = [self.text_box(560, 150, 220, 11, "Figure 3. Saccadic Eye Movements Aid Target Tracking")]
+        caption += [self.text_box(560, 150 + index * 14, 220, 11, "(A) Time course of observed and predicted gaze.") for index in range(1, 11)]
+        body = [self.text_box(83, 520 + index * 18, 351, 13, "Left column body text that should define the left column.") for index in range(8)]
+        body += [self.text_box(461, 520 + index * 18, 351, 13, "Right column body text that should define the right column.") for index in range(8)]
+        texts = caption + body + beside
+        page = {"width": 820.0, "height": 1180.0, "images": [], "texts": texts}
+        target = self.extractor.Target("Figure 3", 7, caption[0].rect, "Figure 3. Saccadic Eye Movements.", "pdf-text")
+        return page, target, [(box.rect.left, box.rect.top, box.rect.right, box.rect.bottom) for box in texts]
+
+    def test_figure_beside_a_side_caption(self):
+        page, target, text_ink = self.side_caption_page([])
+        panels = [(90, 150, 300, 300), (320, 160, 520, 300), (90, 330, 520, 470)]
+        candidate = self.extractor.choose_caption_region_candidate(self.image(panels + text_ink), page, target, [target])
+        self.assertIsNotNone(candidate)
+        self.assertLessEqual(candidate.rect.left, 90)
+        self.assertLessEqual(candidate.rect.top, 150)
+        self.assertGreaterEqual(candidate.rect.right, 520)
+        self.assertLess(candidate.rect.right, 560, "The legend is not part of the figure")
+        self.assertGreaterEqual(candidate.rect.bottom, 470, "The panel below the legend's last line is part of the figure")
+        self.assertLess(candidate.rect.bottom, 520, "The body text below is not part of the figure")
+
+    def test_text_column_beside_a_side_caption_is_not_a_figure(self):
+        beside = [self.text_box(83, 150 + index * 18, 351, 13, "Left column body text that runs beside the narrow legend.") for index in range(16)]
+        page, target, text_ink = self.side_caption_page(beside)
+        candidate = self.extractor.choose_caption_region_candidate(self.image(text_ink), page, target, [target])
+        self.assertTrue(candidate is None or candidate.confidence < self.extractor.MIN_ACCEPTED_CONFIDENCE)
+
+    def framed_algorithm(self, framed):
+        # Saul & Roweis (LLE): an algorithm set as text in a drawn box.
+        lines = [self.text_box(210, 230 + index * 30, 480, 16, "Compute the weights that best reconstruct each data point from its neighbors.") for index in range(5)]
+        caption = self.text_box(189, 409, 538, 15, "Figure 2: Summary of the LLE algorithm.")
+        page = {"width": 918.0, "height": 1188.0, "images": [], "texts": [*lines, caption]}
+        target = self.extractor.Target("Figure 2", 5, caption.rect, "Figure 2: Summary of the LLE algorithm.", "pdf-text")
+        image = Image.new("RGB", (918, 1188), "white")
+        draw = ImageDraw.Draw(image)
+        for box in lines:
+            draw.rectangle((box.rect.left, box.rect.top, box.rect.right, box.rect.bottom), fill="black")
+        if framed:
+            draw.rectangle((188, 194, 723, 393), outline="black", width=2)
+        return self.extractor.choose_ink_candidate(image, page, target)
+
+    def test_text_framed_against_its_caption_is_the_figure(self):
+        candidate = self.framed_algorithm(framed=True)
+        self.assertIsNotNone(candidate)
+        self.assertGreaterEqual(candidate.confidence, self.extractor.MIN_ACCEPTED_CONFIDENCE)
+        self.assertLessEqual(candidate.rect.left, 189)
+        self.assertLessEqual(candidate.rect.top, 195)
+        self.assertGreaterEqual(candidate.rect.right, 722)
+        self.assertGreaterEqual(candidate.rect.bottom, 392)
+
+    def test_unframed_text_above_a_caption_is_not_a_figure(self):
+        candidate = self.framed_algorithm(framed=False)
+        self.assertTrue(candidate is None or candidate.confidence < self.extractor.MIN_ACCEPTED_CONFIDENCE)
+
     def test_publisher_report_header_is_not_figure_evidence(self):
         page = {
             "width": 820.0, "height": 1180.0, "images": [],
