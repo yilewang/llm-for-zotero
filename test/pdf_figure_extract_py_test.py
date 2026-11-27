@@ -220,6 +220,56 @@ class CaptionWindowTests(unittest.TestCase):
         self.extractor.mark_running_furniture(pages)
         self.assertEqual(pages[3]["footer_top"], 1120)
 
+    def test_small_capital_label_split_across_boxes_is_a_caption(self):
+        # Li et al. 2003 (J Neurophysiol): "FIG" and ". 2." are separate boxes.
+        page = {"number": 3, "width": 931.0, "height": 1201.0, "images": [], "texts": [
+            self.text_box(488, 978, 14, 8, "FIG"),
+            self.text_box(502, 976, 15, 11, ". 2."),
+            self.text_box(529, 976, 325, 11, "Distribution of preferred orientation of cells in area 17."),
+        ]}
+        targets = self.extractor.targets_from_pdf_text({3: page})
+        self.assertEqual([target.label for target in targets], ["Figure 2"])
+
+    def test_axis_tick_row_is_not_paragraph_text(self):
+        # Simsekli et al. 2020 (NeurIPS): a tick row is as wide as a text line.
+        target = self.extractor.Target("Figure 2", 9, self.extractor.Rect(162, 300, 594, 13), "Figure 2: Results.", "pdf-text")
+        rect = self.extractor.Rect(168, 115, 580, 176)
+        ticks = {"width": 918, "height": 1188, "texts": [self.text_box(209, 239, 224, 18, "0.75 1.00 1.25 1.50 1.75 2.00 2.25")]}
+        self.assertEqual(self.extractor.paragraph_text_overlap_ratio(rect, ticks, target), 0.0)
+        prose = {"width": 918, "height": 1188, "texts": [self.text_box(209, 239, 224, 18, "estimating the BG index for a general process")]}
+        self.assertGreater(self.extractor.paragraph_text_overlap_ratio(rect, prose, target), 0.0)
+
+    def test_neighbour_caption_bound_stops_at_the_gutter(self):
+        # Li et al. 2003, Figure 3: halfway to the next column's caption, plus
+        # padding, reached into that column's body text.
+        texts = [
+            *[self.text_box(80, 400 + index * 16, 378, 14, "Left column body text of the article, justified to the column.") for index in range(8)],
+            *[self.text_box(476, 100 + index * 16, 378, 14, "Right column body text of the article, justified to the column.") for index in range(8)],
+            self.text_box(92, 353, 366, 11, "FIG. 3. Mean response amplitude as a function of preferred orientation."),
+            self.text_box(488, 1043, 366, 11, "FIG. 4. Orientation tuning width as a function of preferred orientation."),
+        ]
+        page = {"width": 931.0, "height": 1201.0, "images": [], "texts": texts}
+        target = self.extractor.Target("Figure 3", 4, self.extractor.Rect(92, 353, 366, 11), "FIG. 3.", "pdf-text")
+        other = self.extractor.Target("Figure 4", 4, self.extractor.Rect(488, 1043, 366, 11), "FIG. 4.", "pdf-text")
+        left, right = self.extractor.caption_x_window(page, target, [target, other], 79.0, 853.0)
+        self.assertLess(right, 476, "The right column's text is not part of Figure 3")
+        self.assertGreaterEqual(right, 458)
+
+    def test_manuscript_line_numbers_bound_the_figure(self):
+        # Zhao et al. 2024 (bioRxiv): numbered lines beside the figure page.
+        texts = [self.text_box(53, 110 + index * 24, 33, 18, str(476 + index)) for index in range(6)]
+        texts.append(self.text_box(108, 109, 225, 20, "Figures and Figure Captions"))
+        page = {"width": 918.0, "height": 1188.0, "images": [], "texts": texts}
+        self.extractor.mark_line_numbers({15: page})
+        self.assertEqual(len(page["line_numbers"]), 6)
+        target = self.extractor.Target("Figure 1", 15, self.extractor.Rect(108, 833, 700, 20), "Fig. 1| Drift.", "pdf-text")
+        top, _ = self.extractor.caption_y_window(page, target, [target], (88.0, 833.0))
+        self.assertGreater(top, 129, "The numbered heading is the manuscript's text")
+        mask = self.extractor.np.ones((100, 918), dtype=bool)
+        self.extractor.mask_margin_furniture_text(mask, page, 1.0)
+        self.assertFalse(mask[:, 80].any())
+        self.assertTrue(mask[:, 104].all(), "The figure beside the numbers stays")
+
     def test_ink_confidence_distinguishes_diagram_labels_from_body_paragraphs(self):
         target = self.extractor.Target("Figure 3", 6, None, "Figure 3.", "pdf-text")
         page = {"width": 200, "height": 200, "texts": [self.text_box(20, 20, 25, 20, "Time")]}
