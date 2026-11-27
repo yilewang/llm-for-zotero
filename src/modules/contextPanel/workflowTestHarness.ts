@@ -120,6 +120,7 @@ import type { ResolvedContextSource, SendQuestionOptions } from "./types";
 import type {
   WorkflowTestApi,
   WorkflowTestConversationHistoryTexts,
+  WorkflowTestStoredTurn,
   WorkflowTestAssistantRenderResult,
   WorkflowTestAttachmentFixture,
   WorkflowTestDiagnostics,
@@ -4334,7 +4335,7 @@ async function getConversationHistoryTexts(
 
 async function seedStoredConversationTurns(
   conversationKey: number,
-  turns: Array<{ role: "user" | "assistant"; text: string; timestamp: number }>,
+  turns: WorkflowTestStoredTurn[],
 ): Promise<void> {
   assertWorkflowTestEnabled();
   for (const turn of turns) {
@@ -4347,6 +4348,22 @@ async function seedStoredConversationTurns(
       ...turns,
     ]);
   }
+}
+
+// Seeds the conversation a mounted Zotero pane shows. The pane puts the
+// conversation's key on its panel before the store has registered that key,
+// so this first waits for the pane's own load of the conversation.
+async function seedMountedPanelConversationTurns(
+  body: Element,
+  turns: WorkflowTestStoredTurn[],
+): Promise<number> {
+  assertWorkflowTestEnabled();
+  const item = activeContextPanels.get(body)?.() || null;
+  if (!item) throw new Error("The panel shows no conversation");
+  await ensureConversationLoaded(item, { body });
+  const conversationKey = getConversationKey(item);
+  await seedStoredConversationTurns(conversationKey, turns);
+  return conversationKey;
 }
 
 async function seedStandaloneConversation(
@@ -12565,6 +12582,7 @@ export function installWorkflowTestHarness(targetAddon: {
     seedStandaloneUserMessage,
     seedStandaloneConversation,
     seedStoredConversationTurns,
+    seedMountedPanelConversationTurns,
     resizeStandaloneWindow,
     captureStandaloneScreenshot,
     observeCitationNavigationFocus: async (button, options) => {
