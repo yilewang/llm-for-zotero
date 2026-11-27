@@ -1207,6 +1207,13 @@ export type WorkflowTestConversationHistoryTexts = {
   stored: Array<{ role: string; text: string }>;
 };
 
+/** One plain turn a workflow test stores for an ordinary conversation. */
+export type WorkflowTestStoredTurn = {
+  role: "user" | "assistant";
+  text: string;
+  timestamp: number;
+};
+
 /**
  * One library retrieval run by the workflow bench: wall-clock time, the
  * phase report the service recorded, and what came back.
@@ -1961,16 +1968,23 @@ export type WorkflowTestApi = {
   ) => Promise<WorkflowTestConversationHistoryTexts>;
   /**
    * Stores turns for an ordinary conversation, and adds them to its
-   * in-memory chat when a panel already loaded it. Draws nothing.
+   * in-memory chat when a panel already loaded it. Draws nothing. The
+   * conversation's key must already be registered in the store; for the
+   * conversation a mounted pane shows, use seedMountedPanelConversationTurns.
    */
   seedStoredConversationTurns: (
     conversationKey: number,
-    turns: Array<{
-      role: "user" | "assistant";
-      text: string;
-      timestamp: number;
-    }>,
+    turns: WorkflowTestStoredTurn[],
   ) => Promise<void>;
+  /**
+   * Stores turns for the conversation a mounted pane shows, once that pane's
+   * load of the conversation has finished, and adds them to its in-memory
+   * chat. Draws nothing. Resolves to that conversation's key.
+   */
+  seedMountedPanelConversationTurns: (
+    body: Element,
+    turns: WorkflowTestStoredTurn[],
+  ) => Promise<number>;
   seedStandaloneUserMessage: (
     text: string,
   ) => Promise<WorkflowTestStandaloneDiagnostics>;
