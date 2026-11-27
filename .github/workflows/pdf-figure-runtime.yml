@@ -105,26 +105,6 @@ jobs:
                   raise SystemExit(f"bad runtime manifest {key}: {manifest.get(key)!r}")
           PY
 
-      - name: Smoke test linux-x64 runtime
-        if: matrix.platform_key == 'linux-x64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          zip_path="dist/pdf-figure-runtime/llm-for-zotero-pdf-figure-runtime-v${PDF_FIGURE_RUNTIME_VERSION}-${{ matrix.platform_key }}.zip"
-          smoke_dir="${RUNNER_TEMP}/runtime-smoke"
-          mkdir -p "${smoke_dir}"
-          python3 -m zipfile --extract "${zip_path}" "${smoke_dir}"
-          chmod +x "${smoke_dir}/bin/python" "${smoke_dir}/bin/python3" "${smoke_dir}/bin/pdftoppm" "${smoke_dir}/bin/pdftohtml" "${smoke_dir}/bin/pdfinfo" 2>/dev/null || true
-          "${smoke_dir}/bin/python" - <<'PY'
-          import numpy
-          import PIL.Image
-          import scipy.ndimage
-          print("python runtime imports ok")
-          PY
-          "${smoke_dir}/bin/pdftoppm" -v >/dev/null 2>&1
-          "${smoke_dir}/bin/pdftohtml" -v >/dev/null 2>&1
-          "${smoke_dir}/bin/pdfinfo" -v >/dev/null 2>&1
-
       - name: Upload runtime artifact
         uses: actions/upload-artifact@v4
         with:
@@ -132,9 +112,49 @@ jobs:
           path: dist/pdf-figure-runtime/*.zip
           if-no-files-found: error
 
+  check:
+    name: Check ${{ matrix.platform_key }} on its own system
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_key: windows-x64
+            runner: windows-latest
+          - platform_key: macos-arm64
+            runner: macos-latest
+          - platform_key: linux-x64
+            runner: ubuntu-latest
+          - platform_key: linux-arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download runtime artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pdf-figure-runtime-${{ matrix.platform_key }}
+          path: ${{ runner.temp }}/artifact
+
+      - name: Extract a figure with the built runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip_path="${RUNNER_TEMP}/artifact/llm-for-zotero-pdf-figure-runtime-v${PDF_FIGURE_RUNTIME_VERSION}-${{ matrix.platform_key }}.zip"
+          python -m zipfile --extract "${zip_path}" "${RUNNER_TEMP}/runtime"
+          python scripts/check_pdf_figure_extraction.py --runtime-dir "${RUNNER_TEMP}/runtime"
+
   publish:
     name: Publish runtime release
-    needs: build
+    needs: [build, check]
     if: ${{ inputs.publish_release }}
     runs-on: ubuntu-latest
 
