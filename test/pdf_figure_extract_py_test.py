@@ -125,6 +125,101 @@ class CaptionWindowTests(unittest.TestCase):
         self.assertLessEqual(candidate.rect.left, 155)
         self.assertGreaterEqual(candidate.rect.bottom, 1052)
 
+    def test_cross_page_ink_crop_takes_vector_labels_but_not_page_furniture(self):
+        # Driscoll et al. 2017 (Cell): the axis labels are vector outlines,
+        # one small mark per glyph; a logo tab bleeds off the page edge; a
+        # "(legend on next page)" note and the running footer sit below.
+        page = {
+            "width": 820.0, "height": 1180.0, "images": [], "footer_top": 1130.0,
+            "texts": [
+                self.text_box(600, 1090, 120, 10, "(legend on next page)"),
+                self.text_box(500, 1135, 150, 11, "Cell 170, 986-999, 2017"),
+                self.text_box(700, 1135, 20, 11, "987"),
+            ],
+        }
+        target = self.extractor.Target("Figure 1", 3, None, "Figure 1. Overview.", "pdf-text")
+        glyphs = [(300 + index * 9, 1050, 306 + index * 9, 1060) for index in range(8)]
+        image = self.image([(700, 0, 819, 90), (200, 160, 760, 1030), *glyphs, (500, 1137, 650, 1146)])
+        candidate = self.extractor.choose_ink_candidate(image, page, target)
+        self.assertIsNotNone(candidate)
+        self.assertGreater(candidate.rect.top, 100, "The logo tab is not part of the figure")
+        self.assertGreaterEqual(candidate.rect.bottom, 1060, "The vector axis label is part of the figure")
+        self.assertLess(candidate.rect.bottom, 1088, "The legend note and footer are not")
+
+    def test_image_objects_grow_to_the_drawn_figure_without_a_caption(self):
+        page = {
+            "width": 820.0, "height": 1180.0, "texts": [],
+            "images": [self.extractor.Rect(300, 200, 400, 300), self.extractor.Rect(300, 520, 400, 300)],
+        }
+        target = self.extractor.Target("Figure 1", 4, self.extractor.Rect(80, 600, 600, 12), "Figure 1. Overview.", "pdf-text")
+        image = self.image([(300, 200, 700, 500), (300, 520, 700, 820), (100, 200, 280, 820)])
+        case = self.extractor.PdfCase(1, "K", "", "paper.pdf", Path("paper.pdf"), Path("mineru"))
+        candidate, _ = self.extractor.resolve_candidate_on_page(
+            case=case, pages={3: page}, render_cache={3: image}, target=target,
+            all_targets=[target], page_number=3, dpi=144, poppler_bin=Path("."),
+        )
+        self.assertEqual(candidate.source, "rendered-ink")
+        self.assertLessEqual(candidate.rect.left, 100, "The plots drawn beside the image objects belong to the figure")
+
+    def test_caption_labels_open_their_own_line_and_paragraph(self):
+        body = [self.text_box(60, 100 + index * 16, 372, 14, "Body text of the paper that fills a whole line of its column.") for index in range(3)]
+        page = {"number": 2, "width": 892.0, "height": 1174.0, "images": [], "texts": [
+            *body,
+            # Ernst & Banks 2002 (Nature): a sentence that begins a line.
+            self.text_box(60, 148, 372, 14, "Fig. 3a. The proportion of trials in which the observer said taller"),
+            # A reference set apart as a link, inside a line.
+            self.text_box(60, 300, 120, 14, "units in the cluster ("),
+            self.text_box(180, 300, 60, 14, "Figure 2"),
+            self.text_box(240, 300, 190, 14, "). Third, automated methods"),
+            # A caption whose label is set in its own type, unpunctuated.
+            self.text_box(60, 1001, 38, 12, "Figure 1"),
+            self.text_box(100, 1001, 332, 12, "Maximum-likelihood estimation integration"),
+            # A thesis figure numbered by chapter.
+            self.text_box(500, 700, 120, 12, "Figure 3.2: Network implementation"),
+        ]}
+        targets = self.extractor.targets_from_pdf_text({2: page})
+        self.assertEqual([(target.label, target.caption_box.top) for target in targets], [("Figure 1", 1001.0)])
+
+    def test_punctuated_caption_outranks_a_linked_reference_opening_a_paragraph(self):
+        reference = {"number": 3, "width": 892.0, "height": 1174.0, "images": [], "texts": [
+            self.text_box(456, 465, 154, 11, "Behavioral Performance"),
+            self.text_box(456, 481, 47, 12, "Figure 1"),
+            self.text_box(503, 481, 312, 12, "E shows the performance of the monkeys in this task."),
+        ]}
+        caption = {"number": 4, "width": 892.0, "height": 1174.0, "images": [], "texts": [
+            self.text_box(90, 705, 313, 10, "Figure 1. Primates Can Navigate by Integrating Optic Flow"),
+        ]}
+        targets = self.extractor.targets_from_pdf_text({3: reference, 4: caption})
+        self.assertEqual([(target.label, target.page_number) for target in targets], [("Figure 1", 4)])
+
+    def test_running_footer_is_marked_by_repeated_words(self):
+        pages = {
+            number: {"number": number, "width": 892.0, "height": 1174.0, "images": [], "texts": [
+                self.text_box(60, 1142, 270, 16, "Nature Reviews Neuroscience | Volume 25"),
+                self.text_box(817, 1142, 24, 16, str(428 + number)),
+                self.text_box(60, 1100, 372, 14, line),
+            ]}
+            for number, line in enumerate(
+                ["Neurons fire.", "Maps remap over days.", "Place cells drift.", "Cues anchor maps."],
+                start=1,
+            )
+        }
+        self.extractor.mark_running_furniture(pages)
+        self.assertEqual(pages[2]["footer_top"], 1142)
+
+    def test_bare_page_number_is_marked_as_footer(self):
+        # Pollak et al. 2026 (bioRxiv): the footer is only a centred page
+        # number, which a figure crop took in as an axis label.
+        pages = {
+            number: {"number": number, "width": 892.0, "height": 1174.0, "images": [], "texts": [
+                self.text_box(440, 1120, 8, 14, str(number)),
+                self.text_box(100, 1080, 10, 12, "1"),
+            ]}
+            for number in range(1, 6)
+        }
+        self.extractor.mark_running_furniture(pages)
+        self.assertEqual(pages[3]["footer_top"], 1120)
+
     def test_ink_confidence_distinguishes_diagram_labels_from_body_paragraphs(self):
         target = self.extractor.Target("Figure 3", 6, None, "Figure 3.", "pdf-text")
         page = {"width": 200, "height": 200, "texts": [self.text_box(20, 20, 25, 20, "Time")]}
@@ -418,7 +513,10 @@ class CaptionWindowTests(unittest.TestCase):
             self.assertIsNone(payload.get("mineruDir"))
             self.assertIn("PDF text", payload["warnings"][0])
 
-    def test_run_uses_platform_path_separator_for_poppler_bin(self):
+    def test_run_starts_poppler_tool_by_full_path(self):
+        # Windows looks up a bare program name in the launching process's
+        # PATH, not the child's, so the tool must be named by its full path
+        # (issue #588).
         original_run = self.extractor.subprocess.run
         original_pathsep = self.extractor.os.pathsep
         captured = {}
@@ -427,24 +525,30 @@ class CaptionWindowTests(unittest.TestCase):
             stdout = "ok"
 
         def fake_run(*args, **kwargs):
+            captured["cmd"] = args[0]
             captured["env"] = kwargs.get("env", {})
             return FakeProcess()
 
-        try:
-            self.extractor.subprocess.run = fake_run
-            self.extractor.os.pathsep = ";"
+        with tempfile.TemporaryDirectory() as tmp:
+            poppler_bin = Path(tmp)
+            tool = poppler_bin / ("pdfinfo.exe" if self.extractor.os.name == "nt" else "pdfinfo")
+            tool.write_text("")
+            try:
+                self.extractor.subprocess.run = fake_run
+                self.extractor.os.pathsep = ";"
 
-            self.extractor.run(
-                ["pdfinfo", "paper.pdf"],
-                poppler_bin=Path("C:/runtime/Library/bin"),
-            )
+                self.extractor.run(["pdfinfo", "paper.pdf"], poppler_bin=poppler_bin)
 
-            path = captured["env"]["PATH"]
-            self.assertTrue(path.startswith("C:/runtime/Library/bin;"))
-            self.assertFalse(path.startswith("C:/runtime/Library/bin:"))
-        finally:
-            self.extractor.subprocess.run = original_run
-            self.extractor.os.pathsep = original_pathsep
+                self.assertEqual(captured["cmd"], [str(tool), "paper.pdf"])
+                self.assertTrue(captured["env"]["PATH"].startswith(f"{poppler_bin};"))
+            finally:
+                self.extractor.subprocess.run = original_run
+                self.extractor.os.pathsep = original_pathsep
+
+    def test_run_reports_missing_poppler_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(FileNotFoundError, "Poppler tool not found"):
+                self.extractor.run(["pdfinfo", "paper.pdf"], poppler_bin=Path(tmp))
 
     def test_selection_requires_explicit_scope_and_never_interprets_label_prose(self):
         for raw in ("{}", '{"labels":[]}'):

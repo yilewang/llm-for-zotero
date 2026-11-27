@@ -45,10 +45,19 @@ MIN_ACCEPTED_CONFIDENCE = 0.40
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
 DIRECT_EXTRACTOR_VERSION = "raw-pdf-evaluator-v8"
 
+# A dot after the number ends the label, unless a digit follows: a thesis
+# numbers figures by chapter ("Figure 3.2"), and that is not Figure 3.
 CAPTION_PATTERN = re.compile(
     r"^\s*((?:Extended\s+Data\s+)?Fig(?:ure)?\.?\s*S?\d+[A-Za-z]?|"
     r"Supplementary\s+Fig(?:ure)?\.?\s*S?\d+[A-Za-z]?|"
-    r"Figure\s+S?\d+[A-Za-z]?)\s*(?:\.|:|\||$)",
+    r"Figure\s+S?\d+[A-Za-z]?)\s*(?:\.(?!\d)|:|\||$)",
+    re.I,
+)
+# A note under a figure whose legend is printed on another page, such as
+# Cell Press's "(legend on next page)". It points to the caption; it is not
+# part of the figure.
+LEGEND_ELSEWHERE_PATTERN = re.compile(
+    r"\b(?:legend|caption)\s+(?:on|continued\s+on)\s+(?:the\s+)?(?:next|following|previous)\s+page\b",
     re.I,
 )
 
@@ -329,7 +338,7 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
             root = ET.fromstring(xml_text)
         except ET.ParseError:
             pages = parse_pdf_xml_loose(xml_text)
-            mark_running_headers(pages)
+            mark_running_furniture(pages)
             return pages
         pages: dict[int, dict[str, Any]] = {}
         for page_el in root:
@@ -372,7 +381,7 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
                         ),
                     )
             pages[number] = page
-        mark_running_headers(pages)
+        mark_running_furniture(pages)
         return pages
 
 
@@ -404,37 +413,57 @@ def text_lines(boxes: list[TextBox]) -> list[Rect]:
     return sorted(runs, key=lambda rect: (rect.top, rect.left))
 
 
-def mark_running_headers(pages: dict[int, dict[str, Any]]) -> None:
-    """Record on each page the bottom of its running header, if it has one.
+def mark_running_furniture(pages: dict[int, dict[str, Any]]) -> None:
+    """Record on each page the bottom of its running header and the top of
+    its running footer, where it has them.
 
-    A running header is text near the top of the page that repeats on many
-    pages, apart from its page number; journals that alternate two headers
-    between facing pages repeat each on about half. Matching the words, not
-    the height, keeps a page's first body line out: body text starts at the
-    same height on every page but never repeats. A figure at the top of a
-    page starts below the header.
+    A running header or footer is text near the top or bottom of the page
+    that repeats on many pages, apart from its numbers; journals that
+    alternate two headers between facing pages repeat each on about half.
+    Matching the words, not the height, keeps a page's first or last body
+    line out: body text starts at the same height on every page but never
+    repeats. A page number is furniture too, alone or beside other text:
+    a bare number whose value rises by one with each page.
+    A figure lies between the two.
     """
     if len(pages) < 3:
         return
 
-    def header_key(text: str) -> str:
+    def furniture_key(text: str) -> str:
         return re.sub(r"[\d\s]+", " ", text).strip().lower()
 
-    top_boxes: dict[int, list[TextBox]] = {}
-    recurrence: dict[str, int] = {}
+    bands: dict[str, dict[int, list[TextBox]]] = {"header": {}, "footer": {}}
+    recurrence: dict[tuple[str, str], int] = {}
+
+    def page_number_key(box: TextBox, number: int) -> str | None:
+        text = box.text.strip()
+        return f"page {int(text) - number}" if re.fullmatch(r"\d{1,4}", text) else None
+
     for number, page in pages.items():
-        boxes = [box for box in page["texts"] if box.rect.top <= page["height"] * 0.10]
-        top_boxes[number] = boxes
-        for key in {header_key(box.text) for box in boxes}:
-            # A header names the journal, article or authors; a short label
-            # such as a figure's "(a)" can also open many pages.
-            if len(re.findall(r"[^\W\d_]", key)) >= 6:
-                recurrence[key] = recurrence.get(key, 0) + 1
+        bands["header"][number] = [box for box in page["texts"] if box.rect.top <= page["height"] * 0.10]
+        bands["footer"][number] = [box for box in page["texts"] if box.rect.bottom >= page["height"] * 0.90]
+        for band, by_page in bands.items():
+            for key in {furniture_key(box.text) for box in by_page[number]}:
+                # Furniture names the journal, article or authors; a short
+                # label such as a figure's "(a)" can also open many pages.
+                if len(re.findall(r"[^\W\d_]", key)) >= 6:
+                    recurrence[(band, key)] = recurrence.get((band, key), 0) + 1
+            for key in {page_number_key(box, number) for box in by_page[number]} - {None}:
+                recurrence[(band, key)] = recurrence.get((band, key), 0) + 1
     needed = max(3, math.ceil(len(pages) * 0.25))
-    for number, boxes in top_boxes.items():
-        header = [box.rect for box in boxes if recurrence.get(header_key(box.text), 0) >= needed]
-        if header:
-            pages[number]["header_bottom"] = max(rect.bottom for rect in header)
+    for band, by_page in bands.items():
+        for number, boxes in by_page.items():
+            repeated = [
+                box.rect for box in boxes
+                if recurrence.get((band, furniture_key(box.text)), 0) >= needed
+                or recurrence.get((band, page_number_key(box, number)), 0) >= needed
+            ]
+            if not repeated:
+                continue
+            if band == "header":
+                pages[number]["header_bottom"] = max(rect.bottom for rect in repeated)
+            else:
+                pages[number]["footer_top"] = min(rect.top for rect in repeated)
 
 
 def body_text_floor(
@@ -538,18 +567,28 @@ def load_storage_pdf_cases(
 
 def targets_from_pdf_text(pages: dict[int, dict[str, Any]]) -> list[Target]:
     targets: list[Target] = []
+    # A label set in its own type ("Figure 1" in bold, then the title) needs
+    # no punctuation after it: the font change marks where the label ends.
+    # A figure reference set apart as a link looks the same and can open a
+    # paragraph ("Figure 1 E shows ..."), so such a label stands for a
+    # caption only when no punctuated one has that label.
+    unpunctuated: list[Target] = []
     seen: set[tuple[str, int]] = set()
     for page_number, page in pages.items():
         for text_box in page["texts"]:
             caption_text = merged_caption_line(text_box, page)
             label = caption_label(caption_text)
+            found = targets
             if not label:
+                label = caption_label(text_box.text)
+                found = unpunctuated
+            if not label or not opens_caption_line(text_box.rect, page):
                 continue
             key = (label, page_number)
             if key in seen:
                 continue
             seen.add(key)
-            targets.append(
+            found.append(
                 Target(
                     label=label,
                     page_number=page_number,
@@ -558,7 +597,42 @@ def targets_from_pdf_text(pages: dict[int, dict[str, Any]]) -> list[Target]:
                     source="pdf-text",
                 ),
             )
+    punctuated_labels = {target.label for target in targets}
+    targets.extend(target for target in unpunctuated if target.label not in punctuated_labels)
+    targets.sort(key=lambda target: target.page_number)
     return targets
+
+
+def opens_caption_line(label: Rect, page: dict[str, Any]) -> bool:
+    """Whether a figure label here can open a caption.
+
+    A caption's label starts its line, and that line starts a paragraph.
+    Body text refers to figures too, often with the reference set apart as
+    a link ("... units in the same cluster (Figure 1D). Third, ..."), and
+    a sentence can even begin a line with one ("Fig. 3a. The proportion of
+    trials ..."); either way the reference is inside a paragraph: there is
+    text before it on its line, or a full line of the same size directly
+    above it.
+    """
+    line = next(
+        (run for run in text_lines([box for box in page["texts"] if abs(box.rect.top - label.top) <= label.height])
+         if run.left <= label.left + 1 and run.right >= label.right - 1),
+        label,
+    )
+    if line.left < label.left - 1:
+        return False
+    for run in text_lines(
+        [box for box in page["texts"] if line.top - line.height * 2 <= box.rect.top < line.top - 1]
+    ):
+        if (
+            0 < line.top - run.top <= line.height * 1.5
+            and abs(run.height - line.height) <= line.height * 0.2
+            and abs(run.right - line.right) <= 6.0
+            and run.left <= line.left + line.height * 2
+            and run.width >= line.width * 0.8
+        ):
+            return False
+    return True
 
 
 def merged_caption_line(text_box: TextBox, page: dict[str, Any]) -> str:
@@ -1676,6 +1750,11 @@ def choose_ink_candidate(
         Rect(0, 0, page["width"], header_floor), header_floor, page, target,
     ):
         ink[:int(header_floor * sy), :] = False
+    # The running header and footer bound the figure.
+    body_top = page.get("header_bottom", 0.0)
+    body_bottom = page.get("footer_top", page["height"])
+    ink[: max(0, math.ceil(body_top * sy)), :] = False
+    ink[min(ink.shape[0], math.floor(body_bottom * sy)) :, :] = False
     for box in page["texts"]:
         left, top, right, bottom = scale_rect(box.rect, sx, sy)
         pad = 3
@@ -1683,14 +1762,28 @@ def choose_ink_candidate(
             max(0, top - pad) : min(ink.shape[0], bottom + pad),
             max(0, left - pad) : min(ink.shape[1], right + pad),
         ] = False
-    labeled, count = ndimage.label(ink)
+    # Labels drawn as vector outlines rather than PDF text are one small
+    # component per glyph, each too small to keep. Joining ink across gaps
+    # narrower than a word space makes a word one component; its box is still
+    # measured on the ink itself, so a thin rule stays thin.
+    joined, count = ndimage.label(
+        ndimage.binary_dilation(ink, iterations=max(1, round(1.5 * sx))),
+    )
+    labeled = np.where(ink, joined, 0)
     slices = ndimage.find_objects(labeled)
     boxes: list[Rect] = []
+    # Words of a vector-drawn label: too small to place a figure, but part
+    # of one when they sit beside it.
+    small_marks: list[Rect] = []
     for index in range(count):
-        slc = slices[index]
+        slc = slices[index] if index < len(slices) else None
         if slc is None:
             continue
         ys, xs = slc
+        # A decoration that bleeds off the page edge, such as a journal's
+        # logo tab, is page furniture; figures sit inside the margins.
+        if xs.start <= 1 or ys.start <= 1 or xs.stop >= ink.shape[1] - 1 or ys.stop >= ink.shape[0] - 1:
+            continue
         width = xs.stop - xs.start
         height = ys.stop - ys.start
         area = int((labeled[slc] == index + 1).sum())
@@ -1698,6 +1791,8 @@ def choose_ink_candidate(
             continue
         rect = rect_from_pixels((xs.start, ys.start, xs.stop, ys.stop), sx, sy)
         if is_page_furniture(rect, page):
+            if rect.height <= 32 and rect.width <= page["width"] * 0.30:
+                small_marks.append(rect)
             continue
         if not candidate_is_near_caption(rect, page, target):
             continue
@@ -1715,20 +1810,35 @@ def choose_ink_candidate(
     # Component detection removes PDF text to isolate graphics. Restore nearby
     # panel labels and axis text to the crop bounds, especially when the caption
     # is on another page and cannot provide a containing region.
+    # The caption bounds the figure on its side.
+    if target.caption_box:
+        if union.bottom <= target.caption_box.top + 2.0:
+            body_bottom = min(body_bottom, target.caption_box.top)
+        elif union.top >= target.caption_box.bottom - 2.0:
+            body_top = max(body_top, target.caption_box.bottom)
     padding = page["width"] * 0.06
     vicinity = Rect(union.left - padding, union.top - padding,
                     union.width + 2 * padding, union.height + 2 * padding)
+    marks = [
+        rect for rect in small_marks
+        if body_top < rect.top and rect.bottom < body_bottom
+        and vicinity.left <= rect.left <= vicinity.right
+        and vicinity.top <= rect.top <= vicinity.bottom
+    ]
     labels = [
         box.rect for box in page["texts"]
         if not looks_like_page_header_text(box.text)
         and not is_caption_text_box(box, target)
+        and not LEGEND_ELSEWHERE_PATTERN.search(box.text)
+        and body_top < box.rect.top
+        and box.rect.bottom < body_bottom
         and box.rect.width <= page["width"] * 0.30
         and box.rect.height <= 32
         and len(box.text) <= 80
         and vicinity.left <= box.rect.left <= vicinity.right
         and vicinity.top <= box.rect.top <= vicinity.bottom
     ]
-    union = rect_union([union, *labels])
+    union = rect_union([union, *marks, *labels])
     return score_candidate(
         "rendered-ink",
         union,
@@ -1949,9 +2059,18 @@ def resolve_candidate_on_page(
         ):
             candidate = region_candidate
     page_area = max(1.0, page["width"] * page["height"])
+    # Without a caption on the page there is no region to bound the figure,
+    # and PDF image objects cover only its raster panels, not the plots and
+    # labels drawn as vectors around them.
+    image_objects_without_caption = (
+        candidate is not None
+        and candidate.source == "pdf-image-object"
+        and not page_target.caption_box
+    )
     should_try_ink = (
         not candidate
         or candidate.confidence < 0.72
+        or image_objects_without_caption
         or (
             candidate.source == "pdf-image-object"
             and candidate.rect.area / page_area < 0.12
@@ -1975,6 +2094,22 @@ def resolve_candidate_on_page(
             >= ink_candidate.rect.area * 0.95
         ):
             ink_candidate = None
+        # The rendered ink holds every drawn part; when it holds all of the
+        # image objects too and no body text, it is the same figure, whole.
+        if (
+            ink_candidate
+            and image_objects_without_caption
+            and not ink_candidate.warnings
+            and intersect_area(candidate.rect, ink_candidate.rect)
+            >= candidate.rect.area * 0.95
+        ):
+            return Candidate(
+                ink_candidate.source,
+                ink_candidate.rect,
+                max(candidate.confidence, ink_candidate.confidence),
+                (*ink_candidate.reasons, "holds the pdf image objects"),
+                ink_candidate.warnings,
+            ), image
         if (
             ink_candidate
             and (
