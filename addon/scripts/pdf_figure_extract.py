@@ -328,7 +328,9 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
         try:
             root = ET.fromstring(xml_text)
         except ET.ParseError:
-            return parse_pdf_xml_loose(xml_text)
+            pages = parse_pdf_xml_loose(xml_text)
+            mark_running_headers(pages)
+            return pages
         pages: dict[int, dict[str, Any]] = {}
         for page_el in root:
             if strip_namespace(page_el.tag) != "page":
@@ -370,7 +372,111 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
                         ),
                     )
             pages[number] = page
+        mark_running_headers(pages)
         return pages
+
+
+def text_lines(boxes: list[TextBox]) -> list[Rect]:
+    """Runs of text, top to bottom: boxes on the same line that continue one
+    another. pdftohtml splits a line at every font change, so one run can be
+    several boxes; a gap wider than a character ends the run, so separate
+    labels on one row (a figure's panel titles) stay separate."""
+    rows: list[list[Rect]] = []
+    for box in sorted(boxes, key=lambda item: (item.rect.top, item.rect.left)):
+        center = box.rect.top + box.rect.height / 2
+        for row in rows:
+            first = row[0]
+            if abs(center - (first.top + first.height / 2)) <= max(3.0, first.height * 0.5):
+                row.append(box.rect)
+                break
+        else:
+            rows.append([box.rect])
+    runs: list[Rect] = []
+    for row in rows:
+        row.sort(key=lambda rect: rect.left)
+        run = [row[0]]
+        for rect in row[1:]:
+            if rect.left - max(item.right for item in run) > max(6.0, rect.height * 0.8):
+                runs.append(rect_union(run))
+                run = []
+            run.append(rect)
+        runs.append(rect_union(run))
+    return sorted(runs, key=lambda rect: (rect.top, rect.left))
+
+
+def mark_running_headers(pages: dict[int, dict[str, Any]]) -> None:
+    """Record on each page the bottom of its running header, if it has one.
+
+    A running header is text near the top of the page that repeats on many
+    pages, apart from its page number; journals that alternate two headers
+    between facing pages repeat each on about half. Matching the words, not
+    the height, keeps a page's first body line out: body text starts at the
+    same height on every page but never repeats. A figure at the top of a
+    page starts below the header.
+    """
+    if len(pages) < 3:
+        return
+
+    def header_key(text: str) -> str:
+        return re.sub(r"[\d\s]+", " ", text).strip().lower()
+
+    top_boxes: dict[int, list[TextBox]] = {}
+    recurrence: dict[str, int] = {}
+    for number, page in pages.items():
+        boxes = [box for box in page["texts"] if box.rect.top <= page["height"] * 0.10]
+        top_boxes[number] = boxes
+        for key in {header_key(box.text) for box in boxes}:
+            # A header names the journal, article or authors; a short label
+            # such as a figure's "(a)" can also open many pages.
+            if len(re.findall(r"[^\W\d_]", key)) >= 6:
+                recurrence[key] = recurrence.get(key, 0) + 1
+    needed = max(3, math.ceil(len(pages) * 0.25))
+    for number, boxes in top_boxes.items():
+        header = [box.rect for box in boxes if recurrence.get(header_key(box.text), 0) >= needed]
+        if header:
+            pages[number]["header_bottom"] = max(rect.bottom for rect in header)
+
+
+def body_text_floor(
+    page: dict[str, Any],
+    x_window: tuple[float, float],
+    caption_top: float,
+    top: float,
+) -> float:
+    """The bottom of the lowest block of body text above the caption.
+
+    Body text is two or more wide lines at regular spacing, with the
+    paragraph's shorter last line. A figure's own labels are short, so they
+    do not form such a block. Pixel gaps cannot make this cut: the space
+    between a paragraph and a figure is often no wider than the space
+    between a figure's panels.
+    """
+    left, right = x_window
+    width = max(1.0, right - left)
+    boxes = [
+        box
+        for box in page["texts"]
+        if top <= box.rect.top
+        and box.rect.bottom <= caption_top
+        and min(box.rect.right, right) - max(box.rect.left, left) >= box.rect.width * 0.6
+    ]
+    lines = text_lines(boxes)
+    wide = [line for line in lines if line.width >= width * 0.5]
+    floor = top
+    for previous, line in zip(wide, wide[1:]):
+        spacing = line.top - previous.top
+        if spacing <= 0 or spacing > max(line.height, previous.height) * 1.8:
+            continue
+        bottom = line.bottom
+        for following in lines:
+            if (
+                following.width < width * 0.5
+                and 0 < following.top - line.top <= line.height * 1.8
+                and abs(following.left - line.left) <= 6.0
+            ):
+                bottom = max(bottom, following.bottom)
+        floor = max(floor, bottom)
+    return floor
 
 
 def load_cases(
@@ -447,7 +553,7 @@ def targets_from_pdf_text(pages: dict[int, dict[str, Any]]) -> list[Target]:
                 Target(
                     label=label,
                     page_number=page_number,
-                    caption_box=text_box.rect,
+                    caption_box=caption_line_extent(text_box.rect, page),
                     caption_text=caption_text,
                     source="pdf-text",
                 ),
@@ -1014,16 +1120,21 @@ def detect_two_column_text_windows(
     right_boxes = [box for box in boxes if (box.left + box.right) / 2 >= midpoint]
     if len(left_boxes) < 4 or len(right_boxes) < 4:
         return []
+    # The inner edges come from the typical line, not the extreme one:
+    # justified body text shares one edge per column, while a fragment of a
+    # full-width caption can cross the gutter.
+    left_rights = sorted(box.right for box in left_boxes)
+    right_lefts = sorted(box.left for box in right_boxes)
     raw_left = (
         min(box.left for box in left_boxes),
-        max(box.right for box in left_boxes),
+        left_rights[(len(left_rights) * 3) // 4],
     )
     raw_right = (
-        min(box.left for box in right_boxes),
+        right_lefts[len(right_lefts) // 4],
         max(box.right for box in right_boxes),
     )
     gutter = raw_right[0] - raw_left[1]
-    if gutter < max(12.0, page["width"] * 0.015):
+    if gutter < max(8.0, page["width"] * 0.009):
         return []
     left = (
         max(content_left, raw_left[0] - 10.0),
@@ -1046,12 +1157,20 @@ def caption_line_rect(page: dict[str, Any], target: Target) -> Rect | None:
     caption = target.caption_box
     if not caption:
         return None
+    return caption_line_extent(caption, page)
+
+
+def caption_line_extent(caption: Rect, page: dict[str, Any]) -> Rect:
+    """The caption's first line: the label fragment joined with the text
+    fragments that continue it on the same line. pdftohtml splits a line at
+    every font change, so the label alone ("Fig. 2") is often a small part
+    of the line, and the line is what places the caption on the page."""
     caption_center_y = (caption.top + caption.bottom) / 2
     same_line: list[Rect] = [caption]
     for box in page["texts"]:
         rect = box.rect
         center_y = (rect.top + rect.bottom) / 2
-        if abs(center_y - caption_center_y) > max(4.0, caption.height):
+        if abs(center_y - caption_center_y) > max(4.0, caption.height * 0.5):
             continue
         if rect.left < caption.left - 4.0:
             continue
@@ -1067,6 +1186,32 @@ def caption_line_rect(page: dict[str, Any], target: Target) -> Rect | None:
         connected.append(rect)
         right = max(right, rect.right)
     return rect_union(connected or [caption])
+
+
+def caption_paragraph_extent(page: dict[str, Any], target: Target) -> Rect | None:
+    """The caption's whole paragraph: its first line and the lines that
+    follow at the same left edge, line height and spacing. A caption can
+    open with a short title line (Cell Press journals) above a legend that
+    spans the full page, so the first line alone does not tell how wide the
+    figure is."""
+    caption = target.caption_box
+    if not caption:
+        return None
+    first = caption_line_extent(caption, page)
+    runs = text_lines(
+        [box for box in page["texts"] if box.rect.top > first.top and box.rect.top < first.top + page["height"] * 0.5]
+    )
+    paragraph = [first]
+    for run in runs:
+        last = paragraph[-1]
+        spacing = run.top - last.top
+        if spacing <= 0:
+            continue
+        if spacing > last.height * 1.8:
+            break
+        if abs(run.left - first.left) <= 6.0 and abs(run.height - first.height) <= first.height * 0.5:
+            paragraph.append(run)
+    return rect_union(paragraph)
 
 
 def caption_column_window(
@@ -1095,13 +1240,25 @@ def caption_column_window(
                 abs(caption_center - candidate[1]),
             ),
         )
-    line = caption_line_rect(page, target)
-    if line:
+    paragraph = caption_paragraph_extent(page, target)
+    if paragraph:
         column_width = max(1.0, column[1] - column[0])
-        crosses_column = line.right > column[1] + 12.0 or line.left < column[0] - 12.0
-        if crosses_column and line.width > column_width * 1.18:
+        crosses_column = paragraph.right > column[1] + 12.0 or paragraph.left < column[0] - 12.0
+        if crosses_column and paragraph.width > column_width * 1.18:
             return None
     return column
+
+
+TABLE_CAPTION_PATTERN = re.compile(r"^\s*Table\s+S?\d+[A-Za-z]?\s*(?:\.|:|\||$)", re.I)
+
+
+def table_caption_lines(page: dict[str, Any]) -> list[Rect]:
+    """The first lines of the page's table captions."""
+    return [
+        caption_line_extent(box.rect, page)
+        for box in page["texts"]
+        if TABLE_CAPTION_PATTERN.match(box.text)
+    ]
 
 
 def caption_x_window(
@@ -1116,18 +1273,19 @@ def caption_x_window(
         return content_left, content_right
     content_width = max(1.0, content_right - content_left)
     center = (caption.left + caption.right) / 2
-    if caption.width >= content_width * 0.62:
+    paragraph = caption_paragraph_extent(page, target) or caption
+    if paragraph.width >= content_width * 0.62:
         return content_left, content_right
 
+    # Another figure's or a table's caption beside this one marks where a
+    # different object sits on the page.
+    neighbor_boxes = [
+        item.caption_box for item in page_targets if item.caption_box and item is not target
+    ] + table_caption_lines(page)
     centers = sorted(
-        (item.caption_box.left + item.caption_box.right) / 2
-        for item in page_targets
-        if item.caption_box
-        and item is not target
-        and abs(
-            ((item.caption_box.left + item.caption_box.right) / 2) - center
-        )
-        > content_width * 0.12
+        (box.left + box.right) / 2
+        for box in neighbor_boxes
+        if abs(((box.left + box.right) / 2) - center) > content_width * 0.12
     )
     left_neighbors = [value for value in centers if value < center]
     right_neighbors = [value for value in centers if value > center]
@@ -1181,6 +1339,11 @@ def caption_y_window(
             top = max(top, other.bottom + 12.0)
     if caption.top > page["height"] * 0.28:
         top = max(top, page["height"] * 0.055)
+    if "header_bottom" in page:
+        top = max(top, page["header_bottom"] + 4.0)
+    floor = body_text_floor(page, x_window, caption.top, top)
+    if floor > top:
+        top = floor + 4.0
     bottom = max(top + 12.0, caption.top - 4.0)
     return top, bottom
 
@@ -1800,6 +1963,18 @@ def resolve_candidate_on_page(
             image = render_page(case.pdf_path, page_number, dpi, poppler_bin)
             render_cache[page_number] = image
         ink_candidate = choose_ink_candidate(image, page, page_target)
+        # The ink group leaves out text it cannot see as graphics. When the
+        # caption-bounded region already holds the group, the group is part
+        # of the same figure, and the region is the whole of it.
+        if (
+            ink_candidate
+            and candidate
+            and candidate.source == "caption-bounded-region"
+            and candidate.confidence >= MIN_ACCEPTED_CONFIDENCE
+            and intersect_area(candidate.rect, ink_candidate.rect)
+            >= ink_candidate.rect.area * 0.95
+        ):
+            ink_candidate = None
         if (
             ink_candidate
             and (
