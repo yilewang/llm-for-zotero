@@ -339,6 +339,7 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
         except ET.ParseError:
             pages = parse_pdf_xml_loose(xml_text)
             mark_running_furniture(pages)
+            mark_line_numbers(pages)
             return pages
         pages: dict[int, dict[str, Any]] = {}
         for page_el in root:
@@ -382,6 +383,7 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
                     )
             pages[number] = page
         mark_running_furniture(pages)
+        mark_line_numbers(pages)
         return pages
 
 
@@ -464,6 +466,30 @@ def mark_running_furniture(pages: dict[int, dict[str, Any]]) -> None:
                 pages[number]["header_bottom"] = max(rect.bottom for rect in repeated)
             else:
                 pages[number]["footer_top"] = min(rect.top for rect in repeated)
+
+
+def mark_line_numbers(pages: dict[int, dict[str, Any]]) -> None:
+    """Record on each page the line numbers of a manuscript, if it has them.
+
+    A preprint often numbers its lines in the margin: a column of bare
+    numbers, aligned on their right edge, counting up by one down the page.
+    They are page furniture, and a row that carries one and holds text is
+    a line of the manuscript's own text, not part of a figure, whose inner
+    text is in its image.
+    """
+    for page in pages.values():
+        columns: dict[int, list[TextBox]] = {}
+        for box in page["texts"]:
+            if not re.fullmatch(r"\d{1,5}", box.text.strip()):
+                continue
+            outer = box.rect.right <= page["width"] * 0.15 or box.rect.left >= page["width"] * 0.85
+            if outer:
+                columns.setdefault(round(box.rect.right / 4.0), []).append(box)
+        for column in columns.values():
+            column.sort(key=lambda box: box.rect.top)
+            steps = [int(b.text) - int(a.text) for a, b in zip(column, column[1:])]
+            if len(column) >= 5 and sum(step == 1 for step in steps) >= len(steps) * 0.8:
+                page.setdefault("line_numbers", []).extend(box.rect for box in column)
 
 
 def body_text_floor(
@@ -636,8 +662,15 @@ def opens_caption_line(label: Rect, page: dict[str, Any]) -> bool:
 
 
 def merged_caption_line(text_box: TextBox, page: dict[str, Any]) -> str:
-    label = caption_label(text_box.text)
-    if not label:
+    """The line of text that starts with this box.
+
+    pdftohtml splits a line at every font change, and a label can be split
+    itself: in small capitals "FIG" and ". 2." are separate boxes. Boxes
+    that touch are one word and join without a space.
+    """
+    # Only a box that could begin a label ("Fig", "Supplementary",
+    # "Extended Data") needs its line.
+    if not re.match(r"(?i)\s*[fse]", text_box.text):
         return text_box.text
     center_y = text_box.rect.top + text_box.rect.height / 2
     same_line: list[TextBox] = []
@@ -650,18 +683,17 @@ def merged_caption_line(text_box: TextBox, page: dict[str, Any]) -> str:
         if other.rect.left - text_box.rect.right > page["width"] * 0.08:
             continue
         same_line.append(other)
-    if not same_line:
-        return text_box.text
-    parts = [text_box.text]
+    line = text_box.text
     current_right = text_box.rect.right
     for other in sorted(same_line, key=lambda box: box.rect.left):
-        if other.rect.left - current_right > page["width"] * 0.08:
+        gap = other.rect.left - current_right
+        if gap > page["width"] * 0.08:
             break
-        parts.append(other.text)
+        line += ("" if gap <= 1.0 else " ") + other.text
         current_right = max(current_right, other.rect.right)
-        if len(" ".join(parts)) >= 800:
+        if len(line) >= 800:
             break
-    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return re.sub(r"\s+", " ", line).strip()
 
 
 def mineru_entry_captions(entry: dict[str, Any]) -> list[str]:
@@ -881,12 +913,7 @@ def paragraph_text_overlap_ratio(
     for box in page["texts"]:
         if is_caption_text_box(box, target):
             continue
-        text = box.text.strip()
-        looks_like_paragraph = (
-            len(text) >= 38
-            or box.rect.width >= min(240.0, rect.width * 0.34)
-        )
-        if not looks_like_paragraph or box.rect.height > 32:
+        if not is_paragraph_like_box(box, rect) or box.rect.height > 32:
             continue
         box_overlap = intersect_area(rect, box.rect)
         if box_overlap / max(1.0, box.rect.area) < 0.65:
@@ -987,6 +1014,17 @@ def should_caption_region_override(
     page: dict[str, Any],
 ) -> bool:
     if not candidate:
+        return True
+    # An image object covers the figure's picture but not the labels and
+    # titles set as text around it. A region that holds the whole image and
+    # no body text is the same figure, whole.
+    if (
+        candidate.source == "pdf-image-object"
+        and not region_candidate.warnings
+        and region_candidate.confidence >= MIN_ACCEPTED_CONFIDENCE
+        and intersect_area(candidate.rect, region_candidate.rect)
+        >= candidate.rect.area * 0.95
+    ):
         return True
     if candidate.source == "pdf-image-object" and candidate.confidence >= 0.84:
         overlap = intersect_area(candidate.rect, region_candidate.rect)
@@ -1161,6 +1199,11 @@ def mask_margin_furniture_text(
     margin_padding = page_width * 0.035
     left_margin = drop_edge_figure_labels(left_margin, inner, margin_padding, right_edge=False)
     right_margin = drop_edge_figure_labels(right_margin, inner, margin_padding, right_edge=True)
+    for rect in page.get("line_numbers", []):
+        if rect.right <= page_width * 0.5:
+            mask[:, : min(mask.shape[1], int(math.ceil((rect.right + 2.0) * sx)))] = False
+        else:
+            mask[:, max(0, int(math.floor((rect.left - 2.0) * sx))) :] = False
     if left_margin:
         boundary = max(rect.right for rect in left_margin) + margin_padding
         mask[:, : min(mask.shape[1], int(math.ceil(boundary * sx)))] = False
@@ -1386,6 +1429,17 @@ def caption_x_window(
         extra = max(20.0, caption.width * 0.15)
         left = max(content_left, caption.left - extra)
         right = min(content_right, caption.right + extra)
+    # Halfway to the neighbour's caption can reach past the gutter into the
+    # other column's text. When the page has two text columns, the other
+    # object's column starts at the gutter, however narrow that leaves
+    # the window.
+    columns = detect_two_column_text_windows(page, content_left, content_right)
+    if columns:
+        (_, left_column_right), (right_column_left, _) = columns
+        if right_neighbors and caption.right <= right_column_left:
+            right = min(right, right_column_left)
+        if left_neighbors and caption.left >= left_column_right:
+            left = max(left, left_column_right)
     return left, right
 
 
@@ -1415,6 +1469,15 @@ def caption_y_window(
         top = max(top, page["height"] * 0.055)
     if "header_bottom" in page:
         top = max(top, page["header_bottom"] + 4.0)
+    # A numbered line with text on it is the manuscript's text.
+    numbers = page.get("line_numbers", [])
+    for box in page["texts"]:
+        rect = box.rect
+        if rect in numbers or rect.bottom > caption.top or rect.right < left or rect.left > right:
+            continue
+        center = (rect.top + rect.bottom) / 2
+        if any(number.top <= center <= number.bottom for number in numbers):
+            top = max(top, rect.bottom + 4.0)
     floor = body_text_floor(page, x_window, caption.top, top)
     if floor > top:
         top = floor + 4.0
@@ -1502,7 +1565,12 @@ def has_top_figure_evidence(
 
 
 def is_paragraph_like_box(box: TextBox, rect: Rect) -> bool:
+    """Whether a text box reads as a line of prose: long or wide, and made
+    of words. A row of axis tick values ("0.75 1.00 1.25 ...") is as wide
+    as a line of text but has no words, and belongs to its figure."""
     text = box.text.strip()
+    if len(re.findall(r"[^\W\d_]{2,}", text)) < 3:
+        return False
     return len(text) >= 38 or box.rect.width >= min(240.0, rect.width * 0.34)
 
 
