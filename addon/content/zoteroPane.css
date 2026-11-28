@@ -1525,6 +1525,15 @@
   font-size: 16.8px;
 }
 
+/* Flex centring puts the capitals in the middle of the 22px pill, but the
+ * lowercase body and descenders ("p", "y") then reach the bottom edge with
+ * ~4px left above. Lifting the content 1.5px centres the ink instead. */
+:root[data-llm-sidebar-layout="stacked"]
+  .llm-header-nav-row
+  .llm-mode-switch-option {
+  padding-bottom: 3px;
+}
+
 :root[data-llm-sidebar-layout="stacked"] .llm-header-nav-row .llm-history-new,
 :root[data-llm-sidebar-layout="stacked"]
   .llm-header-nav-row
