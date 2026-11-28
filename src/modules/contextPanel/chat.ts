@@ -4404,10 +4404,11 @@ export function resolveEffectiveRequestConfig(params: {
   }
 
   if (isCodexAppServerConversationRequest(params)) {
-    const model =
-      (
-        params.model || surfaceChoices.codexRuntimeModel.get(resolveSurface())
-      ).trim() || "gpt-5.4";
+    // "" only before Codex's catalog has ever loaded; the Codex turn then
+    // asks Codex for its default (runCodexNativePanelTurn).
+    const model = (
+      params.model || surfaceChoices.codexRuntimeModel.get(resolveSurface())
+    ).trim();
     const reasoningMode =
       surfaceChoices.codexReasoningMode.get(resolveSurface());
     const reasoning =

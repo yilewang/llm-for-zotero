@@ -7,7 +7,6 @@ import {
 
 export const CODEX_HISTORY_LIMIT = 200;
 
-export const DEFAULT_CODEX_RUNTIME_MODEL = "gpt-5.4";
 export type CodexRuntimeModel = string;
 
 export const CODEX_REASONING_OPTIONS = [

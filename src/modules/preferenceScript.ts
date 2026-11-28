@@ -294,6 +294,7 @@ import {
   setCodexHomePref,
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
+  resolveCodexRuntimeModel,
   isCodexAppServerModeEnabled,
   isNativeZoteroMcpToolsEnabled,
   setCodexBinaryPathPref,
@@ -4581,7 +4582,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     catalogReady: boolean,
   ) => {
     if (!codexAppServerModelSelect) return;
-    const stored = getCodexRuntimeModelPref().trim();
+    const stored = resolveCodexRuntimeModel(getCodexRuntimeModelPref());
     const options = models.map((entry) => {
       const option = el(doc, "option") as HTMLOptionElement;
       option.value = entry.model;
@@ -4631,7 +4632,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       mode: currentMode,
       choices: getCodexAppServerReasoningChoices({
         models,
-        selectedModel: resolveCodexModelValue() || getCodexRuntimeModelPref(),
+        selectedModel:
+          resolveCodexModelValue() ||
+          resolveCodexRuntimeModel(getCodexRuntimeModelPref()),
       }),
       catalogReady,
     });
@@ -4768,7 +4771,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         codexAppServerStatus.textContent = t("Testing…");
         try {
           const result = await runCodexAppServerConnectionTest({
-            modelName: resolveCodexModelValue() || getCodexRuntimeModelPref(),
+            modelName:
+              resolveCodexModelValue() ||
+              resolveCodexRuntimeModel(getCodexRuntimeModelPref()),
             codexPath: getConfiguredCodexAppServerBinaryPath(),
             testZoteroMcp: isNativeZoteroMcpToolsEnabled(),
           });

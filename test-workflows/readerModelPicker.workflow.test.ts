@@ -66,6 +66,7 @@ function codexModel(name: string): CodexAppServerModelCatalogEntry {
     description: "",
     hidden: false,
     supportedReasoningEfforts: ["low", "high"],
+    isDefault: false,
   };
 }
 const CODEX_MAIN = codexModel("gpt-6-sol");
