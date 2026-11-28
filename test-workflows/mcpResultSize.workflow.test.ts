@@ -204,6 +204,21 @@ describe("workflow: MCP tool result size", function () {
         }),
       );
     }
+    // The library text index fills in the background; a retrieval made
+    // while it still indexes these papers finds fewer passages than one made
+    // a moment later, and the tests compare two retrievals.
+    try {
+      assert.isTrue(
+        await api.waitForLibraryTextIndexIdle(120_000),
+        "the library text index finished",
+      );
+    } finally {
+      await api.setLibraryTextIndexUserIdle(null);
+    }
+    const coverage = await api.libraryTextIndexCoverage(
+      fixtures.map((fixture) => fixture.pdfAttachmentId),
+    );
+    assert.isEmpty(coverage.missing, "every paper is indexed");
   });
 
   after(async function () {
