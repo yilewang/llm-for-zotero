@@ -680,7 +680,21 @@ describe("workflow: Antigravity turns", function () {
     });
     assert.equal(picked.outcomeKind, "completed", JSON.stringify(picked));
     const session = store.get(String(picked.storedSessionId));
-    assert.include(session?.callableMcpTools || [], "paper_digest");
+    // Offered directly, and the whole direct set still fits agy's budget.
+    assert.sameMembers(session?.directMcpTools || [], [
+      "paper_read",
+      "paper_digest",
+      "library_retrieve",
+      "library_search",
+      "library_read",
+      "context_read",
+      "read_attachment",
+      "literature_search",
+      "literature_read",
+      "note_write",
+      "undo",
+      "library_cite",
+    ]);
     const schema = session?.mcpToolSchemas?.paper_read as {
       properties?: { mode?: { enum?: string[] } };
     };
