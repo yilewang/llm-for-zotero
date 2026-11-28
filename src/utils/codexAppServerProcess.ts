@@ -2042,10 +2042,15 @@ export function waitForCodexAppServerTurnCompletion(params: {
 
     const unsubCompleted = subscribe("turn/completed", (rawParams: unknown) => {
       const notification = rawParams as {
-        turn?: { id?: string; status?: string };
+        turn?: { id?: string; status?: string; error?: { message?: unknown } };
         turnId?: string;
         status?: string;
       };
+      // Codex says why a turn failed (an unsupported model, a usage limit).
+      const errorMessage =
+        typeof notification.turn?.error?.message === "string"
+          ? notification.turn.error.message.trim()
+          : "";
       const completedTurnId =
         typeof notification.turn?.id === "string"
           ? notification.turn.id
@@ -2075,7 +2080,10 @@ export function waitForCodexAppServerTurnCompletion(params: {
           } else {
             settle(() =>
               reject(
-                new Error(`Turn ended with status: ${status ?? "unknown"}`),
+                new Error(
+                  errorMessage ||
+                    `Turn ended with status: ${status ?? "unknown"}`,
+                ),
               ),
             );
           }
