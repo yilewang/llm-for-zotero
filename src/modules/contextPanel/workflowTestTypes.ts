@@ -1344,6 +1344,14 @@ export type WorkflowTestApi = {
     providerProtocol: ProviderProtocol;
   }) => Promise<{ text: string; textDeltas: string[]; reasoning: string[] }>;
   /**
+   * Renders one turn's prompt for the original agent and every external
+   * runtime from the same request, through each runtime's own prompt
+   * assembly (runtimePromptParity.workflow.test.ts).
+   */
+  renderRuntimePromptParity: (
+    params: RuntimePromptParityInput,
+  ) => Promise<RuntimePromptParityResult>;
+  /**
    * Sends one plain-chat request that carries document context, the way a
    * paper chat does, once through callLLM and once through callLLMStream.
    */
@@ -1839,6 +1847,12 @@ export type WorkflowTestApi = {
     >,
   ) => Promise<{ conversationKey: number; sendSettledSequenceBefore: number }>;
   /**
+   * Lets every panel Send continue into the real `sendQuestion` until the
+   * next `reset`, which captures sends again. For tests that drive the
+   * panel's own buttons against a real or scripted runtime.
+   */
+  passPanelSendsThrough: () => void;
+  /**
    * Runs the real `retryLatestAssistantResponse` for the panel with
    * `entryId` (default: the selected model entry), as the retry model menu
    * does, and resolves with its return value when the retry ends.
@@ -2134,6 +2148,12 @@ export type WorkflowTestApi = {
   configureCodexModelCatalogs: (
     responses: WorkflowTestCodexModelCatalogResponse[],
   ) => void;
+  /**
+   * Routes Codex app-server spawns to `launch` (a scripted app server, see
+   * test/helpers/fakeCodexAppServer.ts); no argument restores codex. Stops
+   * the cached app servers either way, so the next turn starts a new one.
+   */
+  useCodexAppServerChildForTests: (launch?: () => unknown) => Promise<void>;
   /**
    * Sets the Antigravity model catalog the pickers read, so a test never
    * starts agy; null forgets it.
@@ -2805,4 +2825,55 @@ export type WorkflowTestApi = {
     entryId: string,
     inputTokenCap: number,
   ) => Promise<WorkflowTestDiagnostics>;
+};
+
+/** One turn for the runtime prompt parity check. */
+export type RuntimePromptParityInput = {
+  userText: string;
+  conversationKind: "global" | "paper";
+  /** The paper chat's item, or the reader's attachment. */
+  activeItemId?: number;
+  selectedTextContexts?: import("../../shared/types").SelectedTextContext[];
+  selectedPaperContexts?: import("../../shared/types").PaperContextRef[];
+  selectedCollectionContexts?: import("../../shared/types").CollectionContextRef[];
+  activeNoteContext?: import("../../shared/types").ActiveNoteContext;
+  clarificationHistory?: Array<{ question: string; answer: string }>;
+  /** The user's custom instructions (the systemPrompt pref). */
+  systemPrompt?: string;
+  /** Sets the notes directory for this render; restored after. */
+  notesDirectoryPath?: string;
+  /** Renders the turn in a temporary side chat. */
+  sideChat?: boolean;
+  /** A raw-PDF turn on this PDF. */
+  localPdf?: {
+    itemId: number;
+    contextItemId: number;
+    title: string;
+    path: string;
+  };
+};
+
+/** A runtime's decision about one block (turnPromptBlocks.ts). */
+export type RuntimePromptParityDelivery = {
+  kind: "send" | "transport" | "replaced" | "notApplicable";
+  placement?: "standing" | "turn";
+  /** For a text block: the shared renderer has text for external runtimes. */
+  rendered?: boolean;
+};
+
+export type RuntimePromptParityRuntime = {
+  deliveries: Record<string, RuntimePromptParityDelivery>;
+  /** Each `send` block's text for this turn. */
+  blocks: Record<string, string>;
+  /** The standing instructions the runtime's transport sends. */
+  standing: string;
+  /** The text the runtime's transport sends with the turn. */
+  turn: string;
+};
+
+export type RuntimePromptParityResult = {
+  textBlockIds: string[];
+  transportBlockIds: string[];
+  native: { system: string; turn: string };
+  runtimes: Record<RuntimeConversationSystem, RuntimePromptParityRuntime>;
 };
