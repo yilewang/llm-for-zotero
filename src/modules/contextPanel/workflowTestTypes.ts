@@ -2761,6 +2761,17 @@ export type WorkflowTestApi = {
    * that open to fail, waits for the open to settle, and clears the hook.
    * `interceptorHit` records whether the hook was consulted for that key.
    */
+  /**
+   * Picks a runtime from the badge menu while opening its library chat fails;
+   * resolves with where the panel settled.
+   */
+  pickPanelRuntimeWithForcedOpenFailure: (
+    panelId: string,
+    system: ConversationSystem,
+  ) => Promise<{
+    diagnostics: WorkflowTestDiagnostics;
+    interceptorHit: boolean;
+  }>;
   clickPanelHistoryRowWithForcedOpenFailure: (
     panelId: string,
     conversationKey: number,

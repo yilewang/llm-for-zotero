@@ -163,9 +163,10 @@ export function resolveDisplayConversationKind(
     return noteSession.conversationKind;
   }
   if (!item) return null;
-  return isGlobalPortalItem(item) ||
-    isRuntimeGlobalPortalItem("claude_code", item) ||
-    isRuntimeGlobalPortalItem("codex", item)
+  // Every runtime's library chat, from the one list of runtimes: a runtime
+  // missing here has its library chat taken for a paper chat, which the
+  // panel's ownership check then refuses to mount.
+  return isGlobalPortalItem(item) || isAnyRuntimeGlobalPortalItem(item)
     ? "global"
     : "paper";
 }

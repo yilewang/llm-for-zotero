@@ -13,7 +13,7 @@ import {
   expandMessagesAnswerFigures,
 } from "../../notes";
 import { isGlobalPortalItem } from "../../../../services/context/portalItems";
-import { isRuntimeGlobalPortalItem } from "../../../../services/context/runtimePortalItems";
+import { isAnyRuntimeGlobalPortalItem } from "../../../../services/context/runtimePortalItems";
 import { positionMenuBelowButton } from "../../menuPositioning";
 import { renderMermaidSourceToSvg } from "../../renderedMarkdown";
 import { setStatus } from "../../textUtils";
@@ -290,7 +290,7 @@ async function saveResponseTargetAsNoteOnce(
     if (
       deps.isGlobalMode() ||
       isGlobalPortalItem(targetItem) ||
-      isRuntimeGlobalPortalItem("claude_code", targetItem) ||
+      isAnyRuntimeGlobalPortalItem(targetItem) ||
       targetNoteSession?.noteKind === "standalone"
     ) {
       const libraryID =
