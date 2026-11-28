@@ -12541,7 +12541,9 @@ export function installWorkflowTestHarness(targetAddon: {
         input.failFinalRefresh,
       ),
     exerciseSteeringReplay: (input) =>
-      exerciseSteeringReplay(getPanel(input.panelId)),
+      exerciseSteeringReplay(getPanel(input.panelId), {
+        steerDuringOnlyCall: input.steerDuringOnlyCall,
+      }),
     exerciseClaudeBridgeTurn: (input) =>
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
     exerciseAntigravityTurn: (input) =>

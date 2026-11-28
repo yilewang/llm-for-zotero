@@ -52,6 +52,48 @@ describe("workflow: steering a running turn", function () {
   });
 });
 
+describe("workflow: a steer the turn cannot take", function () {
+  this.timeout(60000);
+
+  it("sends a message steered during the turn's only model call as the next turn", async function () {
+    const api = (Zotero as any).LLMForZotero.api
+      .workflowTest as WorkflowTestApi;
+    // Captures the panel's sends, so a send of the queued message shows.
+    await api.reset();
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Late steering fixture",
+      pages: ["A disposable paper for steering tests."],
+    });
+    try {
+      const panel = await api.renderPanelForItem(fixture.parentItemId);
+      const result = await api.exerciseSteeringReplay({
+        panelId: panel.panelId,
+        steerDuringOnlyCall: true,
+      });
+      assert.equal(result.runStatus, "completed", JSON.stringify(result));
+      assert.deepEqual(result.storedSteerTexts, [], "the turn never took it");
+      // Not lost: either still queued, or sent as the next turn.
+      const sent = api.getLastSend();
+      const diag = await api.getDiagnostics(panel.panelId);
+      const history = await api.getConversationHistoryTexts(
+        Number(diag.conversationKey),
+      );
+      const stillQueued = result.queueAfterTurn.includes(
+        "Focus on the methods section only.",
+      );
+      assert.isTrue(
+        stillQueued ||
+          String(sent?.question || "").includes(
+            "Focus on the methods section only.",
+          ),
+        `queue ${JSON.stringify(result.queueAfterTurn)}, last send ${JSON.stringify(sent?.question)}, chat ${JSON.stringify(history.memory.map((m) => `${m.role}: ${m.text.slice(0, 60)}`))}`,
+      );
+    } finally {
+      await api.cleanupFixture(fixture);
+    }
+  });
+});
+
 describe("workflow: turn steering registry and runtimes", function () {
   it("routes a steer to the conversation's open turn, and refuses once it closes", async function () {
     const { openTurnSteering, steerTurn, canSteerTurn } =

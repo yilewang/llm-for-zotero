@@ -1527,6 +1527,11 @@ export type WorkflowTestApi = {
    */
   exerciseSteeringReplay: (input: {
     panelId: string;
+    /**
+     * The turn makes one model call, during which the queued message is
+     * steered: it cannot reach the turn and must go back to the queue.
+     */
+    steerDuringOnlyCall?: boolean;
   }) => ReturnType<typeof import("./steeringReplay").exerciseSteeringReplay>;
   /** A long job over a folder's papers; only the model is scripted. */
   exerciseLongJobReplay: (input: {
