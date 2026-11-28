@@ -481,6 +481,22 @@ class CaptionWindowTests(unittest.TestCase):
         self.assertEqual(self.extractor.figure_crop_margin_pixels(216), 13)
         self.assertEqual(self.extractor.figure_crop_margin_pixels(72), 4)
 
+    def test_crop_margin_stops_short_of_a_caption_close_below(self):
+        # Li et al. 2003, Figure 1 at 216 dpi: the caption sits 4 points
+        # below the figure, closer than the margin.
+        rect = self.extractor.Rect(100, 90, 330, 264)
+        page = {"width": 820.0, "height": 1180.0, "texts": [
+            self.text_box(100, 358, 330, 11, "FIG. 1. Distribution of simple and complex cells."),
+            self.text_box(150, 300, 60, 10, "Modulation"),  # an axis title inside the figure
+            self.text_box(500, 200, 200, 11, "Body text in the other column."),
+        ]}
+        image = Image.new("RGB", (1640, 2360), "white")
+        _, (left, top, right, bottom) = self.extractor.crop_image(image, rect, page, margin_px=13)
+        self.assertLess(bottom, 358 * 2, "The caption is not in the crop")
+        self.assertGreaterEqual(bottom, 354 * 2, "The whole figure is in the crop")
+        self.assertEqual((left, top), (200 - 13, 180 - 13), "Clear sides keep the full margin")
+        self.assertEqual(right, 860 + 13, "Text far beside the figure leaves its margin")
+
     def test_adjacent_same_page_figures_use_detected_columns(self):
         page = {
             "width": 820.0,
