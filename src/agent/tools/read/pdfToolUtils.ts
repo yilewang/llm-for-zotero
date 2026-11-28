@@ -9,7 +9,10 @@ import type { ChatAttachment, PaperContextRef } from "../../../shared/types";
 import { readAttachmentBytes } from "../../../services/attachmentStorage";
 import type { AgentModelContentPart, AgentRuntimeRequest } from "../../types";
 import type { ZoteroGateway } from "../../services/zoteroGateway";
-import { getTurnPaperScopeFromRequest } from "../../context/requestTurnPaperScope";
+import {
+  getTurnPaperScopeFromRequest,
+  getTurnPapers,
+} from "../../context/requestTurnPaperScope";
 import { getActiveTurnPaper } from "../../context/turnPaperScope";
 import {
   normalizePositiveInt,
@@ -431,6 +434,16 @@ export function resolveDefaultTargets(
   zoteroGateway: ZoteroGateway,
   maxCount: number,
 ): PaperContextRef[] {
+  // A target that names one of the turn's papers is that paper as the turn
+  // holds it: with the source the user chose for it (its MinerU Markdown, or
+  // the PDF), which the Zotero ids alone do not carry.
+  const turnPapers = getTurnPapers(context.request);
+  const asTurnPaper = (paperContext: PaperContextRef): PaperContextRef =>
+    turnPapers.find(
+      (paper) =>
+        paper.itemId === paperContext.itemId &&
+        paper.contextItemId === paperContext.contextItemId,
+    ) || paperContext;
   if (targets?.length) {
     const resolved: PaperContextRef[] = [];
     for (const explicitTarget of targets) {
@@ -438,7 +451,7 @@ export function resolveDefaultTargets(
       if (!paperContext) {
         throw new Error(unresolvedTargetMessage(explicitTarget));
       }
-      resolved.push(paperContext);
+      resolved.push(asTurnPaper(paperContext));
     }
     return dedupePaperContextRefs(resolved).slice(0, maxCount);
   }
@@ -447,7 +460,7 @@ export function resolveDefaultTargets(
     if (!paperContext) {
       throw new Error(unresolvedTargetMessage(target));
     }
-    return [paperContext];
+    return [asTurnPaper(paperContext)];
   }
   // An omitted selector has one precise meaning in paper chat: the active
   // paper supplied by the host. Broader scopes must be named explicitly.

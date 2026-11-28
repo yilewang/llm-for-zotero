@@ -26,8 +26,16 @@ import type { PdfFigureSelection, PdfPageService } from "./pdfPageService";
 import { sha256Bytes } from "../store/journalRecoveryBlobStore";
 import type { PlanDocumentAsset } from "../documents/types";
 import { collapseWhitespace, positiveIntOrZero } from "../../core/values";
+import {
+  answerFigureToken,
+  mintAnswerFigureId,
+} from "../figures/answerFigures";
 
 const FIGURE_EXTRACTION_RENDER_SCALE = 1.8;
+
+/** How a chat answer shows a returned figure, carried on every result with crops. */
+const ANSWER_FIGURE_GUIDANCE =
+  "To show a figure in the chat answer, put its answerToken on its own line where the reader should look; the host draws the crop with its caption. Never write crop paths or Markdown image links in a chat answer.";
 
 type FigureExtractionInput = {
   query?: string;
@@ -147,6 +155,17 @@ async function readMineruManifestFromDir(
   return readJsonFile<MineruManifest>(joinLocalPath(cacheDir, "manifest.json"));
 }
 
+function answerFigureIdFor(
+  figure: ExtractedPdfFigure,
+  paperContext: NonNullable<PdfTarget["paperContext"]>,
+): string {
+  return mintAnswerFigureId({
+    contextItemId: paperContext.contextItemId,
+    label: figure.label,
+    pageNumber: figure.pageNumber,
+  });
+}
+
 function artifactForFigure(
   figure: ExtractedPdfFigure,
   paperContext: NonNullable<PdfTarget["paperContext"]>,
@@ -155,6 +174,7 @@ function artifactForFigure(
     kind: "image",
     mimeType: "image/png",
     storedPath: figure.cropPath,
+    figureId: answerFigureIdFor(figure, paperContext),
     title: figure.label,
     pageIndex: figure.pageNumber - 1,
     pageLabel: `${figure.pageNumber}`,
@@ -559,6 +579,9 @@ export class PdfFigureExtractionService {
       };
     const figures: Array<
       ExtractedPdfFigure & {
+        /** Places this crop in a chat answer: `answerToken` on its own line. */
+        figureId: string;
+        answerToken: string;
         paperContext: NonNullable<PdfTarget["paperContext"]>;
         pageIndex: number;
         sourceFingerprint: string;
@@ -635,8 +658,11 @@ export class PdfFigureExtractionService {
         }
         for (const [index, figure] of rows.entries()) {
           const documentAsset = documentAssets[index];
+          const figureId = answerFigureIdFor(figure, paperContext);
           figures.push({
             ...figure,
+            figureId,
+            answerToken: answerFigureToken(figureId),
             paperContext,
             pageIndex: figure.pageNumber - 1,
             sourceFingerprint,
@@ -774,8 +800,8 @@ export class PdfFigureExtractionService {
       query,
       guidance: figures.length
         ? missingFigures.length
-          ? "Figure extraction returned partial results. Use the returned PDF crop paths only, state any missing crops plainly, and do not embed MinerU source image paths."
-          : "Figure extraction succeeded. Use the returned cropPath values for figure analysis and figure notes; do not call paper_read again for the same figure and do not embed MinerU source image paths. For submit_document, copy each chosen figure's documentAsset object into assets; the host displays those figures and captions. Do not put image paths in the document Markdown."
+          ? `Figure extraction returned partial results. Use the returned PDF crop paths only, state any missing crops plainly, and do not embed MinerU source image paths. ${ANSWER_FIGURE_GUIDANCE}`
+          : `Figure extraction succeeded. Use the returned cropPath values for figure analysis and figure notes; do not call paper_read again for the same figure and do not embed MinerU source image paths. For submit_document, copy each chosen figure's documentAsset object into assets; the host displays those figures and captions. Do not put image paths in the document Markdown. ${ANSWER_FIGURE_GUIDANCE}`
         : "No extracted figure crop was produced; switch to text-only mode for analysis, note taking, and follow-up artifacts: do not include figure images, rendered PDF page screenshots, MinerU source images, or extracted-image placeholders. Explicitly state that figure extraction failed or no extracted crops are available, and that explanations are based on captions, figure legends, and surrounding paper text. User-provided image inputs are unaffected.",
       figures,
       artifacts,

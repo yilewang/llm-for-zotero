@@ -1,3 +1,4 @@
+import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
 import { copyNoteEditingSelectedTextContext } from "./noteEditing/selectionController";
 import {
@@ -45,8 +46,6 @@ import { observeHistoryActivity } from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { isReaderApiEntry } from "../../agent/reader/readerChoiceFromSelection";
-import { getAllSkills } from "../../agent/skills";
-import type { AgentSkill } from "../../agent/skills/skillLoader";
 import type { RuntimeModelEntry } from "../../utils/modelProviders";
 import type { ConversationSystem } from "../../shared/types";
 import {
@@ -60,10 +59,7 @@ import {
   isRuntimeConversationSystemEnabled,
   isRuntimeListed,
 } from "../../shared/conversationSystemPrefs";
-import {
-  getModelEntryById,
-  getModelProviderGroups,
-} from "../../utils/modelProviders";
+import { getModelEntryById } from "../../utils/modelProviders";
 import {
   bindSurfaceChoices,
   demoteConversationSystemOnEverySurface,
@@ -74,6 +70,8 @@ import {
   getQueuedFollowUps,
   registerQueuedFollowUpBody,
   removeQueuedFollowUp,
+  steerQueuedFollowUp,
+  type QueuedFollowUpInput,
   restoreQueuedFollowUp,
   scheduleQueuedFollowUpDrainForThread,
   SCHEDULE_QUEUED_FOLLOW_UP_DRAIN_PROPERTY,
@@ -82,17 +80,15 @@ import {
   shiftQueuedFollowUp,
   unregisterQueuedFollowUpBody,
 } from "./queuedFollowUps";
+import { canSteerTurn } from "../../agent/steering/turnSteering";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
   MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_IMAGES,
-  MAX_SELECTED_PAPER_CONTEXTS,
-  PERSISTED_HISTORY_LIMIT,
   formatFigureCountLabel,
   formatFileCountLabel,
   GLOBAL_CONVERSATION_KEY_BASE,
-  GLOBAL_HISTORY_LIMIT,
   isUpstreamGlobalConversationKey,
   PREFERENCES_PANE_ID,
 } from "./constants";
@@ -155,7 +151,6 @@ import {
   markWebChatConversationForceNewChat,
   clearWebChatConversationForceNewChat,
   consumeWebChatConversationForceNewChat,
-  currentRequestId,
   draftInputCache,
   webChatDraftInputCache,
   activeContextPanels,
@@ -175,21 +170,8 @@ import {
   resolvePromptText,
   getAttachmentTypeLabel,
 } from "./textUtils";
-import { sanitizeText } from "../../utils/textSanitization";
-import { normalizeSelectedTextSource } from "../../services/context/normalizers";
 import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
-import {
-  formatActionLabel,
-  resolveActionCompletionStatusText,
-} from "./actionStatusText";
-import {
-  normalizeAttachmentContentHash,
-  normalizeSelectedTextPaperContexts,
-} from "../../services/context/normalizers";
-import {
-  positionMenuBelowButton,
-  positionMenuAtPointer,
-} from "./menuPositioning";
+import { positionMenuAtPointer } from "./menuPositioning";
 import {
   getAvailableModelEntries,
   getStringPref,
@@ -197,8 +179,6 @@ import {
   getClaudeCodeModeEnabled,
   applyPanelFontScale,
   getAdvancedModelParamsForEntry,
-  getLastUsedPaperConversationKey,
-  removeLastUsedPaperConversationKey,
   getLockedGlobalConversationKey,
   setLockedGlobalConversationKey,
 } from "./prefHelpers";
@@ -228,7 +208,6 @@ import {
   requestChatScrollFollowBottom,
   disposeChatRendering,
   withScrollGuard,
-  copyTextToClipboard,
   refreshConversationPanels,
   beginPanelRequest,
   finishPanelRequest,
@@ -245,7 +224,6 @@ import {
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
-  getWorkflowTestHistoryOpenFailure,
   getWorkflowTestSendInterceptor,
   notifyWorkflowTestSendSettled,
 } from "./workflowTestHooks";
@@ -298,20 +276,11 @@ import {
 import {
   getActiveContextAttachmentFromTabs,
   addSelectedTextContext,
-  appendSelectedTextContextForItem,
   applySelectedTextPreview,
-  formatSelectedTextContextPageLabel,
   getSelectedTextContextEntries,
-  getSelectedTextContexts,
-  getSelectedTextExpandedIndex,
-  isNoteContextExpanded,
-  refreshNoteChipPreview,
-  refreshActiveNoteChipPreview,
   resolveContextSourceItem,
   resolveContextSourceItemAsync,
-  setNoteContextExpanded,
   setSelectedTextContextEntries,
-  setSelectedTextExpandedIndex,
   updateSelectedTextContextQueryForItem,
 } from "./contextResolution";
 import {
@@ -320,11 +289,9 @@ import {
 } from "../../services/paperContent/paperAttribution";
 import {
   filterManualPaperContextsAgainstAutoLoaded,
-  isSamePaperContextRef,
   resolveRuntimeModeForConversation,
 } from "./modeBehavior";
 import {
-  resolveSlashActionChatMode,
   shouldRenderDynamicSlashMenu,
   shouldRenderSkillSlashMenu,
 } from "./slashMenuBehavior";
@@ -383,15 +350,12 @@ import {
   normalizeAttachedConversationRefs,
 } from "../../services/context/normalizers";
 import { optimizeImageDataUrl } from "./screenshot";
-import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import {
   persistAttachmentBlob,
-  extractManagedBlobHash,
   isManagedBlobPath,
   removeAttachmentFile,
 } from "../../services/attachmentStorage";
 import { conversationRepository } from "../../core/conversations/repository";
-import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import {
   touchPaperConversationTitle,
   touchGlobalConversationTitle,
@@ -399,10 +363,8 @@ import {
 import {
   ATTACHMENT_GC_MIN_AGE_MS,
   collectAndDeleteUnreferencedBlobs,
-  replaceOwnerAttachmentRefs,
 } from "../../utils/attachmentRefStore";
 import type {
-  Message,
   ChatRuntimeMode,
   ReasoningLevelSelection,
   ReasoningOption,
@@ -415,40 +377,18 @@ import type {
   PaperContextSendMode,
   PaperContentSourceMode,
   ResolvedContextSource,
-  SelectedTextContext,
 } from "./types";
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
 import { isReasoningLevelActive } from "../../utils/llmClient";
 import type { ReasoningConfig as LLMReasoningConfig } from "../../utils/llmClient";
 import {
-  browseAllItemCandidates,
-  searchAllItemCandidates,
-  searchCollectionCandidates,
-  ZOTERO_NOTE_CONTENT_TYPE,
-  normalizePaperSearchText,
   parsePaperSearchSlashToken,
   parseSkillSearchDollarToken,
-  parseAtSearchToken,
-  type PaperBrowseCollectionCandidate,
-  type PaperSearchAttachmentCandidate,
-  type PaperSearchGroupCandidate,
   type PaperSearchSlashToken,
 } from "./paperSearch";
-import {
-  resolvePaperScopedDefaultInput,
-  type PaperScopedActionProfile,
-} from "./paperScopeCommand";
 import { getAgentApi, initAgentSubsystem } from "../../agent/index";
-import type { ActionRequestContext } from "../../agent/actions";
-import { renderPendingActionCard } from "./agentTrace/render";
-import type {
-  AgentPendingAction,
-  AgentConfirmationResolution,
-} from "../../agent/types";
 import {
   resolveConversationKeyForNoteFocus,
-  createGlobalPortalItem,
-  createPaperPortalItem,
   resolveActiveNoteSession,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
@@ -514,24 +454,8 @@ import {
   isScreenshotUnsupportedModel,
   getModelPdfSupport,
 } from "./setupHandlers/controllers/modelReasoningController";
-import {
-  type ConversationHistoryEntry,
-  type HistorySwitchTarget,
-  formatGlobalHistoryTimestamp,
-  formatHistoryRowDisplayTitle,
-  groupHistoryEntriesByDay,
-  normalizeConversationTitleSeed,
-  normalizeHistoryTitle,
-} from "./setupHandlers/controllers/conversationHistoryController";
-import {
-  appendHistorySearchHighlightedText,
-  buildHistorySearchResults,
-  createHistorySearchDocument,
-  normalizeHistorySearchQuery,
-  tokenizeHistorySearchQuery,
-  type HistorySearchDocument,
-  type HistorySearchResult,
-} from "./setupHandlers/controllers/historySearchController";
+import { normalizeConversationTitleSeed } from "./setupHandlers/controllers/conversationHistoryController";
+import { createHistorySearchDocument } from "./setupHandlers/controllers/historySearchController";
 import {
   createWebChatModeController,
   type LeaveWebChatModeOptions,
@@ -543,7 +467,6 @@ import {
   hasPaperChipSourceMenuOption,
   isPaperContextReaderFocusableSourceMode,
   normalizePaperContextEntries,
-  resolvePaperContextDisplayMetadata,
   resolvePaperContextForcedSendMode,
 } from "./setupHandlers/controllers/composeContextController";
 import { getPaperContextCollapseState } from "./setupHandlers/controllers/paperContextCollapseController";
@@ -600,6 +523,7 @@ import {
 import { resolveUnifiedHistorySystems } from "./unifiedHistorySource";
 import { attachComposePreviewInteractionController } from "./setupHandlers/controllers/composePreviewInteractionController";
 import { attachFontScaleShortcutController } from "./setupHandlers/controllers/fontScaleShortcutController";
+import { attachComposerTextSizeController } from "./setupHandlers/controllers/composerTextSizeController";
 import { attachHeaderMoreMenuController } from "./setupHandlers/controllers/headerMoreMenuController";
 import { updateHeaderFit } from "./setupHandlers/controllers/headerSpacing";
 import { attachComposeCaptureController } from "./setupHandlers/controllers/composeCaptureController";
@@ -633,28 +557,17 @@ import {
   listClaudeEfforts,
   listClaudeModels,
   refreshClaudeSlashCommands,
-  touchClaudeConversation,
 } from "../../claudeCode/runtime";
 import {
   getClaudeBridgeUrl,
   getClaudeSettingSourcesCsvByPref,
-  setClaudeCodeModeEnabled,
-  getLastUsedClaudePaperConversationKey,
-  removeLastUsedClaudeGlobalConversationKey,
-  removeLastUsedClaudePaperConversationKey,
 } from "../../claudeCode/prefs";
 import {
   buildClaudeRuntimeModelEntries,
   type ClaudeModelCatalogEntry,
   type ClaudeModelCatalogRequestContext,
 } from "../../claudeCode/modelCatalog";
-import {
-  getLastUsedCodexConversationMode,
-  getLastUsedCodexPaperConversationKey,
-  isCodexAppServerModeEnabled,
-  removeLastUsedCodexGlobalConversationKey,
-  removeLastUsedCodexPaperConversationKey,
-} from "../../codexAppServer/prefs";
+import { isCodexAppServerModeEnabled } from "../../codexAppServer/prefs";
 import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/binaryPath";
 import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
 import {
@@ -668,27 +581,13 @@ import { loadAntigravityPickerModelCatalog } from "../../antigravity/runtime";
 import type { AntigravityModelCatalog } from "../../antigravity/modelCatalog";
 import { DEFAULT_TEMPERATURE } from "../../utils/llmDefaults";
 import {
-  activeClaudeGlobalConversationByLibrary,
-  activeClaudePaperConversationByPaper,
-  buildClaudePaperStateKey,
-} from "../../claudeCode/state";
-import {
   retainClaudeRuntimeForBody,
   releaseClaudeRuntimeForBody,
 } from "../../claudeCode/runtimeRetention";
-import { isClaudePaperPortalItem } from "../../claudeCode/portal";
 import { touchClaudeConversationTitle } from "../../claudeCode/store";
 import { antigravityConversationStore } from "../../antigravity/store";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
-import {
-  createClaudeGlobalPortalItem,
-  createClaudePaperPortalItem,
-} from "../../claudeCode/portal";
 import { touchCodexConversationTitle } from "../../codexAppServer/store";
-import {
-  createCodexGlobalPortalItem,
-  createCodexPaperPortalItem,
-} from "../../codexAppServer/portal";
 import { installChatShellResizeBehavior } from "./chatShellResize";
 import type { CodexReasoningChoice } from "../../codex/catalogSelection";
 import {
@@ -855,13 +754,6 @@ export function setupHandlers(
   let basePaperItem =
     resolvedInitialState.basePaperItem ||
     resolveConversationBaseItem(rawPanelItem);
-  const resolveLibraryIdFromItem = (
-    targetItem: Zotero.Item | null | undefined,
-  ): number => {
-    const parsed = Number(targetItem?.libraryID);
-    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
-    return resolveActiveLibraryID() || 0;
-  };
 
   const panelRefs = getPanelDomRefs(body);
   const {
@@ -879,7 +771,6 @@ export function setupHandlers(
     reasoningMenu,
     actionsRow,
     actionsLeft,
-    actionsRight,
     popoutBtn,
     settingsBtn,
     exportBtn,
@@ -958,6 +849,7 @@ export function setupHandlers(
     permissionMenu,
     chatBox,
     panelRoot,
+    textSizeBtn,
   } = panelRefs;
 
   if (!inputBox || !sendBtn) {
@@ -1067,6 +959,7 @@ export function setupHandlers(
   let renderQueuedFollowUpInputs: () => void = () => {};
   let scheduleQueuedFollowUpDrain: () => void = () => {};
   let isQueuedFollowUpSendAvailable: () => boolean = () => false;
+  let steerComposerInput: () => boolean = () => false;
   let queueFollowUpInput: (
     text: string,
     options?: { preserveInputDraft?: boolean },
@@ -1893,23 +1786,46 @@ export function setupHandlers(
     if (nextSystem === "claude_code") {
       warmClaudeModeCaches();
     }
+    // The runtime is chosen above before its conversation opens below. A
+    // conversation that cannot open must not leave the badge naming a runtime
+    // the panel is not on: a message would then go to the runtime of the chat
+    // still mounted, with the other runtime's model.
+    const restorePreviousSystem = () => {
+      panelChoices.setConversationSystem(previousSystem);
+      currentConversationSystem = previousSystem;
+      syncQueuedFollowUpRegistration();
+      updateRuntimeSwitchControls();
+      updateRuntimeModeButton();
+    };
+    /** Puts the previous runtime and chat back after a refused open. */
+    const restorePreviousConversation = async (
+      previousItem: Zotero.Item | null,
+      previousBasePaperItem: Zotero.Item | null,
+    ): Promise<false> => {
+      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      restorePreviousSystem();
+      if (item !== previousItem && previousItem) {
+        item = previousItem;
+        basePaperItem = previousBasePaperItem;
+        syncConversationIdentity();
+        await ensureConversationLoaded(item as Zotero.Item, { body });
+        if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      }
+      restoreDraftInputForCurrentConversation();
+      refreshChatPreservingScroll();
+      resetComposePreviewUI();
+      updateModelButton();
+      updateReasoningButton();
+      updateRuntimeSwitchControls();
+      void refreshGlobalHistoryHeader();
+      return false;
+    };
+    const previousItem = item;
+    const previousBasePaperItem = basePaperItem;
     const target = options?.target;
     if (target) {
-      // The panel has not left its conversation yet: put the runtime back.
-      const restorePreviousSystem = () => {
-        panelChoices.setConversationSystem(previousSystem);
-        currentConversationSystem = previousSystem;
-        syncQueuedFollowUpRegistration();
-        updateRuntimeSwitchControls();
-        updateRuntimeModeButton();
-      };
       if (target.kind === "global") {
-        const loaded = getWorkflowTestHistoryOpenFailure()?.({
-          system: nextSystem,
-          conversationKey: target.conversationKey,
-        })
-          ? false
-          : await switchGlobalConversation(target.conversationKey);
+        const loaded = await switchGlobalConversation(target.conversationKey);
         if (
           !loaded &&
           item &&
@@ -1944,8 +1860,6 @@ export function setupHandlers(
         restorePreviousSystem();
         return false;
       }
-      const previousItem = item;
-      const previousBasePaperItem = basePaperItem;
       item = nextItem;
       basePaperItem = nextBasePaperItem;
       syncConversationIdentity();
@@ -1956,26 +1870,12 @@ export function setupHandlers(
       if (loaded) return true;
       // The target could not open. Put the previous runtime and chat back; the
       // caller restores the remembered keys, so they agree with the panel.
-      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
-      restorePreviousSystem();
-      item = previousItem;
-      basePaperItem = previousBasePaperItem;
-      syncConversationIdentity();
-      await ensureConversationLoaded(item as Zotero.Item, { body });
-      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
-      restoreDraftInputForCurrentConversation();
-      refreshChatPreservingScroll();
-      resetComposePreviewUI();
-      updateModelButton();
-      updateReasoningButton();
-      updateRuntimeSwitchControls();
-      void refreshGlobalHistoryHeader();
-      return false;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     if (isGlobalMode()) {
       if (forceFresh) {
-        await createAndSwitchGlobalConversation(true);
-        return true;
+        if (await createAndSwitchGlobalConversation(true)) return true;
+        return restorePreviousConversation(previousItem, previousBasePaperItem);
       }
       const surface = selectionSurface();
       const nextConversationKey = isRuntimeSystem(nextSystem)
@@ -1999,16 +1899,19 @@ export function setupHandlers(
               ? buildDefaultUpstreamGlobalConversationKey(libraryID)
               : Math.floor(activeKey);
           })();
-      if (nextConversationKey > 0) {
-        await switchGlobalConversation(nextConversationKey);
-      } else {
-        await createAndSwitchGlobalConversation();
-      }
-      return true;
+      const opened =
+        nextConversationKey > 0
+          ? await switchGlobalConversation(nextConversationKey)
+          : await createAndSwitchGlobalConversation();
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     if (forceFresh) {
       const rawBaseItem = resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) return false;
+      if (!rawBaseItem) {
+        restorePreviousSystem();
+        return false;
+      }
       const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
         conversationSystem: nextSystem,
         surface: selectionSurface(),
@@ -2026,16 +1929,20 @@ export function setupHandlers(
         (nextBasePaperItem &&
           !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
       ) {
+        restorePreviousSystem();
         return false;
       }
       item = nextItem;
       basePaperItem = nextBasePaperItem;
       syncConversationIdentity();
-      await createAndSwitchPaperConversation(true);
-      return true;
+      if (await createAndSwitchPaperConversation(true)) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     const rawBaseItem = resolveCurrentPaperBaseItem();
-    if (!rawBaseItem) return false;
+    if (!rawBaseItem) {
+      restorePreviousSystem();
+      return false;
+    }
     const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
       conversationSystem: nextSystem,
       surface: selectionSurface(),
@@ -2053,6 +1960,7 @@ export function setupHandlers(
       (nextBasePaperItem &&
         !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
     ) {
+      restorePreviousSystem();
       return false;
     }
     item = nextItem;
@@ -2076,20 +1984,6 @@ export function setupHandlers(
     updateRuntimeSwitchControls();
     void refreshGlobalHistoryHeader();
     return true;
-  };
-  const isClaudeConversationDraft = async (conversationKey: number) => {
-    const summary = await conversationRepository.getCatalogEntry({
-      system: "claude_code",
-      conversationKey,
-    });
-    return Boolean(summary && (summary.userTurnCount || 0) === 0);
-  };
-  const isCodexConversationDraft = async (conversationKey: number) => {
-    const summary = await conversationRepository.getCatalogEntry({
-      system: "codex",
-      conversationKey,
-    });
-    return Boolean(summary && (summary.userTurnCount || 0) === 0);
   };
   const resolveCurrentNoteParentItem = (): Zotero.Item | null => {
     const noteSession = resolveCurrentNoteSession();
@@ -2617,7 +2511,6 @@ export function setupHandlers(
   // handler on chatBox already keeps the snapshot up to date for programmatic
   // scroll changes.
 
-  let retryMenuAnchor: HTMLButtonElement | null = null;
   const menus = createMenuRegistry();
   const closeResponseMenu = () => {
     if (responseMenu) responseMenu.style.display = "none";
@@ -2685,7 +2578,6 @@ export function setupHandlers(
     Boolean(historyNewMenu && historyNewMenu.style.display !== "none");
   const closeRetryModelMenu = () => {
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, false);
-    retryMenuAnchor = null;
   };
   menus.register("response", closeResponseMenu);
   menus.register("prompt", closePromptMenu);
@@ -2849,6 +2741,7 @@ export function setupHandlers(
     screenshotBtn,
     sendBtn,
     cancelBtn,
+    textSizeBtn,
   });
   let lastUserContextAlignmentPanelWidth = -1;
   const getRoundedPanelWidth = () =>
@@ -4307,18 +4200,6 @@ export function setupHandlers(
     openPaperChipMenu(paperChipMenuAnchor, paperChipMenuTarget, {
       sticky: paperChipMenuSticky,
     });
-  };
-  const schedulePaperChipMenuClose = () => {
-    if (paperChipMenuSticky) return;
-    const win = body.ownerDocument?.defaultView;
-    if (!win) {
-      closePaperChipMenu();
-      return;
-    }
-    clearPaperChipMenuHideTimer();
-    paperChipMenuHideTimer = win.setTimeout(() => {
-      closePaperChipMenu();
-    }, 100);
   };
   const resolvePaperContextFromChipElement = (
     chip: HTMLElement,
@@ -8466,6 +8347,48 @@ export function setupHandlers(
   const getQueuedFollowUpInputs = () =>
     getQueuedFollowUps(getQueuedFollowUpThreadKey());
 
+  const getActiveConversationKey = (): number | null => {
+    const key = item ? getConversationKey(item) : null;
+    return key !== null && Number.isFinite(key) ? key : null;
+  };
+
+  /**
+   * Steers a queued message into the running turn. Delivered, the turn shows
+   * it and it leaves the queue; otherwise it stays queued and is sent when
+   * the turn ends, which the status line says.
+   */
+  const steerQueuedFollowUpInput = async (id: number): Promise<void> => {
+    const result = await steerQueuedFollowUp(getQueuedFollowUpThreadKey(), id);
+    renderQueuedFollowUpInputs();
+    if (!status) return;
+    if (result.status === "delivered") {
+      setStatus(status, t("Steered into the running turn"), "sending");
+    } else if (result.reason === "failed") {
+      setStatus(
+        status,
+        result.message
+          ? `${t("Could not steer; it stays queued")}: ${result.message}`
+          : t("Could not steer; it stays queued"),
+        "warning",
+      );
+    } else {
+      setStatus(status, t("The turn ended first; it will send next"), "ready");
+    }
+  };
+
+  /** Puts a queued message back in the composer to change it. */
+  const editQueuedFollowUpInput = (entry: QueuedFollowUpInput): void => {
+    removeQueuedFollowUp(getQueuedFollowUpThreadKey(), entry.id);
+    const draft = inputBox.value.trim();
+    inputBox.value = draft ? `${entry.text}\n\n${draft}` : entry.text;
+    const EvtCtor =
+      (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+    inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+    persistDraftInputForCurrentConversation();
+    renderQueuedFollowUpInputs();
+    inputBox.focus();
+  };
+
   renderQueuedFollowUpInputs = () => {
     if (!queueBar) return;
     const queuedFollowUpInputs = getQueuedFollowUpInputs();
@@ -8478,27 +8401,58 @@ export function setupHandlers(
     const ownerDoc = body.ownerDocument!;
     queueBar.textContent = "";
     queueBar.style.display = "flex";
-
-    const rail = ownerDoc.createElement("div") as HTMLDivElement;
-    rail.className = "llm-queued-input-rail";
+    const steerable = canSteerTurn(getActiveConversationKey());
 
     const list = ownerDoc.createElement("div") as HTMLDivElement;
     list.className = "llm-queued-input-list";
     for (const entry of queuedFollowUpInputs) {
       const row = ownerDoc.createElement("div") as HTMLDivElement;
       row.className = "llm-queued-input-item";
+      row.classList.toggle("llm-queued-input-item-steering", !!entry.steering);
+
+      const tag = ownerDoc.createElement("span") as HTMLSpanElement;
+      tag.className = "llm-queued-input-tag";
+      tag.textContent = entry.steering ? t("Steering") : t("Queued");
 
       const text = ownerDoc.createElement("span") as HTMLSpanElement;
       text.className = "llm-queued-input-chip";
       text.textContent = entry.text;
       text.title = entry.text;
 
+      const steerBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      steerBtn.type = "button";
+      steerBtn.className = "llm-queued-input-steer";
+      steerBtn.textContent = t("Steer");
+      steerBtn.disabled = !steerable || !!entry.steering;
+      steerBtn.title = steerable
+        ? t("Send into the running turn now (⌘/Ctrl+Enter)")
+        : t("Sends when the current turn ends");
+      steerBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void steerQueuedFollowUpInput(entry.id);
+      });
+
+      const editBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      editBtn.type = "button";
+      editBtn.className = "llm-queued-input-icon llm-queued-input-edit";
+      editBtn.textContent = "\u270e";
+      editBtn.title = t("Edit queued message");
+      editBtn.setAttribute("aria-label", t("Edit queued message"));
+      editBtn.disabled = !!entry.steering;
+      editBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        editQueuedFollowUpInput(entry);
+      });
+
       const removeBtn = ownerDoc.createElement("button") as HTMLButtonElement;
       removeBtn.type = "button";
-      removeBtn.className = "llm-queued-input-remove";
+      removeBtn.className = "llm-queued-input-icon llm-queued-input-remove";
       removeBtn.textContent = "×";
-      removeBtn.title = "Remove queued input";
-      removeBtn.setAttribute("aria-label", "Remove queued input");
+      removeBtn.title = t("Remove queued message");
+      removeBtn.setAttribute("aria-label", t("Remove queued message"));
+      removeBtn.disabled = !!entry.steering;
       removeBtn.addEventListener("click", (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -8506,12 +8460,17 @@ export function setupHandlers(
         renderQueuedFollowUpInputs();
       });
 
-      row.append(text, removeBtn);
+      row.append(tag, text, steerBtn, editBtn, removeBtn);
       list.appendChild(row);
     }
 
-    rail.append(list);
-    queueBar.appendChild(rail);
+    const hint = ownerDoc.createElement("div") as HTMLDivElement;
+    hint.className = "llm-queued-input-hint";
+    hint.textContent = steerable
+      ? t("Enter queues · ⌘/Ctrl+Enter steers now")
+      : t("Queued messages send when the turn ends");
+
+    queueBar.append(list, hint);
   };
 
   scheduleQueuedFollowUpDrain = () => {
@@ -8538,6 +8497,28 @@ export function setupHandlers(
       activeConversationKey !== null &&
       isRequestPending(activeConversationKey),
     );
+  };
+
+  /**
+   * Cmd/Ctrl+Enter while a turn runs: the draft is queued and steered into
+   * the turn at once, or with an empty draft the oldest queued message is.
+   * Returns false when no turn is running, so the key sends as usual.
+   */
+  steerComposerInput = () => {
+    if (!isQueuedFollowUpSendAvailable()) return false;
+    const draft = inputBox?.value?.trim() ?? "";
+    if (draft && getActiveCommandAction()) return false;
+    let id: number | undefined;
+    if (draft) {
+      if (!queueFollowUpInput(draft)) return false;
+      const queued = getQueuedFollowUpInputs();
+      id = queued[queued.length - 1]?.id;
+    } else {
+      id = getQueuedFollowUpInputs().find((entry) => !entry.steering)?.id;
+    }
+    if (id === undefined) return draft.length > 0;
+    void steerQueuedFollowUpInput(id);
+    return true;
   };
 
   queueFollowUpInput = (text, options) => {
@@ -8645,6 +8626,11 @@ export function setupHandlers(
     isClaudeConversationSystem,
     isCodexConversationSystem,
     getRuntimeConversationSystem,
+    finishPendingRuntimeSessionResets: (conversationKey, system) =>
+      finishPendingRuntimeSessionResets({
+        conversationKey,
+        storageSystem: system,
+      }),
     normalizeConversationTitleSeed,
     getConversationKey,
     getConversationWriteGeneration,
@@ -9420,11 +9406,20 @@ export function setupHandlers(
       // A held Enter that started in an inline selection prompt lands here
       // as auto-repeat after that box closes; it must not send the draft.
       if (ke.repeat) return;
+      // While a turn runs, Cmd/Ctrl+Enter steers instead of queueing.
+      if ((ke.metaKey || ke.ctrlKey) && steerComposerInput()) return;
       void executeSend();
     }
   });
 
   attachFontScaleShortcutController(panelDoc);
+  attachComposerTextSizeController({
+    panelDoc,
+    button: textSizeBtn,
+    container: (textSizeBtn?.closest(".llm-compose-area") ??
+      null) as HTMLElement | null,
+    menus,
+  });
 
   // "Add past conversation": the history popup, listing chats of every system
   // for this library. Picking a row attaches a reference chip to the composer.
@@ -9617,7 +9612,6 @@ export function setupHandlers(
       closeRetryModelMenu();
       return;
     }
-    retryMenuAnchor = anchor;
     positionFloatingMenu(body, retryModelMenu, anchor);
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, true);
   };
@@ -9656,9 +9650,6 @@ export function setupHandlers(
     closeModelMenu,
     openReasoningMenu,
     closeReasoningMenu,
-    clearRetryMenuAnchor: () => {
-      retryMenuAnchor = null;
-    },
     isElementNode,
   });
 

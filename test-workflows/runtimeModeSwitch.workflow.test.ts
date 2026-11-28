@@ -32,6 +32,17 @@ const RUNTIME_BADGE_SELECTOR = "#llm-runtime-mode-toggle";
 const runtimeMenuOption = (system: string) =>
   `#llm-runtime-menu [data-runtime-system='${system}']`;
 
+/** Every runtime on, as a reader who uses all four has it. */
+const ALL_RUNTIME_PREFS = {
+  enableAgentMode: true,
+  enableClaudeCodeMode: false,
+  enableCodexAppServerMode: true,
+  enableAntigravityMode: true,
+  conversationSystem: "upstream",
+  agentLibraryWriteMode: "auto",
+  antigravityRuntimeModel: "gemini-4-neon",
+};
+
 const AGENT_AND_CODEX_PREFS = {
   enableAgentMode: true,
   enableClaudeCodeMode: false,
@@ -720,6 +731,134 @@ describe("workflow: runtime mode switch", function () {
         "global",
         "the reader must come back to the library conversation they left",
       );
+    });
+  });
+
+  /** The model the composer shows, as the reader reads it. */
+  function modelButtonText(panelId: string): string {
+    return (
+      getPanelRoot(panelId)
+        .querySelector<HTMLElement>("#llm-model-toggle")
+        ?.textContent?.trim() || ""
+    );
+  }
+
+  /**
+   * The runtime the reader picked is the one the chat belongs to: its badge,
+   * its conversation (whose key decides where a message is sent) and the
+   * model it shows all name that runtime.
+   */
+  async function assertLibraryChatOn(
+    panelId: string,
+    system: "antigravity",
+    label: string,
+  ): Promise<Awaited<ReturnType<WorkflowTestApi["getDiagnostics"]>>> {
+    const diagnostics = await api.getDiagnostics(panelId);
+    assert.equal(diagnostics.conversationSystem, system, `${label}: runtime`);
+    assert.equal(diagnostics.conversationKind, "global", `${label}: kind`);
+    assert.isTrue(
+      isConversationKeyForKind(
+        system,
+        "global",
+        diagnostics.conversationKey || 0,
+      ),
+      `${label}: the chat must be a ${system} library chat, got key ${diagnostics.conversationKey}`,
+    );
+    // The button's text is drawn on the next layout pass after its label.
+    const deadline = Date.now() + 2000;
+    while (
+      !modelButtonText(panelId).includes("gemini-4-neon") &&
+      Date.now() < deadline
+    )
+      await Zotero.Promise.delay(50);
+    const button =
+      getPanelRoot(panelId).querySelector<HTMLElement>("#llm-model-toggle");
+    assert.include(
+      modelButtonText(panelId),
+      "gemini-4-neon",
+      `${label}: the composer must show the ${system} model (label data: ${button?.dataset.modelLabel})`,
+    );
+    return diagnostics;
+  }
+
+  it("moves a new library chat from Codex to Antigravity, and starts new chats there", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Mode Switch Codex To Antigravity");
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const global = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(global.conversationKind, "global");
+      await api.pickPanelRuntime(panel.panelId, "codex");
+      const fresh = await api.startNewPanelConversation(panel.panelId, {
+        allowReusedDraft: true,
+      });
+      assert.equal(fresh.conversationSystem, "codex");
+
+      await api.pickPanelRuntime(panel.panelId, "antigravity");
+      const moved = await assertLibraryChatOn(
+        panel.panelId,
+        "antigravity",
+        "after picking Antigravity",
+      );
+
+      // A chat with a question in it, as the reader's was when Start a new
+      // chat stopped working.
+      await api.seedPanelStoredTurn(
+        panel.panelId,
+        "Summarize each paper in this collection",
+        "Here is a summary of each paper.",
+      );
+      const next = await api.startNewPanelConversation(panel.panelId);
+      assert.notEqual(
+        next.conversationKey,
+        moved.conversationKey,
+        "Start a new chat must open a new chat",
+      );
+      await assertLibraryChatOn(panel.panelId, "antigravity", "the new chat");
+    });
+  });
+
+  it("shows Antigravity's model once a library chat moves there from Agent", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Mode Switch Agent To Antigravity");
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const global = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(global.conversationSystem, "upstream");
+      await api.pickPanelRuntime(panel.panelId, "antigravity");
+      await assertLibraryChatOn(
+        panel.panelId,
+        "antigravity",
+        "after picking Antigravity",
+      );
+    });
+  });
+
+  it("keeps a library chat on its runtime, badge included, when the picked runtime's chat cannot open", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Mode Switch Refused Open");
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const global = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(global.conversationSystem, "upstream");
+      const modelBefore = modelButtonText(panel.panelId);
+
+      const { diagnostics, interceptorHit } =
+        await api.pickPanelRuntimeWithForcedOpenFailure(
+          panel.panelId,
+          "antigravity",
+        );
+      assert.isTrue(interceptorHit, "the switch tried to open the chat");
+      assert.equal(diagnostics.conversationSystem, "upstream");
+      assert.equal(
+        diagnostics.conversationKey,
+        global.conversationKey,
+        "the panel stays on the chat it was on",
+      );
+      assert.equal(
+        diagnostics.runtimeBadge?.label,
+        "Agent",
+        "the badge must name the runtime the chat is on",
+      );
+      assert.equal(modelButtonText(panel.panelId), modelBefore);
+      await assertPanelStillUsable(panel.panelId, "after the refused switch");
     });
   });
 

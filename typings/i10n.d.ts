@@ -25,6 +25,7 @@ export type FluentMessageId =
   | 'llm-panel-loading-context'
   | 'llm-panel-placeholder'
   | 'llm-panel-send'
+  | 'llm-panel-sidenav-note-tooltip'
   | 'llm-panel-sidenav-tooltip'
   | 'llm-panel-status-context-missing'
   | 'llm-panel-status-error'

@@ -45,10 +45,19 @@ MIN_ACCEPTED_CONFIDENCE = 0.40
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
 DIRECT_EXTRACTOR_VERSION = "raw-pdf-evaluator-v8"
 
+# A dot after the number ends the label, unless a digit follows: a thesis
+# numbers figures by chapter ("Figure 3.2"), and that is not Figure 3.
 CAPTION_PATTERN = re.compile(
     r"^\s*((?:Extended\s+Data\s+)?Fig(?:ure)?\.?\s*S?\d+[A-Za-z]?|"
     r"Supplementary\s+Fig(?:ure)?\.?\s*S?\d+[A-Za-z]?|"
-    r"Figure\s+S?\d+[A-Za-z]?)\s*(?:\.|:|\||$)",
+    r"Figure\s+S?\d+[A-Za-z]?)\s*(?:\.(?!\d)|:|\||$)",
+    re.I,
+)
+# A note under a figure whose legend is printed on another page, such as
+# Cell Press's "(legend on next page)". It points to the caption; it is not
+# part of the figure.
+LEGEND_ELSEWHERE_PATTERN = re.compile(
+    r"\b(?:legend|caption)\s+(?:on|continued\s+on)\s+(?:the\s+)?(?:next|following|previous)\s+page\b",
     re.I,
 )
 
@@ -148,6 +157,19 @@ class PdfCase:
     mineru_dir: Path
 
 
+def poppler_tool_path(poppler_bin: Path, tool: str) -> str:
+    """The full path of a Poppler tool in poppler_bin.
+
+    Tools are started by full path because Windows searches for a program on
+    the launching process's own PATH, not the PATH handed to the child, so a
+    bare name can miss poppler_bin (issue #588).
+    """
+    path = poppler_bin / f"{tool}{'.exe' if os.name == 'nt' else ''}"
+    if not path.is_file():
+        raise FileNotFoundError(f"Poppler tool not found: {path}")
+    return str(path)
+
+
 def run(
     cmd: list[str],
     *,
@@ -155,10 +177,11 @@ def run(
     poppler_bin: Path,
     timeout: int = DEFAULT_COMMAND_TIMEOUT_SECONDS,
 ) -> str:
+    """Run the Poppler tool named by cmd[0] from poppler_bin."""
     env = os.environ.copy()
     env["PATH"] = f"{poppler_bin}{os.pathsep}{env.get('PATH', '')}"
     proc = subprocess.run(
-        cmd,
+        [poppler_tool_path(poppler_bin, cmd[0]), *cmd[1:]],
         cwd=str(cwd or REPO_ROOT),
         env=env,
         check=True,
@@ -314,7 +337,10 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
         try:
             root = ET.fromstring(xml_text)
         except ET.ParseError:
-            return parse_pdf_xml_loose(xml_text)
+            pages = parse_pdf_xml_loose(xml_text)
+            mark_running_furniture(pages)
+            mark_line_numbers(pages)
+            return pages
         pages: dict[int, dict[str, Any]] = {}
         for page_el in root:
             if strip_namespace(page_el.tag) != "page":
@@ -356,7 +382,156 @@ def parse_pdf_xml(pdf_path: Path, poppler_bin: Path) -> dict[int, dict[str, Any]
                         ),
                     )
             pages[number] = page
+        mark_running_furniture(pages)
+        mark_line_numbers(pages)
         return pages
+
+
+def text_lines(boxes: list[TextBox]) -> list[Rect]:
+    """Runs of text, top to bottom: boxes on the same line that continue one
+    another. pdftohtml splits a line at every font change, so one run can be
+    several boxes; a gap wider than a character ends the run, so separate
+    labels on one row (a figure's panel titles) stay separate."""
+    rows: list[list[Rect]] = []
+    for box in sorted(boxes, key=lambda item: (item.rect.top, item.rect.left)):
+        center = box.rect.top + box.rect.height / 2
+        for row in rows:
+            first = row[0]
+            if abs(center - (first.top + first.height / 2)) <= max(3.0, first.height * 0.5):
+                row.append(box.rect)
+                break
+        else:
+            rows.append([box.rect])
+    runs: list[Rect] = []
+    for row in rows:
+        row.sort(key=lambda rect: rect.left)
+        run = [row[0]]
+        for rect in row[1:]:
+            if rect.left - max(item.right for item in run) > max(6.0, rect.height * 0.8):
+                runs.append(rect_union(run))
+                run = []
+            run.append(rect)
+        runs.append(rect_union(run))
+    return sorted(runs, key=lambda rect: (rect.top, rect.left))
+
+
+def mark_running_furniture(pages: dict[int, dict[str, Any]]) -> None:
+    """Record on each page the bottom of its running header and the top of
+    its running footer, where it has them.
+
+    A running header or footer is text near the top or bottom of the page
+    that repeats on many pages, apart from its numbers; journals that
+    alternate two headers between facing pages repeat each on about half.
+    Matching the words, not the height, keeps a page's first or last body
+    line out: body text starts at the same height on every page but never
+    repeats. A page number is furniture too, alone or beside other text:
+    a bare number whose value rises by one with each page.
+    A figure lies between the two.
+    """
+    if len(pages) < 3:
+        return
+
+    def furniture_key(text: str) -> str:
+        return re.sub(r"[\d\s]+", " ", text).strip().lower()
+
+    bands: dict[str, dict[int, list[TextBox]]] = {"header": {}, "footer": {}}
+    recurrence: dict[tuple[str, str], int] = {}
+
+    def page_number_key(box: TextBox, number: int) -> str | None:
+        text = box.text.strip()
+        return f"page {int(text) - number}" if re.fullmatch(r"\d{1,4}", text) else None
+
+    for number, page in pages.items():
+        bands["header"][number] = [box for box in page["texts"] if box.rect.top <= page["height"] * 0.10]
+        bands["footer"][number] = [box for box in page["texts"] if box.rect.bottom >= page["height"] * 0.90]
+        for band, by_page in bands.items():
+            for key in {furniture_key(box.text) for box in by_page[number]}:
+                # Furniture names the journal, article or authors; a short
+                # label such as a figure's "(a)" can also open many pages.
+                if len(re.findall(r"[^\W\d_]", key)) >= 6:
+                    recurrence[(band, key)] = recurrence.get((band, key), 0) + 1
+            for key in {page_number_key(box, number) for box in by_page[number]} - {None}:
+                recurrence[(band, key)] = recurrence.get((band, key), 0) + 1
+    needed = max(3, math.ceil(len(pages) * 0.25))
+    for band, by_page in bands.items():
+        for number, boxes in by_page.items():
+            repeated = [
+                box.rect for box in boxes
+                if recurrence.get((band, furniture_key(box.text)), 0) >= needed
+                or recurrence.get((band, page_number_key(box, number)), 0) >= needed
+            ]
+            if not repeated:
+                continue
+            if band == "header":
+                pages[number]["header_bottom"] = max(rect.bottom for rect in repeated)
+            else:
+                pages[number]["footer_top"] = min(rect.top for rect in repeated)
+
+
+def mark_line_numbers(pages: dict[int, dict[str, Any]]) -> None:
+    """Record on each page the line numbers of a manuscript, if it has them.
+
+    A preprint often numbers its lines in the margin: a column of bare
+    numbers, aligned on their right edge, counting up by one down the page.
+    They are page furniture, and a row that carries one and holds text is
+    a line of the manuscript's own text, not part of a figure, whose inner
+    text is in its image.
+    """
+    for page in pages.values():
+        columns: dict[int, list[TextBox]] = {}
+        for box in page["texts"]:
+            if not re.fullmatch(r"\d{1,5}", box.text.strip()):
+                continue
+            outer = box.rect.right <= page["width"] * 0.15 or box.rect.left >= page["width"] * 0.85
+            if outer:
+                columns.setdefault(round(box.rect.right / 4.0), []).append(box)
+        for column in columns.values():
+            column.sort(key=lambda box: box.rect.top)
+            steps = [int(b.text) - int(a.text) for a, b in zip(column, column[1:])]
+            if len(column) >= 5 and sum(step == 1 for step in steps) >= len(steps) * 0.8:
+                page.setdefault("line_numbers", []).extend(box.rect for box in column)
+
+
+def body_text_floor(
+    page: dict[str, Any],
+    x_window: tuple[float, float],
+    caption_top: float,
+    top: float,
+) -> float:
+    """The bottom of the lowest block of body text above the caption.
+
+    Body text is two or more wide lines at regular spacing, with the
+    paragraph's shorter last line. A figure's own labels are short, so they
+    do not form such a block. Pixel gaps cannot make this cut: the space
+    between a paragraph and a figure is often no wider than the space
+    between a figure's panels.
+    """
+    left, right = x_window
+    width = max(1.0, right - left)
+    boxes = [
+        box
+        for box in page["texts"]
+        if top <= box.rect.top
+        and box.rect.bottom <= caption_top
+        and min(box.rect.right, right) - max(box.rect.left, left) >= box.rect.width * 0.6
+    ]
+    lines = text_lines(boxes)
+    wide = [line for line in lines if line.width >= width * 0.5]
+    floor = top
+    for previous, line in zip(wide, wide[1:]):
+        spacing = line.top - previous.top
+        if spacing <= 0 or spacing > max(line.height, previous.height) * 1.8:
+            continue
+        bottom = line.bottom
+        for following in lines:
+            if (
+                following.width < width * 0.5
+                and 0 < following.top - line.top <= line.height * 1.8
+                and abs(following.left - line.left) <= 6.0
+            ):
+                bottom = max(bottom, following.bottom)
+        floor = max(floor, bottom)
+    return floor
 
 
 def load_cases(
@@ -418,32 +593,84 @@ def load_storage_pdf_cases(
 
 def targets_from_pdf_text(pages: dict[int, dict[str, Any]]) -> list[Target]:
     targets: list[Target] = []
+    # A label set in its own type ("Figure 1" in bold, then the title) needs
+    # no punctuation after it: the font change marks where the label ends.
+    # A figure reference set apart as a link looks the same and can open a
+    # paragraph ("Figure 1 E shows ..."), so such a label stands for a
+    # caption only when no punctuated one has that label.
+    unpunctuated: list[Target] = []
     seen: set[tuple[str, int]] = set()
     for page_number, page in pages.items():
         for text_box in page["texts"]:
             caption_text = merged_caption_line(text_box, page)
             label = caption_label(caption_text)
+            found = targets
             if not label:
+                label = caption_label(text_box.text)
+                found = unpunctuated
+            if not label or not opens_caption_line(text_box.rect, page):
                 continue
             key = (label, page_number)
             if key in seen:
                 continue
             seen.add(key)
-            targets.append(
+            found.append(
                 Target(
                     label=label,
                     page_number=page_number,
-                    caption_box=text_box.rect,
+                    caption_box=caption_line_extent(text_box.rect, page),
                     caption_text=caption_text,
                     source="pdf-text",
                 ),
             )
+    punctuated_labels = {target.label for target in targets}
+    targets.extend(target for target in unpunctuated if target.label not in punctuated_labels)
+    targets.sort(key=lambda target: target.page_number)
     return targets
 
 
+def opens_caption_line(label: Rect, page: dict[str, Any]) -> bool:
+    """Whether a figure label here can open a caption.
+
+    A caption's label starts its line, and that line starts a paragraph.
+    Body text refers to figures too, often with the reference set apart as
+    a link ("... units in the same cluster (Figure 1D). Third, ..."), and
+    a sentence can even begin a line with one ("Fig. 3a. The proportion of
+    trials ..."); either way the reference is inside a paragraph: there is
+    text before it on its line, or a full line of the same size directly
+    above it.
+    """
+    line = next(
+        (run for run in text_lines([box for box in page["texts"] if abs(box.rect.top - label.top) <= label.height])
+         if run.left <= label.left + 1 and run.right >= label.right - 1),
+        label,
+    )
+    if line.left < label.left - 1:
+        return False
+    for run in text_lines(
+        [box for box in page["texts"] if line.top - line.height * 2 <= box.rect.top < line.top - 1]
+    ):
+        if (
+            0 < line.top - run.top <= line.height * 1.5
+            and abs(run.height - line.height) <= line.height * 0.2
+            and abs(run.right - line.right) <= 6.0
+            and run.left <= line.left + line.height * 2
+            and run.width >= line.width * 0.8
+        ):
+            return False
+    return True
+
+
 def merged_caption_line(text_box: TextBox, page: dict[str, Any]) -> str:
-    label = caption_label(text_box.text)
-    if not label:
+    """The line of text that starts with this box.
+
+    pdftohtml splits a line at every font change, and a label can be split
+    itself: in small capitals "FIG" and ". 2." are separate boxes. Boxes
+    that touch are one word and join without a space.
+    """
+    # Only a box that could begin a label ("Fig", "Supplementary",
+    # "Extended Data") needs its line.
+    if not re.match(r"(?i)\s*[fse]", text_box.text):
         return text_box.text
     center_y = text_box.rect.top + text_box.rect.height / 2
     same_line: list[TextBox] = []
@@ -456,18 +683,17 @@ def merged_caption_line(text_box: TextBox, page: dict[str, Any]) -> str:
         if other.rect.left - text_box.rect.right > page["width"] * 0.08:
             continue
         same_line.append(other)
-    if not same_line:
-        return text_box.text
-    parts = [text_box.text]
+    line = text_box.text
     current_right = text_box.rect.right
     for other in sorted(same_line, key=lambda box: box.rect.left):
-        if other.rect.left - current_right > page["width"] * 0.08:
+        gap = other.rect.left - current_right
+        if gap > page["width"] * 0.08:
             break
-        parts.append(other.text)
+        line += ("" if gap <= 1.0 else " ") + other.text
         current_right = max(current_right, other.rect.right)
-        if len(" ".join(parts)) >= 800:
+        if len(line) >= 800:
             break
-    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return re.sub(r"\s+", " ", line).strip()
 
 
 def mineru_entry_captions(entry: dict[str, Any]) -> list[str]:
@@ -687,12 +913,7 @@ def paragraph_text_overlap_ratio(
     for box in page["texts"]:
         if is_caption_text_box(box, target):
             continue
-        text = box.text.strip()
-        looks_like_paragraph = (
-            len(text) >= 38
-            or box.rect.width >= min(240.0, rect.width * 0.34)
-        )
-        if not looks_like_paragraph or box.rect.height > 32:
+        if not is_paragraph_like_box(box, rect) or box.rect.height > 32:
             continue
         box_overlap = intersect_area(rect, box.rect)
         if box_overlap / max(1.0, box.rect.area) < 0.65:
@@ -716,7 +937,10 @@ def score_candidate(
     reasons: list[str],
     page: dict[str, Any],
     target: Target,
+    framed: bool = False,
 ) -> Candidate:
+    """`framed`: the candidate is a drawn frame and all inside it, so the
+    text it holds is the figure's content, not body text."""
     confidence = 0.64 if source == "pdf-image-object" else 0.48
     area_ratio = rect.area / max(1.0, page["width"] * page["height"])
     confidence += min(0.08, area_ratio * 0.55)
@@ -741,6 +965,9 @@ def score_candidate(
     if box_count > 1:
         confidence += 0.04
     warnings: list[str] = []
+    if framed:
+        reasons.append("text framed against caption")
+        return Candidate(source, rect, max(0.0, min(1.0, confidence)), tuple(reasons), tuple(warnings))
     # The ink fallback deliberately removed text during component detection.
     # Restored short axis/panel labels are figure evidence, not body-text noise.
     overlap = (paragraph_text_overlap_ratio(rect, page, target)
@@ -793,6 +1020,17 @@ def should_caption_region_override(
     page: dict[str, Any],
 ) -> bool:
     if not candidate:
+        return True
+    # An image object covers the figure's picture but not the labels and
+    # titles set as text around it. A region that holds the whole image and
+    # no body text is the same figure, whole.
+    if (
+        candidate.source == "pdf-image-object"
+        and not region_candidate.warnings
+        and region_candidate.confidence >= MIN_ACCEPTED_CONFIDENCE
+        and intersect_area(candidate.rect, region_candidate.rect)
+        >= candidate.rect.area * 0.95
+    ):
         return True
     if candidate.source == "pdf-image-object" and candidate.confidence >= 0.84:
         overlap = intersect_area(candidate.rect, region_candidate.rect)
@@ -967,6 +1205,11 @@ def mask_margin_furniture_text(
     margin_padding = page_width * 0.035
     left_margin = drop_edge_figure_labels(left_margin, inner, margin_padding, right_edge=False)
     right_margin = drop_edge_figure_labels(right_margin, inner, margin_padding, right_edge=True)
+    for rect in page.get("line_numbers", []):
+        if rect.right <= page_width * 0.5:
+            mask[:, : min(mask.shape[1], int(math.ceil((rect.right + 2.0) * sx)))] = False
+        else:
+            mask[:, max(0, int(math.floor((rect.left - 2.0) * sx))) :] = False
     if left_margin:
         boundary = max(rect.right for rect in left_margin) + margin_padding
         mask[:, : min(mask.shape[1], int(math.ceil(boundary * sx)))] = False
@@ -1000,16 +1243,21 @@ def detect_two_column_text_windows(
     right_boxes = [box for box in boxes if (box.left + box.right) / 2 >= midpoint]
     if len(left_boxes) < 4 or len(right_boxes) < 4:
         return []
+    # The inner edges come from the typical line, not the extreme one:
+    # justified body text shares one edge per column, while a fragment of a
+    # full-width caption can cross the gutter.
+    left_rights = sorted(box.right for box in left_boxes)
+    right_lefts = sorted(box.left for box in right_boxes)
     raw_left = (
         min(box.left for box in left_boxes),
-        max(box.right for box in left_boxes),
+        left_rights[(len(left_rights) * 3) // 4],
     )
     raw_right = (
-        min(box.left for box in right_boxes),
+        right_lefts[len(right_lefts) // 4],
         max(box.right for box in right_boxes),
     )
     gutter = raw_right[0] - raw_left[1]
-    if gutter < max(12.0, page["width"] * 0.015):
+    if gutter < max(8.0, page["width"] * 0.009):
         return []
     left = (
         max(content_left, raw_left[0] - 10.0),
@@ -1032,12 +1280,20 @@ def caption_line_rect(page: dict[str, Any], target: Target) -> Rect | None:
     caption = target.caption_box
     if not caption:
         return None
+    return caption_line_extent(caption, page)
+
+
+def caption_line_extent(caption: Rect, page: dict[str, Any]) -> Rect:
+    """The caption's first line: the label fragment joined with the text
+    fragments that continue it on the same line. pdftohtml splits a line at
+    every font change, so the label alone ("Fig. 2") is often a small part
+    of the line, and the line is what places the caption on the page."""
     caption_center_y = (caption.top + caption.bottom) / 2
     same_line: list[Rect] = [caption]
     for box in page["texts"]:
         rect = box.rect
         center_y = (rect.top + rect.bottom) / 2
-        if abs(center_y - caption_center_y) > max(4.0, caption.height):
+        if abs(center_y - caption_center_y) > max(4.0, caption.height * 0.5):
             continue
         if rect.left < caption.left - 4.0:
             continue
@@ -1053,6 +1309,32 @@ def caption_line_rect(page: dict[str, Any], target: Target) -> Rect | None:
         connected.append(rect)
         right = max(right, rect.right)
     return rect_union(connected or [caption])
+
+
+def caption_paragraph_extent(page: dict[str, Any], target: Target) -> Rect | None:
+    """The caption's whole paragraph: its first line and the lines that
+    follow at the same left edge, line height and spacing. A caption can
+    open with a short title line (Cell Press journals) above a legend that
+    spans the full page, so the first line alone does not tell how wide the
+    figure is."""
+    caption = target.caption_box
+    if not caption:
+        return None
+    first = caption_line_extent(caption, page)
+    runs = text_lines(
+        [box for box in page["texts"] if box.rect.top > first.top and box.rect.top < first.top + page["height"] * 0.5]
+    )
+    paragraph = [first]
+    for run in runs:
+        last = paragraph[-1]
+        spacing = run.top - last.top
+        if spacing <= 0:
+            continue
+        if spacing > last.height * 1.8:
+            break
+        if abs(run.left - first.left) <= 6.0 and abs(run.height - first.height) <= first.height * 0.5:
+            paragraph.append(run)
+    return rect_union(paragraph)
 
 
 def caption_column_window(
@@ -1081,13 +1363,25 @@ def caption_column_window(
                 abs(caption_center - candidate[1]),
             ),
         )
-    line = caption_line_rect(page, target)
-    if line:
+    paragraph = caption_paragraph_extent(page, target)
+    if paragraph:
         column_width = max(1.0, column[1] - column[0])
-        crosses_column = line.right > column[1] + 12.0 or line.left < column[0] - 12.0
-        if crosses_column and line.width > column_width * 1.18:
+        crosses_column = paragraph.right > column[1] + 12.0 or paragraph.left < column[0] - 12.0
+        if crosses_column and paragraph.width > column_width * 1.18:
             return None
     return column
+
+
+TABLE_CAPTION_PATTERN = re.compile(r"^\s*Table\s+S?\d+[A-Za-z]?\s*(?:\.|:|\||$)", re.I)
+
+
+def table_caption_lines(page: dict[str, Any]) -> list[Rect]:
+    """The first lines of the page's table captions."""
+    return [
+        caption_line_extent(box.rect, page)
+        for box in page["texts"]
+        if TABLE_CAPTION_PATTERN.match(box.text)
+    ]
 
 
 def caption_x_window(
@@ -1102,18 +1396,19 @@ def caption_x_window(
         return content_left, content_right
     content_width = max(1.0, content_right - content_left)
     center = (caption.left + caption.right) / 2
-    if caption.width >= content_width * 0.62:
+    paragraph = caption_paragraph_extent(page, target) or caption
+    if paragraph.width >= content_width * 0.62:
         return content_left, content_right
 
+    # Another figure's or a table's caption beside this one marks where a
+    # different object sits on the page.
+    neighbor_boxes = [
+        item.caption_box for item in page_targets if item.caption_box and item is not target
+    ] + table_caption_lines(page)
     centers = sorted(
-        (item.caption_box.left + item.caption_box.right) / 2
-        for item in page_targets
-        if item.caption_box
-        and item is not target
-        and abs(
-            ((item.caption_box.left + item.caption_box.right) / 2) - center
-        )
-        > content_width * 0.12
+        (box.left + box.right) / 2
+        for box in neighbor_boxes
+        if abs(((box.left + box.right) / 2) - center) > content_width * 0.12
     )
     left_neighbors = [value for value in centers if value < center]
     right_neighbors = [value for value in centers if value > center]
@@ -1140,6 +1435,17 @@ def caption_x_window(
         extra = max(20.0, caption.width * 0.15)
         left = max(content_left, caption.left - extra)
         right = min(content_right, caption.right + extra)
+    # Halfway to the neighbour's caption can reach past the gutter into the
+    # other column's text. When the page has two text columns, the other
+    # object's column starts at the gutter, however narrow that leaves
+    # the window.
+    columns = detect_two_column_text_windows(page, content_left, content_right)
+    if columns:
+        (_, left_column_right), (right_column_left, _) = columns
+        if right_neighbors and caption.right <= right_column_left:
+            right = min(right, right_column_left)
+        if left_neighbors and caption.left >= left_column_right:
+            left = max(left, left_column_right)
     return left, right
 
 
@@ -1167,8 +1473,83 @@ def caption_y_window(
             top = max(top, other.bottom + 12.0)
     if caption.top > page["height"] * 0.28:
         top = max(top, page["height"] * 0.055)
+    if "header_bottom" in page:
+        top = max(top, page["header_bottom"] + 4.0)
+    # A numbered line with text on it is the manuscript's text.
+    numbers = page.get("line_numbers", [])
+    for box in page["texts"]:
+        rect = box.rect
+        if rect in numbers or rect.bottom > caption.top or rect.right < left or rect.left > right:
+            continue
+        center = (rect.top + rect.bottom) / 2
+        if any(number.top <= center <= number.bottom for number in numbers):
+            top = max(top, rect.bottom + 4.0)
+    floor = body_text_floor(page, x_window, caption.top, top)
+    if floor > top:
+        top = floor + 4.0
     bottom = max(top + 12.0, caption.top - 4.0)
     return top, bottom
+
+
+def side_caption_window(
+    page: dict[str, Any],
+    target: Target,
+    page_targets: list[Target],
+    content_left: float,
+    content_right: float,
+) -> tuple[tuple[float, float], tuple[float, float], Rect] | None:
+    """Where a figure beside its caption can be: the x and y windows and the
+    caption paragraph the figure sits level with.
+
+    Some journals set a legend in a narrow column beside the figure instead
+    of below it (Cell Press, many preprints). The figure then fills the rest
+    of the page's width, level with the legend, and can run above or below
+    it, up to the page's header, footer, body text or another caption.
+    """
+    paragraph = caption_paragraph_extent(page, target)
+    if not paragraph:
+        return None
+    content_width = max(1.0, content_right - content_left)
+    if paragraph.width > content_width * 0.45:
+        return None
+    gap = 6.0
+    if paragraph.left >= content_left + content_width * 0.5:
+        x_window = (content_left, paragraph.left - gap)
+    elif paragraph.right <= content_left + content_width * 0.5:
+        x_window = (paragraph.right + gap, content_right)
+    else:
+        return None
+    left, right = x_window
+    window = Rect(left, 0, right - left, page["height"])
+    top = page.get("header_bottom", page["height"] * 0.05 - 4.0) + 4.0
+    bottom = page.get("footer_top", page["height"] * 0.95 + 4.0) - 4.0
+    others = [
+        item.caption_box for item in page_targets if item.caption_box and item is not target
+    ] + table_caption_lines(page)
+    for other in others:
+        if intersect_area(window, other) <= 0:
+            continue
+        if other.bottom <= paragraph.top:
+            top = max(top, other.bottom + 12.0)
+        else:
+            bottom = min(bottom, other.top - 4.0)
+    # Body text beside the legend is a text column, not a figure; above or
+    # below the legend it bounds the figure.
+    for box in page["texts"]:
+        rect = box.rect
+        if intersect_area(window, rect) / max(1.0, rect.area) < 0.65:
+            continue
+        if not is_paragraph_like_box(box, window) or rect.height > 32:
+            continue
+        if rect.bottom <= paragraph.top + 2.0:
+            top = max(top, rect.bottom + 4.0)
+        elif rect.top >= paragraph.bottom - 2.0:
+            bottom = min(bottom, rect.top - 4.0)
+        else:
+            return None
+    if bottom - top < page["height"] * 0.05:
+        return None
+    return x_window, (top, bottom), paragraph
 
 
 def trim_leading_header_rows(
@@ -1251,7 +1632,12 @@ def has_top_figure_evidence(
 
 
 def is_paragraph_like_box(box: TextBox, rect: Rect) -> bool:
+    """Whether a text box reads as a line of prose: long or wide, and made
+    of words. A row of axis tick values ("0.75 1.00 1.25 ...") is as wide
+    as a line of text but has no words, and belongs to its figure."""
     text = box.text.strip()
+    if len(re.findall(r"[^\W\d_]{2,}", text)) < 3:
+        return False
     return len(text) >= 38 or box.rect.width >= min(240.0, rect.width * 0.34)
 
 
@@ -1291,9 +1677,15 @@ def choose_caption_region_candidate(
     def build_candidate(
         x_window: tuple[float, float],
         reason: str | None = None,
+        y_window: tuple[float, float] | None = None,
+        level_with: Rect | None = None,
     ) -> Candidate | None:
+        """The ink in a window next to the caption. Above the caption, the
+        figure is the ink cluster nearest it; beside the caption
+        (`level_with` its paragraph), the cluster level with it, grown up
+        and down."""
         x_left, x_right = x_window
-        y_top, y_bottom = caption_y_window(
+        y_top, y_bottom = y_window or caption_y_window(
             page,
             target,
             page_targets,
@@ -1320,12 +1712,26 @@ def choose_caption_region_candidate(
         if not intervals:
             return None
 
-        start, end = intervals[-1]
         max_cluster_gap = max(8, int(36 * sy))
-        for prev_start, prev_end in reversed(intervals[:-1]):
+        if level_with is None:
+            seeds = [intervals[-1]]
+        else:
+            level_top = level_with.top * sy - y0
+            level_bottom = level_with.bottom * sy - y0
+            seeds = [
+                (s, e) for s, e in intervals if e >= level_top and s <= level_bottom
+            ]
+            if not seeds:
+                return None
+        start, end = seeds[0][0], seeds[-1][1]
+        for prev_start, prev_end in reversed([iv for iv in intervals if iv[1] <= start]):
             if start - prev_end > max_cluster_gap:
                 break
             start = prev_start
+        for next_start, next_end in [iv for iv in intervals if iv[0] >= end]:
+            if next_start - end > max_cluster_gap:
+                break
+            end = next_end
         start = trim_leading_header_rows(row_counts, start, end, window.shape[1], sy)
         pad_y = max(2, int(3 * sy))
         start = max(0, start - pad_y)
@@ -1444,7 +1850,6 @@ def choose_caption_region_candidate(
         content_left,
         content_right,
     )
-    default_candidate = build_candidate(default_window)
     column_window = caption_column_window(page, target, content_left, content_right)
     column_candidate = None
     if column_window and (
@@ -1452,6 +1857,34 @@ def choose_caption_region_candidate(
         or abs(column_window[1] - default_window[1]) > 4
     ):
         column_candidate = build_candidate(column_window, "detected text column")
+    candidate = prefer_window_candidate(
+        build_candidate(default_window), column_candidate, len(page_targets)
+    )
+    if candidate and candidate.confidence >= MIN_ACCEPTED_CONFIDENCE:
+        return candidate
+    # Nothing confident above the caption: the figure may be beside it.
+    side = side_caption_window(page, target, page_targets, content_left, content_right)
+    if side:
+        x_window, y_window, paragraph = side
+        side_candidate = build_candidate(x_window, "beside caption", y_window, paragraph)
+        if side_candidate and not any(
+            other is not target
+            and other.caption_box
+            and vertical_gap(side_candidate.rect, other.caption_box) <= page["height"] * 0.12
+            and horizontal_overlap_ratio(side_candidate.rect, other.caption_box) >= 0.10
+            for other in page_targets
+        ) and (not candidate or side_candidate.confidence > candidate.confidence):
+            return side_candidate
+    return candidate
+
+
+def prefer_window_candidate(
+    default_candidate: Candidate | None,
+    column_candidate: Candidate | None,
+    page_target_count: int,
+) -> Candidate | None:
+    """Between the regions above the caption in its own window and in its
+    text column's window, the one that better holds the figure."""
     if not default_candidate:
         return column_candidate
     if not column_candidate:
@@ -1462,7 +1895,7 @@ def choose_caption_region_candidate(
     ):
         return column_candidate
     if (
-        len(page_targets) > 1
+        page_target_count > 1
         and column_candidate.confidence >= default_candidate.confidence - 0.08
         and (
             column_candidate.rect.area >= default_candidate.rect.area * 1.12
@@ -1499,6 +1932,11 @@ def choose_ink_candidate(
         Rect(0, 0, page["width"], header_floor), header_floor, page, target,
     ):
         ink[:int(header_floor * sy), :] = False
+    # The running header and footer bound the figure.
+    body_top = page.get("header_bottom", 0.0)
+    body_bottom = page.get("footer_top", page["height"])
+    ink[: max(0, math.ceil(body_top * sy)), :] = False
+    ink[min(ink.shape[0], math.floor(body_bottom * sy)) :, :] = False
     for box in page["texts"]:
         left, top, right, bottom = scale_rect(box.rect, sx, sy)
         pad = 3
@@ -1506,14 +1944,29 @@ def choose_ink_candidate(
             max(0, top - pad) : min(ink.shape[0], bottom + pad),
             max(0, left - pad) : min(ink.shape[1], right + pad),
         ] = False
-    labeled, count = ndimage.label(ink)
+    # Labels drawn as vector outlines rather than PDF text are one small
+    # component per glyph, each too small to keep. Joining ink across gaps
+    # narrower than a word space makes a word one component; its box is still
+    # measured on the ink itself, so a thin rule stays thin.
+    joined, count = ndimage.label(
+        ndimage.binary_dilation(ink, iterations=max(1, round(1.5 * sx))),
+    )
+    labeled = np.where(ink, joined, 0)
     slices = ndimage.find_objects(labeled)
     boxes: list[Rect] = []
+    # Words of a vector-drawn label: too small to place a figure, but part
+    # of one when they sit beside it.
+    small_marks: list[Rect] = []
+    frames: list[Rect] = []
     for index in range(count):
-        slc = slices[index]
+        slc = slices[index] if index < len(slices) else None
         if slc is None:
             continue
         ys, xs = slc
+        # A decoration that bleeds off the page edge, such as a journal's
+        # logo tab, is page furniture; figures sit inside the margins.
+        if xs.start <= 1 or ys.start <= 1 or xs.stop >= ink.shape[1] - 1 or ys.stop >= ink.shape[0] - 1:
+            continue
         width = xs.stop - xs.start
         height = ys.stop - ys.start
         area = int((labeled[slc] == index + 1).sum())
@@ -1521,6 +1974,8 @@ def choose_ink_candidate(
             continue
         rect = rect_from_pixels((xs.start, ys.start, xs.stop, ys.stop), sx, sy)
         if is_page_furniture(rect, page):
+            if rect.height <= 32 and rect.width <= page["width"] * 0.30:
+                small_marks.append(rect)
             continue
         if not candidate_is_near_caption(rect, page, target):
             continue
@@ -1531,6 +1986,14 @@ def choose_ink_candidate(
             below = rect.top >= caption.bottom and rect.top - caption.bottom <= page["height"] * 0.40
             if not same_column or not (above or below):
                 continue
+            # A frame drawn right against the caption is the figure's edge:
+            # an algorithm or a listing set as text in a box.
+            if (
+                vertical_gap(rect, caption) <= page["height"] * 0.04
+                and horizontal_overlap_ratio(rect, caption) >= 0.80
+                and is_drawn_frame(labeled[slc] == index + 1)
+            ):
+                frames.append(rect)
         boxes.append(rect)
     if not boxes:
         return None
@@ -1538,20 +2001,35 @@ def choose_ink_candidate(
     # Component detection removes PDF text to isolate graphics. Restore nearby
     # panel labels and axis text to the crop bounds, especially when the caption
     # is on another page and cannot provide a containing region.
+    # The caption bounds the figure on its side.
+    if target.caption_box:
+        if union.bottom <= target.caption_box.top + 2.0:
+            body_bottom = min(body_bottom, target.caption_box.top)
+        elif union.top >= target.caption_box.bottom - 2.0:
+            body_top = max(body_top, target.caption_box.bottom)
     padding = page["width"] * 0.06
     vicinity = Rect(union.left - padding, union.top - padding,
                     union.width + 2 * padding, union.height + 2 * padding)
+    marks = [
+        rect for rect in small_marks
+        if body_top < rect.top and rect.bottom < body_bottom
+        and vicinity.left <= rect.left <= vicinity.right
+        and vicinity.top <= rect.top <= vicinity.bottom
+    ]
     labels = [
         box.rect for box in page["texts"]
         if not looks_like_page_header_text(box.text)
         and not is_caption_text_box(box, target)
+        and not LEGEND_ELSEWHERE_PATTERN.search(box.text)
+        and body_top < box.rect.top
+        and box.rect.bottom < body_bottom
         and box.rect.width <= page["width"] * 0.30
         and box.rect.height <= 32
         and len(box.text) <= 80
         and vicinity.left <= box.rect.left <= vicinity.right
         and vicinity.top <= box.rect.top <= vicinity.bottom
     ]
-    union = rect_union([union, *labels])
+    union = rect_union([union, *marks, *labels])
     return score_candidate(
         "rendered-ink",
         union,
@@ -1559,7 +2037,31 @@ def choose_ink_candidate(
         ["compound rendered ink component group"],
         page,
         target,
+        framed=any(
+            frame.left <= union.left + 1.0
+            and frame.top <= union.top + 1.0
+            and frame.right >= union.right - 1.0
+            and frame.bottom >= union.bottom - 1.0
+            for frame in frames
+        ),
     )
+
+
+def is_drawn_frame(component: np.ndarray) -> bool:
+    """Whether a component's ink is a rectangle's outline: its four edges
+    drawn, its inside empty once text is masked."""
+    height, width = component.shape
+    if height < 40 or width < 40:
+        return False
+    edge = 3
+    edges = (
+        component[:edge, :].any(axis=0).mean(),
+        component[-edge:, :].any(axis=0).mean(),
+        component[:, :edge].any(axis=1).mean(),
+        component[:, -edge:].any(axis=1).mean(),
+    )
+    inside = component[edge * 2 : -edge * 2, edge * 2 : -edge * 2]
+    return min(edges) >= 0.85 and inside.mean() <= 0.05
 
 
 def target_for_candidate_page(target: Target, page_number: int) -> Target:
@@ -1772,9 +2274,18 @@ def resolve_candidate_on_page(
         ):
             candidate = region_candidate
     page_area = max(1.0, page["width"] * page["height"])
+    # Without a caption on the page there is no region to bound the figure,
+    # and PDF image objects cover only its raster panels, not the plots and
+    # labels drawn as vectors around them.
+    image_objects_without_caption = (
+        candidate is not None
+        and candidate.source == "pdf-image-object"
+        and not page_target.caption_box
+    )
     should_try_ink = (
         not candidate
         or candidate.confidence < 0.72
+        or image_objects_without_caption
         or (
             candidate.source == "pdf-image-object"
             and candidate.rect.area / page_area < 0.12
@@ -1786,6 +2297,34 @@ def resolve_candidate_on_page(
             image = render_page(case.pdf_path, page_number, dpi, poppler_bin)
             render_cache[page_number] = image
         ink_candidate = choose_ink_candidate(image, page, page_target)
+        # The ink group leaves out text it cannot see as graphics. When the
+        # caption-bounded region already holds the group, the group is part
+        # of the same figure, and the region is the whole of it.
+        if (
+            ink_candidate
+            and candidate
+            and candidate.source == "caption-bounded-region"
+            and candidate.confidence >= MIN_ACCEPTED_CONFIDENCE
+            and intersect_area(candidate.rect, ink_candidate.rect)
+            >= ink_candidate.rect.area * 0.95
+        ):
+            ink_candidate = None
+        # The rendered ink holds every drawn part; when it holds all of the
+        # image objects too and no body text, it is the same figure, whole.
+        if (
+            ink_candidate
+            and image_objects_without_caption
+            and not ink_candidate.warnings
+            and intersect_area(candidate.rect, ink_candidate.rect)
+            >= candidate.rect.area * 0.95
+        ):
+            return Candidate(
+                ink_candidate.source,
+                ink_candidate.rect,
+                max(candidate.confidence, ink_candidate.confidence),
+                (*ink_candidate.reasons, "holds the pdf image objects"),
+                ink_candidate.warnings,
+            ), image
         if (
             ink_candidate
             and (
@@ -1808,14 +2347,33 @@ def crop_image(
     page: dict[str, Any],
     margin_px: int,
 ) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    """The figure's rect plus a white margin. The margin is only white
+    space: on each side it stops short of page text outside the figure,
+    such as a caption set close below it."""
     sx = image.width / page["width"]
     sy = image.height / page["height"]
     left, top, right, bottom = scale_rect(rect, sx, sy)
+    room = {"left": left, "top": top, "right": image.width - right, "bottom": image.height - bottom}
+    for box in page.get("texts", []):
+        text = box.rect
+        if intersect_area(text, rect) > 0:
+            continue
+        beside_rows = text.top < rect.bottom and text.bottom > rect.top
+        beside_columns = text.left < rect.right and text.right > rect.left
+        if beside_columns and text.top >= rect.bottom:
+            room["bottom"] = min(room["bottom"], math.floor(text.top * sy) - bottom - 1)
+        elif beside_columns and text.bottom <= rect.top:
+            room["top"] = min(room["top"], top - math.ceil(text.bottom * sy) - 1)
+        elif beside_rows and text.left >= rect.right:
+            room["right"] = min(room["right"], math.floor(text.left * sx) - right - 1)
+        elif beside_rows and text.right <= rect.left:
+            room["left"] = min(room["left"], left - math.ceil(text.right * sx) - 1)
+    pad = {side: max(0, min(margin_px, space)) for side, space in room.items()}
     bbox = (
-        max(0, left - margin_px),
-        max(0, top - margin_px),
-        min(image.width, right + margin_px),
-        min(image.height, bottom + margin_px),
+        max(0, left - pad["left"]),
+        max(0, top - pad["top"]),
+        min(image.width, right + pad["right"]),
+        min(image.height, bottom + pad["bottom"]),
     )
     return image.crop(bbox), bbox
 

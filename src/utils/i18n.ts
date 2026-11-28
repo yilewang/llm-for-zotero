@@ -935,6 +935,8 @@ const zhCN: Record<string, string> = {
   "Reset to detected": "恢复为检测值",
   "Text size": "文字大小",
   "Reset to 100%": "恢复为 100%",
+  "Reset to 120%": "恢复为 120%",
+  "default size": "默认大小",
   "customized for this model": "已为该模型自定义",
   // Label / Auto / Yes / No are already defined above.
   "codex auth reuses local `codex login` credentials from ~/.codex/auth.json":
@@ -1833,6 +1835,7 @@ const zhCN: Record<string, string> = {
   "Copy HTML": "复制 HTML",
   "Save as image": "另存为图片",
   "Copy image": "复制图片",
+  "This figure's image is no longer available.": "此图的图像已不可用。",
   "Save image": "保存图片",
   "Go to page": "转到页面",
   "Copy table": "复制表格",

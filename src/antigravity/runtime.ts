@@ -22,7 +22,6 @@
 
 import {
   ACP_METHOD_NOT_FOUND_ERROR_CODE,
-  type AcpContentBlock,
   type AcpPermissionOption,
   type AcpRequestPermissionParams,
   type AcpRequestPermissionResult,
@@ -38,7 +37,6 @@ import type {
   AgentRuntimeRequest,
 } from "../agent/types";
 import {
-  buildExternalRuntimeUserText,
   buildExternalRuntimeZoteroMcpScope,
   resolveClaudeBridgeMcpScopeToken,
   type AgentRuntimeLike,
@@ -49,13 +47,15 @@ import {
   type ExternalRuntimeTransport,
   type ExternalTurnOutcome,
   type ExternalTurnRunContext,
+  renderExternalRuntimePrompt,
 } from "../agent/externalRuntimeTurnHost";
 import { buildAgentModelCapabilities } from "../agent/model/contentCapabilities";
-import { AGENT_PERSONA_INSTRUCTIONS } from "../agent/model/agentPersona";
+import type { AgentContentInputCapabilities } from "../agent/types";
+import type { RenderedRuntimePrompt } from "../agent/context/turnPromptBlocks";
 import {
-  buildTurnContextEnvelope,
-  renderTurnContextEnvelopeForModel,
-} from "../agent/context/turnContextEnvelope";
+  renderRuntimeHistoryTranscript,
+  selectRuntimeHistory,
+} from "../agent/context/runtimeHistory";
 import {
   ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES,
   ZOTERO_MCP_SAFE_READ_TOOL_NAMES,
@@ -70,7 +70,7 @@ import { withConversationWriteLock } from "../shared/conversationWriteFence";
 import { JsonRpcResponseError } from "../utils/stdioJsonRpcConnection";
 import { ensureDir } from "../utils/geckoFs";
 import { joinLocalPath } from "../utils/localPath";
-import { AcpClient } from "./acpClient";
+import { AcpClient, AcpNoRunningPromptError } from "./acpClient";
 import {
   getOrStartAgyClient,
   holdAgyProcess,
@@ -83,6 +83,7 @@ import {
 } from "./agyToolCalls";
 import {
   ANTIGRAVITY_EAGER_ZOTERO_TOOL_NAMES,
+  getAntigravityRuntimeCwd,
   prepareAgyProfile,
   type AgyMcpServer,
   type AgyProfile,
@@ -125,40 +126,19 @@ function getZoteroDataDirectory(): string {
 }
 
 /** Every Antigravity conversation of a profile runs in this folder. */
-export function getAntigravityRuntimeCwd(): string {
-  return joinLocalPath(getZoteroAgentRuntimeRootDir(), "antigravity");
-}
+
+/**
+ * What agy's model reads: an image block is seen by the model; other files
+ * go as links agy reads with its own tools (promptInput.ts).
+ */
+const ANTIGRAVITY_CONTENT_INPUTS: AgentContentInputCapabilities = {
+  images: true,
+  pdfDocuments: false,
+  nativeFiles: false,
+};
 
 const DENIED_TURN_TEXT =
   "Antigravity stopped this turn because a tool request was declined. Allow the tool or rephrase the request to continue.";
-
-const ANTIGRAVITY_SEARCH_ROUTES =
-  "Search tools: the Zotero MCP tools read the turn's papers (paper_read), search the library (library_retrieve, library_search), search scholarly sources (literature_search), and read a found paper's abstract and open-access text (literature_read). Write web search queries in the user's language by default.";
-
-/**
- * agy shows its model a tool result whole only up to about 10 KB. A longer
- * one arrives with its middle removed and a note naming the file that holds
- * all of it, and the model answers from the shortened result unless it is
- * told to open that file (probed on agy 1.5.17: a summary used a fifth of a
- * 40 KB result without this instruction, and all of it with).
- */
-const ANTIGRAVITY_LONG_RESULT_RULE =
-  "A tool result longer than about 10 KB reaches you with its middle removed and a note naming the file that holds the full output. Whenever a result carries that note, read the whole file it names before you answer; never answer from a shortened result.";
-
-/** The standing instructions sent once at the start of a session. */
-export function buildAntigravityInstructions(rawPdfMode: boolean): string {
-  return [
-    "## Original agent-mode Zotero behavior",
-    ...AGENT_PERSONA_INSTRUCTIONS,
-    rawPdfMode
-      ? "You receive Zotero MCP access for metadata and write operations. For raw-PDF identities, use the exact current-turn local paths instead of Zotero paper-content retrieval."
-      : "You receive Zotero access through the scoped Zotero MCP tools. Use library_search, library_retrieve, library_read, and paper_read for Zotero library or paper-content questions before relying on filesystem exploration or conversation-visible snippets.",
-    ANTIGRAVITY_SEARCH_ROUTES,
-    ANTIGRAVITY_LONG_RESULT_RULE,
-    'If the turn includes selected collection or tag scopes, resolve phrases like "this folder", "this collection", and "this tag" against those selected Zotero scopes.',
-    "A note you are asked to write is a Zotero note: use the Zotero note_write tool, not a file-writing tool. note_write is the only note path Zotero can authorize, journal, and verify against the saved note.",
-  ].join("\n\n");
-}
 
 /** The agy session mode for a permission setting (full access runs as default). */
 export function resolveAntigravitySessionMode(
@@ -423,6 +403,11 @@ type AntigravityPrepared = {
   cwd: string;
   sessionMode: string;
   rawPdfMode: boolean;
+  /**
+   * The prompt's blocks: the standing ones become a new session's system
+   * prompt, the turn ones go before the user's words.
+   */
+  prompt: RenderedRuntimePrompt;
 };
 
 /** The turn's Zotero MCP server, as agy's config names it. */
@@ -676,7 +661,7 @@ export function createAntigravityTransport(
       client,
       request,
       cwd: launch.cwd,
-      instructions: buildAntigravityInstructions(prepared.rawPdfMode),
+      instructions: prepared.prompt.standing,
     });
     await rememberAntigravitySession(
       request,
@@ -717,7 +702,20 @@ export function createAntigravityTransport(
         mapping = mapping.then(() => mapper.handle(notification));
       },
     );
-    const input = await buildAntigravityPromptInput(request);
+    // A new session holds none of the chat: the history goes first, chosen
+    // to fit the model (A7 in the runtime parity plan).
+    const historyTranscript = session.isNew
+      ? renderRuntimeHistoryTranscript(
+          selectRuntimeHistory(request, {
+            pastChatReadAvailable: Boolean(ctx.zoteroMcp),
+          }),
+          "this Antigravity session starts without it",
+        )
+      : "";
+    const input = await buildAntigravityPromptInput(
+      request,
+      [historyTranscript, prepared.prompt.turn].filter(Boolean).join("\n\n"),
+    );
     const stopPermissions = client.setPermissionHandler(
       session.sessionId,
       createPermissionHandler({
@@ -735,10 +733,35 @@ export function createAntigravityTransport(
         },
       }),
     );
+    // While the prompt runs, a message the user steers in is sent as a
+    // second prompt, which agy folds into the running turn.
+    const steering = ctx.openSteering({
+      steer: async (text) => {
+        try {
+          await client.steer(session.sessionId, [{ type: "text", text }]);
+        } catch (error) {
+          return error instanceof AcpNoRunningPromptError
+            ? { status: "rejected", reason: "turn_ended" }
+            : {
+                status: "rejected",
+                reason: "failed",
+                message: error instanceof Error ? error.message : String(error),
+              };
+        }
+        // In order with the updates agy streams for the turn.
+        mapping = mapping.then(() => ctx.emit({ type: "user_steering", text }));
+        return { status: "delivered" };
+      },
+    });
     try {
-      const result = await client.prompt(session.sessionId, input.blocks, {
-        signal,
-      });
+      let result: Awaited<ReturnType<typeof client.prompt>>;
+      try {
+        result = await client.prompt(session.sessionId, input.blocks, {
+          signal,
+        });
+      } finally {
+        steering.close();
+      }
       await mapping;
       if (result.stopReason === "cancelled" && signal?.aborted) {
         throw createAbortError();
@@ -775,6 +798,7 @@ export function createAntigravityTransport(
         cwd,
         sessionMode: resolveAntigravitySessionMode(mode),
         rawPdfMode: Boolean(request.localDocuments?.length),
+        prompt: await renderExternalRuntimePrompt("antigravity", request),
       };
     },
     zoteroMcp: {
@@ -782,9 +806,10 @@ export function createAntigravityTransport(
       buildScope: (request, profileSignature) =>
         buildExternalRuntimeZoteroMcpScope(request, profileSignature, {
           runtimeAuthority: "antigravity",
-          // agy cannot be called for a sub-read; a full read needs the
-          // reader model the user picked for Antigravity.
-          exhaustiveReadBackend: "unavailable",
+          contentInputs: ANTIGRAVITY_CONTENT_INPUTS,
+          // A paper is read in a tool-free agy session of its own
+          // (readerCompletion.ts), or by the reader model the user picked.
+          exhaustiveReadBackend: "antigravity_session",
         }),
       scopeToken: resolveClaudeBridgeMcpScopeToken,
       buildServerConfig: ({ profileSignature, scopeToken, rawPdfMode }) => {
@@ -860,11 +885,10 @@ export function createAntigravityRuntime(
       if (!isAntigravityModeEnabled()) {
         return coreRuntime.getCapabilities(request);
       }
-      // Images, PDFs, and files reach agy in a later phase.
       return buildAgentModelCapabilities({
         streaming: true,
         toolCalls: true,
-        // Images go inline; other files go as links agy reads (promptInput.ts).
+        contentInputs: ANTIGRAVITY_CONTENT_INPUTS,
         fileInputs: true,
         reasoning: true,
       });

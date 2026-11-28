@@ -146,7 +146,7 @@ describe("measurement: switching papers in the library side panel", function () 
         last: (wrappers[wrappers.length - 1]?.textContent || "").slice(0, 80),
       });
     };
-    // Waits until the panel is on the paper's chat, and returns its key.
+    // Waits until the panel is on the paper's chat.
     const onPaperChat = async (fixture: WorkflowTestFixture) => {
       await until(
         () =>
@@ -155,7 +155,6 @@ describe("measurement: switching papers in the library side panel", function () 
           !panel()?.dataset.ownershipBlocked,
         `panel is on paper ${fixture.parentItemId}`,
       );
-      return Number(panel()!.dataset.itemId);
     };
 
     const expectedWrappers = TURNS * 2;
@@ -239,11 +238,11 @@ describe("measurement: switching papers in the library side panel", function () 
         );
       }
       // Each paper's chat is opened once, then seeded under the key the
-      // panel itself resolved for it.
+      // panel itself resolved for it, once the panel has registered it.
       for (const [index, fixture] of fixtures.entries()) {
         await win.ZoteroPane.selectItem(fixture.parentItemId);
         await openChatPane();
-        const conversationKey = await onPaperChat(fixture);
+        await onPaperChat(fixture);
         const base = Date.now() - TURNS * 10000;
         const turns = [];
         for (let turn = 1; turn <= TURNS; turn++) {
@@ -260,7 +259,10 @@ describe("measurement: switching papers in the library side panel", function () 
             },
           );
         }
-        await api.seedStoredConversationTurns(conversationKey, turns);
+        await api.seedMountedPanelConversationTurns(
+          panel()!.parentElement!,
+          turns,
+        );
       }
       const markers = papers.map((title) => `${title} answer ${TURNS}.`);
 

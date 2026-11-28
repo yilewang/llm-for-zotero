@@ -49,7 +49,10 @@ import { createLineSplitter } from "./lineSplitter";
 // ---------------------------------------------------------------- scenarios
 
 export type FakeAcpStep =
-  /** One `agent_message_chunk`. `{{tool}}` is replaced by the last tool result. */
+  /**
+   * One `agent_message_chunk`. `{{tool}}` is replaced by the last tool
+   * result, `{{steers}}` by the prompts steered into the turn so far.
+   */
   | { type: "text"; text: string }
   | { type: "thought"; text: string }
   /** A built-in tool the agent runs itself (file edit, shell command, ...). */
@@ -225,6 +228,10 @@ type PendingAgentRequest = {
 type RunningTurn = {
   cancelled: boolean;
   wake?: () => void;
+  /** Texts of the prompts steered into this turn, in order. */
+  steers: string[];
+  /** Answers the prompt request that currently carries the turn. */
+  reply: (result: AcpPromptResult) => void;
 };
 
 const CONTEXT_WINDOW_TOKENS = 1_048_576;
@@ -679,21 +686,41 @@ export class FakeAcpAgent {
 
   private async prompt(params: AcpPromptParams): Promise<AcpPromptResult> {
     const session = this.requireSession(params.sessionId);
-    if (this.runningTurns.has(session.sessionId)) {
-      throw {
-        code: -32603,
-        message: "A prompt is already running",
-      } satisfies JsonRpcError;
+    const running = this.runningTurns.get(session.sessionId);
+    if (running) {
+      // agy 1.5.17 steers the running turn: the prompt carrying it replies
+      // `end_turn` at once, and this one carries the turn to its end.
+      running.steers.push(promptText(params.prompt));
+      for (const block of params.prompt) {
+        session.history.push({
+          sessionUpdate: "user_message_chunk",
+          content: block,
+        });
+      }
+      const superseded = running.reply;
+      return new Promise<AcpPromptResult>((resolve) => {
+        running.reply = resolve;
+        superseded({ stopReason: "end_turn" });
+      });
     }
-    const turn: RunningTurn = { cancelled: false };
-    this.runningTurns.set(session.sessionId, turn);
-    try {
-      return await this.runTurn(session, params.prompt, turn);
-    } finally {
-      this.runningTurns.delete(session.sessionId);
-      session.updatedAt = this.now().toISOString();
-      this.options.store.put(session);
-    }
+    return new Promise<AcpPromptResult>((resolve, reject) => {
+      const turn: RunningTurn = {
+        cancelled: false,
+        steers: [],
+        reply: resolve,
+      };
+      this.runningTurns.set(session.sessionId, turn);
+      this.runTurn(session, params.prompt, turn)
+        .then(
+          (result) => turn.reply(result),
+          (error) => reject(error),
+        )
+        .finally(() => {
+          this.runningTurns.delete(session.sessionId);
+          session.updatedAt = this.now().toISOString();
+          this.options.store.put(session);
+        });
+    });
   }
 
   private async runTurn(
@@ -759,7 +786,9 @@ export class FakeAcpAgent {
       if (turn.cancelled || this.closed) return finish("cancelled");
       switch (step.type) {
         case "text": {
-          const chunk = step.text.replace(/\{\{tool\}\}/g, lastToolResult);
+          const chunk = step.text
+            .replace(/\{\{tool\}\}/g, lastToolResult)
+            .replace(/\{\{steers\}\}/g, turn.steers.join(" | "));
           agentText += chunk;
           outputTokens += estimateTokens(chunk);
           this.notifyUpdate(session.sessionId, {

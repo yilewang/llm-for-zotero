@@ -45,7 +45,7 @@ import {
   updateLatestCodexUserMessage,
 } from "../../codexAppServer/store";
 import { updateClaudeAssistantMessageQuoteLocations } from "../../claudeCode/store";
-import { archiveCodexAppServerThread } from "../../codexAppServer/nativeClient";
+import { detachRuntimeSessionForResend } from "./runtimeSessionReset";
 import { antigravityConversationStore } from "../../antigravity/store";
 import {
   appendAntigravityConversationMessageWithinWriteLock,
@@ -76,6 +76,7 @@ import { resolveConversationStorageSystem } from "../../shared/conversationStora
 import {
   assertNeverConversationSystem,
   isRuntimeConversationSystem,
+  sendsLocalPdfFiles,
 } from "../../core/conversations/conversationSystems";
 import { normalizeForcedSkillIds } from "../../shared/skillIds";
 import {
@@ -144,7 +145,6 @@ import { inferLegacyProviderProtocol } from "../../utils/providerProtocol";
 import { isLocalModelApiBase } from "../../utils/providerPresets";
 import {
   PERSISTED_HISTORY_LIMIT,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatPaperCountLabel,
@@ -412,6 +412,15 @@ import { getWorkflowTestFinalRequestInterceptor } from "./workflowTestHooks";
 import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
 import { canEditUserPromptTurn } from "./editability";
 import { renderAgentTrace, disposeAgentTrace } from "./agentTrace/render";
+import {
+  answerFigureIndexKey,
+  indexConversationAnswerFigures,
+} from "./answerFigureBlocks";
+import {
+  expandAnswerFigureTokens,
+  type AnswerFigure,
+  type AnswerFigureIndex,
+} from "../../agent/figures/answerFigures";
 import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
@@ -1432,6 +1441,13 @@ export function buildAssistantResponseActionTarget(params: {
         }))
       : undefined,
     agentRunId: message.agentRunId,
+    ...(menuContent.contentText.includes("[[figure:")
+      ? {
+          answerFigures: getConversationAnswerFigures(
+            chatHistory.get(conversationKey) || [],
+          ),
+        }
+      : {}),
   };
 }
 
@@ -3408,6 +3424,66 @@ function getCachedAgentRunEvents(
   return agentRunTraceCache.get(normalizedRunId) || [];
 }
 
+/** The figures a conversation's agent runs returned, from the chat's caches. */
+export function getConversationAnswerFiguresForKey(
+  conversationKey: number,
+): AnswerFigureIndex {
+  return getConversationAnswerFigures(chatHistory.get(conversationKey) || []);
+}
+
+/**
+ * What an answer's figures were drawn from: empty for text that places no
+ * figure, so a crop arriving elsewhere does not redraw it.
+ */
+function answerFiguresKeyForText(
+  text: string | undefined,
+  figures: AnswerFigureIndex,
+): string {
+  return text?.includes("[[figure:") ? answerFigureIndexKey(figures) : "";
+}
+
+/** A run's figures, kept while its event list is the same and as long. */
+const runAnswerFigureCache = new WeakMap<
+  readonly AgentRunEventRecord[],
+  { length: number; index: AnswerFigureIndex }
+>();
+
+/**
+ * The figures every agent run of the conversation returned, for the
+ * `[[figure:ID]]` tokens its answers place. A run's live events stand in
+ * until the run is cached, as for the trace.
+ */
+function getConversationAnswerFigures(
+  history: readonly Message[],
+): AnswerFigureIndex {
+  const runs: AnswerFigureIndex[] = [];
+  for (const message of history) {
+    if (message.role !== "assistant" || message.runMode !== "agent") continue;
+    const cached = getCachedAgentRunEvents(message.agentRunId);
+    const events = cached.length
+      ? cached
+      : message.pendingAgentTraceEvents || [];
+    if (!events.length) continue;
+    let entry = runAnswerFigureCache.get(events);
+    if (!entry || entry.length !== events.length) {
+      entry = {
+        length: events.length,
+        index: indexConversationAnswerFigures([events]),
+      };
+      runAnswerFigureCache.set(events, entry);
+    }
+    if (entry.index.size) runs.push(entry.index);
+  }
+  if (runs.length === 1) return runs[0];
+  const merged = new Map<string, AnswerFigure>();
+  for (const index of runs)
+    for (const [id, figure] of index) {
+      merged.delete(id);
+      merged.set(id, figure);
+    }
+  return merged;
+}
+
 const REASONING_PROVIDER_KINDS = new Set<ReasoningProviderKind>([
   "openai",
   "gemini",
@@ -3531,6 +3607,7 @@ export async function copyRenderedMarkdownToClipboard(
   body: Element,
   markdownText: string,
   quoteCitations?: QuoteCitation[],
+  answerFigures?: AnswerFigureIndex,
 ): Promise<void> {
   const currentItem = activeContextPanels.get(body)?.() || null;
   if (
@@ -3539,8 +3616,9 @@ export async function copyRenderedMarkdownToClipboard(
   ) {
     return;
   }
+  // A placed figure is copied as a Markdown image of its crop.
   const payload = buildRenderedMarkdownClipboardPayload(
-    markdownText,
+    expandAnswerFigureTokens(markdownText, answerFigures || new Map()),
     quoteCitations,
   );
   if (!payload) return;
@@ -4326,10 +4404,11 @@ export function resolveEffectiveRequestConfig(params: {
   }
 
   if (isCodexAppServerConversationRequest(params)) {
-    const model =
-      (
-        params.model || surfaceChoices.codexRuntimeModel.get(resolveSurface())
-      ).trim() || "gpt-5.4";
+    // "" only before Codex's catalog has ever loaded; the Codex turn then
+    // asks Codex for its default (runCodexNativePanelTurn).
+    const model = (
+      params.model || surfaceChoices.codexRuntimeModel.get(resolveSurface())
+    ).trim();
     const reasoningMode =
       surfaceChoices.codexReasoningMode.get(resolveSurface());
     const reasoning =
@@ -4632,7 +4711,12 @@ type CodexRetryRequestSite = {
     >;
   };
   item: Zotero.Item;
-  question: string;
+  /**
+   * The request's user text: the user's own words, as the send's request
+   * has them, or the continue instruction. The Codex turn renders the
+   * quotes and files itself (buildCodexTurnUserText).
+   */
+  userText: string;
   retrySelectedTextContexts: SelectedTextContext[];
   retryResolvedSelectedTextAnchors: ResolvedSelectedTextAnchor[];
   contextPlan: Pick<
@@ -4693,7 +4777,7 @@ function codexRetryRequestParams(
     conversationGeneration: site.conversationGeneration,
     sourceMessageTimestamp: site.retryPair.userMessage.timestamp,
     item: site.item,
-    userText: site.question,
+    userText: site.userText,
     effectiveRequestConfig: site.effectiveRequestConfig,
     history: site.llmHistory,
   });
@@ -5424,6 +5508,8 @@ function reconstructRetryPayload(
   },
 ): {
   question: string;
+  /** The user's own words, without the quotes and files `question` adds. */
+  promptText: string;
   screenshotImages: string[];
   attachments: ChatAttachment[];
   paperContexts: PaperContextRef[];
@@ -5497,6 +5583,7 @@ function reconstructRetryPayload(
   );
   return {
     question,
+    promptText,
     screenshotImages,
     attachments: fileAttachments,
     paperContexts,
@@ -6178,11 +6265,6 @@ export async function editLatestUserMessageAndRetry(
   );
   const selectedTextPaperContextsForMessage =
     selectedTextContextsForMessage.map((context) => context.paperContext);
-  const selectedTextQuoteCitationsForMessage = buildSelectedTextQuoteCitations(
-    selectedTextsForMessage,
-    selectedTextSourcesForMessage,
-    selectedTextPaperContextsForMessage,
-  );
   const selectedTextNoteContextsForMessage = selectedTextContextsForMessage.map(
     (context) => context.noteContext,
   );
@@ -6695,6 +6777,7 @@ export async function retryLatestAssistantResponse(
   }
   const {
     question,
+    promptText: retryPromptText,
     screenshotImages,
     attachments,
     paperContexts,
@@ -6960,9 +7043,38 @@ export async function retryLatestAssistantResponse(
     return;
   }
 
+  // The runtime's session holds the turn this retry replaces; continuing an
+  // incomplete answer keeps it (runtimeSessionReset.ts).
+  if (
+    !continueIncomplete &&
+    isRuntimeConversationSystem(effectiveConversationSystem)
+  ) {
+    const detached = await detachRuntimeSessionForResend({
+      conversationKey,
+      conversationGeneration,
+      storageSystem: effectiveStorageSystem,
+      kind:
+        resolveDisplayConversationKind(item) === "paper" ? "paper" : "global",
+    });
+    if (await stopRetryPreparation()) return;
+    if (!detached) {
+      await restorePreparedTurn();
+      releaseRequest();
+      setStatusSafely(
+        "Could not reset the conversation's session for the retry.",
+        "error",
+      );
+      return;
+    }
+  }
+
   try {
+    // As the first send does (sendsLocalPdfFiles); a Codex conversation runs
+    // on the Codex runtime only through the app server.
     const usesLocalPdfTransport =
-      effectiveConversationSystem === "claude_code" || isCodexNativeTurn;
+      isRuntimeConversationSystem(effectiveConversationSystem) &&
+      (effectiveConversationSystem !== "codex" || isCodexNativeTurn) &&
+      sendsLocalPdfFiles(effectiveConversationSystem);
     const retryLocalDocuments =
       usesLocalPdfTransport && pdfPaperContexts.length
         ? await createLocalPdfResourceResolver().resolve(pdfPaperContexts)
@@ -7185,7 +7297,7 @@ export async function retryLatestAssistantResponse(
       conversationGeneration,
       retryPair,
       item,
-      question,
+      userText: continueIncomplete ? dispatchQuestion : retryPromptText,
       retrySelectedTextContexts,
       retryResolvedSelectedTextAnchors,
       contextPlan,
@@ -7400,113 +7512,6 @@ export async function retryLatestAssistantResponse(
 }
 
 /**
- * Detach provider history before an edit truncates local turns. Provider
- * threads/sessions contain the deleted trailing turns even after their local
- * rows are gone; retrying on the old session would silently reintroduce that
- * context. The cleanup obligation is persisted before the provider call so an
- * outage cannot turn the edit into an untracked provider leak.
- */
-async function detachProviderForEdit(
-  conversationKey: number,
-  catalog: Awaited<ReturnType<typeof conversationRepository.getCatalogEntry>>,
-): Promise<boolean> {
-  if (!catalog) return false;
-  const providerSessionId = String(catalog.providerSessionId || "").trim();
-  switch (catalog.system) {
-    case "codex": {
-      if (!providerSessionId) return true;
-      const job = await enqueueConversationCleanupJob({
-        operation: "codex_archive",
-        system: "codex",
-        conversationKey,
-        instanceID: catalog.instanceID,
-        conversationKind: catalog.kind,
-        libraryID: catalog.libraryID,
-        paperItemID: catalog.paperItemID,
-        providerSessionId,
-      });
-      if (!job) return false;
-      const attempt = await performConversationCleanupJobAttempt(
-        job,
-        async () => {
-          try {
-            await archiveCodexAppServerThread({ threadId: providerSessionId });
-          } catch (error) {
-            if (
-              !/not found|unknown thread|does not exist/i.test(String(error))
-            ) {
-              throw error;
-            }
-          }
-        },
-      );
-      if (!attempt.ok) return false;
-      await clearCodexConversationSessionMetadata(
-        conversationKey,
-        providerSessionId,
-        catalog.instanceID,
-      );
-      return true;
-    }
-    case "claude_code": {
-      const scope = buildClaudeScope({
-        libraryID: catalog.libraryID,
-        kind: catalog.kind,
-        paperItemID: catalog.paperItemID,
-      });
-      if (!catalog.instanceID || (!providerSessionId && !scope.scopeId)) {
-        return !providerSessionId;
-      }
-      const job = await enqueueConversationCleanupJob({
-        operation: "claude_invalidate",
-        system: "claude_code",
-        conversationKey,
-        instanceID: catalog.instanceID,
-        conversationKind: catalog.kind,
-        libraryID: catalog.libraryID,
-        paperItemID: catalog.paperItemID,
-        providerScope: scope,
-        providerSessionId,
-      });
-      if (!job) return false;
-      const attempt = await performConversationCleanupJobAttempt(
-        job,
-        async () =>
-          invalidateClaudeConversationSessionWithinWriteLock(
-            await initAgentSubsystem(),
-            {
-              conversationKey,
-              scope,
-              metadata: {
-                ...(providerSessionId ? { providerSessionId } : {}),
-                instanceID: catalog.instanceID,
-              },
-            },
-          ),
-      );
-      if (!attempt.ok) return false;
-      return true;
-    }
-    case "antigravity": {
-      // ACP cannot delete a session or its turns, so there is no provider
-      // job; detaching the catalog from the session makes the next turn
-      // start a fresh session that never saw the truncated turns.
-      if (!providerSessionId) return true;
-      await antigravityConversationStore.clearConversationSessionMetadata(
-        conversationKey,
-        providerSessionId,
-        catalog.instanceID,
-      );
-      return true;
-    }
-    case "upstream":
-      return true;
-    default:
-      return assertNeverConversationSystem(catalog.system);
-  }
-}
-
-/**
  * Edit the user message in any turn (not just the latest) and retry.
  * Truncates all subsequent turns from memory and storage, updates the
  * user message text, then retries using the currently selected model.
@@ -7559,7 +7564,6 @@ export async function editUserTurnAndRetry(opts: {
     onProviderDispatch,
     contextSource,
     userTimestamp,
-    assistantTimestamp,
     newText,
     selectedTextContexts,
     selectedTexts,
@@ -7705,40 +7709,13 @@ export async function editUserTurnAndRetry(opts: {
   }
 
   if (subsequentPairs.length) {
-    const providerReset = await withConversationWriteLock(
+    const providerReset = await detachRuntimeSessionForResend({
       conversationKey,
-      async () => {
-        if (
-          areConversationWritesFrozen(conversationKey) ||
-          !isConversationWriteGenerationCurrent(
-            conversationKey,
-            conversationGeneration,
-          )
-        ) {
-          return false;
-        }
-        const catalog = await conversationRepository.getCatalogEntry({
-          system: retryStorageSystem,
-          kind:
-            resolveDisplayConversationKind(item) === "paper"
-              ? "paper"
-              : "global",
-          conversationKey,
-        });
-        const detached = await detachProviderForEdit(conversationKey, catalog);
-        if (!detached) return false;
-        if (retryStorageSystem === "codex") {
-          clearCodexNativeReadLedgerForConversation({
-            conversationKey,
-            instanceID: catalog?.instanceID,
-          });
-        }
-        return isConversationWriteGenerationCurrent(
-          conversationKey,
-          conversationGeneration,
-        );
-      },
-    );
+      conversationGeneration,
+      storageSystem: retryStorageSystem,
+      kind:
+        resolveDisplayConversationKind(item) === "paper" ? "paper" : "global",
+    });
     if (!providerReset) {
       appLogger.warn(
         "LLM: editUserTurnAndRetry — provider history could not be detached",
@@ -8472,11 +8449,14 @@ async function buildAgentRuntimeRequest(
     readerSelection:
       getReaderSelectionForSurface(
         readerRuntimeKeyForSystem(
-          params.effectiveRequestConfig.authMode === "codex_app_server"
-            ? "codex"
-            : params.effectiveRequestConfig.modelProviderLabel === "Claude Code"
-              ? "claude_code"
-              : "upstream",
+          params.conversationSystem ||
+            resolveEffectiveConversationSystem({
+              item: params.item,
+              authMode: params.effectiveRequestConfig.authMode,
+              providerProtocol: params.effectiveRequestConfig.providerProtocol,
+              modelProviderLabel:
+                params.effectiveRequestConfig.modelProviderLabel,
+            }),
         ),
         params.surface || resolveSurfaceForMountedItem(params.item),
       ) || undefined,
@@ -8568,14 +8548,13 @@ function buildAgentEngineDeps(
     getConversationKey,
     buildLLMHistoryMessages,
     buildAgentRuntimeRequest: async (requestParams) => {
-      const runtimeRequest = await buildAgentRuntimeRequest(
-        panelBody && !requestParams.surface
-          ? {
-              ...requestParams,
-              surface: resolveSelectionSurfaceForBody(panelBody),
-            }
-          : requestParams,
-      );
+      const runtimeRequest = await buildAgentRuntimeRequest({
+        ...requestParams,
+        conversationSystem: effectiveConversationSystem,
+        ...(panelBody && !requestParams.surface
+          ? { surface: resolveSelectionSurfaceForBody(panelBody) }
+          : {}),
+      });
       // The agent turn's papers are final here: read their PDF page text
       // while the agent works, so its quote cards can be checked at the end.
       void prewarmQuoteSourcePageText({
@@ -8617,6 +8596,24 @@ function buildAgentEngineDeps(
     normalizePaperContexts,
     includeAutoLoadedPaperContext,
     findLatestRetryPair,
+    detachRuntimeSessionForResend: (conversationKey: number) =>
+      currentItem
+        ? detachRuntimeSessionForResend({
+            conversationKey,
+            conversationGeneration:
+              conversationGeneration ??
+              getConversationWriteGeneration(conversationKey),
+            storageSystem:
+              resolveConversationStorageSystemForItem({
+                item: currentItem,
+                conversationSystem: effectiveConversationSystem,
+              }) || effectiveConversationSystem,
+            kind:
+              resolveDisplayConversationKind(currentItem) === "paper"
+                ? "paper"
+                : "global",
+          })
+        : Promise.resolve(false),
     reconstructRetryPayload,
     isReasoningExpandedByDefault,
     createQueuedRefresh: (refresh) => createQueuedRefresh(refresh, panelBody),
@@ -10604,6 +10601,8 @@ type MountedAssistantView = {
   quoteOverride?: Message["quoteDisplayOverride"];
   /** The web markers the answer was drawn with (see webSourceAnchorsKey). */
   webSourceAnchorsKey: string;
+  /** The figures the answer was drawn with (see answerFigureIndexKey). */
+  answerFiguresKey: string;
   answer?: HTMLElement;
   streaming?: boolean;
   documentId?: string;
@@ -10794,6 +10793,9 @@ function updateMountedAssistantViews(
     )
       return false;
   }
+  const answerFigures = getConversationAnswerFigures(
+    chatHistory.get(getConversationKey(item)) || [],
+  );
   for (const message of messages) {
     const view = views.get(message)!;
     // As the full render: the live events stand in until the run is cached.
@@ -10803,6 +10805,7 @@ function updateMountedAssistantViews(
       : message.pendingAgentTraceEvents || [];
     const webSourceAnchors = getMessageWebSourceAnchors(message, events);
     const anchorsKey = webSourceAnchorsKey(webSourceAnchors);
+    const figuresKey = answerFiguresKeyForText(message.text, answerFigures);
     let interleaved = false;
     if (view.trace) {
       const trace = renderAgentTrace({
@@ -10814,6 +10817,7 @@ function updateMountedAssistantViews(
         previous: view.trace,
         readOnly: isChatPanelReadOnly(body),
         actionSummaryHost: view.actionSummaryHost,
+        answerFigures,
         onInterleavedText: () => {
           interleaved = true;
         },
@@ -10829,7 +10833,8 @@ function updateMountedAssistantViews(
       message.text !== view.text ||
       message.quoteCitations !== view.quoteCitations ||
       message.quoteDisplayOverride !== view.quoteOverride ||
-      anchorsKey !== view.webSourceAnchorsKey
+      anchorsKey !== view.webSourceAnchorsKey ||
+      figuresKey !== view.answerFiguresKey
     ) {
       const expandedQuoteCards = collectExpandedQuoteCardKeys(view.answer);
       if (!view.answer) {
@@ -10852,6 +10857,7 @@ function updateMountedAssistantViews(
         assistantMessage: message,
         pairedUserMessage: view.user,
         webSourceAnchors,
+        answerFigures,
         incremental: true,
         onContentRendered: () =>
           scheduleChatScrollReconciliation(getConversationKey(item), box),
@@ -10861,6 +10867,7 @@ function updateMountedAssistantViews(
       view.quoteCitations = message.quoteCitations;
       view.quoteOverride = message.quoteDisplayOverride;
       view.webSourceAnchorsKey = anchorsKey;
+      view.answerFiguresKey = figuresKey;
       updateStreamingTurnNavigator(body, message);
       if (message.text) {
         view.bubble.classList.toggle("streaming", Boolean(message.streaming));
@@ -10989,6 +10996,7 @@ function renderChatForPanel(
   // closes; they are only hidden from the render.
   const history = filterMessagesInPendingTurns(conversationKey, rawHistory);
   preloadWebSourceAnchors(body, item, history);
+  const answerFigures = getConversationAnswerFigures(rawHistory);
   const requestedRerenders = options.rerenderAssistantMessages;
   const renderedWrappers = requestedRerenders?.size
     ? (Array.from(chatBox.children) as HTMLElement[])
@@ -12272,6 +12280,7 @@ function renderChatForPanel(
               events: traceEvents,
               readOnly: isChatPanelReadOnly(body),
               actionSummaryHost,
+              answerFigures,
               onTraceMissing:
                 agentRunId && !hasCachedTrace
                   ? () => {
@@ -12317,6 +12326,7 @@ function renderChatForPanel(
               assistantMessage: msg,
               pairedUserMessage: previousUserMessage,
               webSourceAnchors,
+              answerFigures,
               onContentRendered: () => {
                 scheduleChatScrollReconciliation(conversationKey, chatBox);
               },
@@ -12422,6 +12432,7 @@ function renderChatForPanel(
           quoteCitations: msg.quoteCitations,
           quoteOverride: msg.quoteDisplayOverride,
           webSourceAnchorsKey: webSourceAnchorsKey(webSourceAnchors),
+          answerFiguresKey: answerFiguresKeyForText(msg.text, answerFigures),
           reasoning: mountedReasoning,
         });
       }

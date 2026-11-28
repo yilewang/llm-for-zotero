@@ -1,3 +1,4 @@
+import type { AnswerFigureIndex } from "../../agent/figures/answerFigures";
 import type {
   Message,
   ReasoningProviderKind,
@@ -30,12 +31,7 @@ export {
   getConversationWriteGeneration,
   isConversationWriteGenerationCurrent,
 } from "../../shared/conversationWriteFence";
-import {
-  areConversationWritesFrozen,
-  bumpConversationWriteGeneration,
-  getConversationWriteGeneration,
-  isConversationWriteGenerationCurrent,
-} from "../../shared/conversationWriteFence";
+import { bumpConversationWriteGeneration } from "../../shared/conversationWriteFence";
 import { positiveIntOrZero } from "../../core/values";
 // =============================================================================
 // Module State
@@ -468,6 +464,8 @@ export type ResponseActionTarget = {
   generatedImages?: GeneratedChatImage[];
   webSourceAnchors?: WebSourceAnchor[];
   agentRunId?: string;
+  /** The figures the answer's `[[figure:ID]]` tokens place. */
+  answerFigures?: AnswerFigureIndex;
 };
 
 export type ResponseActionKind = "copy" | "note" | "fork" | "delete" | "expand";

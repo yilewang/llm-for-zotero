@@ -4,17 +4,42 @@
  *
  * The bridge server is the only fake. Its address is a fake custom bridge
  * URL, and `fetch` answers that address from a script: `/run-turn` streams
- * the script's lines, `/resolve-confirmation` records the answer, and other
- * paths answer 404. Every other request (the plugin's own Zotero MCP server)
+ * the script's lines, `/resolve-confirmation` records the answer,
+ * `/session-info` reports a session for the chat, `/invalidate-session` counts
+ * the call, and other paths answer 404. Every other request (the plugin's own Zotero MCP server)
  * goes to the real `fetch`. A script step can also call a tool on the
  * plugin's MCP endpoint with the scope token the turn handed the bridge, as
  * Claude would, so the per-turn scope, tool activity, and review cards run
  * for real.
  */
 
+import {
+  canSteerTurn,
+  steerTurn,
+  type TurnSteerResult,
+} from "../../agent/steering/turnSteering";
+import { withConversationWriteLock } from "../../shared/conversationWriteFence";
 import { config } from "../../../package.json";
-import { sendAgentTurn } from "./agentMode/agentEngine";
+import { retryAgentTurn, sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests, getConversationKey } from "./chat";
+import { bindProvisionedConversationKey } from "./conversationIdentity";
+import { createClaudePaperConversation } from "../../claudeCode/store";
+import { panelPaperPdfContext } from "./antigravityTurnReplay";
+import {
+  detachRuntimeSessionForResend,
+  finishPendingRuntimeSessionResets,
+  PENDING_RESET_REFUSAL,
+} from "./runtimeSessionReset";
+import {
+  buildClaudeScope,
+  updateClaudeRuntimeRetention,
+} from "../../claudeCode/runtime";
+import { getClaudeConversationSummary } from "../../claudeCode/store";
+import { buildScopedConversationKey } from "../../shared/conversationScopedKey";
+import {
+  CONVERSATION_CLEANUP_JOBS_TABLE,
+  enqueueConversationCleanupJob,
+} from "../../core/conversations/conversationCleanupJobs";
 import { getCoreAgentRuntime } from "../../agent";
 import {
   bindClaudeBridgeConversationSystem,
@@ -29,6 +54,7 @@ import { getAgentRunTrace } from "../../agent/store/traceStore";
 import { createAbortController } from "../../utils/apiHelpers";
 import { getAbortController, setAbortController } from "./state";
 import type { AgentEvent, AgentRuntimeOutcome } from "../../agent/types";
+import type { SelectedTextContext } from "../../shared/types";
 import {
   isNativeZoteroMcpToolsEnabled,
   setNativeZoteroMcpToolsEnabled,
@@ -50,7 +76,22 @@ export type FakeBridgeStep =
   /** Stops the turn the way the panel's Stop button does. */
   | { abort: true }
   /** Moves the conversation to a new write generation, as Clear does. */
-  | { bumpGeneration: true };
+  | { bumpGeneration: true }
+  /**
+   * The user steers `steer` into the turn, as the composer's Steer button
+   * does; the fake bridge answers `/steer-turn` with `answer`.
+   */
+  | {
+      steer: string;
+      answer: { status: "delivered" } | { status: "rejected"; reason: string };
+    };
+
+/** One retry after the turn; several run in order. */
+export type ExternalTurnRetry = {
+  steps: FakeBridgeStep[];
+  /** The bridge's `/invalidate-session` answers 500 during this retry. */
+  invalidateFails?: boolean;
+};
 
 export type ExternalTurnScenario = {
   question: string;
@@ -59,9 +100,47 @@ export type ExternalTurnScenario = {
   mcp?: boolean;
   /** Answers every review card the turn shows; unset leaves them open. */
   approve?: boolean;
+  /** Passages the user selected or quoted for the turn. */
+  selectedTextContexts?: SelectedTextContext[];
+  /**
+   * After the turn, retries it through the agent engine's retry, as the
+   * panel's Retry does, against these bridge steps.
+   */
+  retry?: ExternalTurnRetry | ExternalTurnRetry[];
+  /**
+   * After the turn, a "keep warm" retain of the chat's session is held at
+   * the bridge while a Retry/Edit reset runs, then let through.
+   */
+  retainDuringReset?: boolean;
+  /**
+   * The bridge holds its end-of-turn `/session-info` report until the
+   * fixture has tried a write under the chat's lock.
+   */
+  holdSessionInfo?: boolean;
+  /**
+   * After the retries, a pending drop of the chat's current session is
+   * stored, as a turn deletion whose bridge reply was lost leaves one.
+   */
+  plantPendingDrop?: boolean;
+  /** After the retries, a "keep warm" retain of the chat; records its hint. */
+  retainAfterRetries?: boolean;
+  /** After the retries, the user sends these next messages, in order. */
+  followUps?: Array<{
+    question: string;
+    steps: FakeBridgeStep[];
+    /** The bridge's `/invalidate-session` answers 500 during this turn. */
+    invalidateFails?: boolean;
+  }>;
+  /**
+   * Sends the panel paper's PDF file with the turn, as the paper chip's
+   * "PDF file" source does.
+   */
+  localPdf?: boolean;
 };
 
 export type ExternalTurnResult = {
+  /** The chat the turn ran in. */
+  conversationKey: number;
   outcomeKind: AgentRuntimeOutcome["kind"] | "threw";
   outcomeText: string;
   /** Types of the events the panel received, in order. */
@@ -76,6 +155,10 @@ export type ExternalTurnResult = {
     mcpHeaderNames: string[];
     allowedTools: string[];
     scopeToken: string;
+    /** The prompt text the bridge received as the user's words. */
+    userText: string;
+    /** The turn context the bridge places before the user's words. */
+    turnContext: string;
   } | null;
   /** Answers the plugin sent to `/resolve-confirmation`. */
   confirmationAnswers: Array<{ requestId: string; approved: boolean }>;
@@ -85,20 +168,110 @@ export type ExternalTurnResult = {
   scopeLiveAfterTurn: boolean | null;
   /** How many times the plugin called `/run-turn`. */
   runTurnCalls: number;
+  /** Calls to the bridge's `/invalidate-session`, before the retry and after. */
+  invalidateSessionCalls: { beforeRetry: number; afterRetry: number };
+  /**
+   * Each retry in order: its `/invalidate-session` calls, and what its
+   * `/run-turn` asked of the bridge (null when it sent none).
+   */
+  retries: Array<{
+    invalidateCalls: number;
+    /** The panel's status line when the retry ended. */
+    status: string;
+    payload: ExternalTurnResult["retryTurnPayload"];
+  }>;
+  /**
+   * Each follow-up in order: its `/invalidate-session` calls, the panel's
+   * status line when it ended, and what its `/run-turn` asked of the bridge
+   * (null when it sent none).
+   */
+  followUps: Array<{
+    invalidateCalls: number;
+    status: string;
+    /** The session the bridge resumed for it (null: a fresh one). */
+    resumed: string | null;
+    payload: ExternalTurnResult["retryTurnPayload"];
+  }>;
+  /**
+   * With `retainDuringReset`: whether the reset succeeded, the session the
+   * fake bridge maps the chat to afterwards, and the chat's saved session.
+   */
+  /** With `retainAfterRetries`: the session hint the retain sent ("" none). */
+  retainHint?: string;
+  /**
+   * With `holdSessionInfo`: whether a write under the chat's lock finished
+   * while the bridge held its session report.
+   */
+  lockFreeWhileReportHeld?: boolean;
+  /** With `plantPendingDrop`: the session whose drop was planted. */
+  plantedSession?: string;
+  /** With `retainAfterRetries`: whether its retain reached the bridge. */
+  retainReachedBridge?: boolean;
+  retainRace?: {
+    resetOk: boolean;
+    bridgeMapping: string | null;
+    savedSessionId: string;
+  };
+  /** What the last retry's `/run-turn` asked of the bridge; null without retry. */
+  retryTurnPayload: {
+    providerSessionId: string;
+    forceFreshSession: boolean;
+    userText: string;
+  } | null;
   /** How many times the runtime's runTurn was called. */
   runtimeCalls: number;
+  /** Bodies the plugin sent to `/steer-turn`. */
+  steerRequests: Array<Record<string, unknown>>;
+  /** What steering answered the composer, per `steer` step. */
+  steerResults: TurnSteerResult[];
+  /** Whether the conversation could still be steered after the turn. */
+  steerableAfterTurn: boolean;
+  /** The local PDF files each `/run-turn` payload carried, in order. */
+  localDocumentPaths: string[][];
 };
 
 type ScriptState = {
   steps: FakeBridgeStep[];
   runTurnCalls: number;
+  invalidateSessionCalls: number;
+  invalidateFails: boolean;
+  /**
+   * Bumped when the fake drops the chat's session or starts a fresh one, so
+   * `/session-info` reports a new session id, as the real bridge does.
+   */
+  sessionGeneration: number;
+  /** The session the fake bridge maps the chat to, as the real one keeps. */
+  bridgeMapping: string | null;
+  /** While set, a retain waits for it before the bridge maps its session. */
+  retainGate: Promise<void> | null;
+  /** While set, `/session-info` waits for it before answering. */
+  sessionInfoGate: Promise<void> | null;
+  sessionInfoRequests: number;
+  retentionRequests: number;
+  /** The session hint of the latest retain ("" for none). */
+  lastRetainHint: string;
+  /** The session the latest `/run-turn` resumed (null: a fresh one). */
+  lastResumed: string | null;
+
   payload: Record<string, unknown> | null;
+  localDocumentPaths: string[][];
   confirmationAnswers: Array<{ requestId: string; approved: boolean }>;
   confirmationWaiters: Array<() => void>;
   mcpCallResults: Array<{ ok: boolean; text: string }>;
   abort: () => void;
   bump: () => void;
+  steer: (text: string) => Promise<TurnSteerResult>;
+  steerAnswers: Array<Record<string, unknown>>;
+  steerRequests: Array<Record<string, unknown>>;
+  steerResults: TurnSteerResult[];
 };
+
+/** The session the fake holds for a chat: a new one after each reset. */
+function fakeSessionId(state: ScriptState, conversationKey: string): string {
+  return `fake-claude-session-${conversationKey}${
+    state.sessionGeneration ? `-${state.sessionGeneration}` : ""
+  }`;
+}
 
 function scopeTokenFromPayload(payload: Record<string, unknown> | null): {
   token: string;
@@ -223,6 +396,9 @@ function streamScript(
           await new Promise((resolve) => setTimeout(resolve, 50));
         } else if ("bumpGeneration" in step) {
           state.bump();
+        } else if ("steer" in step) {
+          state.steerAnswers.push(step.answer);
+          state.steerResults.push(await state.steer(step.steer));
         }
       }
     } finally {
@@ -285,7 +461,87 @@ function installFakeBridgeFetch(state: ScriptState): () => void {
     if (path === "/run-turn") {
       state.runTurnCalls += 1;
       state.payload = body;
+      const runMetadata = (body.metadata || {}) as Record<string, unknown>;
+      // What the bridge resumes: its mapping, unless told to start fresh.
+      state.lastResumed =
+        runMetadata.forceFreshSession === true ? null : state.bridgeMapping;
+      if (runMetadata.forceFreshSession === true) state.sessionGeneration += 1;
+      state.bridgeMapping = fakeSessionId(
+        state,
+        String(body.conversationKey ?? ""),
+      );
+      const runtimeRequest = (body.runtimeRequest || {}) as {
+        localDocuments?: unknown;
+      };
+      state.localDocumentPaths.push(
+        (Array.isArray(runtimeRequest.localDocuments)
+          ? runtimeRequest.localDocuments
+          : []
+        ).map((document: { absolutePath?: unknown }) =>
+          String(document?.absolutePath || ""),
+        ),
+      );
       return streamScript(state, init?.signal || undefined);
+    }
+    if (path === "/steer-turn") {
+      state.steerRequests.push(body);
+      return jsonResponse(200, state.steerAnswers.shift() ?? {});
+    }
+    if (path.startsWith("/session-info?")) {
+      // The session the real bridge reports after a turn; the panel saves
+      // its id on the chat.
+      const query = new URLSearchParams(path.slice("/session-info?".length));
+      const conversationKey = query.get("conversationKey") || "";
+      const scopeType = query.get("scopeType") || undefined;
+      const scopeId = query.get("scopeId") || undefined;
+      state.sessionInfoRequests += 1;
+      if (state.sessionInfoGate) await state.sessionInfoGate;
+      // The session the bridge maps the chat to; none after a reset.
+      return jsonResponse(200, {
+        session: state.bridgeMapping
+          ? {
+              originalConversationKey: conversationKey,
+              scopedConversationKey: buildScopedConversationKey(
+                Number(conversationKey),
+                { scopeType, scopeId },
+              ),
+              providerSessionId: state.bridgeMapping,
+              scopeType,
+              scopeId,
+              scopeLabel: query.get("scopeLabel") || undefined,
+            }
+          : null,
+      });
+    }
+    if (path === "/healthz") {
+      // A bridge that reads local PDF paths, as the bundled one does.
+      return jsonResponse(200, {
+        ok: true,
+        protocolVersion: 2,
+        capabilities: ["local_pdf_paths"],
+      });
+    }
+    if (path === "/runtime-retention") {
+      state.retentionRequests += 1;
+      if (body.retain === true)
+        state.lastRetainHint = String(body.providerSessionId || "");
+      if (body.retain === true) {
+        if (state.retainGate) await state.retainGate;
+        // A retain with a session hint maps it, as the bridge adapter does.
+        if (
+          typeof body.providerSessionId === "string" &&
+          body.providerSessionId
+        )
+          state.bridgeMapping = body.providerSessionId;
+      }
+      return jsonResponse(200, { retained: body.retain === true });
+    }
+    if (path === "/invalidate-session") {
+      state.invalidateSessionCalls += 1;
+      if (state.invalidateFails) return jsonResponse(500, { error: "down" });
+      state.sessionGeneration += 1;
+      state.bridgeMapping = null;
+      return jsonResponse(200, { invalidated: true });
     }
     if (path === "/resolve-confirmation") {
       state.confirmationAnswers.push({
@@ -313,6 +569,21 @@ export async function exerciseClaudeBridgeTurn(
   scenario: ExternalTurnScenario,
 ): Promise<ExternalTurnResult> {
   const { body, item } = panel;
+  if (
+    scenario.retry ||
+    scenario.retainDuringReset ||
+    scenario.plantPendingDrop ||
+    scenario.holdSessionInfo
+  ) {
+    // A retry resets the chat's Claude Code session, which needs the chat's
+    // Claude Code record, as a real Claude Code chat has.
+    const created = await createClaudePaperConversation(
+      item.libraryID,
+      item.id,
+    );
+    if (!created) throw new Error("Could not create a Claude Code chat");
+    bindProvisionedConversationKey(item, created.conversationKey);
+  }
   const key = getConversationKey(item);
   const deps = buildAgentEngineDepsForTests(
     item,
@@ -323,12 +594,28 @@ export async function exerciseClaudeBridgeTurn(
   const state: ScriptState = {
     steps: scenario.steps,
     runTurnCalls: 0,
+    invalidateSessionCalls: 0,
+    invalidateFails: false,
+    sessionGeneration: 0,
+    bridgeMapping: null,
+    retainGate: null,
+    sessionInfoGate: null,
+    sessionInfoRequests: 0,
+    retentionRequests: 0,
+    lastRetainHint: "",
+    lastResumed: null,
+
+    localDocumentPaths: [],
     payload: null,
     confirmationAnswers: [],
     confirmationWaiters: [],
     mcpCallResults: [],
     abort: () => deps.currentAbortController(key)?.abort(),
     bump: () => void bumpConversationWriteGeneration(key),
+    steer: (text) => steerTurn(key, text),
+    steerAnswers: [],
+    steerRequests: [],
+    steerResults: [],
   };
   const bridgeRuntime = bindClaudeBridgeConversationSystem(
     createExternalBackendBridgeRuntime({
@@ -401,12 +688,223 @@ export async function exerciseClaudeBridgeTurn(
   const previousController = getAbortController(key);
   setAbortController(key, createAbortController());
   try {
-    await sendAgentTurn(
-      { body, item, question: scenario.question },
+    // As the send flow does: the PDF paper, and its file resolved for the turn.
+    const pdfPaperContexts = scenario.localPdf
+      ? [panelPaperPdfContext(item)]
+      : undefined;
+    const localDocuments = pdfPaperContexts
+      ? await deps.resolveLocalPdfResources(pdfPaperContexts)
+      : undefined;
+    let releaseSessionInfo: (() => void) | undefined;
+    if (scenario.holdSessionInfo) {
+      state.sessionInfoGate = new Promise<void>((resolve) => {
+        releaseSessionInfo = resolve;
+      });
+    }
+    const sending = sendAgentTurn(
+      {
+        body,
+        item,
+        question: scenario.question,
+        ...(scenario.selectedTextContexts
+          ? { selectedTextContexts: scenario.selectedTextContexts }
+          : {}),
+        ...(pdfPaperContexts ? { pdfPaperContexts, localDocuments } : {}),
+      },
       deps,
     ).catch((error) => {
       threw ||= error instanceof Error ? error.message : String(error);
     });
+    let lockFreeWhileReportHeld: boolean | undefined;
+    if (releaseSessionInfo) {
+      for (let i = 0; i < 250 && !state.sessionInfoRequests; i += 1)
+        await Zotero.Promise.delay(20);
+      if (!state.sessionInfoRequests)
+        throw new Error("The turn never asked the bridge for its session");
+      // A save, Clear or send of the chat takes its lock; a held report
+      // must not hold it.
+      lockFreeWhileReportHeld = await Promise.race([
+        withConversationWriteLock(key, async () => true),
+        Zotero.Promise.delay(3_000).then(() => false),
+      ]);
+      releaseSessionInfo();
+      state.sessionInfoGate = null;
+    }
+    await sending;
+    let retainRace: ExternalTurnResult["retainRace"];
+    if (scenario.retainDuringReset) {
+      let release!: () => void;
+      state.retainGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const retaining = updateClaudeRuntimeRetention(getCoreAgentRuntime(), {
+        conversationKey: key,
+        scope: buildClaudeScope({
+          libraryID: item.libraryID,
+          kind: "paper",
+          paperItemID: item.id,
+        }),
+        mountId: "fixture-mount",
+        retain: true,
+      }).catch(() => false);
+      for (let i = 0; i < 100 && !state.retentionRequests; i += 1)
+        await Zotero.Promise.delay(20);
+      const resetting = detachRuntimeSessionForResend({
+        conversationKey: key,
+        conversationGeneration: getConversationWriteGeneration(key),
+        storageSystem: "claude_code",
+        kind: "paper",
+      }).catch(() => false);
+      await Zotero.Promise.delay(200);
+      release();
+      const [, resetOk] = await Promise.all([retaining, resetting]);
+      state.retainGate = null;
+      retainRace = {
+        resetOk,
+        bridgeMapping: state.bridgeMapping,
+        savedSessionId: String(
+          (await getClaudeConversationSummary(key))?.providerSessionId || "",
+        ),
+      };
+    }
+    const invalidatedBeforeRetry = state.invalidateSessionCalls;
+    let retryTurnPayload: ExternalTurnResult["retryTurnPayload"] = null;
+    const retries: ExternalTurnResult["retries"] = [];
+    const retryList = Array.isArray(scenario.retry)
+      ? scenario.retry
+      : scenario.retry
+        ? [scenario.retry]
+        : [];
+    for (const retry of retryList) {
+      const firstPayload = state.payload;
+      const invalidatedBefore = state.invalidateSessionCalls;
+      state.steps = retry.steps;
+      state.invalidateFails = Boolean(retry.invalidateFails);
+      setAbortController(key, createAbortController());
+      await retryAgentTurn(
+        body,
+        item,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        deps,
+      ).catch((error) => {
+        threw ||= error instanceof Error ? error.message : String(error);
+      });
+      const retried = state.payload !== firstPayload ? state.payload : null;
+      const metadata = (retried?.metadata || {}) as Record<string, unknown>;
+      retryTurnPayload = retried
+        ? {
+            providerSessionId: String(retried.providerSessionId ?? ""),
+            forceFreshSession: metadata.forceFreshSession === true,
+            userText: String(retried.userText ?? ""),
+          }
+        : null;
+      retries.push({
+        invalidateCalls: state.invalidateSessionCalls - invalidatedBefore,
+        status: body.querySelector("#llm-status")?.textContent?.trim() || "",
+        payload: retryTurnPayload,
+      });
+      state.invalidateFails = false;
+    }
+    if (scenario.plantPendingDrop) {
+      const summary = await getClaudeConversationSummary(key);
+      await enqueueConversationCleanupJob({
+        operation: "claude_invalidate",
+        system: "claude_code",
+        conversationKey: key,
+        instanceID: summary?.instanceID,
+        conversationKind: "paper",
+        libraryID: item.libraryID,
+        paperItemID: item.id,
+        providerScope: buildClaudeScope({
+          libraryID: item.libraryID,
+          kind: "paper",
+          paperItemID: item.id,
+        }),
+        providerSessionId: String(summary?.providerSessionId || ""),
+      });
+      // Not due for an hour, so the background worker cannot finish the
+      // drop before the next turn: that turn must start fresh on its own.
+      await Zotero.DB.queryAsync(
+        `UPDATE ${CONVERSATION_CLEANUP_JOBS_TABLE} SET next_attempt_at = ? WHERE conversation_key = ?`,
+        [Date.now() + 60 * 60 * 1000, key],
+      );
+    }
+    const plantedSession = scenario.plantPendingDrop
+      ? String(
+          (await getClaudeConversationSummary(key))?.providerSessionId || "",
+        )
+      : "";
+    let retainHint: string | undefined;
+    let retainReachedBridge: boolean | undefined;
+    if (scenario.retainAfterRetries) {
+      const retainsBefore = state.retentionRequests;
+      await updateClaudeRuntimeRetention(getCoreAgentRuntime(), {
+        conversationKey: key,
+        scope: buildClaudeScope({
+          libraryID: item.libraryID,
+          kind: "paper",
+          paperItemID: item.id,
+        }),
+        mountId: "fixture-mount",
+        retain: true,
+      }).catch(() => false);
+      retainHint = state.lastRetainHint;
+      retainReachedBridge = state.retentionRequests > retainsBefore;
+    }
+    const followUps: ExternalTurnResult["followUps"] = [];
+    for (const followUp of scenario.followUps || []) {
+      const beforePayload = state.payload;
+      const invalidatedBefore = state.invalidateSessionCalls;
+      state.steps = followUp.steps;
+      state.invalidateFails = Boolean(followUp.invalidateFails);
+      setAbortController(key, createAbortController());
+      // The first step of the panel's send (sendFlowController) for a
+      // runtime chat: finish a reset an earlier Retry left pending.
+      const ready = await finishPendingRuntimeSessionResets({
+        conversationKey: key,
+        storageSystem: "claude_code",
+      }).catch(() => false);
+      if (!ready) {
+        followUps.push({
+          invalidateCalls: state.invalidateSessionCalls - invalidatedBefore,
+          resumed: null,
+          status: PENDING_RESET_REFUSAL,
+          payload: null,
+        });
+        state.invalidateFails = false;
+        continue;
+      }
+      await sendAgentTurn(
+        { body, item, question: followUp.question },
+        deps,
+      ).catch((error) => {
+        threw ||= error instanceof Error ? error.message : String(error);
+      });
+      const sent = state.payload !== beforePayload ? state.payload : null;
+      const metadata = (sent?.metadata || {}) as Record<string, unknown>;
+      followUps.push({
+        invalidateCalls: state.invalidateSessionCalls - invalidatedBefore,
+        resumed: sent ? state.lastResumed : null,
+        status: body.querySelector("#llm-status")?.textContent?.trim() || "",
+        payload: sent
+          ? {
+              providerSessionId: String(sent.providerSessionId ?? ""),
+              forceFreshSession: metadata.forceFreshSession === true,
+              userText: String(sent.userText ?? ""),
+            }
+          : null,
+      });
+      state.invalidateFails = false;
+    }
     const { token, headerNames } = scopeTokenFromPayload(state.payload);
     const scopeLiveAfterTurn = token
       ? (await callMcpEndpoint(token, "library_search", { query: "x" })).ok
@@ -416,6 +914,7 @@ export async function exerciseClaudeBridgeTurn(
     const trace = runId ? await getAgentRunTrace(runId) : null;
     const finished = outcome as AgentRuntimeOutcome | null;
     return {
+      conversationKey: key,
       outcomeKind: finished ? finished.kind : "threw",
       outcomeText: finished
         ? finished.kind === "completed"
@@ -441,16 +940,53 @@ export async function exerciseClaudeBridgeTurn(
               ? (state.payload.allowedTools as string[])
               : [],
             scopeToken: token,
+            userText: String(state.payload.userText ?? ""),
+            turnContext: String(
+              (state.payload.runtimeRequest as { turnContext?: unknown })
+                ?.turnContext ?? "",
+            ),
           }
         : null,
       confirmationAnswers: state.confirmationAnswers,
       mcpCallResults: state.mcpCallResults,
       scopeLiveAfterTurn,
       runTurnCalls: state.runTurnCalls,
+      invalidateSessionCalls: {
+        beforeRetry: invalidatedBeforeRetry,
+        afterRetry: state.invalidateSessionCalls - invalidatedBeforeRetry,
+      },
+      retryTurnPayload,
+      retries,
+      followUps,
+      ...(retainRace ? { retainRace } : {}),
+      ...(retainHint !== undefined ? { retainHint } : {}),
+      ...(scenario.plantPendingDrop ? { plantedSession } : {}),
+      ...(lockFreeWhileReportHeld !== undefined
+        ? { lockFreeWhileReportHeld }
+        : {}),
+      ...(retainReachedBridge !== undefined ? { retainReachedBridge } : {}),
       runtimeCalls,
+      steerRequests: state.steerRequests,
+      steerResults: state.steerResults,
+      steerableAfterTurn: canSteerTurn(key),
+      localDocumentPaths: state.localDocumentPaths,
     };
   } finally {
     setAbortController(key, previousController);
+    // A failed reset leaves a cleanup job for the chat this fixture made;
+    // the background worker would send it to the real bridge once the fake
+    // is gone. A chat the fixture did not make keeps its jobs.
+    if (
+      scenario.retry ||
+      scenario.retainDuringReset ||
+      scenario.plantPendingDrop ||
+      scenario.holdSessionInfo
+    ) {
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE} WHERE conversation_key = ?`,
+        [key],
+      ).catch(() => undefined);
+    }
     restoreFetch();
     setNativeZoteroMcpToolsEnabled(mcpBefore);
     setPrefRaw("claudeCodeBridgeMode", prefsBefore.claudeCodeBridgeMode);

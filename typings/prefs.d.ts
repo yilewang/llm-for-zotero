@@ -70,6 +70,7 @@ declare namespace _ZoteroTypes {
       "conversationSystem": string;
       "enableCodexAppServerMode": boolean;
       "codexAppServerModel": string;
+      "codexAppServerCatalogDefaultModel": string;
       "codexAppServerReasoning": string;
       "codexAppServerPath": string;
       "codexHome": string;

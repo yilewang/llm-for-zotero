@@ -39,6 +39,8 @@ import { releaseClaudeRuntimeForBody } from "../../claudeCode/runtimeRetention";
 import { getContextSourceModeCssClassName } from "../../services/paperContent/contextSourceModes";
 import { resolvePaperContextRefFromItem } from "../../services/paperContent/paperAttribution";
 import { buildUI } from "./buildUI";
+import { attachComposerTextSizeController } from "./setupHandlers/controllers/composerTextSizeController";
+import { createMenuRegistry } from "./setupHandlers/controllers/menuRegistry";
 import { createContextIcon } from "./contextIcons";
 import { composeContextStore } from "./contexts/composeContextStore";
 import {
@@ -1256,10 +1258,26 @@ export function createStandaloneSidePanel(
     for (const selector of [
       "#llm-runtime-mode-toggle",
       ".llm-actions-left",
-      ".llm-actions-right",
+      ".llm-actions-right > .llm-action-slot:not(.llm-text-size-slot)",
     ]) {
-      const element = body.querySelector(selector) as HTMLElement | null;
-      if (element) element.style.display = "none";
+      body.querySelectorAll(selector).forEach((element) => {
+        (element as HTMLElement).style.display = "none";
+      });
+    }
+    // Text size still works: it only changes how the chat reads.
+    const textSizeBtn = body.querySelector(
+      "#llm-text-size",
+    ) as HTMLButtonElement | null;
+    if (textSizeBtn) {
+      textSizeBtn.disabled = false;
+      attachComposerTextSizeController({
+        panelDoc: doc,
+        button: textSizeBtn,
+        container: textSizeBtn.closest(
+          ".llm-compose-area",
+        ) as HTMLElement | null,
+        menus: createMenuRegistry(),
+      });
     }
     // The context row shows the chat's paper, as the main chat would, but
     // greyed: nothing here can change it.
@@ -1349,7 +1367,11 @@ export function createStandaloneSidePanel(
         });
       });
       group.appendChild(openMain);
-      actionsRow.appendChild(group);
+      // Before the right group, so More stays at the row's right end.
+      actionsRow.insertBefore(
+        group,
+        actionsRow.querySelector(".llm-actions-right"),
+      );
     }
     const status = body.querySelector("#llm-status") as HTMLElement | null;
     if (status) setNeutralStatus(status, t("Read-only"));
@@ -1438,6 +1460,7 @@ export function createStandaloneSidePanel(
           body,
           target.contentText,
           target.quoteCitations,
+          target.answerFigures,
         );
         if (status) setStatus(status, t("Copied response"), "ready");
       } else if (action === "expand") {

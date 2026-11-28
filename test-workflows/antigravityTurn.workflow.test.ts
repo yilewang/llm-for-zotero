@@ -38,6 +38,15 @@ describe("workflow: Antigravity turns", function () {
       ],
     },
     {
+      match: /Read slowly so I can steer/,
+      title: "Steerable",
+      steps: [
+        { type: "text", text: "Reading. " },
+        { type: "wait", ms: 500 },
+        { type: "text", text: "Done; steered: {{steers}}." },
+      ],
+    },
+    {
       match: /search my library/,
       title: "Library search",
       steps: [
@@ -169,7 +178,8 @@ describe("workflow: Antigravity turns", function () {
       ],
     },
     {
-      match: /^\/compact$/,
+      // The command is the prompt's first block; the turn's context follows.
+      match: /^\/compact(\n|$)/,
       title: "Compact",
       steps: [{ type: "text", text: "Compacted." }],
     },
@@ -334,6 +344,143 @@ describe("workflow: Antigravity turns", function () {
       (update) => update.sessionUpdate === "user_message_chunk",
     );
     assert.lengthOf(asked, 1, JSON.stringify(session?.history));
+    // The new session holds none of the chat, so its first prompt carries
+    // the chat so far before the turn (A7).
+    const sentText = asked
+      .map((update) =>
+        update.sessionUpdate === "user_message_chunk" &&
+        update.content.type === "text"
+          ? update.content.text
+          : "",
+      )
+      .join("\n");
+    assert.include(sentText, "Local Zotero conversation history");
+    assert.include(sentText, "1. user: Say hello.");
+    assert.include(sentText, "2. assistant: Hello from Antigravity.");
+    assert.isBelow(
+      sentText.indexOf("Local Zotero conversation history"),
+      sentText.indexOf("Say hello again."),
+    );
+  });
+
+  it("retries in a new agy session that has the chat so far but not the replaced answer", async function () {
+    const first = await run({ question: "Say hello." });
+    assert.equal(first.outcomeKind, "completed", JSON.stringify(first));
+    const retried = await run({
+      question: "Say hello again.",
+      conversationKey: first.conversationKey,
+      retry: true,
+    });
+    assert.equal(retried.outcomeKind, "completed", JSON.stringify(retried));
+    // The old session holds the answer the retry replaces.
+    assert.isString(retried.sessionIdBeforeRetry);
+    assert.notEqual(retried.storedSessionId, retried.sessionIdBeforeRetry);
+    const session = store.get(String(retried.storedSessionId));
+    const asked = (session?.history || []).flatMap((update) =>
+      update.sessionUpdate === "user_message_chunk" &&
+      update.content.type === "text"
+        ? [update.content.text]
+        : [],
+    );
+    assert.lengthOf(asked, 1, JSON.stringify(asked));
+    assert.include(asked[0], "1. user: Say hello.");
+    assert.include(asked[0], "2. assistant: Hello from Antigravity.");
+    assert.notInclude(asked[0], "3. user:");
+    assert.include(asked[0], "Say hello again.");
+  });
+
+  it("sends the paper's PDF file again when a turn that sent it is retried", async function () {
+    const pdfPath = String(
+      Zotero.Items.get(fixture.pdfAttachmentId).getFilePath() || "",
+    );
+    assert.isNotEmpty(pdfPath, "the fixture has a PDF file");
+    const retried = await run({
+      question: "What does the PDF say?",
+      localPdf: true,
+      retry: true,
+    });
+    assert.equal(retried.outcomeKind, "completed", JSON.stringify(retried));
+    assert.deepEqual(
+      retried.localDocumentPaths,
+      [[pdfPath], [pdfPath]],
+      "the first turn and its retry both carry the PDF file",
+    );
+    // The retry's new agy session is given the file in its prompt.
+    const session = store.get(String(retried.storedSessionId));
+    const asked = (session?.history || []).flatMap((update) =>
+      update.sessionUpdate === "user_message_chunk" &&
+      update.content.type === "text"
+        ? [update.content.text]
+        : [],
+    );
+    assert.lengthOf(asked, 1, JSON.stringify(asked));
+    assert.include(asked[0], pdfPath);
+  });
+
+  it("sends agy a past chat the user attached, before the question", async function () {
+    const pastPaper = await api.createPaperWithPdfFixture({
+      title: "Antigravity past chat source",
+      pages: ["A disposable paper with a past chat."],
+    });
+    try {
+      const pastPanel = await api.renderPanelForItem(pastPaper.parentItemId);
+      const seeded = await api.seedPanelStoredTurn(
+        pastPanel.panelId,
+        "PASTAGY what was the lab rat called?",
+        "The lab rat was named BISCUIT.",
+      );
+      const result = await run({
+        question: "What was the rat called in my earlier chat?",
+        attachedConversations: [
+          {
+            system: "upstream",
+            conversationKey: seeded.conversationKey,
+            title: "PASTAGY",
+            libraryID: Zotero.Libraries.userLibraryID,
+            kind: "paper",
+            paperItemID: pastPaper.parentItemId,
+          },
+        ],
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      const sent = (
+        store.get(String(result.storedSessionId))?.history || []
+      ).flatMap((update) =>
+        update.sessionUpdate === "user_message_chunk" &&
+        update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      );
+      assert.lengthOf(sent, 1, JSON.stringify(sent));
+      assert.include(sent[0], "Attached past conversations");
+      assert.include(sent[0], "The lab rat was named BISCUIT.");
+      assert.isBelow(
+        sent[0].indexOf("BISCUIT"),
+        sent[0].indexOf("What was the rat called in my earlier chat?"),
+      );
+    } finally {
+      await api.cleanupFixture(pastPaper);
+    }
+  });
+
+  it("lists an Antigravity chat in Add past conversation", async function () {
+    const first = await run({ question: "AGYPAST say hello." });
+    assert.equal(first.outcomeKind, "completed", JSON.stringify(first));
+    const other = await api.createPaperWithPdfFixture({
+      title: "Antigravity picker panel",
+      pages: ["A disposable paper."],
+    });
+    try {
+      const otherPanel = await api.renderPanelForItem(other.parentItemId);
+      const picker = await api.pickPastConversationInPanel(otherPanel.panelId);
+      assert.include(
+        picker.rowRuntimeLabels,
+        "Antigravity",
+        JSON.stringify(picker),
+      );
+    } finally {
+      await api.cleanupFixture(other);
+    }
   });
 
   it("shows agy's permission request as a review card and passes the answer on", async function () {
@@ -429,6 +576,7 @@ describe("workflow: Antigravity turns", function () {
     // that fit agy's budget. The whole core set has to fit.
     assert.sameMembers(session?.directMcpTools || [], [
       "paper_read",
+      "paper_digest",
       "library_retrieve",
       "library_search",
       "library_read",
@@ -496,7 +644,7 @@ describe("workflow: Antigravity turns", function () {
     assert.notInclude(result.deliveredEvents, "tool_call");
   });
 
-  it("offers paper_read without full mode when no reader model can run it", async function () {
+  it("offers paper_read's full mode: agy reads a paper in a session of its own", async function () {
     const result = await run({
       question: "Give me an outline of this paper.",
       mcp: true,
@@ -507,7 +655,130 @@ describe("workflow: Antigravity turns", function () {
       ?.paper_read as { properties?: { mode?: { enum?: string[] } } };
     const modes = schema?.properties?.mode?.enum || [];
     assert.include(modes, "targeted");
-    assert.notInclude(modes, "full");
+    assert.include(modes, "full");
+  });
+
+  it("offers the per-paper reader directly, with agy's own model or a picked reader", async function () {
+    const DIRECT = [
+      "paper_read",
+      "paper_digest",
+      "library_retrieve",
+      "library_search",
+      "library_read",
+      "context_read",
+      "read_attachment",
+      "literature_search",
+      "literature_read",
+      "note_write",
+      "undo",
+      "library_cite",
+    ];
+    for (const readerSelections of [
+      undefined,
+      { antigravity: { kind: "entry", entryId: "antigravity-reader-entry" } },
+    ] as const) {
+      const result = await run({
+        question: "Give me an outline of this paper.",
+        mcp: true,
+        createChild: (launch) => fakeAgy(launch, { fetch: zoteroHttpFetch }),
+        ...(readerSelections ? { readerSelections } : {}),
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      // Offered directly, and the whole direct set fits agy's tool budget.
+      assert.sameMembers(
+        store.get(String(result.storedSessionId))?.directMcpTools || [],
+        DIRECT,
+      );
+    }
+  });
+
+  describe("the paper reader", function () {
+    const READ_PROMPT = "READER-TEST paper text: the marker word is LICHEN.";
+    const readerAgy = (launch: Launch, steps: FakeAcpScenario["steps"]) =>
+      fakeAgy(launch, {
+        scenarios: [{ match: /READER-TEST/, title: "Read", steps }],
+      });
+    const latestSession = () =>
+      store
+        .list()
+        .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+        .at(-1);
+
+    it("reads a paper in a fresh tool-free agy session on the chat's model", async function () {
+      const answer = '{"answer":"LICHEN"}';
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [{ type: "text", text: answer }]),
+        prompt: READ_PROMPT,
+        options: {
+          model: "gemini-4-hydrogen",
+          systemMessages: ["Reply with JSON."],
+        },
+      });
+      assert.equal(result.text, answer, JSON.stringify(result.error));
+      const session = latestSession();
+      assert.equal(session?.model, "gemini-4-hydrogen");
+      assert.include(session?.systemPrompt || "", "Do not use any tool");
+      assert.include(session?.systemPrompt || "", "Reply with JSON.");
+      // No Zotero server: the reader's agy has no MCP tools at all.
+      assert.isUndefined(session?.callableMcpTools);
+      const launch = result.launches[0]!;
+      assert.match(launch.profile.configDir, /[\\/]sessions[\\/]reader$/);
+      assert.match(launch.profile.dataDir, /[\\/]reader-data$/);
+      assert.isFalse(launch.skipPermissions);
+      assert.deepEqual([result.holds, result.releases], [1, 1]);
+    });
+
+    it("keeps agy's own model when the chat uses agy's default", async function () {
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [{ type: "text", text: "read" }]),
+        prompt: READ_PROMPT,
+        options: { model: "antigravity-default" },
+      });
+      assert.equal(result.text, "read", JSON.stringify(result.error));
+      assert.equal(latestSession()?.model, "gemini-4-argon");
+    });
+
+    it("declines a tool agy asks for and fails the read with that reason", async function () {
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [
+            {
+              type: "tool",
+              name: "run_command",
+              kind: "execute",
+              title: "cat paper.txt",
+              askPermission: true,
+              result: "ran",
+            },
+            { type: "text", text: "LICHEN, from the text." },
+          ]),
+        prompt: READ_PROMPT,
+        options: { model: "antigravity-default" },
+      });
+      // agy ends the turn on a declined tool; the read fails with why.
+      assert.match(
+        result.error?.message || "",
+        /asked to use a tool while reading/,
+        JSON.stringify(result),
+      );
+      assert.deepEqual([result.holds, result.releases], [1, 1]);
+    });
+
+    it("stops a read that runs past its time", async function () {
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [
+            { type: "wait", ms: 5_000 },
+            { type: "text", text: "too late" },
+          ]),
+        prompt: READ_PROMPT,
+        options: { model: "antigravity-default", timeoutMs: 200 },
+      });
+      assert.match(result.error?.message || "", /did not answer within/);
+      assert.deepEqual([result.holds, result.releases], [1, 1]);
+    });
   });
 
   it("runs a Zotero write without a card in Auto mode, and asks in Default", async function () {
@@ -603,6 +874,8 @@ describe("workflow: Antigravity turns", function () {
     );
     assert.lengthOf(sent, 1, JSON.stringify(sent));
     assert.notInclude(sent[0], "Original agent-mode Zotero behavior");
+    // A chat's first turn has no history to carry.
+    assert.notInclude(sent[0], "Local Zotero conversation history");
     assert.include(sent[0], "Say hello.");
   });
 
@@ -642,6 +915,59 @@ describe("workflow: Antigravity turns", function () {
     });
   });
 
+  it("sends each quoted passage with its source and question, not only a count", async function () {
+    const quote = "Attention lets every token weigh every other token.";
+    const result = await run({
+      question: "I don't get this sentence.",
+      selectedTextContexts: [
+        { text: quote, source: "model" },
+        {
+          text: "Positional encodings add order information.",
+          source: "model",
+          userQuery: "Why sinusoids?",
+        },
+      ],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    const sent = (
+      store.get(String(result.storedSessionId))?.history || []
+    ).flatMap((update) =>
+      update.sessionUpdate === "user_message_chunk" &&
+      update.content.type === "text"
+        ? [update.content.text]
+        : [],
+    );
+    assert.lengthOf(sent, 1, JSON.stringify(sent));
+    assert.include(
+      sent[0],
+      `Selected text 1 [source=model response]:\n"""\n${quote}\n"""`,
+    );
+    assert.include(
+      sent[0],
+      'Positional encodings add order information.\n"""\nQuestion about this text:\nWhy sinusoids?',
+    );
+    // The user's own words follow the passages they ask about.
+    assert.isAbove(
+      sent[0].indexOf("I don't get this sentence."),
+      sent[0].indexOf(quote),
+    );
+  });
+
+  it("carries the reader model picked for Antigravity, not the agent's", async function () {
+    const result = await run({
+      question: "Say hello.",
+      readerSelections: {
+        agent: { kind: "model", model: "agent-reader" },
+        antigravity: { kind: "model", model: "antigravity-reader" },
+      },
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(result.readerSelection, {
+      kind: "model",
+      model: "antigravity-reader",
+    });
+  });
+
   it("still asks before agy reads a file the user did not attach", async function () {
     const result = await run({
       question: "Please read the attached notes.",
@@ -651,17 +977,96 @@ describe("workflow: Antigravity turns", function () {
     assert.notInclude(result.deliveredText, "codename HARBOR");
   });
 
-  it("sends a slash message to agy alone and offers agy's commands", async function () {
+  const sentBlocks = (result: { storedSessionId?: string }) =>
+    (store.get(String(result.storedSessionId))?.history || []).flatMap(
+      (update) =>
+        update.sessionUpdate === "user_message_chunk" ? [update.content] : [],
+    );
+
+  it("sends a slash message to agy first and on its own, and offers agy's commands", async function () {
     const result = await run({ question: "/compact" });
     assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
     assert.equal(result.outcomeText, "Compacted.");
-    const sent = (
-      store.get(String(result.storedSessionId))?.history || []
-    ).flatMap((update) =>
-      update.sessionUpdate === "user_message_chunk" ? [update.content] : [],
+    const sent = sentBlocks(result);
+    // The command is its own first block; the turn's context follows it.
+    assert.deepEqual(sent[0], { type: "text", text: "/compact" });
+    assert.lengthOf(sent, 2, JSON.stringify(sent));
+    assert.include(
+      sent[1].type === "text" ? sent[1].text : "",
+      "Zotero context for this turn:",
     );
-    assert.deepEqual(sent, [{ type: "text", text: "/compact" }]);
     assert.includeMembers(result.slashCommands, ["goal", "compact", "plan"]);
+  });
+
+  it("steers a message into the running turn as a second agy prompt", async function () {
+    const result = await run({
+      question: "Read slowly so I can steer.",
+      steerWhenText: { whenText: "Reading", steer: "focus on the methods" },
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(result.steerResult, { status: "delivered" });
+    assert.deepEqual(result.steeredTexts, ["focus on the methods"]);
+    assert.include(result.storedEvents, "user_steering");
+    // One turn: the answer carries on after the steer and ends once.
+    assert.include(
+      result.outcomeText,
+      "steered: focus on the methods",
+      JSON.stringify(result),
+    );
+    assert.equal(result.runStatus, "completed");
+  });
+
+  it("gives a fresh agy session the chat so far when its first message is a slash command", async function () {
+    const first = await run({ question: "Say hello." });
+    assert.equal(first.outcomeKind, "completed", JSON.stringify(first));
+    store = createMemoryFakeAcpSessionStore();
+    const second = await run({
+      question: "/compact",
+      conversationKey: first.conversationKey,
+      newProcess: true,
+    });
+    assert.equal(second.outcomeKind, "completed", JSON.stringify(second));
+    const sent = sentBlocks(second);
+    assert.deepEqual(sent[0], { type: "text", text: "/compact" });
+    const context = sent[1]?.type === "text" ? sent[1].text : "";
+    assert.include(context, "Local Zotero conversation history");
+    assert.include(context, "1. user: Say hello.");
+  });
+
+  it("sends the PDF file and its read permission with a slash command", async function () {
+    const pdfPath = String(
+      Zotero.Items.get(fixture.pdfAttachmentId).getFilePath() || "",
+    );
+    // agy reads the selected PDF while running the command; reading a file
+    // outside its folder asks, unless the plugin allowed that file.
+    const readsPdf: FakeAcpScenario = {
+      match: /^\/plan(\n|$)/,
+      title: "Plan",
+      steps: [
+        {
+          type: "tool",
+          name: "read_file",
+          kind: "read",
+          title: "File paper.pdf",
+          askPermission: true,
+          locations: [pdfPath],
+          result: "the PDF",
+        },
+        { type: "text", text: "Planned." },
+      ],
+    };
+    const result = await run({
+      question: "/plan",
+      localPdf: true,
+      createChild: (launch) => fakeAgy(launch, { scenarios: [readsPdf] }),
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.equal(result.outcomeText, "Planned.");
+    assert.equal(result.confirmations, 0, "the PDF is read without asking");
+    assert.deepEqual(result.localDocumentPaths, [[pdfPath]]);
+    const sent = sentBlocks(result);
+    assert.deepEqual(sent[0], { type: "text", text: "/plan" });
+    assert.include(sent[1]?.type === "text" ? sent[1].text : "", pdfPath);
   });
 
   it("ends a stopped turn as cancelled", async function () {

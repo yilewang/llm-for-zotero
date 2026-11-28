@@ -48,7 +48,10 @@ import { buildAgentStageEvent } from "../stageEvents";
 import { resolvePreparedActionReview } from "../tools/execution/review";
 import type { AgentToolRegistry } from "../tools/registry";
 import { resolveAgentToolPresentationLabel } from "../toolPresentation";
-import { resolveAgentToolCallWorkCategory } from "../workCategory";
+import {
+  TOOL_PROGRESS_WORK_CATEGORY,
+  resolveAgentToolCallWorkCategory,
+} from "../workCategory";
 import { withConversationWriteLock } from "../../shared/conversationWriteFence";
 import {
   buildSyntheticToolCall,
@@ -67,6 +70,7 @@ import type {
   AgentPendingAction,
   AgentRuntimeRequest,
   AgentToolCall,
+  AgentWorkCategory,
   AgentToolContext,
   AgentToolDefinition,
   AgentToolEffect,
@@ -659,6 +663,11 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
      * a call with a synthetic error and no effect, so there is no work
      * for a stage to describe.
      */
+    /**
+     * The stage the call's counted progress opened (`reportProgress`), when
+     * it differs from the call's own: it closes with the call, first.
+     */
+    let progressStage: AgentWorkCategory | null = null;
     const emitCallStage = async (
       status: "started" | "completed" | "failed",
       details: {
@@ -667,6 +676,16 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
       } = {},
     ) => {
       if (!workCategory) return;
+      if (progressStage && status !== "started")
+        await deps.emit(
+          buildAgentStageEvent({
+            stage: progressStage,
+            status,
+            callId: call.id,
+            toolName: call.name,
+            toolLabel,
+          }),
+        );
       await deps.emit(
         buildAgentStageEvent({
           stage: workCategory,
@@ -758,6 +777,28 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
           toolCallId: call.id,
           publishPaperLedgerDelta: (delta) =>
             deps.emit(buildPaperLedgerUpdateEvent(delta)),
+          reportProgress: async (progress) => {
+            // A call filed as other work (task_update is planning) is reading
+            // while it reports papers: its rows join that stage.
+            const stage = TOOL_PROGRESS_WORK_CATEGORY[progress.work];
+            if (workCategory && !progressStage && stage !== workCategory) {
+              progressStage = stage;
+              await deps.emit(
+                buildAgentStageEvent({
+                  stage,
+                  status: "started",
+                  callId: call.id,
+                  toolName: call.name,
+                  toolLabel,
+                }),
+              );
+            }
+            await deps.emit({
+              type: "tool_progress",
+              callId: call.id,
+              ...progress,
+            });
+          },
           persistToolResultHandles: storeToolHandles,
           recordReadObservations: mergeReadObservations,
           requestActionReview: async (action) =>

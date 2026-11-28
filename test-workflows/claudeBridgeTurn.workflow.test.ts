@@ -77,6 +77,172 @@ describe("workflow: Claude Code turn host", function () {
     assert.isFalse(result.runTurnPayload!.hasMcpServers);
   });
 
+  it("steers the running turn through the bridge and records what Claude took", async function () {
+    const runId = `claude-steer-${Date.now()}`;
+    const result = await run({
+      question: "Read the four files.",
+      steps: [
+        start(runId),
+        delta("Reading. "),
+        { steer: "focus on methods", answer: { status: "delivered" } },
+        {
+          line: {
+            type: "event",
+            event: { type: "user_steering", text: "focus on methods" },
+          },
+        },
+        delta("Methods only."),
+        {
+          steer: "a refused one",
+          answer: { status: "rejected", reason: "turn_ended" },
+        },
+        completed(runId, "Reading. Methods only."),
+      ],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(
+      result.steerRequests.map((request) => request.text),
+      ["focus on methods", "a refused one"],
+    );
+    // The same conversation the turn runs under.
+    assert.isNumber(result.steerRequests[0]?.conversationKey);
+    assert.deepEqual(result.steerResults, [
+      { status: "delivered" },
+      { status: "rejected", reason: "turn_ended" },
+    ]);
+    assert.include(result.deliveredEvents, "user_steering");
+    assert.include(result.storedEvents, "user_steering");
+    assert.isFalse(result.steerableAfterTurn);
+  });
+
+  it("records a long stream completely and in order, without the SDK's per-token envelopes", async function () {
+    const runId = `claude-run-${Date.now()}`;
+    // What the bridge sends for each token: the SDK's raw envelope, then the
+    // text it carries as its own event.
+    const envelope = {
+      line: {
+        type: "event",
+        event: {
+          type: "provider_event",
+          providerType: "stream_event",
+          payload: { event: { type: "content_block_delta" } },
+        },
+      },
+    };
+    const words = Array.from({ length: 40 }, (_, index) => `w${index} `);
+    const result = await run({
+      question: "Stream a long answer.",
+      steps: [
+        start(runId),
+        ...words.flatMap((word) => [envelope, delta(word)]),
+        completed(runId, words.join("")),
+      ],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.equal(result.runStatus, "completed");
+    assert.equal(
+      result.storedEvents.filter((type) => type === "message_delta").length,
+      words.length,
+    );
+    // Every delivered event is stored, in the order the panel received it.
+    assert.deepEqual(result.storedEvents, result.deliveredEvents);
+    // The envelope reaches neither the panel nor the run's rows; the only
+    // provider events left are the turn's own profiling stages.
+    const providerEvents = result.deliveredEvents.filter(
+      (type) => type === "provider_event",
+    ).length;
+    assert.isBelow(providerEvents, words.length, JSON.stringify(result));
+    assert.include(result.messageText || "", "w39");
+  });
+
+  it("sends the Zotero context and each quoted passage with the user's words", async function () {
+    const runId = `claude-run-${Date.now()}`;
+    const quote = "Attention lets every token weigh every other token.";
+    const result = await run({
+      question: "I don't get this sentence.",
+      selectedTextContexts: [{ text: quote, source: "model" }],
+      steps: [start(runId), completed(runId, "It means...")],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    const payload = result.runTurnPayload!;
+    assert.include(payload.turnContext, "Zotero context for this turn:");
+    assert.include(
+      payload.turnContext,
+      `Selected text 1 [source=model response]:\n"""\n${quote}\n"""`,
+    );
+    assert.equal(payload.userText, "I don't get this sentence.");
+  });
+
+  it("asks for the attached questions when the composer was empty, without repeating them", async function () {
+    const runId = `claude-run-${Date.now()}`;
+    const result = await run({
+      question: "Why sinusoids?",
+      selectedTextContexts: [
+        {
+          text: "Positional encodings add order information.",
+          source: "model",
+          userQuery: "Why sinusoids?",
+        },
+      ],
+      steps: [start(runId), completed(runId, "Because...")],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    const payload = result.runTurnPayload!;
+    assert.include(
+      payload.turnContext,
+      'Positional encodings add order information.\n"""\nQuestion about this text:\nWhy sinusoids?',
+    );
+    assert.equal(
+      payload.userText,
+      "Answer the question attached to each selected text above.",
+    );
+  });
+
+  it("a retry starts Claude without the answer it replaces", async function () {
+    const firstRun = `claude-run-${Date.now()}`;
+    const retryRun = `${firstRun}-retry`;
+    const result = await run({
+      question: "Pick a random whole number between 1 and 1000.",
+      steps: [start(firstRun), completed(firstRun, "417")],
+      retry: { steps: [start(retryRun), completed(retryRun, "88")] },
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.isNotNull(result.retryTurnPayload, JSON.stringify(result));
+    // The Claude session holds the replaced question and answer, so the
+    // retry has the bridge drop it before the new answer starts.
+    assert.isAtLeast(
+      result.invalidateSessionCalls.afterRetry,
+      1,
+      JSON.stringify(result),
+    );
+    assert.equal(result.retryTurnPayload!.providerSessionId, "");
+    assert.equal(
+      result.retryTurnPayload!.userText,
+      "Pick a random whole number between 1 and 1000.",
+    );
+  });
+
+  it("sends the paper's PDF file again when a turn that sent it is retried", async function () {
+    const pdfPath = String(
+      Zotero.Items.get(fixture.pdfAttachmentId).getFilePath() || "",
+    );
+    assert.isNotEmpty(pdfPath, "the fixture has a PDF file");
+    const firstRun = `claude-run-${Date.now()}`;
+    const retryRun = `${firstRun}-retry`;
+    const result = await run({
+      question: "What does the PDF say?",
+      localPdf: true,
+      steps: [start(firstRun), completed(firstRun, "It says A.")],
+      retry: { steps: [start(retryRun), completed(retryRun, "It says B.")] },
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(
+      result.localDocumentPaths,
+      [[pdfPath], [pdfPath]],
+      "the first turn and its retry both send the PDF file",
+    );
+  });
+
   it("shows a bridge permission request as a review card and sends the answer back", async function () {
     const runId = `claude-run-${Date.now()}`;
     const requestId = `confirm-${Date.now()}`;
@@ -176,7 +342,10 @@ describe("workflow: Claude Code turn host", function () {
       (type) => type === "message_delta",
     ).length;
     assert.equal(deltasDelivered, 1, JSON.stringify(result));
-    assert.equal(
+    // Rows are written in batches, as the in-plugin runtime writes them, and
+    // nothing is written once the conversation is cleared: the delta sent
+    // before the Clear is stored only if its batch was written by then.
+    assert.isAtMost(
       result.storedEvents.filter((type) => type === "message_delta").length,
       1,
     );
@@ -257,5 +426,248 @@ describe("workflow: Claude Code turn host", function () {
       "confirmation_resolved",
     ]);
     assert.isFalse(result.scopeLiveAfterTurn, "the scope closes with the turn");
+  });
+  it("does not let a retry after a failed session reset resume the replaced session", async function () {
+    // Its own paper, and last in the file: after a third retried chat in one
+    // run, this fixture's next turn is not saved (seen 2026-11-27, also with
+    // a plain retry here; the panel's own retry saves, live R4).
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude failed reset fixture",
+      pages: ["A disposable paper for a failed session reset."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const firstRun = `claude-run-${Date.now()}`;
+    const retryRun = `${firstRun}-retry`;
+    const result = await api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(firstRun), completed(firstRun, "417")],
+          retry: [
+            // The bridge cannot drop the session: the retry must not go out.
+            {
+              steps: [start(`${retryRun}-1`), completed(`${retryRun}-1`, "1")],
+              invalidateFails: true,
+            },
+            // The user retries again once the bridge is back.
+            {
+              steps: [start(`${retryRun}-2`), completed(`${retryRun}-2`, "88")],
+            },
+          ],
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+    const [failed, again] = result.retries;
+    assert.isNull(failed.payload, JSON.stringify(result.retries));
+    assert.isAtLeast(failed.invalidateCalls, 1);
+    assert.isNotNull(again.payload, JSON.stringify(result.retries));
+    // The bridge still maps the chat to the session holding "417": the
+    // second retry must drop it there, or start a fresh session.
+    assert.isTrue(
+      again.invalidateCalls >= 1 || again.payload!.forceFreshSession,
+      JSON.stringify(result.retries),
+    );
+    assert.equal(again.payload!.providerSessionId, "");
+  });
+  /** A Claude chat on its own paper whose Retry could not reset the session. */
+  async function afterFailedReset(
+    followUps: NonNullable<ExternalTurnScenario["followUps"]>,
+  ): Promise<ExternalTurnResult> {
+    // Its own paper, as the failed-reset test above.
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude pending reset fixture",
+      pages: ["A disposable paper for a pending session reset."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const firstRun = `claude-run-${Date.now()}`;
+    return api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(firstRun), completed(firstRun, "417")],
+          // An edit or retry whose reset the bridge refused.
+          retry: {
+            steps: [start(`${firstRun}-r`), completed(`${firstRun}-r`, "1")],
+            invalidateFails: true,
+          },
+          followUps,
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+  }
+
+  it("finishes a failed reset before the next message, which then continues normally", async function () {
+    const run = `claude-run-${Date.now()}`;
+    const result = await afterFailedReset([
+      {
+        question: "What number did you pick?",
+        steps: [start(`${run}-f1`), completed(`${run}-f1`, "?")],
+      },
+      {
+        question: "And another one?",
+        steps: [start(`${run}-f2`), completed(`${run}-f2`, "5")],
+      },
+    ]);
+    const log = JSON.stringify(result.followUps);
+    assert.isNull(result.retries[0].payload, JSON.stringify(result.retries));
+    const [first, second] = result.followUps;
+    // The session with the replaced answer is dropped before the turn goes.
+    assert.isAtLeast(first.invalidateCalls, 1, log);
+    assert.isNotNull(first.payload, log);
+    assert.equal(first.payload!.providerSessionId, "", log);
+    // Nothing is left to reset: the next message continues that session.
+    assert.equal(second.invalidateCalls, 0, log);
+    assert.isNotNull(second.payload, log);
+    assert.isFalse(second.payload!.forceFreshSession, log);
+  });
+
+  it("does not send the next message while the failed reset still cannot reach the bridge", async function () {
+    const run = `claude-run-${Date.now()}`;
+    const result = await afterFailedReset([
+      {
+        question: "What number did you pick?",
+        steps: [start(`${run}-f1`), completed(`${run}-f1`, "?")],
+        invalidateFails: true,
+      },
+    ]);
+    const [first] = result.followUps;
+    const log = JSON.stringify(result.followUps);
+    assert.isAtLeast(first.invalidateCalls, 1, log);
+    assert.isNull(first.payload, log);
+    assert.include(
+      first.status,
+      "Could not reset this chat's earlier session",
+      log,
+    );
+  });
+  it("does not let a keep-warm request bring back a session a reset dropped", async function () {
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude retain race fixture",
+      pages: ["A disposable paper for a retain during a reset."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const run = `claude-run-${Date.now()}`;
+    const result = await api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(run), completed(run, "417")],
+          retainDuringReset: true,
+          followUps: [
+            {
+              question: "What did you pick?",
+              steps: [start(`${run}-f`), completed(`${run}-f`, "?")],
+            },
+          ],
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+    const race = result.retainRace!;
+    assert.isTrue(race.resetOk, JSON.stringify(race));
+    assert.equal(race.savedSessionId, "", JSON.stringify(race));
+    // Whichever ran first, the re-sent turn has the bridge drop what it maps
+    // and start fresh, so it never resumes the replaced answer.
+    const [next] = result.followUps;
+    assert.isTrue(next.payload?.forceFreshSession, JSON.stringify(next));
+    assert.isNull(next.resumed, JSON.stringify(result.followUps));
+  });
+  it("keeps the chat's saves and sends going while the bridge holds its session report", async function () {
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude held session report fixture",
+      pages: ["A disposable paper for a bridge that stops answering."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const run = `claude-run-${Date.now()}`;
+    const result = await api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(run), completed(run, "417")],
+          holdSessionInfo: true,
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.isTrue(result.lockFreeWhileReportHeld, JSON.stringify(result));
+  });
+  it("does not offer a session whose drop is still pending to keep warm", async function () {
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude pending drop fixture",
+      pages: ["A disposable paper for a pending session drop."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const run = `claude-run-${Date.now()}`;
+    const result = await api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(run), completed(run, "417")],
+          // The bridge did not confirm the drop: the chat still names it.
+          retry: {
+            steps: [start(`${run}-r`), completed(`${run}-r`, "1")],
+            invalidateFails: true,
+          },
+          retainAfterRetries: true,
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+    assert.isNull(result.retries[0].payload, JSON.stringify(result.retries));
+    assert.equal(
+      result.retainHint,
+      "",
+      "no hint for the session on its way out",
+    );
+  });
+  it("starts fresh and does not keep warm while the chat's session waits to be dropped", async function () {
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude pending drop fresh-start fixture",
+      pages: ["A disposable paper for a pending session drop."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const run = `claude-run-${Date.now()}`;
+    const result = await api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(run), completed(run, "417")],
+          // A turn deletion's drop the bridge never confirmed.
+          plantPendingDrop: true,
+          retainAfterRetries: true,
+          followUps: [
+            {
+              question: "What did you pick?",
+              steps: [start(`${run}-f`), completed(`${run}-f`, "?")],
+            },
+          ],
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+    // The bridge would warm or resume its own mapping of that session.
+    assert.isFalse(result.retainReachedBridge, "no keep-warm for it");
+    const [next] = result.followUps;
+    assert.isNotEmpty(result.plantedSession || "");
+    assert.isNotNull(next.payload, JSON.stringify(result.followUps));
+    // The drop is not due yet, so the turn itself starts fresh.
+    assert.isTrue(
+      next.payload?.forceFreshSession,
+      JSON.stringify(result.followUps),
+    );
+    assert.notEqual(
+      next.resumed,
+      result.plantedSession,
+      JSON.stringify(result.followUps),
+    );
   });
 });

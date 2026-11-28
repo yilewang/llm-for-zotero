@@ -10,8 +10,12 @@
  * session in the same agy process or, with a new child, in a fresh one.
  */
 
+import {
+  steerTurn,
+  type TurnSteerResult,
+} from "../../agent/steering/turnSteering";
 import { config } from "../../../package.json";
-import { sendAgentTurn } from "./agentMode/agentEngine";
+import { retryAgentTurn, sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests } from "./chat";
 import { bindProvisionedConversationKey } from "./conversationIdentity";
 import { getAbortController, setAbortController } from "./state";
@@ -44,8 +48,25 @@ import {
   startAgyClient,
   type AgyLaunchOptions,
 } from "../../antigravity/agyProcess";
-import type { ChatAttachment } from "../../shared/types";
+import type {
+  AttachedConversationRef,
+  ChatAttachment,
+  PaperContextRef,
+  SelectedTextContext,
+} from "../../shared/types";
+import {
+  encodeReaderSelection,
+  READER_RUNTIME_KEYS,
+  type ReaderRuntimeKey,
+  type ReaderSelection,
+} from "../../shared/readerSelection";
+import {
+  getReaderChoicePref,
+  setReaderChoicePref,
+} from "../../utils/readerChoicePrefs";
 import { listAntigravitySlashCommands } from "../../antigravity/commands";
+import { createAntigravityReaderCompletion } from "../../antigravity/readerCompletion";
+import type { ReaderCompletionOptions } from "../../shared/readerCompletion";
 
 export type AntigravityTurnScenario = {
   question: string;
@@ -69,10 +90,25 @@ export type AntigravityTurnScenario = {
   abortWhenText?: string;
   /** Clears the conversation once the answer contains this text. */
   clearWhenText?: string;
+  /** Steers `steer` into the turn once the answer contains `whenText`. */
+  steerWhenText?: { whenText: string; steer: string };
   /** Screenshots sent with the turn (data URLs). */
   images?: string[];
   /** Files sent with the turn. */
   attachments?: ChatAttachment[];
+  /** Passages the user selected or quoted for the turn. */
+  selectedTextContexts?: SelectedTextContext[];
+  /** The reader model picked in the composer for each runtime. */
+  readerSelections?: Partial<Record<ReaderRuntimeKey, ReaderSelection>>;
+  /** Retries the turn after it ends, as the panel's Retry does. */
+  retry?: boolean;
+  /** Past chats attached to the turn ("Add past conversation"). */
+  attachedConversations?: AttachedConversationRef[];
+  /**
+   * Sends the panel paper's PDF file with the turn, as the paper chip's
+   * "PDF file" source does.
+   */
+  localPdf?: boolean;
 };
 
 export type AntigravityTurnResult = {
@@ -88,6 +124,8 @@ export type AntigravityTurnResult = {
   runId: string;
   /** The chat's messages as the Antigravity store saved them. */
   storedMessages: Array<{ role: string; text: string; agentRunId?: string }>;
+  /** With `retry`: the chat's agy session before the retry. */
+  sessionIdBeforeRetry?: string;
   /** Review cards the turn showed. */
   confirmations: number;
   /** The agy session saved on the conversation after the turn. */
@@ -99,6 +137,14 @@ export type AntigravityTurnResult = {
   processes: number;
   /** The slash commands agy has announced, as the menu would list them. */
   slashCommands: string[];
+  /** The reader model the turn's request carried. */
+  readerSelection?: ReaderSelection;
+  /** What steering answered, when the scenario steered. */
+  steerResult?: TurnSteerResult;
+  /** The texts of the turn's `user_steering` events. */
+  steeredTexts: string[];
+  /** The local PDF files each runtime turn's request carried, in order. */
+  localDocumentPaths: string[][];
 };
 
 let replayClient: AcpClient | null = null;
@@ -118,6 +164,22 @@ function setPref(name: string, value: unknown): void {
   const key = `${config.prefsPrefix}.${name}`;
   if (value === undefined) Zotero.Prefs.clear(key, true);
   else Zotero.Prefs.set(key, value as boolean, true);
+}
+
+/** The panel paper with its first PDF, as the chip's "PDF file" source names it. */
+export function panelPaperPdfContext(item: Zotero.Item): PaperContextRef {
+  const paper = item.isAttachment() && item.parentItem ? item.parentItem : item;
+  const pdf = paper
+    .getAttachments()
+    .map((id) => Zotero.Items.get(id))
+    .find((attachment) => attachment?.isPDFAttachment?.());
+  if (!pdf) throw new Error("The panel paper has no PDF attachment");
+  return {
+    itemId: paper.id,
+    contextItemId: pdf.id,
+    title: String(paper.getField("title") || "Paper"),
+    contentSourceMode: "pdf",
+  };
 }
 
 export async function exerciseAntigravityTurn(
@@ -177,10 +239,20 @@ export async function exerciseAntigravityTurn(
   let threw = "";
   let triggered = false;
   let startedRunId = "";
+  let readerSelection: ReaderSelection | undefined;
+  let steering: Promise<TurnSteerResult> | null = null;
+  const steeredTexts: string[] = [];
+  const localDocumentPaths: string[][] = [];
   deps.getAgentRuntime = () =>
     ({
       ...runtime,
       runTurn: async (params: Parameters<typeof runtime.runTurn>[0]) => {
+        readerSelection = params.request.readerSelection;
+        localDocumentPaths.push(
+          (params.request.localDocuments || []).map(
+            (document) => document.absolutePath,
+          ),
+        );
         try {
           outcome = await runtime.runTurn({
             ...params,
@@ -191,6 +263,17 @@ export async function exerciseAntigravityTurn(
             onEvent: async (event: AgentEvent) => {
               deliveredEvents.push(event.type);
               if (event.type === "message_delta") deliveredText += event.text;
+              if (event.type === "user_steering") steeredTexts.push(event.text);
+              if (
+                !steering &&
+                scenario.steerWhenText &&
+                deliveredText.includes(scenario.steerWhenText.whenText)
+              ) {
+                steering = steerTurn(
+                  conversationKey,
+                  scenario.steerWhenText.steer,
+                );
+              }
               if (event.type === "confirmation_required") {
                 confirmations += 1;
                 if (scenario.approve !== undefined) {
@@ -239,13 +322,31 @@ export async function exerciseAntigravityTurn(
     ),
     mode: getAntigravityPermissionModePref(),
     mcp: isNativeZoteroMcpToolsEnabled(),
+    readers: READER_RUNTIME_KEYS.map(
+      (key) => [key, getReaderChoicePref(key)] as const,
+    ),
   };
+  for (const [key, selection] of Object.entries(
+    scenario.readerSelections || {},
+  )) {
+    setReaderChoicePref(
+      key as ReaderRuntimeKey,
+      encodeReaderSelection(selection),
+    );
+  }
   setPref("enableAntigravityMode", true);
   setAntigravityPermissionModePref(scenario.permissionMode ?? "default");
   setNativeZoteroMcpToolsEnabled(Boolean(scenario.mcp));
   const previousController = getAbortController(conversationKey);
   setAbortController(conversationKey, createAbortController());
   try {
+    // As the send flow does: the PDF paper, and its file resolved for the turn.
+    const pdfPaperContexts = scenario.localPdf
+      ? [panelPaperPdfContext(item)]
+      : undefined;
+    const localDocuments = pdfPaperContexts
+      ? await deps.resolveLocalPdfResources(pdfPaperContexts)
+      : undefined;
     await sendAgentTurn(
       {
         body,
@@ -253,6 +354,13 @@ export async function exerciseAntigravityTurn(
         question: scenario.question,
         ...(scenario.images ? { images: scenario.images } : {}),
         ...(scenario.attachments ? { attachments: scenario.attachments } : {}),
+        ...(scenario.selectedTextContexts
+          ? { selectedTextContexts: scenario.selectedTextContexts }
+          : {}),
+        ...(scenario.attachedConversations
+          ? { attachedConversations: scenario.attachedConversations }
+          : {}),
+        ...(pdfPaperContexts ? { pdfPaperContexts, localDocuments } : {}),
         ...(scenario.model ? { model: scenario.model } : {}),
         ...(scenario.thoughtLevel
           ? {
@@ -267,6 +375,31 @@ export async function exerciseAntigravityTurn(
     ).catch((error) => {
       threw ||= error instanceof Error ? error.message : String(error);
     });
+    const steerResult = steering ? await steering : undefined;
+    const sessionIdBeforeRetry = scenario.retry
+      ? (await antigravityConversationStore.getSummary(conversationKey))
+          ?.providerSessionId
+      : undefined;
+    if (scenario.retry) {
+      setAbortController(conversationKey, createAbortController());
+      await retryAgentTurn(
+        body,
+        item,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        deps,
+      ).catch((error) => {
+        threw ||= error instanceof Error ? error.message : String(error);
+      });
+    }
     const message = deps.chatHistory.get(conversationKey)?.at(-1);
     const runId = startedRunId;
     const trace = runId ? await getAgentRunTrace(runId) : null;
@@ -302,17 +435,78 @@ export async function exerciseAntigravityTurn(
       })),
       confirmations,
       storedSessionId: summary?.providerSessionId,
+      ...(scenario.retry ? { sessionIdBeforeRetry } : {}),
       storedCwd: summary?.cwd,
       launches,
       processes: processCount,
       slashCommands: listAntigravitySlashCommands().map(
         (command) => command.name,
       ),
+      ...(readerSelection ? { readerSelection } : {}),
+      ...(steerResult ? { steerResult } : {}),
+      steeredTexts,
+      localDocumentPaths,
     };
   } finally {
     setAbortController(conversationKey, previousController);
     setPref("enableAntigravityMode", before.enable);
     setAntigravityPermissionModePref(before.mode);
     setNativeZoteroMcpToolsEnabled(before.mcp);
+    for (const [key, value] of before.readers) setReaderChoicePref(key, value);
+  }
+}
+
+/**
+ * One read through the Antigravity reader (`readerCompletion.ts`) on the
+ * real reader profile, with `createChild` standing in for the agy process.
+ * Returns the reader's text or error, the launch it asked for, and how many
+ * holds on that agy it took and released.
+ */
+export async function readWithAntigravityReader(input: {
+  createChild: (launch: AgyLaunchOptions) => StdioJsonRpcChild;
+  prompt: string;
+  options: ReaderCompletionOptions;
+}): Promise<{
+  text?: string;
+  error?: { name: string; message: string };
+  launches: AgyLaunchOptions[];
+  holds: number;
+  releases: number;
+}> {
+  const launches: AgyLaunchOptions[] = [];
+  let holds = 0;
+  let releases = 0;
+  let client: AcpClient | null = null;
+  const read = createAntigravityReaderCompletion({
+    getClient: async (launch) => {
+      launches.push(launch);
+      client = await AcpClient.connect({
+        child: input.createChild(launch),
+        readiness: { timeoutMs: 2_000, delayMs: 10 },
+      });
+      return client;
+    },
+    hold: () => {
+      holds += 1;
+      return () => {
+        releases += 1;
+      };
+    },
+  });
+  try {
+    const result = await read(input.prompt, input.options);
+    return { text: result.text, launches, holds, releases };
+  } catch (error) {
+    return {
+      error: {
+        name: error instanceof Error ? error.name : "Error",
+        message: error instanceof Error ? error.message : String(error),
+      },
+      launches,
+      holds,
+      releases,
+    };
+  } finally {
+    await (client as AcpClient | null)?.destroyAndWait().catch(() => undefined);
   }
 }

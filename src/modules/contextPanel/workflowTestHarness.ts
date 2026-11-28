@@ -63,9 +63,11 @@ import {
   exerciseChatModeStreamingTurn,
 } from "./chatMemoryReplay";
 import { exerciseAgentDeliveryReplay } from "./agentDeliveryReplay";
+import { exerciseSteeringReplay } from "./steeringReplay";
 import { exerciseClaudeBridgeTurn } from "./externalTurnReplay";
 import {
   exerciseAntigravityTurn,
+  readWithAntigravityReader,
   resetAntigravityReplay,
 } from "./antigravityTurnReplay";
 import {
@@ -80,8 +82,13 @@ import {
 } from "./noteBatchRestartReplay";
 import { exerciseAgentStopRules } from "./stopRulesReplay";
 import { registerScopedZoteroMcpScope } from "../../agent/mcp/server";
+import { buildMcpToolActivityEvent } from "../../agent/externalRuntimeTurnHost";
+import { buildCodexMcpToolActivityEvent } from "../../codexAppServer/nativeClient";
+import { createCodexNativeActivityTraceController } from "./codexNativeTrace/controller";
+import { runDigestParts } from "../../agent/digests/digestJobHost";
 import {
   callScopedMcpToolForConversation,
+  callScopedMcpTool,
   exercisePaperDecisionsTurn,
 } from "./paperDecisionsReplay";
 import { mountPanelShell } from "./panelMount";
@@ -92,6 +99,7 @@ import {
   renderPendingActionCard,
   renderAgentTrace,
   disposeAgentTrace,
+  buildAgentTraceDisplayItems,
 } from "./agentTrace/render";
 import { disposeSetupHandlers, setupHandlers } from "./setupHandlers";
 import {
@@ -120,6 +128,7 @@ import type { ResolvedContextSource, SendQuestionOptions } from "./types";
 import type {
   WorkflowTestApi,
   WorkflowTestConversationHistoryTexts,
+  WorkflowTestStoredTurn,
   WorkflowTestAssistantRenderResult,
   WorkflowTestAttachmentFixture,
   WorkflowTestDiagnostics,
@@ -270,7 +279,7 @@ import {
 import {
   getWorkflowTestSendSettledSequence,
   getWorkflowTestSendInterceptor,
-  setWorkflowTestHistoryOpenFailure,
+  setWorkflowTestConversationOpenFailure,
   getWorkflowTestFinalRequestInterceptor,
   setWorkflowTestFinalRequestInterceptor,
   setWorkflowTestSendInterceptor,
@@ -2512,6 +2521,40 @@ async function pickPanelRuntime(
   );
 }
 
+/**
+ * Picks `system` from the badge menu while opening its library chat fails,
+ * and reports where the panel settled once the switch ended.
+ */
+async function pickPanelRuntimeWithForcedOpenFailure(
+  panelId: string,
+  system: ConversationSystem,
+): Promise<{ diagnostics: WorkflowTestDiagnostics; interceptorHit: boolean }> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  let interceptorHit = false;
+  setWorkflowTestConversationOpenFailure((target) => {
+    if (target.system !== system) return false;
+    interceptorHit = true;
+    return true;
+  });
+  try {
+    await clickRuntimeMenuOptionIn(panel.body, "Panel", system);
+    const deadline = Date.now() + 15000;
+    let diagnostics = await getDiagnostics(panelId);
+    await Zotero.Promise.delay(150);
+    while (Date.now() < deadline) {
+      diagnostics = await getDiagnostics(panelId);
+      if (diagnostics.runtimeMenuEntries.every((entry) => !entry.disabled))
+        break;
+      await Zotero.Promise.delay(25);
+    }
+    await Zotero.Promise.delay(150);
+    return { diagnostics: await getDiagnostics(panelId), interceptorHit };
+  } finally {
+    setWorkflowTestConversationOpenFailure(null);
+  }
+}
+
 async function measurePanelFooterLayout(
   panelId: string,
   input: { width: number; statusText: string },
@@ -4335,7 +4378,7 @@ async function getConversationHistoryTexts(
 
 async function seedStoredConversationTurns(
   conversationKey: number,
-  turns: Array<{ role: "user" | "assistant"; text: string; timestamp: number }>,
+  turns: WorkflowTestStoredTurn[],
 ): Promise<void> {
   assertWorkflowTestEnabled();
   for (const turn of turns) {
@@ -4348,6 +4391,22 @@ async function seedStoredConversationTurns(
       ...turns,
     ]);
   }
+}
+
+// Seeds the conversation a mounted Zotero pane shows. The pane puts the
+// conversation's key on its panel before the store has registered that key,
+// so this first waits for the pane's own load of the conversation.
+async function seedMountedPanelConversationTurns(
+  body: Element,
+  turns: WorkflowTestStoredTurn[],
+): Promise<number> {
+  assertWorkflowTestEnabled();
+  const item = activeContextPanels.get(body)?.() || null;
+  if (!item) throw new Error("The panel shows no conversation");
+  await ensureConversationLoaded(item, { body });
+  const conversationKey = getConversationKey(item);
+  await seedStoredConversationTurns(conversationKey, turns);
+  return conversationKey;
 }
 
 async function seedStandaloneConversation(
@@ -10744,7 +10803,7 @@ async function clickPanelHistoryRowWithForcedOpenFailure(
     );
   }
   let interceptorHit = false;
-  setWorkflowTestHistoryOpenFailure((target) => {
+  setWorkflowTestConversationOpenFailure((target) => {
     if (target.conversationKey !== conversationKey || target.system !== system)
       return false;
     interceptorHit = true;
@@ -10768,7 +10827,7 @@ async function clickPanelHistoryRowWithForcedOpenFailure(
     await Zotero.Promise.delay(150);
     return { diagnostics: await getDiagnostics(panelId), interceptorHit };
   } finally {
-    setWorkflowTestHistoryOpenFailure(null);
+    setWorkflowTestConversationOpenFailure(null);
   }
 }
 
@@ -12109,6 +12168,160 @@ export function installWorkflowTestHarness(targetAddon: {
       }
       return { text: step.text, textDeltas, reasoning };
     },
+    async renderRuntimePromptParity(input) {
+      assertWorkflowTestEnabled();
+      const [
+        blocksModule,
+        { renderAgentPromptEnvelope, stringifyMessageContent },
+        { renderExternalRuntimePrompt, buildExternalRuntimePromptInput },
+        { buildExternalRuntimeUserText },
+        { buildAntigravityPromptInput },
+        { buildCodexTurnUserText, buildCodexRuntimePromptInput },
+        { RUNTIME_CONVERSATION_SYSTEMS },
+        { allocateEphemeralPaperConversationKey },
+        notesDirectory,
+      ] = await Promise.all([
+        import("../../agent/context/turnPromptBlocks"),
+        import("../../agent/model/messageBuilder"),
+        import("../../agent/externalRuntimeTurnHost"),
+        import("../../agent/externalBackendBridge"),
+        import("../../antigravity/promptInput"),
+        import("../../codexAppServer/nativeClient"),
+        import("../../core/conversations/conversationSystems"),
+        import("../../shared/conversationKeySpace"),
+        import("../../utils/notesDirectoryConfig"),
+      ]);
+      const savedNotesPath = notesDirectory.getNotesDirectoryPath();
+      if (input.notesDirectoryPath !== undefined) {
+        notesDirectory.setNotesDirectoryPath(input.notesDirectoryPath);
+      }
+      try {
+        const localPdf = input.localPdf;
+        const request = resolveAgentRuntimeRequest({
+          conversationKey: input.sideChat
+            ? allocateEphemeralPaperConversationKey()
+            : 9_000_000_000_001,
+          localDocuments: localPdf
+            ? [
+                {
+                  kind: "local_pdf",
+                  sourceKey: `zotero-pdf:${localPdf.itemId}:${localPdf.contextItemId}`,
+                  itemId: localPdf.itemId,
+                  contextItemId: localPdf.contextItemId,
+                  title: localPdf.title,
+                  name: `${localPdf.title}.pdf`,
+                  mimeType: "application/pdf",
+                  absolutePath: localPdf.path,
+                },
+              ]
+            : undefined,
+          pdfPaperContexts: localPdf
+            ? [
+                {
+                  itemId: localPdf.itemId,
+                  contextItemId: localPdf.contextItemId,
+                  title: localPdf.title,
+                },
+              ]
+            : undefined,
+          mode: "agent",
+          userText: input.userText,
+          libraryID: Zotero.Libraries.userLibraryID,
+          conversationKind: input.conversationKind,
+          activeItemId: input.activeItemId,
+          selectedTextContexts: input.selectedTextContexts,
+          selectedPaperContexts: input.selectedPaperContexts,
+          selectedCollectionContexts: input.selectedCollectionContexts,
+          activeNoteContext: input.activeNoteContext,
+          clarificationHistory: input.clarificationHistory,
+          systemPrompt: input.systemPrompt,
+        });
+        const rendered = await renderAgentPromptEnvelope(request, [], []);
+        const runtimes = {} as Record<
+          (typeof RUNTIME_CONVERSATION_SYSTEMS)[number],
+          import("./workflowTestTypes").RuntimePromptParityRuntime
+        >;
+        for (const system of RUNTIME_CONVERSATION_SYSTEMS) {
+          const table = blocksModule.RUNTIME_PROMPT_DELIVERY[system];
+          const deliveries: Record<
+            string,
+            import("./workflowTestTypes").RuntimePromptParityDelivery
+          > = {};
+          for (const id of blocksModule.TEXT_PROMPT_BLOCK_IDS) {
+            const delivery = table[id];
+            deliveries[id] = {
+              kind: delivery.kind,
+              placement:
+                delivery.kind === "send" ? delivery.placement : undefined,
+              rendered: blocksModule.isRenderedTextPromptBlock(id),
+            };
+          }
+          for (const id of blocksModule.TRANSPORT_PROMPT_BLOCK_IDS) {
+            deliveries[id] = { kind: table[id].kind };
+          }
+          // Each runtime's own assembly: what its transport actually sends.
+          let standing = "";
+          let turn = "";
+          const rawPdfMode = Boolean(localPdf);
+          switch (system) {
+            case "claude_code": {
+              const prompt = await renderExternalRuntimePrompt(system, request);
+              standing = prompt.standing;
+              // The bridge puts the turn context before the user's words
+              // (buildPromptText in the bridge package).
+              turn = [prompt.turn, await buildExternalRuntimeUserText(request)]
+                .filter(Boolean)
+                .join("\n\n");
+              break;
+            }
+            case "antigravity": {
+              const prompt = await renderExternalRuntimePrompt(system, request);
+              standing = prompt.standing;
+              const promptInput = await buildAntigravityPromptInput(
+                request,
+                prompt.turn,
+              );
+              turn = promptInput.blocks
+                .map((block) => (block.type === "text" ? block.text : ""))
+                .join("\n\n");
+              break;
+            }
+            case "codex":
+              turn = buildCodexTurnUserText(request, rawPdfMode);
+              break;
+          }
+          const blocks = blocksModule.renderRuntimePromptBlocksById(
+            system,
+            system === "codex"
+              ? buildCodexRuntimePromptInput(request, rawPdfMode)
+              : await buildExternalRuntimePromptInput(request),
+          );
+          runtimes[system] = {
+            deliveries,
+            blocks: Object.fromEntries(
+              Object.entries(blocks).map(([id, text]) => [id, text || ""]),
+            ),
+            standing,
+            turn,
+          };
+        }
+        return {
+          textBlockIds: [...blocksModule.TEXT_PROMPT_BLOCK_IDS],
+          transportBlockIds: [...blocksModule.TRANSPORT_PROMPT_BLOCK_IDS],
+          native: {
+            system: rendered.envelope.systemMessages
+              .map((message) => stringifyMessageContent(message.content))
+              .join("\n\n"),
+            turn: stringifyMessageContent(
+              rendered.envelope.turnMessage.content,
+            ),
+          },
+          runtimes,
+        };
+      } finally {
+        notesDirectory.setNotesDirectoryPath(savedNotesPath);
+      }
+    },
     async sendDocumentContextRequest(input) {
       const params = documentContextRequestParams(input);
       const chat = await callLLM(params);
@@ -12121,6 +12334,23 @@ export function installWorkflowTestHarness(targetAddon: {
         messages: prepared.messages,
         capped: prepared.inputCap.capped,
         effects: prepared.inputCap.effects,
+      };
+    },
+    projectAgentActivityText: (events, message, userMessage) => {
+      assertWorkflowTestEnabled();
+      const perf = Zotero.getMainWindow().performance!;
+      const start = perf.now();
+      const { items } = buildAgentTraceDisplayItems(
+        events,
+        userMessage ?? null,
+        message,
+      );
+      const ms = perf.now() - start;
+      return {
+        ms,
+        inlineTexts: items.flatMap((item) =>
+          item.type === "inline_text" ? [item.text] : [],
+        ),
       };
     },
     mountAgentActivityTrace: (message) => {
@@ -12446,10 +12676,15 @@ export function installWorkflowTestHarness(targetAddon: {
         getPanel(input.panelId),
         input.failFinalRefresh,
       ),
+    exerciseSteeringReplay: (input) =>
+      exerciseSteeringReplay(getPanel(input.panelId), {
+        steerDuringOnlyCall: input.steerDuringOnlyCall,
+      }),
     exerciseClaudeBridgeTurn: (input) =>
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
     exerciseAntigravityTurn: (input) =>
       exerciseAntigravityTurn(getPanel(input.panelId), input.scenario),
+    readWithAntigravityReader: (input) => readWithAntigravityReader(input),
     resetAntigravityReplay: () => resetAntigravityReplay(),
     exerciseLongJobReplay: (input) =>
       exerciseLongJobReplay(getPanel(input.panelId), {
@@ -12474,6 +12709,13 @@ export function installWorkflowTestHarness(targetAddon: {
         await resolveTaskProgressPanel({ panelId }),
         input,
       ),
+    callScopedMcpTool: (input) => callScopedMcpTool(input),
+    toolProgress: {
+      claudeEvent: buildMcpToolActivityEvent,
+      codexJournalEvent: buildCodexMcpToolActivityEvent,
+      createCodexTrace: createCodexNativeActivityTraceController,
+      runDigestParts,
+    },
     registerScopedMcpScope: (scope) => {
       const registered = registerScopedZoteroMcpScope(scope);
       workflowMcpScopes.set(registered.token, registered.clear);
@@ -12530,6 +12772,143 @@ export function installWorkflowTestHarness(targetAddon: {
     sendLiveChatTurn,
     startPanelChatSend,
     retryLatestPanelResponse,
+    resetPanelRuntimeSessionForTests: async (panelId) => {
+      assertWorkflowTestEnabled();
+      const panel = getPanel(panelId);
+      const item = activeContextPanels.get(panel.body)?.() || panel.item;
+      const conversationKey = getConversationKey(item);
+      const main = panel.body.querySelector("#llm-main") as HTMLElement | null;
+      const system = (main?.dataset.conversationSystem ||
+        "upstream") as import("../../core/conversations/conversationSystems").ConversationSystem;
+      const [
+        { detachRuntimeSessionForResend },
+        { resolveDisplayConversationKind },
+      ] = await Promise.all([
+        import("./runtimeSessionReset"),
+        import("./portalScope"),
+      ]);
+      return detachRuntimeSessionForResend({
+        conversationKey,
+        conversationGeneration: getConversationWriteGeneration(conversationKey),
+        storageSystem: system,
+        kind:
+          resolveDisplayConversationKind(item) === "paper" ? "paper" : "global",
+      });
+    },
+    clearCleanupJobsForTests: async (conversationKeys) => {
+      assertWorkflowTestEnabled();
+      const keys = conversationKeys.filter((key) => key > 0);
+      if (!keys.length) return;
+      const { CONVERSATION_CLEANUP_JOBS_TABLE } =
+        await import("../../core/conversations/conversationCleanupJobs");
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
+         WHERE conversation_key IN (${keys.map(() => "?").join(", ")})`,
+        keys,
+      ).catch(() => undefined);
+    },
+    runCleanupJobsNowForTests: async (conversationKey) => {
+      assertWorkflowTestEnabled();
+      if (!(Number.isInteger(conversationKey) && conversationKey > 0))
+        throw new Error("runCleanupJobsNowForTests needs a conversation key");
+      const [
+        { CONVERSATION_CLEANUP_JOBS_TABLE },
+        { processPendingConversationCleanupJobs },
+      ] = await Promise.all([
+        import("../../core/conversations/conversationCleanupJobs"),
+        import("./conversationDeletion"),
+      ]);
+      await Zotero.DB.queryAsync(
+        `UPDATE ${CONVERSATION_CLEANUP_JOBS_TABLE} SET next_attempt_at = 0
+         WHERE conversation_key = ?`,
+        [conversationKey],
+      );
+      await processPendingConversationCleanupJobs({
+        onlyConversationKey: conversationKey,
+      });
+    },
+    enqueueSessionCleanupJobForTests: async ({
+      system,
+      conversationKey,
+      providerSessionId,
+    }) => {
+      assertWorkflowTestEnabled();
+      const [{ enqueueConversationCleanupJob }, { conversationRepository }] =
+        await Promise.all([
+          import("../../core/conversations/conversationCleanupJobs"),
+          import("../../core/conversations/repository"),
+        ]);
+      const catalog = await conversationRepository.getCatalogEntry({
+        system,
+        conversationKey,
+      });
+      if (!catalog) throw new Error("No catalog entry for the conversation");
+      await enqueueConversationCleanupJob({
+        operation: system === "codex" ? "codex_archive" : "claude_invalidate",
+        system,
+        conversationKey,
+        instanceID: catalog.instanceID,
+        conversationKind: catalog.kind,
+        libraryID: catalog.libraryID,
+        paperItemID: catalog.paperItemID,
+        providerSessionId,
+      });
+    },
+    renderPastChatSectionForTests: async ({
+      messages,
+      fullTextBudgetTokens,
+    }) => {
+      assertWorkflowTestEnabled();
+      const [
+        { loadPastConversation, renderPastChatSections },
+        { estimateTextTokens },
+      ] = await Promise.all([
+        import("../../services/pastConversations/pastConversationLoader"),
+        import("../../utils/modelInputCap"),
+      ]);
+      const at = 1_700_000_000_000;
+      const loaded = await loadPastConversation(
+        {
+          system: "upstream",
+          conversationKey: 1,
+          title: "Scripted past chat",
+          libraryID: Zotero.Libraries.userLibraryID,
+          kind: "global",
+        },
+        {
+          libraryID: Zotero.Libraries.userLibraryID,
+          source: {
+            getCatalogEntry: async () => ({
+              conversationID: "scripted-past-chat",
+              libraryID: Zotero.Libraries.userLibraryID,
+              kind: "global",
+              title: "Scripted past chat",
+              lastActivityAt: at,
+              createdAt: at,
+            }),
+            loadMessages: async () => [],
+            loadMessageTexts: async () =>
+              messages.map((message, index) => ({
+                ...message,
+                timestamp: at + index,
+              })),
+            isPendingDeletion: () => false,
+          },
+        },
+      );
+      const [section] = renderPastChatSections([loaded], {
+        kind: "agent",
+        fullTextBudgetTokens,
+      });
+      return { section, tokens: estimateTextTokens(section) };
+    },
+    passPanelSendsThrough: () => {
+      assertWorkflowTestEnabled();
+      setWorkflowTestSendInterceptor((opts) => {
+        lastSend = opts;
+        return true;
+      });
+    },
     readChatTurnLifecycle,
     seedPanelStoredUserMessage,
     pickPastConversationInPanel,
@@ -12661,6 +13040,7 @@ export function installWorkflowTestHarness(targetAddon: {
     seedStandaloneUserMessage,
     seedStandaloneConversation,
     seedStoredConversationTurns,
+    seedMountedPanelConversationTurns,
     resizeStandaloneWindow,
     captureStandaloneScreenshot,
     observeCitationNavigationFocus: async (button, options) => {
@@ -12788,6 +13168,12 @@ export function installWorkflowTestHarness(targetAddon: {
       modelCatalogRequestHeaders.map((headers) => ({ ...headers })),
     getCodexDirectCatalogRequests: () => [...codexDirectCatalogRequests],
     configureCodexModelCatalogs,
+    useCodexAppServerChildForTests: async (launch) => {
+      assertWorkflowTestEnabled();
+      const appServer = await import("../../utils/codexAppServerProcess");
+      await appServer.destroyAllCachedCodexAppServerProcesses();
+      appServer.setCodexAppServerChildForTests(launch);
+    },
     configureAntigravityModelCatalog,
     loadAntigravityModelCatalogForTests: async () => {
       assertWorkflowTestEnabled();
@@ -12868,6 +13254,7 @@ export function installWorkflowTestHarness(targetAddon: {
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,
     clickPanelHistoryRowWithForcedOpenFailure,
+    pickPanelRuntimeWithForcedOpenFailure,
     clickPanelHistoryRowsRapidly,
     searchAndOpenPanelHistory,
     renamePanelHistoryConversation,

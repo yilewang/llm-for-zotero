@@ -6,7 +6,7 @@ import type {
   SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
 import { readFile } from "node:fs/promises";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type {
@@ -44,6 +44,15 @@ import {
   type HotRuntimeEntry,
   type HotRuntimeTurn,
 } from "./hotRuntimePool.js";
+import {
+  buildSteerUserMessage,
+  hasQueuedSteers,
+  mergeDeferredFinalText,
+  observeSteerLifecycle,
+  STEERING_LIFECYCLE_CAPABILITY,
+  trackSteer,
+  type HotTurnSteerResult,
+} from "./hotTurnSteering.js";
 import { probeAccountQuota } from "./account-quota.js";
 
 type QueryFunction = (args: {
@@ -268,18 +277,21 @@ type RuntimeAttachment = {
 
 type RuntimeRequestShape = {
   userText?: unknown;
-  selectedTexts?: unknown;
-  selectedTextContexts?: unknown;
+  /**
+   * What the plugin states about the turn before the user's words: the
+   * Zotero context and the material the user attached (the open note, the
+   * selected passages), rendered as the original agent's prompt states them.
+   */
+  turnContext?: unknown;
   selectedPaperContexts?: unknown;
   paperContexts?: unknown;
   fullTextPaperContexts?: unknown;
   pinnedPaperContexts?: unknown;
-  selectedCollectionContexts?: unknown;
-  selectedTagContexts?: unknown;
   attachments?: unknown;
   screenshots?: unknown;
   history?: unknown;
-  activeNoteContext?: unknown;
+  historyOmitted?: unknown;
+  historyChatId?: unknown;
   localDocuments?: unknown;
 };
 
@@ -543,29 +555,11 @@ type RuntimePaperPathEntry = {
   contextFilePath?: string;
   mineruFullMdPath?: string;
 };
-type RuntimeCollectionScopeEntry = {
-  name: string;
-  collectionId?: number;
-  libraryID?: number;
-  path?: string;
-};
-type RuntimeTagScopeEntry = {
-  name: string;
-  libraryID?: number;
-  normalizedName?: string;
-  scope?: "allTagged" | "untagged";
-  includeAutomatic?: boolean;
-};
 function asPath(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const normalized = value.trim();
   if (!normalized || !normalized.startsWith("/")) return undefined;
   return normalized;
-}
-function asPositiveInt(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : undefined;
 }
 function collectPaperPathEntries(
   entries: unknown,
@@ -597,70 +591,6 @@ function collectPaperPathEntries(
   }
   return collected;
 }
-function collectCollectionScopeEntries(
-  entries: unknown,
-  limit: number,
-): RuntimeCollectionScopeEntry[] {
-  if (!Array.isArray(entries) || limit <= 0) return [];
-  const collected: RuntimeCollectionScopeEntry[] = [];
-  for (const raw of entries) {
-    if (collected.length >= limit) break;
-    const record = asRecord(raw);
-    if (!record) continue;
-    const collectionId = asPositiveInt(record.collectionId ?? record.id);
-    const libraryID = asPositiveInt(record.libraryID);
-    const name =
-      trimInline(record.name, 140) ||
-      (collectionId ? `Collection ${collectionId}` : "");
-    if (!name && !collectionId) continue;
-    const path = trimInline(record.path, 180);
-    collected.push({
-      name: name || "Selected collection",
-      collectionId,
-      libraryID,
-      path: path || undefined,
-    });
-  }
-  return collected;
-}
-function collectTagScopeEntries(
-  entries: unknown,
-  limit: number,
-): RuntimeTagScopeEntry[] {
-  if (!Array.isArray(entries) || limit <= 0) return [];
-  const collected: RuntimeTagScopeEntry[] = [];
-  const seen = new Set<string>();
-  for (const raw of entries) {
-    if (collected.length >= limit) break;
-    const record = asRecord(raw);
-    if (!record) continue;
-    const scope =
-      record.scope === "allTagged" || record.scope === "untagged"
-        ? record.scope
-        : undefined;
-    const name =
-      trimInline(record.name, 140) ||
-      (scope === "allTagged"
-        ? "All Tagged"
-        : scope === "untagged"
-          ? "Untagged"
-          : "");
-    if (!name) continue;
-    const normalizedName = trimInline(record.normalizedName, 140) || undefined;
-    const libraryID = asPositiveInt(record.libraryID);
-    const key = `${libraryID || "any"}:${scope || "tag"}:${(normalizedName || name).toLowerCase()}:${record.includeAutomatic === true ? "auto" : "manual"}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    collected.push({
-      name,
-      libraryID,
-      normalizedName,
-      scope,
-      includeAutomatic: record.includeAutomatic === true || undefined,
-    });
-  }
-  return collected;
-}
 function formatPaperPathLines(entries: RuntimePaperPathEntry[]): string[] {
   return entries.map((entry) => {
     const pathHints = [
@@ -674,36 +604,20 @@ function formatPaperPathLines(entries: RuntimePaperPathEntry[]): string[] {
     return `- ${entry.title}${pathHints.length ? ` [${pathHints.join(" | ")}]` : ""}`;
   });
 }
-function formatCollectionScopeLines(
-  entries: RuntimeCollectionScopeEntry[],
-): string[] {
-  return entries.map((entry) => {
-    const hints = [
-      typeof entry.collectionId === "number"
-        ? `collectionId=${entry.collectionId}`
-        : "",
-      typeof entry.libraryID === "number" ? `libraryID=${entry.libraryID}` : "",
-      entry.path ? `path=${entry.path}` : "",
-    ].filter(Boolean);
-    return `- ${entry.name}${hints.length ? ` [${hints.join(" | ")}]` : ""}`;
-  });
-}
-function formatTagScopeLines(entries: RuntimeTagScopeEntry[]): string[] {
-  return entries.map((entry) => {
-    const hints = [
-      typeof entry.libraryID === "number" ? `libraryID=${entry.libraryID}` : "",
-      entry.normalizedName ? `normalizedName=${entry.normalizedName}` : "",
-      entry.scope ? `scope=${entry.scope}` : "",
-      entry.includeAutomatic ? "includeAutomatic=true" : "",
-    ].filter(Boolean);
-    return `- ${entry.name}${hints.length ? ` [${hints.join(" | ")}]` : ""}`;
-  });
-}
+/**
+ * The plugin's history for a session that cannot be resumed. The plugin
+ * chooses what fits the model (agent/context/runtimeHistory.ts) and counts
+ * what it left out; every entry it sends is replayed whole.
+ */
 function formatFallbackHistory(
   runtimeRequest: RuntimeRequestShape | undefined,
 ): string[] {
-  if (!runtimeRequest || !Array.isArray(runtimeRequest.history)) return [];
-  const entries = runtimeRequest.history
+  if (!runtimeRequest) return [];
+  // No list is no messages; the note on omitted ones can still go.
+  const history = Array.isArray(runtimeRequest.history)
+    ? runtimeRequest.history
+    : [];
+  const entries = history
     .map((entry) => {
       const record = asRecord(entry);
       if (!record) return null;
@@ -718,54 +632,38 @@ function formatFallbackHistory(
       const content =
         typeof record.content === "string" ? record.content.trim() : "";
       if (!role || !content) return null;
-      return {
-        role,
-        content:
-          content.length > 2000
-            ? `${content.slice(0, 1999).trimEnd()}...`
-            : content,
-      };
+      return { role, content };
     })
     .filter((entry): entry is { role: "assistant" | "user"; content: string } =>
       Boolean(entry),
-    )
-    .slice(-24);
-  if (!entries.length) return [];
+    );
+  const omitted =
+    typeof runtimeRequest.historyOmitted === "number" &&
+    runtimeRequest.historyOmitted > 0
+      ? Math.floor(runtimeRequest.historyOmitted)
+      : 0;
+  // With no message that fit, the note on the omitted ones still goes.
+  if (!entries.length && !omitted) return [];
+  const chatId =
+    typeof runtimeRequest.historyChatId === "string"
+      ? runtimeRequest.historyChatId.trim()
+      : "";
+  const omittedLabel = `${omitted} earlier message${omitted === 1 ? "" : "s"}`;
   return [
     "Local Zotero conversation history for continuity because the prior Claude session could not be resumed:",
+    // Worded as the plugin's renderOmittedHistoryNote (runtimeHistory.ts).
+    ...(omitted
+      ? [
+          chatId
+            ? `(${omittedLabel} did not fit and are not shown. Read them with past_chat_read({ chat: "${chatId}" }), which lists this conversation's questions, then with message: <number>.)`
+            : `(${omittedLabel} did not fit and are not shown.)`,
+        ]
+      : []),
     ...entries.map(
       (entry, index) => `${index + 1}. ${entry.role}: ${entry.content}`,
     ),
     "Use this transcript only to restore conversation context for the current answer.",
   ];
-}
-function collectSelectedSnippets(
-  runtimeRequest: RuntimeRequestShape,
-): Array<{ text: string; question: string }> {
-  const contexts = Array.isArray(runtimeRequest.selectedTextContexts)
-    ? runtimeRequest.selectedTextContexts
-    : [];
-  const questionAt = (index: number): string => {
-    const context = contexts[index];
-    if (!context || typeof context !== "object") return "";
-    const query = (context as { userQuery?: unknown }).userQuery;
-    return typeof query === "string" ? query.trim() : "";
-  };
-  const textAt = (value: unknown): string =>
-    typeof value === "string" ? value.trim() : "";
-  const rawTexts = Array.isArray(runtimeRequest.selectedTexts)
-    ? runtimeRequest.selectedTexts
-    : [];
-  const sources = rawTexts.length
-    ? rawTexts.map((entry) => textAt(entry))
-    : contexts.map((context) =>
-        context && typeof context === "object"
-          ? textAt((context as { text?: unknown }).text)
-          : "",
-      );
-  return sources
-    .map((text, index) => ({ text, question: questionAt(index) }))
-    .filter((entry) => entry.text);
 }
 function buildPromptText(
   userMessage: string,
@@ -775,56 +673,16 @@ function buildPromptText(
   const trimmedUserMessage = userMessage.trim();
   const localPdfs = collectLocalPdfs(runtimeRequest);
   const includeFallbackHistory = metadata?.claudeResumeFallbackHistory === true;
-  if (/^\/compact(?:\s|$)/i.test(trimmedUserMessage)) return "/compact";
-  if (
-    trimmedUserMessage.startsWith("/") &&
-    !localPdfs.length &&
-    !includeFallbackHistory
-  ) {
-    return trimmedUserMessage;
-  }
-  const lines: string[] = [trimmedUserMessage];
-  if (!runtimeRequest) return lines.join("\n\n");
+  if (!runtimeRequest) return trimmedUserMessage;
+  const turnContext =
+    typeof runtimeRequest.turnContext === "string"
+      ? runtimeRequest.turnContext.trim()
+      : "";
+  // The turn's context and the passages the user quoted come before the
+  // user's words about them, as in the original agent's prompt.
+  const lines: string[] = [turnContext, trimmedUserMessage];
   if (includeFallbackHistory) {
     lines.push(...formatFallbackHistory(runtimeRequest));
-  }
-  const selectedSnippets = collectSelectedSnippets(runtimeRequest);
-  if (selectedSnippets.length) {
-    lines.push(
-      "Selected snippets:",
-      ...selectedSnippets.map(({ text, question }, index) => {
-        const entry = `${index + 1}. ${text}`;
-        return question
-          ? `${entry}\n   Question: ${question.replace(/\r?\n/g, "\n   ")}`
-          : entry;
-      }),
-    );
-  }
-  const selectedCollections = collectCollectionScopeEntries(
-    runtimeRequest.selectedCollectionContexts,
-    8,
-  );
-  const selectedTags = collectTagScopeEntries(
-    runtimeRequest.selectedTagContexts,
-    8,
-  );
-  if (selectedCollections.length) {
-    lines.push(
-      "Selected Zotero collection scope for this turn:",
-      ...formatCollectionScopeLines(selectedCollections),
-      selectedCollections.length === 1
-        ? 'When the user says "this folder", "this collection", or asks what is inside it, treat that phrase as the selected collection above. Prefer scoped Zotero library_search or library_retrieve calls instead of asking which folder.'
-        : "When the user refers to selected folders or collections, use the selected collection scopes above. Ask a clarification only if the requested collection is ambiguous among them.",
-    );
-  }
-  if (selectedTags.length) {
-    lines.push(
-      "Selected Zotero tag scope for this turn:",
-      ...formatTagScopeLines(selectedTags),
-      selectedTags.length === 1
-        ? 'When the user says "this tag" or asks about tagged papers, treat that phrase as the selected tag above. Prefer scoped Zotero library_search or library_retrieve calls instead of asking which tag.'
-        : "When the user refers to selected tags, use the selected tag scopes above. Ask a clarification only if the requested tag is ambiguous among them.",
-    );
   }
   const selectedPaperPathEntries = collectPaperPathEntries(
     runtimeRequest.selectedPaperContexts ?? runtimeRequest.paperContexts,
@@ -863,29 +721,56 @@ function buildPromptText(
   if (attachmentPaths.length) {
     lines.push("Attachments:", ...attachmentPaths.map((path) => `- ${path}`));
   }
-  const activeNote = asRecord(runtimeRequest.activeNoteContext);
-  if (activeNote) {
-    const noteTitle =
-      typeof activeNote.title === "string" ? activeNote.title.trim() : "";
-    const noteText =
-      typeof activeNote.noteText === "string" ? activeNote.noteText.trim() : "";
-    if (noteTitle || noteText) {
-      lines.push(
-        "Active note context:",
-        noteTitle ? `- Title: ${noteTitle}` : "- Title: (untitled)",
-        noteText ? `- Content:\n${noteText}` : "",
-      );
-    }
-  }
   if (localPdfs.length) lines.push(renderLocalPdfPrompt(localPdfs));
   return lines.filter(Boolean).join("\n\n");
 }
+/**
+ * The prompt's text parts, in order. A slash command goes as the last part,
+ * alone, with the turn's context (quotes, papers, local PDFs, fallback
+ * history) in a part before it: Claude Code then runs the command with its
+ * own arguments and the model still sees the context (probed on Claude
+ * Agent SDK 0.3.220: a command inside a longer text gets the context as
+ * arguments). `/compact` takes no context.
+ */
+function buildPromptParts(
+  userMessage: string,
+  runtimeRequest: RuntimeRequestShape | undefined,
+  metadata?: Record<string, unknown>,
+): string[] {
+  const trimmedUserMessage = userMessage.trim();
+  if (/^\/compact(?:\s|$)/i.test(trimmedUserMessage)) return ["/compact"];
+  if (!trimmedUserMessage.startsWith("/")) {
+    return [buildPromptText(userMessage, runtimeRequest, metadata)];
+  }
+  const context = buildPromptText("", runtimeRequest, metadata);
+  return context ? [context, trimmedUserMessage] : [trimmedUserMessage];
+}
+
+/** The user message's content: its text parts, then the images. */
+function buildUserContent(
+  parts: string[],
+  imagePayloads: NonNullable<ReturnType<typeof parseImageDataUrl>>[],
+): string | SDKUserMessage["message"]["content"] {
+  if (parts.length === 1 && !imagePayloads.length) return parts[0];
+  return [
+    ...parts.map((text) => ({ type: "text" as const, text })),
+    ...imagePayloads.map((entry) => ({
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: entry.mediaType,
+        data: entry.data,
+      },
+    })),
+  ];
+}
+
 async function buildPromptInput(
   request: RuntimeTurnRequest,
   metadata: Record<string, unknown>,
 ): Promise<string | AsyncIterable<SDKUserMessage>> {
   const runtimeRequest = toRuntimeRequest(request, metadata);
-  const promptText = buildPromptText(
+  const promptParts = buildPromptParts(
     request.userMessage,
     runtimeRequest,
     metadata,
@@ -904,24 +789,12 @@ async function buildPromptInput(
     ...screenshotPayloads,
     ...attachmentImagePayloads,
   ].slice(0, 8);
-  if (!imagePayloads.length) return promptText;
+  const content = buildUserContent(promptParts, imagePayloads);
+  if (typeof content === "string") return content;
   const userEvent: SDKUserMessage = {
     type: "user",
     parent_tool_use_id: null,
-    message: {
-      role: "user",
-      content: [
-        { type: "text", text: promptText },
-        ...imagePayloads.map((entry) => ({
-          type: "image" as const,
-          source: {
-            type: "base64" as const,
-            media_type: entry.mediaType,
-            data: entry.data,
-          },
-        })),
-      ],
-    },
+    message: { role: "user", content },
   };
   return (async function* () {
     yield userEvent;
@@ -1208,9 +1081,32 @@ async function buildSettingsStackIdentity(
   if (!parts.length) return null;
   return createHash("sha256").update(parts.join("\n\n")).digest("hex");
 }
+/**
+ * Where the `claude` executable leads now and that file's size and times.
+ * A hot runtime keeps its `claude` process across turns; after an upgrade
+ * that process would keep running the old version beside the new install's
+ * files, so the identity is part of the runtime's signature and a changed
+ * install starts a fresh process at the next turn. Null when no executable
+ * is configured (the SDK's own copy changes only with the bridge).
+ */
+export function readClaudeExecutableIdentity(
+  executablePath: string | undefined,
+): string | null {
+  const path = executablePath?.trim();
+  if (!path) return null;
+  try {
+    const target = realpathSync(path);
+    const stat = statSync(target);
+    return [target, stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino].join("|");
+  } catch {
+    return `${path}|absent`;
+  }
+}
+
 function buildHotRuntimeSignature(
   queryOptions: Record<string, unknown>,
   metadata: Record<string, unknown>,
+  executableIdentity: string | null,
 ): string {
   const requestedModel =
     typeof queryOptions.requestedModel === "string" &&
@@ -1225,6 +1121,7 @@ function buildHotRuntimeSignature(
       ? queryOptions.requestedEffort.trim()
       : null;
   return JSON.stringify({
+    executable: executableIdentity,
     model: requestedModel,
     effort: requestedEffort,
     cwd:
@@ -1795,7 +1692,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       resumeSessionId,
       emitHotPermissionRequired,
     );
-    let signature = buildHotRuntimeSignature(queryOptions, metadata);
+    let signature = buildHotRuntimeSignature(
+      queryOptions,
+      metadata,
+      this.readExecutableIdentity(),
+    );
     const shouldRestartForConfigChange =
       Boolean(entry.query || entry.configSignature) &&
       entry.configSignature !== signature;
@@ -1863,7 +1764,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
           this.buildFailedInitEffortRetryOptions(queryOptions);
         if (!retryOptions) throw error;
         queryOptions = retryOptions;
-        signature = buildHotRuntimeSignature(queryOptions, metadata);
+        signature = buildHotRuntimeSignature(
+          queryOptions,
+          metadata,
+          this.readExecutableIdentity(),
+        );
         entry = await this.bootstrapHotRuntime(request, entry, {
           metadata,
           queryOptions,
@@ -1988,7 +1893,12 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         emitHotPermissionRequired,
       ));
     let signature =
-      seed?.signature ?? buildHotRuntimeSignature(queryOptions, metadata);
+      seed?.signature ??
+      buildHotRuntimeSignature(
+        queryOptions,
+        metadata,
+        this.readExecutableIdentity(),
+      );
     const shouldRestartForConfigChange =
       Boolean(entry.query || entry.configSignature) &&
       entry.configSignature !== signature;
@@ -2017,7 +1927,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         undefined,
         emitHotPermissionRequired,
       );
-      signature = buildHotRuntimeSignature(queryOptions, metadata);
+      signature = buildHotRuntimeSignature(
+        queryOptions,
+        metadata,
+        this.readExecutableIdentity(),
+      );
     }
 
     if (
@@ -2085,6 +1999,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     nextEntry.configSignature = buildHotRuntimeSignature(
       retryOptions,
       metadata,
+      this.readExecutableIdentity(),
     );
     nextEntry.providerIdentity = preservedProviderIdentity;
     void this.consumeHotRuntime(nextEntry, metadata, retryOptions);
@@ -2120,6 +2035,13 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         const stepEvents = stepTracker.observe(raw);
         const currentTurn = entry.currentTurn;
         if (!currentTurn) continue;
+        // A lifecycle report about a message the user steered in is the
+        // bridge's own bookkeeping, not an event of the turn.
+        const steeringEvents = observeSteerLifecycle(currentTurn.steering, raw);
+        if (steeringEvents) {
+          for (const event of steeringEvents) currentTurn.queueEvent(event);
+          continue;
+        }
         const mapped = [...mapSdkMessageToProviderEvents(raw), ...stepEvents];
         for (const event of mapped) {
           if (event.type === "provider_event") {
@@ -2133,6 +2055,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
             }
             if (providerType === "system" && nested?.subtype === "init") {
               sawSdkInit = true;
+              entry.capabilities = Array.isArray(nested.capabilities)
+                ? nested.capabilities.filter(
+                    (value): value is string => typeof value === "string",
+                  )
+                : [];
               const sessionId =
                 (typeof nested.session_id === "string" && nested.session_id) ||
                 (typeof nested.sessionId === "string" && nested.sessionId) ||
@@ -2228,6 +2155,26 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
           if (event.type === "tool_call" || event.type === "final") {
             sawModelOutput = true;
           }
+          if (event.type === "final") {
+            const payload = event.payload as Record<string, unknown>;
+            const output =
+              typeof payload.output === "string" ? payload.output : "";
+            // A steered message still has to run: the CLI starts it next,
+            // and the turn goes on until it is done.
+            if (hasQueuedSteers(currentTurn.steering)) {
+              currentTurn.steering.deferredFinalTexts.push(
+                output || currentTurn.finalText,
+              );
+              currentTurn.finalText = "";
+              continue;
+            }
+            if (currentTurn.steering.deferredFinalTexts.length) {
+              payload.output = mergeDeferredFinalText(
+                currentTurn.steering,
+                output || currentTurn.finalText,
+              );
+            }
+          }
           currentTurn.queueEvent(event);
           if (event.type === "final") {
             this.rememberEffortSuccess(queryOptions);
@@ -2303,12 +2250,52 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     return mapSdkMessageToProviderEvents(raw);
   }
 
+  /**
+   * Sends a message into the conversation's running hot turn (steering).
+   * Resolves `delivered` once the CLI folded it into the turn; a cold turn,
+   * or no turn at all, cannot take it.
+   */
+  async steerTurn(params: {
+    conversationKey: string;
+    text: string;
+  }): Promise<HotTurnSteerResult> {
+    const text = params.text.trim();
+    const entry = this.hotRuntimePool.get(params.conversationKey);
+    const turn = entry?.currentTurn;
+    if (!entry || !turn || !entry.query || !text || turn.compactOnly) {
+      return { status: "rejected", reason: "no_active_turn" };
+    }
+    if (!entry.capabilities?.includes(STEERING_LIFECYCLE_CAPABILITY)) {
+      return {
+        status: "rejected",
+        reason: "failed",
+        message: "This Claude Code version cannot take messages mid-turn.",
+      };
+    }
+    const message = buildSteerUserMessage({
+      text,
+      sessionId: entry.providerSessionId,
+    });
+    const delivered = trackSteer(turn.steering, message.uuid!, text);
+    try {
+      entry.pushMessage(message);
+    } catch (error) {
+      turn.steering.steers.delete(message.uuid!);
+      return {
+        status: "rejected",
+        reason: "turn_ended",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return delivered;
+  }
+
   async buildHotUserMessage(
     request: RuntimeTurnRequest,
   ): Promise<SDKUserMessage> {
     const metadata = parseMetadata(request.metadata, this.options);
     const runtimeRequest = toRuntimeRequest(request, metadata);
-    const promptText = buildPromptText(
+    const promptParts = buildPromptParts(
       request.userMessage,
       runtimeRequest,
       metadata,
@@ -2327,31 +2314,13 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       ...screenshotPayloads,
       ...attachmentImagePayloads,
     ].slice(0, 8);
-    if (!imagePayloads.length) {
-      return {
-        type: "user",
-        parent_tool_use_id: null,
-        session_id: request.providerSessionId,
-        message: { role: "user", content: promptText },
-      };
-    }
     return {
       type: "user",
       parent_tool_use_id: null,
       session_id: request.providerSessionId,
       message: {
         role: "user",
-        content: [
-          { type: "text", text: promptText },
-          ...imagePayloads.map((entry) => ({
-            type: "image" as const,
-            source: {
-              type: "base64" as const,
-              media_type: entry.mediaType,
-              data: entry.data,
-            },
-          })),
-        ],
+        content: buildUserContent(promptParts, imagePayloads),
       },
     };
   }
@@ -3398,6 +3367,10 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       const normalized = normalizeModelName(process.env[key]);
       if (normalized) unique.add(normalized);
     }
+  }
+
+  private readExecutableIdentity(): string | null {
+    return readClaudeExecutableIdentity(this.options.claudeCodeExecutablePath);
   }
 
   private async loadQuery(): Promise<QueryFunction> {

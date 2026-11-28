@@ -78,6 +78,14 @@ export class AcpUnsupportedAgentError extends Error {
   }
 }
 
+/** Steering was asked for a session whose turn already ended. */
+export class AcpNoRunningPromptError extends Error {
+  constructor(sessionId: string) {
+    super(`No prompt is running in session ${sessionId}`);
+    this.name = "AcpNoRunningPromptError";
+  }
+}
+
 export function isAcpAuthenticationPendingError(error: unknown): boolean {
   return (
     error instanceof JsonRpcResponseError &&
@@ -157,7 +165,16 @@ export class AcpClient {
     JsonRpcRequestId,
     OpenPermissionRequest
   >();
-  private readonly activePrompts = new Set<string>();
+  /**
+   * The running prompt turn of each session. agy folds a `session/prompt`
+   * sent while another runs into the running turn (steering): the earlier
+   * prompt's reply arrives at once, and the turn ends with the latest
+   * prompt's reply. `latest` is that prompt.
+   */
+  private readonly activeTurns = new Map<
+    string,
+    { latest: Promise<AcpPromptResult> }
+  >();
 
   private constructor(options: AcpClientOptions) {
     this.label = options.label || "agy acp";
@@ -326,38 +343,85 @@ export class AcpClient {
   // ------------------------------------------------------------ prompts
 
   /**
-   * Runs one prompt turn and resolves with the agent's stop reason. Aborting
-   * `signal` cancels the turn; the agent then ends it with `cancelled`.
-   * A session runs one prompt at a time.
+   * Runs one prompt turn and resolves with the agent's stop reason once the
+   * turn ends, including any prompt steered into it. Aborting `signal`
+   * cancels the turn; the agent then ends it with `cancelled`. A session runs
+   * one turn at a time; more input joins it through `steer`.
    */
   async prompt(
     sessionId: string,
     prompt: AcpContentBlock[],
     options: { signal?: AbortSignal } = {},
   ): Promise<AcpPromptResult> {
-    if (this.activePrompts.has(sessionId)) {
+    if (this.activeTurns.has(sessionId)) {
       throw new Error(`A prompt is already running in session ${sessionId}`);
     }
     if (options.signal?.aborted) {
       return { stopReason: "cancelled" };
     }
-    this.activePrompts.add(sessionId);
-    const onAbort = () => this.cancel(sessionId);
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      return await this.request<AcpPromptResult>(
+    const turn = {
+      latest: this.request<AcpPromptResult>(
         ACP_METHODS.sessionPrompt,
         { sessionId, prompt },
         0,
-      );
+      ),
+    };
+    this.activeTurns.set(sessionId, turn);
+    const onAbort = () => this.cancel(sessionId);
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      let result: AcpPromptResult | undefined;
+      let awaited = turn.latest;
+      for (;;) {
+        try {
+          result = await awaited;
+        } catch (error) {
+          // A steer agy refused leaves the turn as its last reply ended it.
+          if (result === undefined) throw error;
+        }
+        if (turn.latest === awaited) return result!;
+        awaited = turn.latest;
+      }
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
-      this.activePrompts.delete(sessionId);
+      this.activeTurns.delete(sessionId);
     }
   }
 
   isPromptRunning(sessionId: string): boolean {
-    return this.activePrompts.has(sessionId);
+    return this.activeTurns.has(sessionId);
+  }
+
+  /**
+   * Sends more input into the session's running turn. Resolves once agy
+   * took it: the prompt it supersedes has replied, or the turn ended with
+   * this prompt's own reply. Rejects when no turn is running or agy refuses
+   * the prompt; the turn then goes on as before.
+   */
+  async steer(sessionId: string, prompt: AcpContentBlock[]): Promise<void> {
+    const turn = this.activeTurns.get(sessionId);
+    if (!turn) {
+      throw new AcpNoRunningPromptError(sessionId);
+    }
+    const previous = turn.latest;
+    const next = this.request<AcpPromptResult>(
+      ACP_METHODS.sessionPrompt,
+      { sessionId, prompt },
+      0,
+    );
+    turn.latest = next;
+    try {
+      await Promise.race([
+        previous.then(
+          () => undefined,
+          () => undefined,
+        ),
+        next,
+      ]);
+    } catch (error) {
+      if (turn.latest === next) turn.latest = previous;
+      throw error;
+    }
   }
 
   /**

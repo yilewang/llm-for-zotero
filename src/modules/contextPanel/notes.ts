@@ -54,8 +54,14 @@ import {
 import {
   buildGeneratedImagesHtmlForNote,
   formatGeneratedImagesMarkdownForNote,
+  importLocalImagesIntoNote,
+  importNoteImageAsset,
   normalizeEmbeddableGeneratedImages,
 } from "../../services/notes/noteImages";
+import {
+  expandAnswerFigureTokens,
+  type AnswerFigureIndex,
+} from "../../agent/figures/answerFigures";
 import {
   containsVisualFigureFences,
   replaceVisualFigureFencesWithNoteImages,
@@ -81,15 +87,26 @@ async function renderRawNoteHtmlForSave(
     noteId?: number;
     figureRender?: NoteFigureRenderOptions;
     noteSaveOptions?: NotePersistenceSaveOptions;
+    /** Placed figures' crops, embedded as note images (see below). */
+    figureCropPaths?: ReadonlySet<string>;
   } = {},
 ): Promise<string> {
   const raw = normalizeNoteSourceText(contentText);
   if (!raw) return "<p></p>";
   let noteSource = raw;
+  if (options.noteId && options.figureCropPaths?.size) {
+    noteSource = await importLocalImagesIntoNote(
+      noteSource,
+      options.noteId,
+      { importNoteImage: importNoteImageAsset },
+      options.noteSaveOptions,
+      { onlyPaths: options.figureCropPaths },
+    );
+  }
   if (options.noteId && options.figureRender?.doc) {
     try {
       noteSource = await replaceVisualFigureFencesWithNoteImages(
-        raw,
+        noteSource,
         options.noteId,
         {
           ...options.figureRender,
@@ -98,7 +115,6 @@ async function renderRawNoteHtmlForSave(
       );
     } catch (err) {
       appLogger.warn("Note figure render error:", err);
-      noteSource = raw;
     }
   }
   try {
@@ -482,6 +498,60 @@ export function includeUserPromptInSavedNotes(): boolean {
   return value !== false && `${value ?? ""}`.toLowerCase() !== "false";
 }
 
+/**
+ * Figures an answer places with `[[figure:ID]]` leave the chat as images of
+ * their crops: Markdown file:// images in copied text, embedded note images
+ * in a saved note. Only these crops are imported, never another local link.
+ */
+function answerFigureCropPaths(
+  figures: AnswerFigureIndex | undefined,
+): Set<string> {
+  return new Set(
+    [...(figures?.values() || [])].map((figure) =>
+      figure.storedPath.replace(/\\/g, "/"),
+    ),
+  );
+}
+
+export function expandMessagesAnswerFigures(
+  messages: Message[],
+  figures: AnswerFigureIndex | undefined,
+): Message[] {
+  return messages.map((message) => {
+    if (message.role !== "assistant" || !message.text?.includes("[[figure:"))
+      return message;
+    const override = message.quoteDisplayOverride;
+    return {
+      ...message,
+      text: expandAnswerFigureTokens(message.text, figures || new Map()),
+      ...(override
+        ? {
+            quoteDisplayOverride: {
+              ...override,
+              markdown: expandAnswerFigureTokens(
+                override.markdown || "",
+                figures || new Map(),
+              ),
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+/** How many placed figures a saved note still links as files, not images. */
+function countUnembeddedFigureCrops(
+  html: string,
+  paths: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const path of paths) {
+    const url = toFileUrl(path);
+    if (url && html.includes(url)) count += 1;
+  }
+  return count;
+}
+
 async function buildAssistantNoteHtmlForSave(
   contentText: string,
   modelName: string,
@@ -493,6 +563,7 @@ async function buildAssistantNoteHtmlForSave(
     noteId?: number;
     figureRender?: NoteFigureRenderOptions;
     noteSaveOptions?: NotePersistenceSaveOptions;
+    figureCropPaths?: ReadonlySet<string>;
     timestamp?: string;
     headingLevel?: 1 | 2;
   } = {},
@@ -567,6 +638,7 @@ async function renderChatMessageHtmlForNoteSave(
   figureRender: NoteFigureRenderOptions | undefined,
   noteSaveOptions: NotePersistenceSaveOptions | undefined,
   quoteCitations?: QuoteCitation[],
+  figureCropPaths?: ReadonlySet<string>,
 ): Promise<string> {
   const safeText = buildQuoteExpandedMarkdown(
     {
@@ -580,6 +652,7 @@ async function renderChatMessageHtmlForNoteSave(
     noteId,
     figureRender,
     noteSaveOptions,
+    figureCropPaths,
   });
 }
 
@@ -987,6 +1060,7 @@ async function buildChatHistoryNotePayloadForSave(
     noteId: number;
     generatedImageHtmlByMessageIndex?: Map<number, string>;
     figureRender?: NoteFigureRenderOptions;
+    figureCropPaths?: ReadonlySet<string>;
     noteSaveOptions?: NotePersistenceSaveOptions;
     timestamp?: string;
   },
@@ -1101,6 +1175,7 @@ async function buildChatHistoryNotePayloadForSave(
       options.figureRender,
       options.noteSaveOptions,
       quoteDisplay?.quoteCitations || undefined,
+      options.figureCropPaths,
     );
     if (msg.role === "assistant" && rendered) {
       rendered = injectCitationLinksIntoNoteHtml(
@@ -1170,6 +1245,8 @@ export async function createAssistantResponseNote(params: {
   quoteCitations?: QuoteCitation[];
   generatedImages?: GeneratedChatImage[];
   figureRender?: NoteFigureRenderOptions;
+  /** The figures the answer's `[[figure:ID]]` tokens place. */
+  answerFigures?: AnswerFigureIndex;
 }): Promise<AssistantResponseNoteResult> {
   let libraryID = 0;
   let parentId: number | undefined;
@@ -1192,6 +1269,11 @@ export async function createAssistantResponseNote(params: {
   const generatedImages = normalizeEmbeddableGeneratedImages(
     params.generatedImages,
   );
+  const contentText = expandAnswerFigureTokens(
+    params.contentText,
+    params.answerFigures || new Map(),
+  );
+  const figureCropPaths = answerFigureCropPaths(params.answerFigures);
   const buildHtml = async (
     noteId?: number,
     noteSaveOptions?: NotePersistenceSaveOptions,
@@ -1217,7 +1299,7 @@ export async function createAssistantResponseNote(params: {
       }
     }
     const html = await buildAssistantNoteHtmlForSave(
-      params.contentText,
+      contentText,
       params.modelName,
       params.paperContexts,
       params.quoteCitations,
@@ -1227,9 +1309,16 @@ export async function createAssistantResponseNote(params: {
         noteId,
         figureRender: params.figureRender,
         noteSaveOptions,
+        figureCropPaths,
         timestamp,
       },
     );
+    const unembeddedFigures = noteId
+      ? countUnembeddedFigureCrops(html, figureCropPaths)
+      : 0;
+    if (unembeddedFigures) {
+      warnings?.push(`${unembeddedFigures} figure(s) could not be embedded`);
+    }
     if (
       noteId &&
       containsVisualFigures &&
@@ -1264,7 +1353,7 @@ export async function createAssistantResponseNote(params: {
   }
   const containsVisualFigures =
     containsVisualFigureFences(params.queryText || "") ||
-    containsVisualFigureFences(params.contentText || "");
+    containsVisualFigureFences(contentText || "");
   const initialHtml = await buildHtml();
   const persisted = await createFinalizedZoteroNote({
     note,
@@ -1527,13 +1616,16 @@ type ChatHistoryNoteLogMessages = {
 async function createChatHistoryNote(params: {
   history: Message[];
   figureRender?: NoteFigureRenderOptions;
+  answerFigures?: AnswerFigureIndex;
   assignTarget: (note: Zotero.Item) => void;
   logMessages: ChatHistoryNoteLogMessages;
 }): Promise<ChatHistoryNoteResult> {
   const { figureRender, logMessages } = params;
-  const normalizedHistory = await normalizeHistoryAttachmentsToSharedBlobs(
-    params.history,
+  const normalizedHistory = expandMessagesAnswerFigures(
+    await normalizeHistoryAttachmentsToSharedBlobs(params.history),
+    params.answerFigures,
   );
+  const figureCropPaths = answerFigureCropPaths(params.answerFigures);
   const containsVisualFigures =
     Boolean(figureRender?.doc) &&
     chatHistoryContainsVisualFigures(normalizedHistory);
@@ -1563,6 +1655,7 @@ async function createChatHistoryNote(params: {
           noteId,
           generatedImageHtmlByMessageIndex,
           figureRender,
+          figureCropPaths,
           noteSaveOptions: saveOptions,
           timestamp: formatZoteroDateAddedForNote(
             createdNoteMetadata?.system?.dateAdded,
@@ -1589,6 +1682,13 @@ async function createChatHistoryNote(params: {
         )
       ) {
         warnings.push("One or more visual figures could not be embedded");
+      }
+      const unembeddedFigures = countUnembeddedFigureCrops(
+        payload.noteHtml,
+        figureCropPaths,
+      );
+      if (unembeddedFigures) {
+        warnings.push(`${unembeddedFigures} figure(s) could not be embedded`);
       }
       return { html: payload.noteHtml, warnings };
     },
@@ -1624,6 +1724,7 @@ export async function createNoteFromChatHistory(
   history: Message[],
   options: {
     figureRender?: NoteFigureRenderOptions;
+    answerFigures?: AnswerFigureIndex;
   } = {},
 ): Promise<ChatHistoryNoteResult> {
   const parentItem = resolveParentItemForNoteTarget(item);
@@ -1634,6 +1735,7 @@ export async function createNoteFromChatHistory(
   return createChatHistoryNote({
     history,
     figureRender: options.figureRender,
+    answerFigures: options.answerFigures,
     assignTarget: (note) => {
       note.libraryID = parentItem.libraryID;
       note.parentID = parentId;
@@ -1654,6 +1756,7 @@ export async function createStandaloneNoteFromChatHistory(
   history: Message[],
   options: {
     figureRender?: NoteFigureRenderOptions;
+    answerFigures?: AnswerFigureIndex;
   } = {},
 ): Promise<ChatHistoryNoteResult> {
   const normalizedLibraryID = Number.isFinite(libraryID)
@@ -1665,6 +1768,7 @@ export async function createStandaloneNoteFromChatHistory(
   return createChatHistoryNote({
     history,
     figureRender: options.figureRender,
+    answerFigures: options.answerFigures,
     assignTarget: (note) => {
       note.libraryID = normalizedLibraryID;
     },

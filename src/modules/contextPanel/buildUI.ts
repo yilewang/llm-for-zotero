@@ -6,7 +6,6 @@ import {
   getScreenshotExpandedLabel,
   SCREENSHOT_COMPACT_LABEL,
   SELECT_TEXT_COMPACT_LABEL,
-  UPLOAD_FILE_EXPANDED_LABEL,
   formatFigureCountLabel,
   formatFileCountLabel,
 } from "./constants";
@@ -37,6 +36,7 @@ import {
   SIDE_QUESTION_COMMAND,
   SIDE_QUESTION_SLASH_ITEM_ID,
 } from "./sideChatSlashItem";
+import { MORE_BUTTON_GLYPH } from "./selectionPrompt/textSizeMenu";
 import { createTaskProgressToggleButton } from "./taskProgress/toggleButton";
 import { createTaskProgressCurtain } from "./taskProgress/view";
 
@@ -110,7 +110,6 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
           ? Number(resolveConversationBaseItem(item)?.id || 0)
           : 0
       : 0;
-  const hasPaperContext = basePaperItemId > 0;
 
   // Disable CSS scroll anchoring on the Zotero-provided panel body so that
   // Gecko doesn't fight with our programmatic scroll management.
@@ -1122,11 +1121,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   const uploadSlot = createElement(doc, "div", "llm-action-slot");
   uploadSlot.append(uploadBtn, uploadInput);
 
-  const {
-    slot: modelDropdown,
-    button: modelBtn,
-    menu: modelMenu,
-  } = createActionDropdown(doc, {
+  const { slot: modelDropdown } = createActionDropdown(doc, {
     slotId: "llm-model-dropdown",
     slotClassName: "llm-model-dropdown",
     buttonId: "llm-model-toggle",
@@ -1138,11 +1133,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     disabled: !hasItem,
   });
 
-  const {
-    slot: reasoningDropdown,
-    button: reasoningBtn,
-    menu: reasoningMenu,
-  } = createActionDropdown(doc, {
+  const { slot: reasoningDropdown } = createActionDropdown(doc, {
     slotId: "llm-reasoning-dropdown",
     slotClassName: "llm-reasoning-dropdown",
     buttonId: "llm-reasoning-toggle",
@@ -1178,6 +1169,29 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   cancelBtn.style.display = "none";
   const sendSlot = createElement(doc, "div", "llm-action-slot");
   sendSlot.append(sendBtn, cancelBtn);
+
+  // More: opens the Text size menu, as on the Inline Ask card. The action
+  // row's layout hides it first when the row runs out of room.
+  const textSizeBtn = createElement(
+    doc,
+    "button",
+    "llm-shortcut-btn llm-action-btn llm-text-size-btn",
+    {
+      id: "llm-text-size",
+      type: "button",
+      textContent: MORE_BUTTON_GLYPH,
+      title: t("More"),
+    },
+  );
+  textSizeBtn.setAttribute("aria-label", t("More"));
+  textSizeBtn.setAttribute("aria-haspopup", "menu");
+  textSizeBtn.setAttribute("aria-expanded", "false");
+  const textSizeSlot = createElement(
+    doc,
+    "div",
+    "llm-action-slot llm-text-size-slot",
+  );
+  textSizeSlot.appendChild(textSizeBtn);
 
   const statusBar = createElement(doc, "div", "llm-status-bar");
   const statusLine = createElement(doc, "div", "llm-status", {
@@ -1260,7 +1274,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     selectTextSlot.style.display = "none";
     screenshotSlot.style.display = "none";
   }
-  actionsRight.append(sendSlot);
+  actionsRight.append(textSizeSlot, sendSlot);
   actionsRow.append(actionsLeft, actionsRight);
   composeArea.appendChild(actionsRow);
   container.appendChild(inputSection);

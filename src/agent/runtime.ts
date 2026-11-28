@@ -84,6 +84,11 @@ import {
   compactAgentTranscript,
 } from "./context/transcriptCompactor";
 import { AgentRunContinuationSession } from "./continuation/runContinuationSession";
+import { SteeringInbox } from "./steering/steeringInbox";
+import {
+  openTurnSteering,
+  type TurnSteeringRegistration,
+} from "./steering/turnSteering";
 import { ActionContractRunSession } from "./contracts/actionContractRunSession";
 import type { MaterialRef } from "./documents/materialRef";
 import { AgentFinalAnswerController } from "./finalization/finalAnswerController";
@@ -185,6 +190,7 @@ import {
 } from "./store/traceStore";
 import {
   createRunEventWriter,
+  RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY,
   type RunEventRow,
   type RunEventWriter,
 } from "./store/runEventWriter";
@@ -408,26 +414,6 @@ const END_STATES_RECORDED_WITHOUT_OUTCOMES: ReadonlySet<RunEndState> =
  * import) is not waited for: the turn goes on as it did before it waited.
  */
 const STOPPED_RUN_WAIT_MS = 60_000;
-
-/**
- * Run events written (with every row buffered before them) before the panel
- * sees them: the durable boundaries a reload must find. Deltas, statuses and
- * other progress reach the panel first and are written with their batch, at
- * most 250 ms or 64 rows later; a crash loses at most that buffer.
- */
-const FLUSH_BEFORE_DELIVERY: ReadonlySet<AgentEvent["type"]> = new Set<
-  AgentEvent["type"]
->([
-  "tool_call",
-  "tool_result",
-  "tool_error",
-  "final",
-  "material_finalized",
-  "execution_checkpoint",
-  "execution_checkpoint_delta",
-  "confirmation_required",
-  "confirmation_resolved",
-]);
 
 /**
  * The latest turn this process started in each conversation, until it
@@ -1066,6 +1052,10 @@ export class AgentRuntime {
       settled = resolve;
     });
     unsettledTurns.set(request.conversationKey, settling);
+    // Messages the user steers into this turn wait here for the next model
+    // call; the registration is opened once the turn can take them.
+    const steeringInbox = new SteeringInbox();
+    let steeringRegistration: TurnSteeringRegistration | null = null;
     try {
       const latestPriorRun = await latestSettledRun({
         conversationKey: request.conversationKey,
@@ -1274,7 +1264,7 @@ export class AgentRuntime {
           });
           // A durable boundary is written before the panel sees it; a delta
           // reaches the panel first and is written with its batch.
-          if (FLUSH_BEFORE_DELIVERY.has(redactedEvent.type))
+          if (RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY.has(redactedEvent.type))
             await writer.flush();
           if (writeAllowed()) await params.onEvent?.(redactedEvent);
         }
@@ -1810,6 +1800,10 @@ export class AgentRuntime {
         });
       }
       const continuationSession = new AgentRunContinuationSession(messages);
+      steeringRegistration = openTurnSteering(
+        request.conversationKey,
+        steeringInbox,
+      );
 
       const budgetState = buildAgentContextBudgetState({
         messages,
@@ -3333,6 +3327,21 @@ export class AgentRuntime {
               "budget_reached",
             );
           }
+          // Steering: what the user sent since the last model call joins
+          // the conversation now, as their own message, and is kept in the
+          // transcript like any other turn message.
+          if (!params.signal?.aborted)
+            await steeringInbox.drain(async (texts) => {
+              for (const text of texts) {
+                const steered: AgentUserMessage = {
+                  role: "user",
+                  content: text,
+                };
+                continuationSession.appendHostMessage(steered);
+                newTranscriptMessages.push(steered);
+                await emit({ type: "user_steering", text });
+              }
+            });
           let stepResult: { step: AgentModelStep; stepStreamedText: string };
           try {
             stepResult = await runModelStep(
@@ -4058,6 +4067,10 @@ export class AgentRuntime {
         cause: error,
       };
     } finally {
+      // Steering ends with the turn: a message it never drained goes back
+      // to the composer, which queues it as the next turn.
+      steeringRegistration?.close();
+      steeringInbox.close();
       // Every event row is written before the turn counts as settled. The
       // writer reports its own failures; closing it never throws.
       await runEvents?.close();

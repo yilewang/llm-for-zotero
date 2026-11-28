@@ -39,10 +39,13 @@ import { resolvePaperConversationKeyForBaseItem } from "../portalScope";
 import { refreshSelectedTextPanels } from "../readerTextInclusion";
 import {
   createInlineAskModelPicker,
+  readInlineAskTextSize,
   resolveInlineAskModelChoice,
+  saveInlineAskTextSize,
 } from "../selectionPrompt/inlineAskReader";
 import { createInlineAskTurnRunner } from "../selectionPrompt/inlineAskRequest";
 import { activeContextPanels } from "../state";
+import { isLibraryPaneNoteEditor } from "../persistentLibraryChatPane";
 import {
   openNoteInlinePopup,
   type NoteInlinePopupHandle,
@@ -471,7 +474,13 @@ function openPopup(params: {
       discard: t("Discard"),
       close: t("Close"),
       working: t("Writing…"),
+      more: t("More"),
+      textSize: t("Text size"),
+      resetTextSize: t("Reset to 100%"),
     },
+    // The same size as Inline Ask's card: both are inline cards.
+    textSize: readInlineAskTextSize(),
+    onTextSizeChange: saveInlineAskTextSize,
     renderChange: (answer) =>
       renderDiffPreviewField(hostDoc, {
         type: "diff_preview",
@@ -513,38 +522,41 @@ function openPopup(params: {
       selectWrittenText(win, doc, selectionEnd, html);
       return { ok: true };
     },
-    askInSidebar: async (composerText) => {
-      const panel = findChatPanelForNote(win, noteItem);
-      if (!panel)
-        return {
-          ok: false,
-          error: t("Open the chat in the side pane first."),
-        };
-      appendSelectedTextContextForItem(
-        panel.conversationKey,
-        selectedText,
-        "note-edit",
-        null,
-        null,
-        noteContext,
-      );
-      refreshSelectedTextPanels(panel.body, panel.conversationKey);
-      const input = panel.body.querySelector(
-        "#llm-input",
-      ) as HTMLTextAreaElement | null;
-      if (input) {
-        if (composerText) {
-          input.value = composerText;
-          input.dispatchEvent(
-            new (input.ownerDocument.defaultView as any).Event("input", {
-              bubbles: true,
-            }),
+    // The library pane gives its sidebar to the note, so no chat sits there.
+    askInSidebar: isLibraryPaneNoteEditor(host.editor)
+      ? undefined
+      : async (composerText) => {
+          const panel = findChatPanelForNote(win, noteItem);
+          if (!panel)
+            return {
+              ok: false,
+              error: t("Open the chat in the side pane first."),
+            };
+          appendSelectedTextContextForItem(
+            panel.conversationKey,
+            selectedText,
+            "note-edit",
+            null,
+            null,
+            noteContext,
           );
-        }
-        input.focus();
-      }
-      return { ok: true };
-    },
+          refreshSelectedTextPanels(panel.body, panel.conversationKey);
+          const input = panel.body.querySelector(
+            "#llm-input",
+          ) as HTMLTextAreaElement | null;
+          if (input) {
+            if (composerText) {
+              input.value = composerText;
+              input.dispatchEvent(
+                new (input.ownerDocument.defaultView as any).Event("input", {
+                  bubbles: true,
+                }),
+              );
+            }
+            input.focus();
+          }
+          return { ok: true };
+        },
     createAbortController: () => {
       const Controller = getAbortController();
       return Controller ? new Controller() : null;

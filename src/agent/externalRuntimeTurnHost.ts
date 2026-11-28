@@ -9,7 +9,9 @@
  * - guards every delivery and write on the conversation's write generation,
  *   so a Clear mid-turn stops the turn from touching the conversation;
  * - records the run and its events (events before the run id is known wait,
- *   then land in order), redacting local paths;
+ *   then land in order), redacting local paths; rows are written in batches
+ *   off the stream's path, as the in-plugin runtime writes them, and every
+ *   row is written before the run is marked finished;
  * - opens the per-turn Zotero MCP scope: review cards for the tools that ask
  *   the user, tool activity rows, read evidence, paper-ledger updates, and
  *   the scope's closing when the turn ends;
@@ -21,19 +23,30 @@
  * that runs the turn.
  */
 
+import { beginRuntimeTurn } from "./runtimeTurnsInFlight";
 import { appLogger } from "../core/logging";
 import { resolveAgentRuntimeRequest } from "./context/resolvedAgentRequest";
 import { validateLocalPdfDocumentBatch } from "./context/localDocumentBatch";
+import {
+  renderRuntimePromptBlocks,
+  type RenderedRuntimePrompt,
+  type RuntimePromptInput,
+} from "./context/turnPromptBlocks";
+import type { RuntimeConversationSystem } from "../core/conversations/conversationSystems";
+import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
+import { buildAgentFilesInstructionForScope } from "../utils/agentFilesDirectory";
 import { loadLatestDocumentForRun } from "./documents/store";
 import { rememberOutsidePapers } from "./context/outsidePaperRecords";
 import { paperLedgerUpdateFromMcpActivity } from "./context/taskPaperLedgerRecorder";
 import {
+  getActiveTurnPaper,
   listTurnPapersWithRoles,
   type TurnPaperRole,
 } from "./context/turnPaperScope";
 import { settleExternalTurn } from "./execution/externalTurnSettlement";
 import {
   addZoteroMcpToolActivityObserver,
+  collectZoteroMcpTurnToolGuidance,
   registerScopedZoteroMcpScope,
   updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
@@ -45,10 +58,16 @@ import {
   LocalDocumentPathStreamRedactor,
 } from "./privacy/localDocumentPathRedaction";
 import {
-  appendAgentRunEvent,
+  appendAgentRunEvents,
   createAgentRun,
   finishAgentRun,
 } from "./store/traceStore";
+import {
+  createRunEventWriter,
+  RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY,
+  type RunEventRow,
+  type RunEventWriter,
+} from "./store/runEventWriter";
 import type { AgentRuntime } from "./runtime";
 import type {
   AgentConfirmationResolution,
@@ -67,6 +86,11 @@ import {
   withConversationWriteLock,
 } from "../shared/conversationWriteFence";
 import { isNativeZoteroMcpToolsEnabled } from "../codexAppServer/prefs";
+import {
+  openTurnSteering,
+  type TurnSteeringHandle,
+  type TurnSteeringRegistration,
+} from "./steering/turnSteering";
 import {
   assertRequiredCodexZoteroMcpToolsReady,
   preflightCodexZoteroMcpServer,
@@ -121,6 +145,53 @@ export function requestLocalDocuments(
 }
 
 /**
+ * What an external runtime's prompt carries from the plugin, rendered from
+ * the shared block list (agent/context/turnPromptBlocks.ts) by the runtime's
+ * delivery table: the standing instructions, and the turn's context (the
+ * Zotero context the turn refers to, the material the user attached, the
+ * scope rules and the matching tool guidance) that goes before the user's
+ * words. Claude Code and Antigravity both send it, so each sees what the
+ * original agent sees, except where its table records a decision.
+ */
+export async function renderExternalRuntimePrompt(
+  system: RuntimeConversationSystem,
+  request: AgentRuntimeRequest,
+): Promise<RenderedRuntimePrompt> {
+  return renderRuntimePromptBlocks(
+    system,
+    await buildExternalRuntimePromptInput(request),
+  );
+}
+
+/** What the shared block renderers read for an external runtime's turn. */
+export async function buildExternalRuntimePromptInput(
+  request: AgentRuntimeRequest,
+): Promise<RuntimePromptInput> {
+  const rawPdfMode = requestLocalDocuments(request).length > 0;
+  // A raw-PDF turn saves no files, and a side chat is read-only.
+  const agentFilesInstruction =
+    rawPdfMode || isEphemeralConversationKey(request.conversationKey)
+      ? ""
+      : await buildAgentFilesInstructionForScope({
+          conversationKind:
+            request.turnPaperScope.conversationKind === "paper"
+              ? "paper"
+              : "global",
+          libraryID: request.libraryID || request.turnPaperScope.libraryID,
+          paperItemId: (
+            getActiveTurnPaper(request.turnPaperScope) ||
+            request.turnPaperScope.papers[0]?.paper
+          )?.itemId,
+        });
+  return {
+    request,
+    rawPdfMode,
+    agentFilesInstruction,
+    toolGuidance: collectZoteroMcpTurnToolGuidance(request, { rawPdfMode }),
+  };
+}
+
+/**
  * Copies what a successful Zotero MCP call an external runtime made attested
  * back into the run's request: its read observations and the outside papers
  * it returned.
@@ -159,13 +230,17 @@ export function copyMcpCallEvidenceToRequest(
 export function buildMcpToolActivityEvent(
   event: ZoteroMcpToolActivityEvent,
 ): AgentEvent {
+  const itemId = `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`;
+  // A running call's progress moves that call's row; it is not a row.
+  if (event.phase === "progress")
+    return { type: "tool_progress", callId: itemId, ...event.progress };
   const quoteCitations =
     event.phase === "completed" && event.ok && event.quoteCitations?.length
       ? event.quoteCitations
       : undefined;
   return {
     type: "codex_tool_activity",
-    itemId: `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`,
+    itemId,
     phase: event.phase,
     toolName: event.toolName,
     toolLabel: event.toolLabel,
@@ -184,6 +259,11 @@ export function buildMcpToolActivityEvent(
 /** What the host hands a transport while it prepares the turn. */
 export type ExternalTurnPrepareContext = {
   request: AgentRuntimeRequest;
+  /**
+   * Whether this turn gives the runtime the Zotero tools (past_chat_read
+   * among them); decided once, before the prompt is built.
+   */
+  offersZoteroTools: boolean;
   /** Records and delivers a profiling stage before the run exists. */
   recordProfiling(stage: string): Promise<void>;
   writeAllowed(): boolean;
@@ -230,6 +310,13 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
     signal?: AbortSignal,
   ): Promise<AgentConfirmationResolution>;
   writeAllowed(): boolean;
+  /**
+   * Lets the user steer this turn while it runs. The transport opens it once
+   * its runtime can take input mid-turn, and may close it earlier; the host
+   * closes it when `run` returns. The transport emits `user_steering` when
+   * the runtime has the message.
+   */
+  openSteering(handle: TurnSteeringHandle): TurnSteeringRegistration;
 };
 
 export type ExternalRuntimeTransport<TPrepared, TServers> = {
@@ -255,6 +342,22 @@ export type ExternalRuntimeTransport<TPrepared, TServers> = {
 };
 
 export async function runExternalRuntimeTurn<TPrepared, TServers>(
+  rawParams: ExternalRunTurnParams,
+  options: {
+    coreRuntime: AgentRuntime;
+    transport: ExternalRuntimeTransport<TPrepared, TServers>;
+  },
+): Promise<AgentRuntimeOutcome> {
+  // In flight until it settles, so the chat's session is not reset under it.
+  const settled = beginRuntimeTurn(rawParams.request.conversationKey);
+  try {
+    return await runRegisteredExternalRuntimeTurn(rawParams, options);
+  } finally {
+    settled();
+  }
+}
+
+async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
   rawParams: ExternalRunTurnParams,
   options: {
     coreRuntime: AgentRuntime;
@@ -318,11 +421,62 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     const turnPathRedactor = new LocalDocumentPathStreamRedactor(
       params.request.conversationKey,
     );
+    // The run's event rows, batched like the in-plugin runtime's: a delta
+    // reaches the panel first and is written with its batch; a durable
+    // boundary is written, with every row before it, before the panel sees it.
+    let runEvents: RunEventWriter | null = null;
+    // The run's `final` rows a failed batch lost; retried once at run end.
+    const lostFinalRows: RunEventRow[] = [];
+    const openRunEvents = (runId: string): RunEventWriter =>
+      createRunEventWriter({
+        persist: (rows) =>
+          persistIfLive(() => appendAgentRunEvents(runId, rows)).then(
+            () => undefined,
+          ),
+        setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+        clearTimeout: (handle) =>
+          globalThis.clearTimeout(
+            handle as ReturnType<typeof globalThis.setTimeout>,
+          ),
+        onError: (error) =>
+          appLogger.warn(
+            `LLM Agent: ${transport.logLabel} run event persistence failed`,
+            error,
+          ),
+        onBatchFailed: (rows) => {
+          for (const row of rows)
+            if (row.event.type === "final") lostFinalRows.push(row);
+        },
+      });
+    /** Writes the rows buffered so far; the writer stays open. */
+    const flushRunEvents = async (): Promise<void> => {
+      await runEvents?.flush();
+    };
+    /** Writes every buffered row of the current run; before it ends. */
+    const settleRunEvents = async (): Promise<void> => {
+      const writer = runEvents;
+      runEvents = null;
+      if (!writer) return;
+      await writer.close();
+      const rows = lostFinalRows.splice(0);
+      if (!rows.length || !persistedRunId) return;
+      const runId = persistedRunId;
+      try {
+        await persistIfLive(() => appendAgentRunEvents(runId, rows));
+      } catch (error) {
+        appLogger.warn(
+          `LLM Agent: ${transport.logLabel} rewriting the final event failed`,
+          error,
+        );
+      }
+    };
     const ensurePersistedRun = async (runId: string): Promise<void> => {
       const normalized = (runId || "").trim();
       if (!normalized) return;
       if (!writeAllowed()) return;
       if (!persistedRunCreated || persistedRunId !== normalized) {
+        // A previous run's rows land under that run before the id moves on.
+        await settleRunEvents();
         persistedRunId = normalized;
         persistedSeq = 0;
         await persistIfLive(() =>
@@ -337,26 +491,37 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
         );
         persistedRunCreated = writeAllowed();
         if (!persistedRunCreated) return;
+        const writer = openRunEvents(persistedRunId);
+        runEvents = writer;
         if (pendingEventsBeforeRunId.length) {
           for (const event of pendingEventsBeforeRunId.splice(0)) {
             persistedSeq += 1;
-            await persistIfLive(() =>
-              appendAgentRunEvent(persistedRunId, persistedSeq, event),
-            );
+            writer.enqueue({
+              seq: persistedSeq,
+              event,
+              createdAt: Date.now(),
+            });
           }
+          // The events from before the run started are written with it.
+          await writer.flush();
         }
       }
     };
     const appendPersistedEvent = async (event: AgentEvent): Promise<void> => {
       const redactedEvent = turnPathRedactor.redactTerminalValue(event);
-      if (!persistedRunCreated || !persistedRunId) {
+      const writer = runEvents;
+      if (!persistedRunCreated || !persistedRunId || !writer) {
         pendingEventsBeforeRunId.push(redactedEvent);
         return;
       }
       persistedSeq += 1;
-      await persistIfLive(() =>
-        appendAgentRunEvent(persistedRunId, persistedSeq, redactedEvent),
-      );
+      writer.enqueue({
+        seq: persistedSeq,
+        event: redactedEvent,
+        createdAt: Date.now(),
+      });
+      if (RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY.has(redactedEvent.type))
+        await writer.flush();
     };
     const recordProfiling = async (stage: string): Promise<void> => {
       const event = makeProfilingEvent(stage);
@@ -364,8 +529,11 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       await notifyIfLive(makeProfilingEvent(stage));
     };
     await recordProfiling("frontend.run_turn.enter");
+    const offersZoteroTools =
+      Boolean(transport.zoteroMcp) && isNativeZoteroMcpToolsEnabled();
     const prepared = await transport.prepare({
       request: params.request,
+      offersZoteroTools,
       recordProfiling,
       writeAllowed,
     });
@@ -425,8 +593,19 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     let unregisterMcpToolActivity: () => void = () => undefined;
     let scopedMcpToken = "";
     const hostReceipts: AgentActionReceipt[] = [];
+    const steeringRegistrations: TurnSteeringRegistration[] = [];
+    const openSteering = (
+      handle: TurnSteeringHandle,
+    ): TurnSteeringRegistration => {
+      const registration = openTurnSteering(
+        params.request.conversationKey,
+        handle,
+      );
+      steeringRegistrations.push(registration);
+      return registration;
+    };
     try {
-      if (transport.zoteroMcp && isNativeZoteroMcpToolsEnabled()) {
+      if (transport.zoteroMcp && offersZoteroTools) {
         const mcp = transport.zoteroMcp;
         const rawPdfMode = requestLocalDocuments(params.request).length > 0;
         const profileSignature = mcp.profileSignature();
@@ -509,7 +688,10 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
           coreRuntime.registerPendingConfirmation(requestId, resolve),
         requestInteraction,
         writeAllowed,
+        openSteering,
       });
+      for (const registration of steeringRegistrations.splice(0))
+        registration.close();
       await Promise.all(pendingMcpActivity);
       // Only an answered turn has a finalized document, and it is keyed by
       // the persisted run.
@@ -567,6 +749,7 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       const finalRunId = persistedRunId || safeOutcome.runId;
       if (finalRunId) {
         await ensurePersistedRun(finalRunId);
+        await settleRunEvents();
         await persistIfLive(() =>
           finishAgentRun(
             finalRunId,
@@ -581,6 +764,8 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     } catch (error) {
       const failedRunStatus = params.signal?.aborted ? "cancelled" : "failed";
       if (persistedRunId) {
+        // The rows emitted so far are written before the ending is.
+        await flushRunEvents();
         await persistIfLive(() =>
           finishAgentRun(
             persistedRunId,
@@ -618,6 +803,7 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       };
       await appendPersistedEvent(fallbackEvent);
       await notifyIfLive(fallbackEvent);
+      await settleRunEvents();
       await persistIfLive(() =>
         finishAgentRun(fallbackRunId, failedRunStatus, message),
       );
@@ -634,6 +820,11 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
             cause,
           };
     } finally {
+      for (const registration of steeringRegistrations.splice(0))
+        registration.close();
+      // Every row is written before the turn counts as settled; closing
+      // the writer never throws.
+      await settleRunEvents();
       unregisterMcpToolActivity();
       clearScopedMcpScope();
     }

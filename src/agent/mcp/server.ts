@@ -20,7 +20,6 @@ import { config } from "../../../package.json";
 import type {
   AttachedConversationRef,
   CollectionContextRef,
-  PaperContentSourceMode,
   PaperContextRef,
   QuoteCitation,
   TagContextRef,
@@ -43,11 +42,14 @@ import {
   withConversationWriteLock,
 } from "../../shared/conversationWriteFence";
 import type {
+  AgentContentInputCapabilities,
   AgentRuntimeRequest,
   AgentRuntimeRequestInput,
   AgentToolArtifact,
   AgentToolContext,
   AgentToolDefinition,
+  AgentToolProgress,
+  AgentToolResult,
   ExhaustiveReadBackend,
   PreparedToolExecution,
   ToolSpec,
@@ -77,6 +79,9 @@ import {
 import type { ZoteroMcpToolActivityEvent } from "./activityTypes";
 export type { ZoteroMcpToolActivityEvent } from "./activityTypes";
 import { buildPagedModelView } from "../execution/modelView";
+import { buildArtifactFollowupMessage } from "../model/toolArtifactDelivery";
+import { normalizeAgentContentInputs } from "../model/contentCapabilities";
+import { parseDataUrl } from "../../shared/dataUrl";
 import {
   createAgentToolResultHandleRecord,
   getAgentToolResultHandle,
@@ -92,6 +97,7 @@ import type {
 } from "../context/readObservationTypes";
 import {
   attestAndRecordRead,
+  buildPaperLedgerUpdateEvent,
   recordTaskPaperDecisions,
 } from "../context/taskPaperLedgerRecorder";
 import {
@@ -111,7 +117,10 @@ import { getNotesDirectoryConfig } from "../../utils/notesDirectoryConfig";
 import { OUTSIDE_SEARCH_NEED_SENTENCE } from "../tools/read/outsideSearchNeed";
 import { LITERATURE_SOURCE_SENTENCE } from "../tools/read/literatureSearch";
 import { SCOPELESS_MCP_RUN_PREFIX } from "../tools/read/outsideSearchLedger";
-import { toolGuidanceItems } from "../tools/guidance";
+import {
+  collectMatchingToolGuidance,
+  toolGuidanceItems,
+} from "../tools/guidance";
 import {
   PAST_CHAT_ATTACH_TOOL_NAME,
   PAST_CHAT_READ_TOOL_NAME,
@@ -418,6 +427,12 @@ type ZoteroMcpScopeMetadata = {
   ) => Promise<import("../types").AgentConfirmationResolution>;
   clarificationHistory?: AgentRuntimeRequest["clarificationHistory"];
   runtimeAuthority?: ZoteroMcpRuntimeAuthority;
+  /**
+   * What the calling runtime's model reads, as the runtime declares it
+   * (its getCapabilities). Host-set; decides whether a tool's images reach
+   * the model as image parts.
+   */
+  contentInputs?: AgentContentInputCapabilities;
   /** Host lifecycle signal; never supplied by MCP tool arguments. */
   signal?: AbortSignal;
   /** Durable provider run that owns direct document artifacts. */
@@ -464,7 +479,7 @@ type ZoteroMcpScopeMetadata = {
   attachedConversationScope?: AttachedConversationRef[];
   exhaustiveReadBackend?: Extract<
     ExhaustiveReadBackend,
-    "codex_responses" | "claude_bridge" | "unavailable"
+    "codex_responses" | "claude_bridge" | "antigravity_session" | "unavailable"
   >;
   /**
    * The reader model the user picked for this runtime (an entry ID or a model
@@ -685,6 +700,45 @@ export function getZoteroMcpDirectPdfToolNames(): string[] {
   );
 }
 
+/**
+ * The guidance of the Zotero MCP tools that matches a turn, for an external
+ * runtime's turn prompt (turnPromptBlocks.ts, block `toolGuidance`).
+ *
+ * The original agent receives a tool's guidance only on the turns it
+ * matches. An MCP catalog is static, so the tools in MCP_GUIDANCE_TOOL_NAMES
+ * carry theirs on the description instead and are left out here; every
+ * other listed tool's matching guidance goes with the turn, as it does for
+ * the original agent. An external runtime routes no skills before the turn,
+ * so only the skills the user selected count as matched.
+ */
+export function collectZoteroMcpTurnToolGuidance(
+  request: AgentRuntimeRequest,
+  options: { rawPdfMode: boolean },
+): string[] {
+  const deps = registeredMcpDeps;
+  if (!deps) return [];
+  const listed = new Set(
+    options.rawPdfMode
+      ? getZoteroMcpDirectPdfToolNames()
+      : getZoteroMcpAllowedToolNames(),
+  );
+  const tools = deps.toolRegistry
+    .listTools()
+    .filter(
+      (tool) =>
+        isMcpExposedTool(tool) &&
+        listed.has(tool.name) &&
+        !MCP_GUIDANCE_TOOL_NAMES.has(tool.name),
+    )
+    .map((tool) => deps.toolRegistry.getTool(tool.name))
+    .filter((tool): tool is NonNullable<typeof tool> => Boolean(tool));
+  return collectMatchingToolGuidance(
+    request,
+    tools,
+    request.forcedSkillIds || [],
+  );
+}
+
 function getZoteroMcpToolApprovalOverrides(
   toolNames: string[],
   writeApprovalMode: CodexZoteroMcpWriteApprovalMode,
@@ -884,8 +938,10 @@ function normalizeNoteKind(value: unknown): "item" | "standalone" | undefined {
 /** A scope names its full-read backend; anything else cannot read in full. */
 function normalizeScopeExhaustiveReadBackend(
   value: ZoteroMcpActiveScope["exhaustiveReadBackend"],
-): "codex_responses" | "claude_bridge" | "unavailable" {
-  return value === "codex_responses" || value === "claude_bridge"
+): "codex_responses" | "claude_bridge" | "antigravity_session" | "unavailable" {
+  return value === "codex_responses" ||
+    value === "claude_bridge" ||
+    value === "antigravity_session"
     ? value
     : "unavailable";
 }
@@ -979,6 +1035,9 @@ function normalizeActiveScope(
       )
         ? scope.runtimeAuthority
         : undefined,
+    contentInputs: scope.contentInputs
+      ? normalizeAgentContentInputs(scope.contentInputs)
+      : undefined,
     runId: normalizeText(scope.runId, 256),
     sourceMessageTimestamp: Number.isFinite(scope.sourceMessageTimestamp)
       ? Math.floor(Number(scope.sourceMessageTimestamp))
@@ -1307,7 +1366,7 @@ function cloneMcpResultWithDuplicateMarker(
   result: McpToolCallResult,
 ): McpToolCallResult {
   const content = result.content.map((part, index) => {
-    if (index !== 0) return { ...part };
+    if (index !== 0 || part.type !== "text") return { ...part };
     try {
       const parsed = JSON.parse(part.text) as Record<string, unknown>;
       return {
@@ -1661,14 +1720,9 @@ function isMcpToolVisibleInScope(
   // task_update tracks the in-plugin Agent's own parts.
   if (CURATED_PLAN_TOOL_NAMES.has(tool.name))
     return tool.name === "submit_document";
-  // The per-paper reader needs the chat's own runtime to read with; a
-  // client without one (no scope, or no native runtime) never sees it.
-  if (
-    tool.name === "paper_digest" &&
-    scope?.exhaustiveReadBackend !== "codex_responses" &&
-    scope?.exhaustiveReadBackend !== "claude_bridge"
-  )
-    return false;
+  // The per-paper reader needs a model to read with (`scopeHasReader`); a
+  // client without one never sees it.
+  if (tool.name === "paper_digest" && !scopeHasReader(scope)) return false;
   if (!hasRawPdfScope(scope)) return true;
   return getZoteroMcpDirectPdfToolNames().includes(tool.name);
 }
@@ -1682,15 +1736,25 @@ function describeMcpHostAccess(toolName: string): string | undefined {
 }
 
 /**
- * paper_read's full mode needs a tool-free reader: the chat's own runtime
- * (Codex, Claude Code) or a reader model the user picked. A scope with
- * neither (an Antigravity chat without a picked reader) cannot run it.
+ * Whether the scope's turn has a tool-free reader for the host's per-paper
+ * reading (paper_digest, paper_read's full mode): the chat's own runtime
+ * (Codex, Claude Code, Antigravity) or a reader model the user picked.
  */
+function scopeHasReader(scope: ZoteroMcpActiveScope | null): boolean {
+  return (
+    scope?.exhaustiveReadBackend === "codex_responses" ||
+    scope?.exhaustiveReadBackend === "claude_bridge" ||
+    scope?.exhaustiveReadBackend === "antigravity_session" ||
+    Boolean(scope?.readerSelection)
+  );
+}
+
+/** A scope with no reader (`scopeHasReader`) cannot run a full read. */
 function isFullPaperReadUnavailable(
   scope: ZoteroMcpActiveScope | null,
 ): boolean {
   return (
-    scope?.exhaustiveReadBackend === "unavailable" && !scope.readerSelection
+    scope?.exhaustiveReadBackend === "unavailable" && !scopeHasReader(scope)
   );
 }
 
@@ -2071,32 +2135,38 @@ function getMcpToolPresentationLabel(
   return resolveAgentToolPresentationLabel(deps.toolRegistry.getTool(toolName));
 }
 
-function buildMcpToolActivityEvent(params: {
-  id: string | number | null | undefined;
-  phase: "started" | "completed";
-  toolName: string;
-  toolLabel?: string;
-  args?: unknown;
-  ok?: boolean;
-  error?: string;
-  quoteCitations?: QuoteCitation[];
-  artifacts?: AgentToolArtifact[];
-  actionReceipts?: AgentActionReceipt[];
-  workCategory?: import("../types").AgentWorkCategory;
-  verifiedReadSources?: VerifiedReadSource[];
-  readObservations?: readonly TrustedReadObservation[];
-  outsidePapers?: readonly OutsidePaperRecord[];
-  publishedDocumentId?: string;
-  paperLedgerDelta?: TaskPaperLedgerDelta;
-  mutability?: "read" | "write";
-  scope: ZoteroMcpActiveScope | null;
-  libraryID: number;
-}): ZoteroMcpToolActivityEvent {
+function buildMcpToolActivityEvent(
+  params: {
+    id: string | number | null | undefined;
+    toolName: string;
+    toolLabel?: string;
+    args?: unknown;
+    ok?: boolean;
+    error?: string;
+    quoteCitations?: QuoteCitation[];
+    artifacts?: AgentToolArtifact[];
+    actionReceipts?: AgentActionReceipt[];
+    workCategory?: import("../types").AgentWorkCategory;
+    verifiedReadSources?: VerifiedReadSource[];
+    readObservations?: readonly TrustedReadObservation[];
+    outsidePapers?: readonly OutsidePaperRecord[];
+    publishedDocumentId?: string;
+    paperLedgerDelta?: TaskPaperLedgerDelta;
+    mutability?: "read" | "write";
+    scope: ZoteroMcpActiveScope | null;
+    libraryID: number;
+  } & (
+    | { phase: "started" | "completed" }
+    | { phase: "progress"; progress: AgentToolProgress }
+  ),
+): ZoteroMcpToolActivityEvent {
   return {
     requestId: formatMcpToolActivityRequestId(params.id),
     runId: params.scope?.runId,
     conversationGeneration: params.scope?.conversationGeneration,
-    phase: params.phase,
+    ...(params.phase === "progress"
+      ? { phase: params.phase, progress: params.progress }
+      : { phase: params.phase }),
     toolName: params.toolName,
     toolLabel: params.toolLabel,
     serverName: ZOTERO_MCP_SERVER_NAME,
@@ -2462,6 +2532,9 @@ async function formatToolResult(params: {
   observations: readonly TrustedReadObservation[];
   context: AgentToolContext;
   storeResult?: (stored: unknown) => Promise<string | undefined>;
+  /** What the calling runtime's model reads, from its MCP scope. */
+  contentInputs?: AgentContentInputCapabilities;
+  modelName?: string;
 }): Promise<McpToolCallResult> {
   const { execution, tool } = params;
   const { result } = execution;
@@ -2509,9 +2582,52 @@ async function formatToolResult(params: {
           2,
         ),
       },
+      ...(await buildMcpImageArtifactContent(
+        result,
+        params.contentInputs,
+        params.modelName,
+      )),
     ],
     ...(result.ok ? {} : { isError: true }),
   };
+}
+
+/**
+ * A call's image artifacts as the client's model sees them: the follow-up
+ * message the plugin Agent's model gets (buildArtifactFollowupMessage), in
+ * MCP parts. A model that reads images gets each image as an image part; one
+ * that does not gets the message's note saying so. A scope that declares no
+ * content inputs (a standalone client) gets neither: the JSON names the
+ * images' paths, as it always has.
+ */
+async function buildMcpImageArtifactContent(
+  result: AgentToolResult,
+  contentInputs: AgentContentInputCapabilities | undefined,
+  modelName: string | undefined,
+): Promise<McpToolCallResult["content"]> {
+  if (!contentInputs) return [];
+  const images = (result.artifacts || []).filter(
+    (artifact) => artifact.kind === "image",
+  );
+  if (!images.length) return [];
+  const message = await buildArtifactFollowupMessage(
+    { ...result, artifacts: images },
+    { contentInputs, modelName },
+  );
+  if (!message) return [];
+  if (typeof message.content === "string") {
+    return [{ type: "text", text: message.content }];
+  }
+  const parts: McpToolCallResult["content"] = [];
+  for (const part of message.content) {
+    if (part.type === "text") {
+      parts.push({ type: "text", text: part.text });
+    } else if (part.type === "image_url") {
+      const image = parseDataUrl(part.image_url.url);
+      if (image) parts.push({ type: "image", ...image });
+    }
+  }
+  return parts;
 }
 
 function rememberDocumentReadObservations(
@@ -2629,6 +2745,7 @@ function extractToolCallErrorText(
 ): string | undefined {
   if (!result.isError) return undefined;
   for (const part of result.content) {
+    if (part.type !== "text") continue;
     const text = normalizeText(part.text, 1000);
     if (!text) continue;
     try {
@@ -2879,9 +2996,31 @@ async function handleToolsCall(
     );
     toolContext.extendAttachedConversationScope = (ref) =>
       extendScopedMcpAttachedConversationScope(headers, ref);
+    const callId = `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    toolContext.toolCallId = callId;
+    // A paper's Task progress row as it lands, through the turn's own event
+    // channel; the call's full record follows when it returns.
+    toolContext.publishPaperLedgerDelta = async (delta) => {
+      await scope?.publishHostEvent?.(buildPaperLedgerUpdateEvent(delta));
+    };
+    // The call's counted work reaches its row while it runs: MCP itself
+    // answers a call once, so progress travels as the call's own activity.
+    toolContext.reportProgress = async (progress) =>
+      emitZoteroMcpToolActivity(
+        buildMcpToolActivityEvent({
+          id,
+          phase: "progress",
+          toolName: name,
+          toolLabel,
+          workCategory,
+          progress,
+          scope,
+          libraryID: callScope.libraryID,
+        }),
+      );
     let prepared = await deps.toolRegistry.prepareExecution(
       {
-        id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        id: callId,
         name,
         arguments: scopeArgs.toolArgs,
       },
@@ -2980,6 +3119,8 @@ async function handleToolsCall(
       execution: prepared.execution,
       tool,
       context: toolContext,
+      contentInputs: scope?.contentInputs,
+      modelName: scope?.model,
       storeResult: pagesResults
         ? (stored) =>
             storeMcpToolResult({

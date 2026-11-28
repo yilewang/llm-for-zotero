@@ -1,4 +1,9 @@
 import { executeNoteCreation } from "../../services/noteCreation";
+import {
+  answerFigureTokenIds,
+  expandAnswerFigureTokens,
+} from "../../figures/answerFigures";
+import { readConversationAnswerFigures } from "../../figures/conversationAnswerFigures";
 import { saveOpenNoteEditors } from "../../../services/notePersistence";
 import { executePreparedNoteChange } from "./preparedNoteChange";
 import { importLocalImagesIntoNote } from "../../../services/notes/noteImages";
@@ -12,7 +17,6 @@ import {
 import {
   readNoteSnapshot,
   stripNoteHtml,
-  type NoteSnapshot,
 } from "../../../services/notes/noteSnapshot";
 import { resolveParentItemForNoteTarget } from "../../../services/notes/noteTarget";
 import {
@@ -58,14 +62,10 @@ import {
 import type { MaterialRef } from "../../documents/materialRef";
 import { executeExternalMutation } from "../../services/externalMutationCoordinator";
 import type { ZoteroGateway } from "../../services/zoteroGateway";
-import {
-  sha256Text,
-  storeRecoveryText,
-} from "../../store/journalRecoveryBlobStore";
+import { sha256Text } from "../../store/journalRecoveryBlobStore";
 import { WRITE_NOTE_SKILL_ID } from "../../skills/noteIntent";
 import type {
   AgentToolContext,
-  AgentToolDefinition,
   AgentWriteToolDefinition,
   AgentToolGuidance,
 } from "../../types";
@@ -1369,6 +1369,13 @@ export function createNoteWriteTool(
         input.content = await readAgentConversationAnswer(
           context.request.conversationKey,
           input.sourceMessageId,
+        );
+      // A chat answer places figures by token; a note embeds the crop, so
+      // each token becomes its crop's file:// image, imported below.
+      if (input.content && answerFigureTokenIds(input.content).length)
+        input.content = expandAnswerFigureTokens(
+          input.content,
+          await readConversationAnswerFigures(context.request.conversationKey),
         );
       await prepareWorkflowDocumentNote(input, context);
       // The note snapshot below is read synchronously; first let any open
