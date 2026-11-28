@@ -1504,6 +1504,14 @@ export type WorkflowTestApi = {
     >
   >;
   /** One Antigravity turn through the real panel against a fake agy. */
+  /** One read through the Antigravity reader against a stand-in agy. */
+  readWithAntigravityReader: (
+    input: Parameters<
+      typeof import("./antigravityTurnReplay").readWithAntigravityReader
+    >[0],
+  ) => ReturnType<
+    typeof import("./antigravityTurnReplay").readWithAntigravityReader
+  >;
   exerciseAntigravityTurn: (input: {
     panelId: string;
     scenario: import("./antigravityTurnReplay").AntigravityTurnScenario;

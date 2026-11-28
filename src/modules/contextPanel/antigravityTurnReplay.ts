@@ -65,6 +65,8 @@ import {
   setReaderChoicePref,
 } from "../../utils/readerChoicePrefs";
 import { listAntigravitySlashCommands } from "../../antigravity/commands";
+import { createAntigravityReaderCompletion } from "../../antigravity/readerCompletion";
+import type { ReaderCompletionOptions } from "../../shared/readerCompletion";
 
 export type AntigravityTurnScenario = {
   question: string;
@@ -451,5 +453,60 @@ export async function exerciseAntigravityTurn(
     setAntigravityPermissionModePref(before.mode);
     setNativeZoteroMcpToolsEnabled(before.mcp);
     for (const [key, value] of before.readers) setReaderChoicePref(key, value);
+  }
+}
+
+/**
+ * One read through the Antigravity reader (`readerCompletion.ts`) on the
+ * real reader profile, with `createChild` standing in for the agy process.
+ * Returns the reader's text or error, the launch it asked for, and how many
+ * holds on that agy it took and released.
+ */
+export async function readWithAntigravityReader(input: {
+  createChild: (launch: AgyLaunchOptions) => StdioJsonRpcChild;
+  prompt: string;
+  options: ReaderCompletionOptions;
+}): Promise<{
+  text?: string;
+  error?: { name: string; message: string };
+  launches: AgyLaunchOptions[];
+  holds: number;
+  releases: number;
+}> {
+  const launches: AgyLaunchOptions[] = [];
+  let holds = 0;
+  let releases = 0;
+  let client: AcpClient | null = null;
+  const read = createAntigravityReaderCompletion({
+    getClient: async (launch) => {
+      launches.push(launch);
+      client = await AcpClient.connect({
+        child: input.createChild(launch),
+        readiness: { timeoutMs: 2_000, delayMs: 10 },
+      });
+      return client;
+    },
+    hold: () => {
+      holds += 1;
+      return () => {
+        releases += 1;
+      };
+    },
+  });
+  try {
+    const result = await read(input.prompt, input.options);
+    return { text: result.text, launches, holds, releases };
+  } catch (error) {
+    return {
+      error: {
+        name: error instanceof Error ? error.name : "Error",
+        message: error instanceof Error ? error.message : String(error),
+      },
+      launches,
+      holds,
+      releases,
+    };
+  } finally {
+    await (client as AcpClient | null)?.destroyAndWait().catch(() => undefined);
   }
 }

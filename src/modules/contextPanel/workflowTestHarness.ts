@@ -67,6 +67,7 @@ import { exerciseSteeringReplay } from "./steeringReplay";
 import { exerciseClaudeBridgeTurn } from "./externalTurnReplay";
 import {
   exerciseAntigravityTurn,
+  readWithAntigravityReader,
   resetAntigravityReplay,
 } from "./antigravityTurnReplay";
 import {
@@ -12553,6 +12554,7 @@ export function installWorkflowTestHarness(targetAddon: {
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
     exerciseAntigravityTurn: (input) =>
       exerciseAntigravityTurn(getPanel(input.panelId), input.scenario),
+    readWithAntigravityReader: (input) => readWithAntigravityReader(input),
     resetAntigravityReplay: () => resetAntigravityReplay(),
     exerciseLongJobReplay: (input) =>
       exerciseLongJobReplay(getPanel(input.panelId), {

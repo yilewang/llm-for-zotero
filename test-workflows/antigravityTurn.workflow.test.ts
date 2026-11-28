@@ -576,6 +576,7 @@ describe("workflow: Antigravity turns", function () {
     // that fit agy's budget. The whole core set has to fit.
     assert.sameMembers(session?.directMcpTools || [], [
       "paper_read",
+      "paper_digest",
       "library_retrieve",
       "library_search",
       "library_read",
@@ -643,7 +644,7 @@ describe("workflow: Antigravity turns", function () {
     assert.notInclude(result.deliveredEvents, "tool_call");
   });
 
-  it("offers paper_read without full mode when no reader model can run it", async function () {
+  it("offers paper_read's full mode: agy reads a paper in a session of its own", async function () {
     const result = await run({
       question: "Give me an outline of this paper.",
       mcp: true,
@@ -654,34 +655,11 @@ describe("workflow: Antigravity turns", function () {
       ?.paper_read as { properties?: { mode?: { enum?: string[] } } };
     const modes = schema?.properties?.mode?.enum || [];
     assert.include(modes, "targeted");
-    assert.notInclude(modes, "full");
+    assert.include(modes, "full");
   });
 
-  it("offers the per-paper reader only once a reader model is picked for Antigravity", async function () {
-    const without = await run({
-      question: "Give me an outline of this paper.",
-      mcp: true,
-      createChild: (launch) => fakeAgy(launch, { fetch: zoteroHttpFetch }),
-    });
-    assert.equal(without.outcomeKind, "completed", JSON.stringify(without));
-    assert.notInclude(
-      store.get(String(without.storedSessionId))?.callableMcpTools || [],
-      "paper_digest",
-      "agy cannot read a paper for the host on its own",
-    );
-
-    const picked = await run({
-      question: "Give me an outline of this paper.",
-      mcp: true,
-      createChild: (launch) => fakeAgy(launch, { fetch: zoteroHttpFetch }),
-      readerSelections: {
-        antigravity: { kind: "entry", entryId: "antigravity-reader-entry" },
-      },
-    });
-    assert.equal(picked.outcomeKind, "completed", JSON.stringify(picked));
-    const session = store.get(String(picked.storedSessionId));
-    // Offered directly, and the whole direct set still fits agy's budget.
-    assert.sameMembers(session?.directMcpTools || [], [
+  it("offers the per-paper reader directly, with agy's own model or a picked reader", async function () {
+    const DIRECT = [
       "paper_read",
       "paper_digest",
       "library_retrieve",
@@ -694,15 +672,113 @@ describe("workflow: Antigravity turns", function () {
       "note_write",
       "undo",
       "library_cite",
-    ]);
-    const schema = session?.mcpToolSchemas?.paper_read as {
-      properties?: { mode?: { enum?: string[] } };
-    };
-    assert.include(
-      schema?.properties?.mode?.enum || [],
-      "full",
-      "the same reader runs paper_read's full mode",
-    );
+    ];
+    for (const readerSelections of [
+      undefined,
+      { antigravity: { kind: "entry", entryId: "antigravity-reader-entry" } },
+    ] as const) {
+      const result = await run({
+        question: "Give me an outline of this paper.",
+        mcp: true,
+        createChild: (launch) => fakeAgy(launch, { fetch: zoteroHttpFetch }),
+        ...(readerSelections ? { readerSelections } : {}),
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      // Offered directly, and the whole direct set fits agy's tool budget.
+      assert.sameMembers(
+        store.get(String(result.storedSessionId))?.directMcpTools || [],
+        DIRECT,
+      );
+    }
+  });
+
+  describe("the paper reader", function () {
+    const READ_PROMPT = "READER-TEST paper text: the marker word is LICHEN.";
+    const readerAgy = (launch: Launch, steps: FakeAcpScenario["steps"]) =>
+      fakeAgy(launch, {
+        scenarios: [{ match: /READER-TEST/, title: "Read", steps }],
+      });
+    const latestSession = () =>
+      store
+        .list()
+        .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+        .at(-1);
+
+    it("reads a paper in a fresh tool-free agy session on the chat's model", async function () {
+      const answer = '{"answer":"LICHEN"}';
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [{ type: "text", text: answer }]),
+        prompt: READ_PROMPT,
+        options: {
+          model: "gemini-4-hydrogen",
+          systemMessages: ["Reply with JSON."],
+        },
+      });
+      assert.equal(result.text, answer, JSON.stringify(result.error));
+      const session = latestSession();
+      assert.equal(session?.model, "gemini-4-hydrogen");
+      assert.include(session?.systemPrompt || "", "Do not use any tool");
+      assert.include(session?.systemPrompt || "", "Reply with JSON.");
+      // No Zotero server: the reader's agy has no MCP tools at all.
+      assert.isUndefined(session?.callableMcpTools);
+      const launch = result.launches[0]!;
+      assert.match(launch.profile.configDir, /[\\/]sessions[\\/]reader$/);
+      assert.match(launch.profile.dataDir, /[\\/]reader-data$/);
+      assert.isFalse(launch.skipPermissions);
+      assert.deepEqual([result.holds, result.releases], [1, 1]);
+    });
+
+    it("keeps agy's own model when the chat uses agy's default", async function () {
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [{ type: "text", text: "read" }]),
+        prompt: READ_PROMPT,
+        options: { model: "antigravity-default" },
+      });
+      assert.equal(result.text, "read", JSON.stringify(result.error));
+      assert.equal(latestSession()?.model, "gemini-4-argon");
+    });
+
+    it("declines a tool agy asks for and fails the read with that reason", async function () {
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [
+            {
+              type: "tool",
+              name: "run_command",
+              kind: "execute",
+              title: "cat paper.txt",
+              askPermission: true,
+              result: "ran",
+            },
+            { type: "text", text: "LICHEN, from the text." },
+          ]),
+        prompt: READ_PROMPT,
+        options: { model: "antigravity-default" },
+      });
+      // agy ends the turn on a declined tool; the read fails with why.
+      assert.match(
+        result.error?.message || "",
+        /asked to use a tool while reading/,
+        JSON.stringify(result),
+      );
+      assert.deepEqual([result.holds, result.releases], [1, 1]);
+    });
+
+    it("stops a read that runs past its time", async function () {
+      const result = await api.readWithAntigravityReader({
+        createChild: (launch) =>
+          readerAgy(launch, [
+            { type: "wait", ms: 5_000 },
+            { type: "text", text: "too late" },
+          ]),
+        prompt: READ_PROMPT,
+        options: { model: "antigravity-default", timeoutMs: 200 },
+      });
+      assert.match(result.error?.message || "", /did not answer within/);
+      assert.deepEqual([result.holds, result.releases], [1, 1]);
+    });
   });
 
   it("runs a Zotero write without a card in Auto mode, and asks in Default", async function () {

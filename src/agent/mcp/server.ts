@@ -479,7 +479,7 @@ type ZoteroMcpScopeMetadata = {
   attachedConversationScope?: AttachedConversationRef[];
   exhaustiveReadBackend?: Extract<
     ExhaustiveReadBackend,
-    "codex_responses" | "claude_bridge" | "unavailable"
+    "codex_responses" | "claude_bridge" | "antigravity_session" | "unavailable"
   >;
   /**
    * The reader model the user picked for this runtime (an entry ID or a model
@@ -938,8 +938,10 @@ function normalizeNoteKind(value: unknown): "item" | "standalone" | undefined {
 /** A scope names its full-read backend; anything else cannot read in full. */
 function normalizeScopeExhaustiveReadBackend(
   value: ZoteroMcpActiveScope["exhaustiveReadBackend"],
-): "codex_responses" | "claude_bridge" | "unavailable" {
-  return value === "codex_responses" || value === "claude_bridge"
+): "codex_responses" | "claude_bridge" | "antigravity_session" | "unavailable" {
+  return value === "codex_responses" ||
+    value === "claude_bridge" ||
+    value === "antigravity_session"
     ? value
     : "unavailable";
 }
@@ -1736,13 +1738,13 @@ function describeMcpHostAccess(toolName: string): string | undefined {
 /**
  * Whether the scope's turn has a tool-free reader for the host's per-paper
  * reading (paper_digest, paper_read's full mode): the chat's own runtime
- * (Codex, Claude Code) or a reader model the user picked, as an Antigravity
- * chat needs since agy cannot be called for a sub-read.
+ * (Codex, Claude Code, Antigravity) or a reader model the user picked.
  */
 function scopeHasReader(scope: ZoteroMcpActiveScope | null): boolean {
   return (
     scope?.exhaustiveReadBackend === "codex_responses" ||
     scope?.exhaustiveReadBackend === "claude_bridge" ||
+    scope?.exhaustiveReadBackend === "antigravity_session" ||
     Boolean(scope?.readerSelection)
   );
 }

@@ -940,6 +940,7 @@ export type ExhaustiveReadBackend =
   | "request_provider"
   | "codex_responses"
   | "claude_bridge"
+  | "antigravity_session"
   | "unavailable";
 
 /**

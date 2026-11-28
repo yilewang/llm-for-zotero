@@ -827,12 +827,13 @@ export function createPaperDigestTool(
      * task_update digest part, and a client without a native runtime has
      * no reader model.
      */
-    // A connected runtime with a reader: its own (Codex, Claude Code) or the
-    // reader model the user picked (Antigravity).
+    // A connected runtime with a reader: its own (Codex, Claude Code,
+    // Antigravity) or a reader model the user picked.
     isAvailable: (request) =>
       request.executionContext?.permissionOwner === "external_runtime" &&
       (request.exhaustiveReadBackend === "codex_responses" ||
         request.exhaustiveReadBackend === "claude_bridge" ||
+        request.exhaustiveReadBackend === "antigravity_session" ||
         Boolean(request.readerSelection)),
     validate: validatePaperDigestInput,
     // The model cites a row's quote by the id beside it; the citation
