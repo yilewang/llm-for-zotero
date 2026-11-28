@@ -44,7 +44,8 @@ export function isReaderApiEntry(
  *   runtime; an entry that is gone, or one a reader cannot use (WebChat,
  *   Codex app-server), is Same as main.
  * - A model selection names the runtime's own model: Codex Responses in
- *   Codex, the bridge in Claude Code. The plugin Agent has no such models.
+ *   Codex, the bridge in Claude Code, an agy session in Antigravity. The
+ *   plugin Agent has no such models.
  */
 export function readerChoiceFromSelection(params: {
   selection: ReaderSelection | null | undefined;
@@ -73,5 +74,6 @@ export function readerChoiceFromSelection(params: {
   const route = defaultReaderRoute(request);
   if (route === "codex_responses") return { route, model };
   if (route === "claude_bridge") return { route, model };
+  if (route === "antigravity_session") return { route, model };
   return undefined;
 }

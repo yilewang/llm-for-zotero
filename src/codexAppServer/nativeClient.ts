@@ -540,9 +540,13 @@ export function buildCodexMcpToolActivityEvent(
   event: ZoteroMcpToolActivityEvent,
   correlationId?: string,
 ): import("../agent/types").AgentEvent {
+  const itemId = correlationId || event.requestId;
+  // A running call's progress moves that call's row; it is not a row.
+  if (event.phase === "progress")
+    return { type: "tool_progress", callId: itemId, ...event.progress };
   return {
     type: "codex_tool_activity",
-    itemId: correlationId || event.requestId,
+    itemId,
     phase: event.phase,
     toolName: event.toolName,
     toolLabel: event.toolLabel,

@@ -67,6 +67,7 @@ import { exerciseSteeringReplay } from "./steeringReplay";
 import { exerciseClaudeBridgeTurn } from "./externalTurnReplay";
 import {
   exerciseAntigravityTurn,
+  readWithAntigravityReader,
   resetAntigravityReplay,
 } from "./antigravityTurnReplay";
 import {
@@ -81,8 +82,13 @@ import {
 } from "./noteBatchRestartReplay";
 import { exerciseAgentStopRules } from "./stopRulesReplay";
 import { registerScopedZoteroMcpScope } from "../../agent/mcp/server";
+import { buildMcpToolActivityEvent } from "../../agent/externalRuntimeTurnHost";
+import { buildCodexMcpToolActivityEvent } from "../../codexAppServer/nativeClient";
+import { createCodexNativeActivityTraceController } from "./codexNativeTrace/controller";
+import { runDigestParts } from "../../agent/digests/digestJobHost";
 import {
   callScopedMcpToolForConversation,
+  callScopedMcpTool,
   exercisePaperDecisionsTurn,
 } from "./paperDecisionsReplay";
 import { mountPanelShell } from "./panelMount";
@@ -12548,6 +12554,7 @@ export function installWorkflowTestHarness(targetAddon: {
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
     exerciseAntigravityTurn: (input) =>
       exerciseAntigravityTurn(getPanel(input.panelId), input.scenario),
+    readWithAntigravityReader: (input) => readWithAntigravityReader(input),
     resetAntigravityReplay: () => resetAntigravityReplay(),
     exerciseLongJobReplay: (input) =>
       exerciseLongJobReplay(getPanel(input.panelId), {
@@ -12572,6 +12579,13 @@ export function installWorkflowTestHarness(targetAddon: {
         await resolveTaskProgressPanel({ panelId }),
         input,
       ),
+    callScopedMcpTool: (input) => callScopedMcpTool(input),
+    toolProgress: {
+      claudeEvent: buildMcpToolActivityEvent,
+      codexJournalEvent: buildCodexMcpToolActivityEvent,
+      createCodexTrace: createCodexNativeActivityTraceController,
+      runDigestParts,
+    },
     registerScopedMcpScope: (scope) => {
       const registered = registerScopedZoteroMcpScope(scope);
       workflowMcpScopes.set(registered.token, registered.clear);

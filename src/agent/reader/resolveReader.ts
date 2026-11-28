@@ -9,6 +9,7 @@
  * - Plugin Agent: the turn's provider, through `callUtilityLLM`.
  * - Codex: the Codex Responses endpoint, with the chat's model.
  * - Claude Code: the bridge's structured completion, with the chat's model.
+ * - Antigravity: a tool-free agy session, with the chat's model.
  *
  * An explicit `choice` overrides the default; it is the seam a reader picker
  * plugs into. Nothing here reads preferences.
@@ -24,6 +25,10 @@ import {
 } from "../../utils/utilityReaderCompletion";
 import { createCodexResponsesCompletion } from "../../codexAppServer/readerCompletion";
 import { createClaudeBridgeCompletion } from "../../claudeCode/structuredCompletion";
+import {
+  ANTIGRAVITY_DEFAULT_READER_MODEL,
+  createAntigravityReaderCompletion,
+} from "../../antigravity/readerCompletion";
 import { resolveModelInputTokenLimit } from "../../utils/modelInputCap";
 import { DEFAULT_INPUT_TOKEN_CAP } from "../../utils/llmDefaults";
 import type { AgentRuntimeRequest } from "../types";
@@ -38,7 +43,8 @@ export type ReaderChoice =
       model: string;
     } & Omit<UtilityReaderConfig, "llmCall">)
   | { route: "codex_responses"; model: string }
-  | { route: "claude_bridge"; model: string };
+  | { route: "claude_bridge"; model: string }
+  | { route: "antigravity_session"; model: string };
 
 export type ResolvedReader = {
   route: ReaderRoute;
@@ -80,11 +86,14 @@ export type ReaderAdapterFactories = {
   turnModel?: (config: UtilityReaderConfig) => ReaderCompletion;
   codexResponses?: () => ReaderCompletion;
   claudeBridge?: () => ReaderCompletion;
+  antigravity?: () => ReaderCompletion;
 };
 
 /** The route a request reads through when no reader is chosen. */
 export function defaultReaderRoute(request: ReaderRequest): ReaderRoute {
   if (request.exhaustiveReadBackend === "claude_bridge") return "claude_bridge";
+  if (request.exhaustiveReadBackend === "antigravity_session")
+    return "antigravity_session";
   if (
     request.exhaustiveReadBackend === "codex_responses" ||
     request.authMode === "codex_app_server"
@@ -199,6 +208,26 @@ export function resolveReaderCompletion(params: {
               requestIdentity(request),
               request.advanced?.inputTokenCap,
             ),
+      },
+    };
+  }
+
+  if (route === "antigravity_session") {
+    // agy's own pick when the chat names no model ("Default").
+    const agyModel = model || ANTIGRAVITY_DEFAULT_READER_MODEL;
+    return {
+      ok: true,
+      reader: {
+        route,
+        model: agyModel,
+        complete: factories.antigravity
+          ? factories.antigravity()
+          : createAntigravityReaderCompletion(),
+        windowTokens: registryWindowTokens(
+          agyModel,
+          requestIdentity(request),
+          choice ? undefined : request.advanced?.inputTokenCap,
+        ),
       },
     };
   }

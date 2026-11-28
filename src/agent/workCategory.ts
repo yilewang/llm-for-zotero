@@ -1,4 +1,9 @@
-import type { AgentToolDefinition, AgentWorkCategory, ToolSpec } from "./types";
+import type {
+  AgentToolDefinition,
+  AgentToolProgress,
+  AgentWorkCategory,
+  ToolSpec,
+} from "./types";
 
 /**
  * Resolve trace meaning from the tool contract, never from its name or prose.
@@ -129,3 +134,14 @@ export function resolveClaudeCodeNativeWorkCategory(
     ? CLAUDE_CODE_NATIVE_WORK_CATEGORIES[toolName]
     : undefined;
 }
+
+/**
+ * The work a call's counted progress is, whatever the call is filed under: a
+ * task_update (planning) that digests papers is reading them while it does.
+ * The call's stage switches to this one when its first progress arrives.
+ */
+export const TOOL_PROGRESS_WORK_CATEGORY: Readonly<
+  Record<AgentToolProgress["work"], AgentWorkCategory>
+> = {
+  summarize_papers: "retrieval",
+};
