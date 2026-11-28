@@ -97,6 +97,13 @@ import {
 } from "./readerOverlayShared";
 import { classifySelectionPromptKey } from "./selectionPromptKeys";
 import { inlineAskButtonCss, inlineAskPalette } from "./inlineAskPalette";
+import {
+  buildTextSizeMenu,
+  MORE_BUTTON_GLYPH,
+  stepTextSize as stepTextSizeIn,
+  textSizeKeyDirection,
+  type TextSizeMenu,
+} from "./textSizeMenu";
 import { createInlineCardCloseButton } from "./inlineCardCloseButton";
 import type {
   InlineAskModelLine,
@@ -247,15 +254,6 @@ export function sendIcon(doc: Document): Element {
       },
     },
   ]);
-}
-
-/** +1, -1 or 0 (reset) for Cmd/Ctrl with = + - 0; null for other keys. */
-function textSizeKeyDirection(event: KeyboardEvent): number | null {
-  if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
-  if (event.key === "=" || event.key === "+") return 1;
-  if (event.key === "-") return -1;
-  if (event.key === "0") return 0;
-  return null;
 }
 
 function closeIcon(doc: Document): Element {
@@ -756,7 +754,7 @@ export function openInlineAskOverlay(
   moreBtn.setAttribute("aria-label", labels.more);
   moreBtn.setAttribute("aria-haspopup", "menu");
   moreBtn.setAttribute("aria-expanded", "false");
-  moreBtn.textContent = "\u22EF";
+  moreBtn.textContent = MORE_BUTTON_GLYPH;
   fieldBar.append(spacer, moreBtn, sendBtn);
   field.append(fieldBar);
   // Secondary at rest, primary on hover or while the button's menu is open.
@@ -1018,14 +1016,8 @@ export function openInlineAskOverlay(
     node: HTMLElement;
   };
   let openMenu: OpenMenu | null = null;
-  /** The parts of the open More menu, updated in place on a size change. */
-  let moreMenu: {
-    value: HTMLElement;
-    smaller: HTMLButtonElement;
-    larger: HTMLButtonElement;
-    dots: HTMLElement[];
-    reset: HTMLButtonElement;
-  } | null = null;
+  /** The open More menu, updated in place on a size change. */
+  let moreMenu: TextSizeMenu | null = null;
   /** A pointerdown that only closed the pill menu also swallows its click. */
   let swallowPillClick = false;
 
@@ -1934,13 +1926,13 @@ export function openInlineAskOverlay(
   };
   /** Moves one step: 1 larger, -1 smaller, 0 back to 100. */
   const stepTextSize = (direction: number) => {
-    if (direction === 0) {
-      setTextSize(100);
-      return;
-    }
-    const index = INLINE_ASK_TEXT_SIZES.indexOf(textSize);
-    const next = INLINE_ASK_TEXT_SIZES[index + direction];
-    if (next !== undefined) setTextSize(next);
+    const next = stepTextSizeIn(
+      INLINE_ASK_TEXT_SIZES,
+      textSize,
+      direction,
+      100,
+    );
+    if (next !== null) setTextSize(next);
   };
   root.setAttribute("data-text-size", String(textSize));
 
@@ -1972,128 +1964,29 @@ export function openInlineAskOverlay(
     )}px`;
     node.style.top = `${Math.round(top)}px`;
   };
-  const refreshMoreMenu = () => {
-    const parts = moreMenu;
-    if (!parts) return;
-    parts.value.textContent = `${textSize}%`;
-    const index = INLINE_ASK_TEXT_SIZES.indexOf(textSize);
-    const atEnd = [index <= 0, index >= INLINE_ASK_TEXT_SIZES.length - 1];
-    [parts.smaller, parts.larger].forEach((button, i) => {
-      button.disabled = atEnd[i];
-      button.style.color = atEnd[i] ? palette.fill3 : fg;
-      button.style.cursor = atEnd[i] ? "default" : "pointer";
-      button.style.background = "none";
-    });
-    parts.dots.forEach((dot, i) => {
-      dot.style.background = i === index ? fg : palette.fill3;
-    });
-    // Reset stays in the menu, inactive at 100 percent: a row that came and
-    // went would change the menu's height and move the A buttons under the
-    // pointer between two clicks.
-    const atDefault = textSize === 100;
-    parts.reset.disabled = atDefault;
-    parts.reset.style.color = atDefault ? palette.fill3 : fg;
-    parts.reset.style.cursor = atDefault ? "default" : "pointer";
-    parts.reset.style.pointerEvents = atDefault ? "none" : "";
-  };
+  const refreshMoreMenu = () => moreMenu?.refresh();
   const showMoreMenu = () => {
-    const menu = el("div", menuPanelCss);
-    menu.setAttribute("data-llm-inline-ask-more-menu", "true");
-    menu.setAttribute("role", "menu");
-    const heading = el("div", sectionCss);
-    heading.setAttribute("data-llm-inline-ask-menu-section", "true");
-    heading.textContent = labels.textSize;
-    const row = el("div", [
-      "display:flex",
-      "align-items:center",
-      "justify-content:space-between",
-      "gap:6px",
-    ]);
-    const stepButton = (
-      step: "smaller" | "larger",
-      glyphSize: number,
-      direction: number,
-    ) => {
-      const button = el("button", [
-        "flex:none",
-        // The glyph sits in the middle of the button, both ways.
-        "display:inline-flex",
-        "align-items:center",
-        "justify-content:center",
-        "text-align:center",
-        "width:34px",
-        "height:30px",
-        "box-sizing:border-box",
-        "margin:0",
-        "padding:0",
-        "border:none",
-        "border-radius:7px",
-        "background:none",
-        `color:${fg}`,
-        `font-family:${PAPER_FONT}`,
-        `font-size:${glyphSize}px`,
-        "line-height:1",
-        "cursor:pointer",
-      ]) as HTMLButtonElement;
-      button.setAttribute("type", "button");
-      button.setAttribute("role", "menuitem");
-      button.setAttribute("data-llm-inline-ask-text-size-step", step);
-      button.textContent = "A";
-      addHover(
-        button,
-        () => {
-          if (!button.disabled) button.style.background = palette.hover;
-        },
-        () => {
-          button.style.background = "none";
-        },
-      );
-      button.addEventListener("click", (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (button.disabled) return;
+    const menu = buildTextSizeMenu({
+      doc,
+      palette,
+      labels: {
+        textSize: labels.textSize,
+        resetTextSize: labels.resetTextSize,
+        defaultSize: "",
+      },
+      sizes: INLINE_ASK_TEXT_SIZES,
+      defaultSize: 100,
+      current: () => textSize,
+      onStep: (direction) => {
         stepTextSize(direction);
         refocusEditor();
-      });
-      return button;
-    };
-    const smaller = stepButton("smaller", 12, -1);
-    const larger = stepButton("larger", 18, 1);
-    const value = el("span", [
-      "font-size:11px",
-      `color:${palette.fill2}`,
-      "font-variant-numeric:tabular-nums",
-    ]);
-    value.setAttribute("data-llm-inline-ask-text-size-value", "true");
-    row.append(smaller, value, larger);
-    const dotRow = el("div", [
-      "display:flex",
-      "justify-content:center",
-      "gap:5px",
-      "padding:0 0 3px",
-    ]);
-    const dots = INLINE_ASK_TEXT_SIZES.map(() =>
-      el("span", ["width:5px", "height:5px", "border-radius:50%"]),
-    );
-    dotRow.append(...dots);
-    const reset = menuOption(
-      "data-llm-inline-ask-text-size-step",
-      "reset",
-      labels.resetTextSize,
-      false,
-      () => {
-        stepTextSize(0);
-        refocusEditor();
       },
-    );
-    reset.setAttribute("role", "menuitem");
-    reset.removeAttribute("aria-checked");
-    menu.append(heading, row, dotRow, reset);
+      dataPrefix: "inline-ask",
+    });
     moreBtn.setAttribute("aria-expanded", "true");
     moreBtn.style.color = fg;
-    mountMenu("more", menu, 0, 0);
-    moreMenu = { value, smaller, larger, dots, reset };
-    refreshMoreMenu();
+    mountMenu("more", menu.node, 0, 0);
+    moreMenu = menu;
     // Placed once: a size step grows the card under the menu, and a menu
     // that followed the More button would move the A buttons between clicks.
     placeMoreMenu();

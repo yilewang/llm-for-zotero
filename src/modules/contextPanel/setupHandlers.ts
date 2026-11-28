@@ -516,6 +516,7 @@ import {
 import { resolveUnifiedHistorySystems } from "./unifiedHistorySource";
 import { attachComposePreviewInteractionController } from "./setupHandlers/controllers/composePreviewInteractionController";
 import { attachFontScaleShortcutController } from "./setupHandlers/controllers/fontScaleShortcutController";
+import { attachComposerTextSizeController } from "./setupHandlers/controllers/composerTextSizeController";
 import { attachHeaderMoreMenuController } from "./setupHandlers/controllers/headerMoreMenuController";
 import { updateHeaderFit } from "./setupHandlers/controllers/headerSpacing";
 import { attachComposeCaptureController } from "./setupHandlers/controllers/composeCaptureController";
@@ -840,6 +841,7 @@ export function setupHandlers(
     permissionMenu,
     chatBox,
     panelRoot,
+    textSizeBtn,
   } = panelRefs;
 
   if (!inputBox || !sendBtn) {
@@ -2716,6 +2718,7 @@ export function setupHandlers(
     screenshotBtn,
     sendBtn,
     cancelBtn,
+    textSizeBtn,
   });
   let lastUserContextAlignmentPanelWidth = -1;
   const getRoundedPanelWidth = () =>
@@ -9300,6 +9303,13 @@ export function setupHandlers(
   });
 
   attachFontScaleShortcutController(panelDoc);
+  attachComposerTextSizeController({
+    panelDoc,
+    button: textSizeBtn,
+    container: (textSizeBtn?.closest(".llm-compose-area") ??
+      null) as HTMLElement | null,
+    menus,
+  });
 
   // "Add past conversation": the history popup, listing chats of every system
   // for this library. Picking a row attaches a reference chip to the composer.
