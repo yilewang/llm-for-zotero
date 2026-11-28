@@ -39,7 +39,9 @@ import { resolvePaperConversationKeyForBaseItem } from "../portalScope";
 import { refreshSelectedTextPanels } from "../readerTextInclusion";
 import {
   createInlineAskModelPicker,
+  readInlineAskTextSize,
   resolveInlineAskModelChoice,
+  saveInlineAskTextSize,
 } from "../selectionPrompt/inlineAskReader";
 import { createInlineAskTurnRunner } from "../selectionPrompt/inlineAskRequest";
 import { activeContextPanels } from "../state";
@@ -471,7 +473,13 @@ function openPopup(params: {
       discard: t("Discard"),
       close: t("Close"),
       working: t("Writing…"),
+      more: t("More"),
+      textSize: t("Text size"),
+      resetTextSize: t("Reset to 100%"),
     },
+    // The same size as Inline Ask's card: both are inline cards.
+    textSize: readInlineAskTextSize(),
+    onTextSizeChange: saveInlineAskTextSize,
     renderChange: (answer) =>
       renderDiffPreviewField(hostDoc, {
         type: "diff_preview",

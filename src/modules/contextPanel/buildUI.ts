@@ -34,6 +34,7 @@ import {
   SIDE_CHAT_SLASH_ITEM_ID,
   SIDE_CHAT_SLASH_SEPARATOR_ATTR,
 } from "./sideChatSlashItem";
+import { MORE_BUTTON_GLYPH } from "./selectionPrompt/textSizeMenu";
 import { createTaskProgressToggleButton } from "./taskProgress/toggleButton";
 import { createTaskProgressCurtain } from "./taskProgress/view";
 
@@ -1149,6 +1150,29 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   const sendSlot = createElement(doc, "div", "llm-action-slot");
   sendSlot.append(sendBtn, cancelBtn);
 
+  // More: opens the Text size menu, as on the Inline Ask card. The action
+  // row's layout hides it first when the row runs out of room.
+  const textSizeBtn = createElement(
+    doc,
+    "button",
+    "llm-shortcut-btn llm-action-btn llm-text-size-btn",
+    {
+      id: "llm-text-size",
+      type: "button",
+      textContent: MORE_BUTTON_GLYPH,
+      title: t("More"),
+    },
+  );
+  textSizeBtn.setAttribute("aria-label", t("More"));
+  textSizeBtn.setAttribute("aria-haspopup", "menu");
+  textSizeBtn.setAttribute("aria-expanded", "false");
+  const textSizeSlot = createElement(
+    doc,
+    "div",
+    "llm-action-slot llm-text-size-slot",
+  );
+  textSizeSlot.appendChild(textSizeBtn);
+
   const statusBar = createElement(doc, "div", "llm-status-bar");
   const statusLine = createElement(doc, "div", "llm-status", {
     id: "llm-status",
@@ -1230,7 +1254,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     selectTextSlot.style.display = "none";
     screenshotSlot.style.display = "none";
   }
-  actionsRight.append(sendSlot);
+  actionsRight.append(textSizeSlot, sendSlot);
   actionsRow.append(actionsLeft, actionsRight);
   composeArea.appendChild(actionsRow);
   container.appendChild(inputSection);

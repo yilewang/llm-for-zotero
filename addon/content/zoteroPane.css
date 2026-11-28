@@ -16626,9 +16626,41 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 2px;
   flex: 0 0 auto;
   min-width: 0;
+}
+
+/* More (⋯): opens the Text size menu, styled as on the Inline Ask card but
+   in the color of the row's other icons (the three thin dots read faint in
+   the secondary color). The action row's layout hides its slot when the row
+   runs short. */
+.llm-actions .llm-text-size-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--fill-primary);
+  font-family: inherit;
+  font-size: 15px;
+  letter-spacing: 1px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.llm-actions .llm-text-size-btn:hover:not(:disabled),
+.llm-actions .llm-text-size-btn[aria-expanded="true"] {
+  background: transparent;
+  border-color: transparent;
 }
 
 .llm-action-slot.llm-model-dropdown {

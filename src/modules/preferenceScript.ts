@@ -19,7 +19,11 @@ import {
 } from "../utils/llmDefaults";
 import { HTML_NS, createElement, el, iconBtn } from "../utils/domHelpers";
 import { registerAddonDialog } from "../utils/dialogRegistry";
-import { getTornChatWindows } from "./contextPanel/tornChatWindows";
+import {
+  applyPanelTypographyEverywhere,
+  onPanelFontScaleChange,
+  setPanelFontScale,
+} from "./contextPanel/panelTypography";
 import {
   normalizeMaxTokens,
   normalizeOptionalInputTokenCap,
@@ -136,8 +140,6 @@ import {
 import { createProviderCardModeSpec } from "./preferences/providerCards/providerCardFactory";
 import {
   FONT_SCALE_DEFAULT_PERCENT,
-  FONT_SCALE_MAX_PERCENT,
-  FONT_SCALE_MIN_PERCENT,
   MESSAGE_LINE_SPACING_DEFAULT_PERCENT,
   MESSAGE_LINE_SPACING_MAX_PERCENT,
   MESSAGE_LINE_SPACING_MIN_PERCENT,
@@ -149,20 +151,18 @@ import {
   MESSAGE_WORD_SPACING_MIN_PX,
 } from "./contextPanel/constants";
 import {
-  applyPanelFontScale,
   getFontScalePref,
   getMessageFontFamilyPref,
   getMessageLineSpacingPref,
   getMessageParagraphSpacingPref,
   getMessageWordSpacingPref,
-  setFontScalePref,
   setMessageFontFamilyPref,
   setMessageLineSpacingPref,
   setMessageParagraphSpacingPref,
   setMessageWordSpacingPref,
 } from "./contextPanel/prefHelpers";
 import {
-  setPanelFontScalePercent,
+  panelFontScalePercent,
   setMessageFontFamily,
   setMessageLineSpacingPercent,
   setMessageParagraphSpacingPx,
@@ -3719,77 +3719,27 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     `#${config.addonRef}-message-font-family-reset`,
   ) as HTMLButtonElement | null;
 
-  const collectTypographyTargets = (): HTMLElement[] => {
-    const targets: HTMLElement[] = [];
-    const seen = new Set<HTMLElement>();
-    const push = (el: HTMLElement | null) => {
-      if (!el || seen.has(el)) return;
-      seen.add(el);
-      targets.push(el);
-    };
-    const wins = ((
-      Zotero as unknown as { getMainWindows?: () => Window[] }
-    ).getMainWindows?.() || []) as Window[];
-    for (const w of wins) {
-      const d = w?.document;
-      if (!d) continue;
-      d.querySelectorAll("#llm-main").forEach((n: Element) =>
-        push(n as HTMLElement),
-      );
-      push(
-        d.getElementById(
-          "llmforzotero-standalone-chat-root",
-        ) as HTMLElement | null,
-      );
-    }
-    const standaloneWin = addon?.data?.standaloneWindow as Window | undefined;
-    if (standaloneWin && standaloneWin.document) {
-      standaloneWin.document
-        .querySelectorAll("#llm-main")
-        .forEach((n: Element) => push(n as HTMLElement));
-      push(
-        standaloneWin.document.getElementById(
-          "llmforzotero-standalone-chat-root",
-        ) as HTMLElement | null,
-      );
-    }
-    for (const tornWin of getTornChatWindows()) {
-      const d = tornWin.document;
-      if (!d) continue;
-      d.querySelectorAll("#llm-main").forEach((n: Element) =>
-        push(n as HTMLElement),
-      );
-      push(
-        d.getElementById(
-          "llmforzotero-standalone-chat-root",
-        ) as HTMLElement | null,
-      );
-    }
-    return targets;
-  };
-
-  const applyTypographyTargets = () => {
-    for (const target of collectTypographyTargets()) {
-      applyPanelFontScale(target);
-    }
-  };
+  const applyTypographyTargets = applyPanelTypographyEverywhere;
 
   if (fontScaleSlider) {
+    const showFontScale = (value: number) => {
+      fontScaleSlider.value = String(value);
+      if (fontScaleReadout) fontScaleReadout.textContent = `${value}%`;
+    };
     const applyFontScale = (value: number) => {
-      const clamped = Math.max(
-        FONT_SCALE_MIN_PERCENT,
-        Math.min(value, FONT_SCALE_MAX_PERCENT),
-      );
-      setPanelFontScalePercent(clamped);
-      setFontScalePref(clamped);
-      applyTypographyTargets();
-      fontScaleSlider.value = String(clamped);
-      if (fontScaleReadout) fontScaleReadout.textContent = `${clamped}%`;
+      // Saves the setting and updates every open panel.
+      setPanelFontScale(value);
+      showFontScale(panelFontScalePercent);
     };
 
-    const initial = getFontScalePref();
-    fontScaleSlider.value = String(initial);
-    if (fontScaleReadout) fontScaleReadout.textContent = `${initial}%`;
+    showFontScale(getFontScalePref());
+    // The composer's More menu and Cmd/Ctrl + - 0 change it too.
+    const stopFollowingFontScale = onPanelFontScaleChange(() =>
+      showFontScale(panelFontScalePercent),
+    );
+    doc.defaultView?.addEventListener("unload", stopFollowingFontScale, {
+      once: true,
+    });
 
     fontScaleSlider.addEventListener("input", () => {
       const next = Number(fontScaleSlider.value);
