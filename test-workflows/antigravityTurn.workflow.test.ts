@@ -704,6 +704,85 @@ describe("workflow: Antigravity turns", function () {
     assert.equal(ask.confirmations, 1, "Default asks before a Zotero write");
   });
 
+  describe("a mode picked while a card is open", function () {
+    const listFolder: FakeAcpScenario = {
+      match: /list the storage folder/,
+      title: "List",
+      steps: [
+        {
+          type: "tool",
+          name: "run_command",
+          kind: "execute",
+          title: "ls storage",
+          args: { command: "ls storage" },
+          result: "a.pdf",
+        },
+        { type: "text", text: "Listed: {{tool}}" },
+      ],
+    };
+    const child = (launch: Launch) =>
+      fakeAgy(launch, { scenarios: [listFolder, ...SCENARIOS] });
+
+    it("applies to the running turn: the open card is allowed under Auto and the command runs in this turn", async function () {
+      const result = await run({
+        question: "Please list the storage folder.",
+        permissionMode: "default",
+        switchModeOnFirstCard: "auto",
+        createChild: child,
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(result.modeSwitch, { applied: 1, deferred: 0 });
+      assert.deepEqual(result.withdrawnForModes, ["Auto"]);
+      assert.equal(result.confirmations, 1);
+      // agy ends its turn on a refusal, so the card is allowed, not
+      // withdrawn: the command runs and the turn goes on to its answer.
+      assert.include(result.deliveredText, "Listed: a.pdf");
+      assert.deepEqual(result.steeredTexts, []);
+    });
+
+    it("keeps the card open under a mode that still asks about it", async function () {
+      const result = await run({
+        question: "Please list the storage folder.",
+        permissionMode: "default",
+        switchModeOnFirstCard: "plan",
+        approve: true,
+        createChild: child,
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(result.modeSwitch, { applied: 1, deferred: 0 });
+      assert.deepEqual(result.withdrawnForModes, []);
+      assert.include(result.deliveredText, "Listed: a.pdf");
+    });
+
+    it("keeps a command card open under Accept edits, which still asks before commands", async function () {
+      const result = await run({
+        question: "Please list the storage folder.",
+        permissionMode: "default",
+        switchModeOnFirstCard: "accept-edits",
+        approve: true,
+        createChild: child,
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(result.modeSwitch, { applied: 1, deferred: 0 });
+      assert.deepEqual(result.withdrawnForModes, []);
+      assert.include(result.deliveredText, "Listed: a.pdf");
+    });
+
+    it("waits for the next turn to switch to full access", async function () {
+      const result = await run({
+        question: "Please list the storage folder.",
+        permissionMode: "default",
+        switchModeOnFirstCard: "full-access",
+        approve: true,
+        createChild: child,
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(result.modeSwitch, { applied: 0, deferred: 1 });
+      assert.deepEqual(result.withdrawnForModes, []);
+      assert.include(result.deliveredText, "Listed: a.pdf");
+    });
+  });
+
   it("asks before a Zotero tool that reaches the computer, even in Auto mode", async function () {
     const result = await run({
       question: "Please run a command through zotero.",

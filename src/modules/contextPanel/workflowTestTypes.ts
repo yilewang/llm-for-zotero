@@ -1483,6 +1483,14 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./interruptedContractReplay").exerciseInterruptedLegacyContract
   >;
+  /** A Codex mode picked mid-turn (codexLiveModeReplay.ts). */
+  exerciseCodexLivePermissionMode: (input: {
+    panelId: string;
+    conversationKey: number;
+    itemId: number;
+  }) => ReturnType<
+    typeof import("./codexLiveModeReplay").exerciseCodexLivePermissionMode
+  >;
   exerciseCodexApprovalFailClosed: (input: {
     panelId: string;
     itemId: number;
@@ -1491,6 +1499,15 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./codexApprovalReplay").exerciseCodexApprovalFailClosed
   >;
+  /**
+   * The Codex mode a turn runs with for a saved state (or none), given
+   * whether Codex auto-review is on: the footer's selected row and the
+   * state the turn applies.
+   */
+  resolveCodexPermissionDefault: (input: {
+    guardianApprovalEnabled: boolean;
+    savedState?: string;
+  }) => { selectedKey: string; executionState: unknown };
   /** Runs the plugin's own `initUserSkills` against the real skills folder. */
   runUserSkillsInit: () => Promise<void>;
   /** The skill files shipped in this build, by filename. */

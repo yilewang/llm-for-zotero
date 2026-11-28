@@ -25,6 +25,7 @@ import { waitForElementGeometrySettled } from "./workflowLayout";
 import { getChatScrollSnapshot } from "./chatScrollSnapshots";
 import { exerciseNativeQuestionReview } from "./nativePlanReviewReplay";
 import { exerciseCodexApprovalFailClosed } from "./codexApprovalReplay";
+import { exerciseCodexLivePermissionMode } from "./codexLiveModeReplay";
 import { exerciseInterruptedLegacyContract } from "./interruptedContractReplay";
 import { exercisePlanHistoryReplay } from "./planHistoryReplay";
 import { readBuiltinSkillFiles, runUserSkillsInit } from "./userSkillsReplay";
@@ -192,9 +193,15 @@ import type {
 import { setFooterPermissionCatalogLoadersForTests } from "./footerPermissionControl";
 import { buildClaudePermissionOption } from "../../shared/permissionOptions";
 import {
+  buildCodexPermissionExecution,
   buildCodexPermissionOptionCatalog,
   type CodexPermissionCapabilities,
 } from "../../codexAppServer/permissionProfiles";
+import {
+  CODEX_ASK_PERMISSION_STATE,
+  cloneCodexPermissionState,
+  deserializeCodexPermissionState,
+} from "../../codexAppServer/permissionState";
 import { readCodexPermissionStatePref } from "../../codexAppServer/prefs";
 import { forcePendingTurnFinalizeFailuresForTests } from "./pendingDeletionWiring";
 import { forceWebChatSessionAnchorFailuresForTests } from "./webchatSessionConversation";
@@ -12327,6 +12334,46 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseInterruptedLegacyContract: (input) => {
       assertWorkflowTestEnabled();
       return exerciseInterruptedLegacyContract(getPanel(input.panelId), input);
+    },
+    resolveCodexPermissionDefault: (input) => {
+      assertWorkflowTestEnabled();
+      const capabilities: CodexPermissionCapabilities = {
+        protocol: "profiles",
+        profiles: [
+          { id: ":workspace", description: "", allowed: true },
+          { id: ":danger-full-access", description: "", allowed: true },
+        ],
+        allowedApprovalPolicies: null,
+        allowedApprovalsReviewers: null,
+        guardianApprovalEnabled: input.guardianApprovalEnabled,
+        supportsThreadSettingsUpdate: true,
+      };
+      const saved = input.savedState
+        ? deserializeCodexPermissionState(input.savedState)
+        : null;
+      const preference = saved
+        ? { state: saved, hasUserValue: true }
+        : {
+            state: cloneCodexPermissionState(CODEX_ASK_PERMISSION_STATE),
+            hasUserValue: false,
+          };
+      return {
+        selectedKey: buildCodexPermissionOptionCatalog({
+          capabilities,
+          preference,
+        }).selectedKey,
+        executionState: buildCodexPermissionExecution({
+          preference,
+          capabilities,
+        }).state,
+      };
+    },
+    exerciseCodexLivePermissionMode: (input) => {
+      assertWorkflowTestEnabled();
+      return exerciseCodexLivePermissionMode(getPanel(input.panelId), {
+        conversationKey: input.conversationKey,
+        itemId: input.itemId,
+      });
     },
     exerciseCodexApprovalFailClosed: (input) => {
       assertWorkflowTestEnabled();
