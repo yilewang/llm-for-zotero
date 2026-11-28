@@ -559,15 +559,44 @@ describe("workflow: Claude Code turn host", function () {
           question: "Pick a random whole number between 1 and 1000.",
           steps: [start(run), completed(run, "417")],
           retainDuringReset: true,
+          followUps: [
+            {
+              question: "What did you pick?",
+              steps: [start(`${run}-f`), completed(`${run}-f`, "?")],
+            },
+          ],
         },
       })
       .finally(() => api.cleanupFixture(paper));
     const race = result.retainRace!;
     assert.isTrue(race.resetOk, JSON.stringify(race));
-    // The session with the replaced answer is gone at the bridge and in the
-    // chat, whichever ran first.
-    assert.isNull(race.bridgeMapping, JSON.stringify(race));
     assert.equal(race.savedSessionId, "", JSON.stringify(race));
+    // Whichever ran first, the re-sent turn has the bridge drop what it maps
+    // and start fresh, so it never resumes the replaced answer.
+    const [next] = result.followUps;
+    assert.isTrue(next.payload?.forceFreshSession, JSON.stringify(next));
+    assert.isNull(next.resumed, JSON.stringify(result.followUps));
+  });
+  it("keeps the chat's saves and sends going while the bridge holds its session report", async function () {
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Claude held session report fixture",
+      pages: ["A disposable paper for a bridge that stops answering."],
+    });
+    const ownPanelId = (await api.renderPanelForItem(paper.parentItemId))
+      .panelId;
+    const run = `claude-run-${Date.now()}`;
+    const result = await api
+      .exerciseClaudeBridgeTurn({
+        panelId: ownPanelId,
+        scenario: {
+          question: "Pick a random whole number between 1 and 1000.",
+          steps: [start(run), completed(run, "417")],
+          holdSessionInfo: true,
+        },
+      })
+      .finally(() => api.cleanupFixture(paper));
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.isTrue(result.lockFreeWhileReportHeld, JSON.stringify(result));
   });
   it("does not offer a session whose drop is still pending to keep warm", async function () {
     const paper = await api.createPaperWithPdfFixture({
@@ -630,8 +659,11 @@ describe("workflow: Claude Code turn host", function () {
     const [next] = result.followUps;
     assert.isNotEmpty(result.plantedSession || "");
     assert.isNotNull(next.payload, JSON.stringify(result.followUps));
-    // Whether the drop finished first or the turn started fresh, the next
-    // message never resumes the session that was being dropped.
+    // The drop is not due yet, so the turn itself starts fresh.
+    assert.isTrue(
+      next.payload?.forceFreshSession,
+      JSON.stringify(result.followUps),
+    );
     assert.notEqual(
       next.resumed,
       result.plantedSession,

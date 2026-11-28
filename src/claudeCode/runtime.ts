@@ -426,11 +426,16 @@ export async function captureClaudeSessionInfo(
   scope?: ClaudeBridgeScope | null,
   expectedGeneration = getConversationWriteGeneration(conversationKey),
 ): Promise<ClaudeBridgeSessionInfo | null> {
+  // Asked outside the conversation's lock, so a bridge that stops answering
+  // holds up only this report, not the chat's saves, Clear or next send. A
+  // report that lands after a Retry reset the session is harmless: the
+  // re-sent turn has the bridge drop whatever it maps (sessionResets.ts).
+  if (!(await getClaudeConversationSummary(conversationKey))) return null;
+  const session = await fetchClaudeSessionInfo(conversationKey, scope);
+  if (!session) return null;
   return withConversationWriteLock(conversationKey, async () => {
     const before = await getClaudeConversationSummary(conversationKey);
     if (!before) return null;
-    const session = await fetchClaudeSessionInfo(conversationKey, scope);
-    if (!session) return null;
     if (
       areConversationWritesFrozen(conversationKey) ||
       !isConversationWriteGenerationCurrent(conversationKey, expectedGeneration)

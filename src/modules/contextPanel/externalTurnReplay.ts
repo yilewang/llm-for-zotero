@@ -18,6 +18,7 @@ import {
   steerTurn,
   type TurnSteerResult,
 } from "../../agent/steering/turnSteering";
+import { withConversationWriteLock } from "../../shared/conversationWriteFence";
 import { config } from "../../../package.json";
 import { retryAgentTurn, sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests, getConversationKey } from "./chat";
@@ -112,6 +113,11 @@ export type ExternalTurnScenario = {
    */
   retainDuringReset?: boolean;
   /**
+   * The bridge holds its end-of-turn `/session-info` report until the
+   * fixture has tried a write under the chat's lock.
+   */
+  holdSessionInfo?: boolean;
+  /**
    * After the retries, a pending drop of the chat's current session is
    * stored, as a turn deletion whose bridge reply was lost leaves one.
    */
@@ -192,6 +198,11 @@ export type ExternalTurnResult = {
    */
   /** With `retainAfterRetries`: the session hint the retain sent ("" none). */
   retainHint?: string;
+  /**
+   * With `holdSessionInfo`: whether a write under the chat's lock finished
+   * while the bridge held its session report.
+   */
+  lockFreeWhileReportHeld?: boolean;
   /** With `plantPendingDrop`: the session whose drop was planted. */
   plantedSession?: string;
   /** With `retainAfterRetries`: whether its retain reached the bridge. */
@@ -233,6 +244,9 @@ type ScriptState = {
   bridgeMapping: string | null;
   /** While set, a retain waits for it before the bridge maps its session. */
   retainGate: Promise<void> | null;
+  /** While set, `/session-info` waits for it before answering. */
+  sessionInfoGate: Promise<void> | null;
+  sessionInfoRequests: number;
   retentionRequests: number;
   /** The session hint of the latest retain ("" for none). */
   lastRetainHint: string;
@@ -480,6 +494,8 @@ function installFakeBridgeFetch(state: ScriptState): () => void {
       const conversationKey = query.get("conversationKey") || "";
       const scopeType = query.get("scopeType") || undefined;
       const scopeId = query.get("scopeId") || undefined;
+      state.sessionInfoRequests += 1;
+      if (state.sessionInfoGate) await state.sessionInfoGate;
       // The session the bridge maps the chat to; none after a reset.
       return jsonResponse(200, {
         session: state.bridgeMapping
@@ -556,7 +572,8 @@ export async function exerciseClaudeBridgeTurn(
   if (
     scenario.retry ||
     scenario.retainDuringReset ||
-    scenario.plantPendingDrop
+    scenario.plantPendingDrop ||
+    scenario.holdSessionInfo
   ) {
     // A retry resets the chat's Claude Code session, which needs the chat's
     // Claude Code record, as a real Claude Code chat has.
@@ -582,6 +599,8 @@ export async function exerciseClaudeBridgeTurn(
     sessionGeneration: 0,
     bridgeMapping: null,
     retainGate: null,
+    sessionInfoGate: null,
+    sessionInfoRequests: 0,
     retentionRequests: 0,
     lastRetainHint: "",
     lastResumed: null,
@@ -676,7 +695,13 @@ export async function exerciseClaudeBridgeTurn(
     const localDocuments = pdfPaperContexts
       ? await deps.resolveLocalPdfResources(pdfPaperContexts)
       : undefined;
-    await sendAgentTurn(
+    let releaseSessionInfo: (() => void) | undefined;
+    if (scenario.holdSessionInfo) {
+      state.sessionInfoGate = new Promise<void>((resolve) => {
+        releaseSessionInfo = resolve;
+      });
+    }
+    const sending = sendAgentTurn(
       {
         body,
         item,
@@ -690,6 +715,22 @@ export async function exerciseClaudeBridgeTurn(
     ).catch((error) => {
       threw ||= error instanceof Error ? error.message : String(error);
     });
+    let lockFreeWhileReportHeld: boolean | undefined;
+    if (releaseSessionInfo) {
+      for (let i = 0; i < 250 && !state.sessionInfoRequests; i += 1)
+        await Zotero.Promise.delay(20);
+      if (!state.sessionInfoRequests)
+        throw new Error("The turn never asked the bridge for its session");
+      // A save, Clear or send of the chat takes its lock; a held report
+      // must not hold it.
+      lockFreeWhileReportHeld = await Promise.race([
+        withConversationWriteLock(key, async () => true),
+        Zotero.Promise.delay(3_000).then(() => false),
+      ]);
+      releaseSessionInfo();
+      state.sessionInfoGate = null;
+    }
+    await sending;
     let retainRace: ExternalTurnResult["retainRace"];
     if (scenario.retainDuringReset) {
       let release!: () => void;
@@ -790,6 +831,12 @@ export async function exerciseClaudeBridgeTurn(
         }),
         providerSessionId: String(summary?.providerSessionId || ""),
       });
+      // Not due for an hour, so the background worker cannot finish the
+      // drop before the next turn: that turn must start fresh on its own.
+      await Zotero.DB.queryAsync(
+        `UPDATE ${CONVERSATION_CLEANUP_JOBS_TABLE} SET next_attempt_at = ? WHERE conversation_key = ?`,
+        [Date.now() + 60 * 60 * 1000, key],
+      );
     }
     const plantedSession = scenario.plantPendingDrop
       ? String(
@@ -914,6 +961,9 @@ export async function exerciseClaudeBridgeTurn(
       ...(retainRace ? { retainRace } : {}),
       ...(retainHint !== undefined ? { retainHint } : {}),
       ...(scenario.plantPendingDrop ? { plantedSession } : {}),
+      ...(lockFreeWhileReportHeld !== undefined
+        ? { lockFreeWhileReportHeld }
+        : {}),
       ...(retainReachedBridge !== undefined ? { retainReachedBridge } : {}),
       runtimeCalls,
       steerRequests: state.steerRequests,
@@ -929,7 +979,8 @@ export async function exerciseClaudeBridgeTurn(
     if (
       scenario.retry ||
       scenario.retainDuringReset ||
-      scenario.plantPendingDrop
+      scenario.plantPendingDrop ||
+      scenario.holdSessionInfo
     ) {
       await Zotero.DB.queryAsync(
         `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE} WHERE conversation_key = ?`,

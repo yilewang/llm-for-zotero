@@ -35,6 +35,10 @@ import {
 import { buildScopedConversationKey } from "../shared/conversationScopedKey";
 import { getClaudeConversationSummary } from "../claudeCode/store";
 import {
+  claudeFreshStartOwed,
+  settleClaudeFreshStart,
+} from "../claudeCode/sessionResets";
+import {
   hasPendingEmptyClaudeCleanupJob,
   hasPendingSessionCleanupJob,
 } from "../core/conversations/conversationCleanupJobs";
@@ -457,6 +461,9 @@ const lastRunBridgeContextByConversationKey = new Map<
 function isBridgeDebugEnabled(): boolean {
   return false;
 }
+
+/** Request metadata: the reset a forced fresh start settles (sessionResets.ts). */
+const FRESH_START_FOR_RESET = "freshStartForReset";
 
 /**
  * Whether the bridge may still hold the chat's current session though its
@@ -1213,6 +1220,11 @@ async function runExternalBridgeTurn(
       );
     }
     if (line.type === "start") {
+      // The bridge dropped the chat's old session before starting this run.
+      const owedReset = requestMetadata?.[FRESH_START_FOR_RESET];
+      if (typeof owedReset === "number") {
+        settleClaudeFreshStart(params.request.conversationKey, owedReset);
+      }
       await params.onStart?.(line.runId);
       // The bridge runs the turn now: a message the user steers in goes to
       // it, and comes back as a `user_steering` event once Claude has it.
@@ -2502,6 +2514,20 @@ export function createExternalBackendBridgeRuntime(options: {
           ? requestMetadata.conversationInstanceID.trim()
           : "";
       if (request.conversationKey <= 0) return request;
+      // A Retry or Edit reset the chat's session: whatever the bridge still
+      // maps for it (a session the plugin never heard of, or one keep-warm
+      // mapped again) is dropped by the bridge as it starts this turn.
+      const owedReset = claudeFreshStartOwed(request.conversationKey);
+      if (owedReset !== null) {
+        return {
+          ...request,
+          metadata: {
+            ...requestMetadata,
+            forceFreshSession: true,
+            [FRESH_START_FOR_RESET]: owedReset,
+          },
+        };
+      }
       try {
         if (
           !(await isClaudeSessionDropPending(request.conversationKey)) &&
@@ -3036,10 +3062,11 @@ export function createExternalBackendBridgeRuntime(options: {
               : undefined),
         });
       };
-      // A retain can map the chat's session at the bridge again. Under the
-      // conversation's lock it serializes with a reset: a reset after it
-      // drops what it mapped, and a retain after a reset finds no session.
-      return retain ? withConversationWriteLock(conversationKey, send) : send();
+      // Not under the conversation's lock, so a bridge that stops answering
+      // holds up only this request. A retain that maps the chat's session
+      // again after a Retry reset it is harmless: the re-sent turn has the
+      // bridge drop whatever it maps (sessionResets.ts).
+      return send();
     },
     invalidateSession: ({ conversationKey, scope, metadata }) =>
       withConversationWriteLock(conversationKey, () =>

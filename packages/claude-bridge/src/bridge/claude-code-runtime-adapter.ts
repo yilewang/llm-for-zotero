@@ -412,14 +412,12 @@ export class ClaudeCodeRuntimeAdapter {
           (await this.sessionMapper.getByPrefix(
             `${baseConversationKey}::provider:`,
           ));
-        // A recycled conversation key may already belong to a new provider
-        // session. An old cleanup job must never remove that newer mapping.
-        if (
-          currentProviderSessionId &&
-          currentProviderSessionId !== expectedProviderSessionId
-        ) {
-          return;
-        }
+        // A drop that names a session drops only that session. When the
+        // conversation maps another one (a recycled key), or none (the named
+        // session is already gone, and a fresh turn may be starting that
+        // has not published its own yet), there is nothing of it to drop,
+        // and bumping the fence would cut off that newer turn.
+        if (currentProviderSessionId !== expectedProviderSessionId) return;
       }
       this.bumpLifecycleEpoch(baseConversationKey);
       await this.sessionMapper.delete(baseConversationKey);

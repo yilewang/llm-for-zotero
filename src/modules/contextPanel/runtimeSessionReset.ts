@@ -16,6 +16,7 @@
  * cannot turn the reset into an untracked provider leak.
  */
 
+import { noteClaudeSessionReset } from "../../claudeCode/sessionResets";
 import { isRuntimeTurnInFlight } from "../../agent/runtimeTurnsInFlight";
 import { conversationRepository } from "../../core/conversations/repository";
 import {
@@ -198,6 +199,11 @@ export async function detachRuntimeSessionForResend(params: {
     });
     if (!(await detachRuntimeProviderSession(conversationKey, catalog))) {
       return false;
+    }
+    if (params.storageSystem === "claude_code") {
+      // The bridge may map a session the chat's record does not name; the
+      // re-sent turn has the bridge drop it as it starts.
+      noteClaudeSessionReset(conversationKey);
     }
     if (params.storageSystem === "codex") {
       clearCodexNativeReadLedgerForConversation({
