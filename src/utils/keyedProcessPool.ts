@@ -55,6 +55,16 @@ export class KeyedProcessPool<P extends PooledProcess> {
   }
 
   /**
+   * The started process pooled under `key`, so a caller can check it is
+   * still the right one before reusing it. Undefined while none is pooled
+   * or its spawn is still in flight.
+   */
+  current(key: string): P | undefined {
+    const existing = this.entries.get(key);
+    return existing ? this.spawned.get(existing) : undefined;
+  }
+
+  /**
    * Without `proc`, removes the process pooled under `key` and destroys it.
    * With `proc`, destroys that process and removes it from the pool if it is
    * the one pooled there; a newer process pooled under the key stays.

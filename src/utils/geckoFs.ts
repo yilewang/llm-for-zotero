@@ -30,7 +30,12 @@ export type GeckoIOUtils = {
   ) => Promise<void>;
   getChildren?: (path: string) => Promise<string[]>;
   copy?: (sourcePath: string, destPath: string) => Promise<void>;
-  stat?: (path: string) => Promise<{ size?: number; type?: string }>;
+  stat?: (path: string) => Promise<{
+    size?: number;
+    type?: string;
+    lastModified?: number;
+    creationTime?: number;
+  }>;
   setPermissions?: (path: string, permissions: number) => Promise<void>;
 };
 
