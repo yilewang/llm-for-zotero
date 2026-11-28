@@ -1718,14 +1718,9 @@ function isMcpToolVisibleInScope(
   // task_update tracks the in-plugin Agent's own parts.
   if (CURATED_PLAN_TOOL_NAMES.has(tool.name))
     return tool.name === "submit_document";
-  // The per-paper reader needs the chat's own runtime to read with; a
-  // client without one (no scope, or no native runtime) never sees it.
-  if (
-    tool.name === "paper_digest" &&
-    scope?.exhaustiveReadBackend !== "codex_responses" &&
-    scope?.exhaustiveReadBackend !== "claude_bridge"
-  )
-    return false;
+  // The per-paper reader needs a model to read with (`scopeHasReader`); a
+  // client without one never sees it.
+  if (tool.name === "paper_digest" && !scopeHasReader(scope)) return false;
   if (!hasRawPdfScope(scope)) return true;
   return getZoteroMcpDirectPdfToolNames().includes(tool.name);
 }
@@ -1739,15 +1734,25 @@ function describeMcpHostAccess(toolName: string): string | undefined {
 }
 
 /**
- * paper_read's full mode needs a tool-free reader: the chat's own runtime
- * (Codex, Claude Code) or a reader model the user picked. A scope with
- * neither (an Antigravity chat without a picked reader) cannot run it.
+ * Whether the scope's turn has a tool-free reader for the host's per-paper
+ * reading (paper_digest, paper_read's full mode): the chat's own runtime
+ * (Codex, Claude Code) or a reader model the user picked, as an Antigravity
+ * chat needs since agy cannot be called for a sub-read.
  */
+function scopeHasReader(scope: ZoteroMcpActiveScope | null): boolean {
+  return (
+    scope?.exhaustiveReadBackend === "codex_responses" ||
+    scope?.exhaustiveReadBackend === "claude_bridge" ||
+    Boolean(scope?.readerSelection)
+  );
+}
+
+/** A scope with no reader (`scopeHasReader`) cannot run a full read. */
 function isFullPaperReadUnavailable(
   scope: ZoteroMcpActiveScope | null,
 ): boolean {
   return (
-    scope?.exhaustiveReadBackend === "unavailable" && !scope.readerSelection
+    scope?.exhaustiveReadBackend === "unavailable" && !scopeHasReader(scope)
   );
 }
 

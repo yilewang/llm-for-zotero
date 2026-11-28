@@ -657,6 +657,40 @@ describe("workflow: Antigravity turns", function () {
     assert.notInclude(modes, "full");
   });
 
+  it("offers the per-paper reader only once a reader model is picked for Antigravity", async function () {
+    const without = await run({
+      question: "Give me an outline of this paper.",
+      mcp: true,
+      createChild: (launch) => fakeAgy(launch, { fetch: zoteroHttpFetch }),
+    });
+    assert.equal(without.outcomeKind, "completed", JSON.stringify(without));
+    assert.notInclude(
+      store.get(String(without.storedSessionId))?.callableMcpTools || [],
+      "paper_digest",
+      "agy cannot read a paper for the host on its own",
+    );
+
+    const picked = await run({
+      question: "Give me an outline of this paper.",
+      mcp: true,
+      createChild: (launch) => fakeAgy(launch, { fetch: zoteroHttpFetch }),
+      readerSelections: {
+        antigravity: { kind: "entry", entryId: "antigravity-reader-entry" },
+      },
+    });
+    assert.equal(picked.outcomeKind, "completed", JSON.stringify(picked));
+    const session = store.get(String(picked.storedSessionId));
+    assert.include(session?.callableMcpTools || [], "paper_digest");
+    const schema = session?.mcpToolSchemas?.paper_read as {
+      properties?: { mode?: { enum?: string[] } };
+    };
+    assert.include(
+      schema?.properties?.mode?.enum || [],
+      "full",
+      "the same reader runs paper_read's full mode",
+    );
+  });
+
   it("runs a Zotero write without a card in Auto mode, and asks in Default", async function () {
     const writeNote: FakeAcpScenario = {
       match: /write the note/,
