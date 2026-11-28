@@ -435,6 +435,7 @@ describe("workflow: Inline Ask continue in sidebar", function () {
             description: "",
             hidden: false,
             supportedReasoningEfforts: ["low", "high"],
+            isDefault: false,
           },
         ],
       })),

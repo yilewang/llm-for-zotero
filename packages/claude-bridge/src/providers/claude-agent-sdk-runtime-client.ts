@@ -17,6 +17,7 @@ import type {
   RuntimeAccountQuotaOptions,
   RuntimeModelInfo,
   RuntimePermissionModeCatalog,
+  RuntimePermissionModeResult,
   RuntimeTurnRequest,
   RuntimeTurnStream,
   StructuredCompletionUsage,
@@ -290,6 +291,8 @@ type RuntimeRequestShape = {
   attachments?: unknown;
   screenshots?: unknown;
   history?: unknown;
+  historyOmitted?: unknown;
+  historyChatId?: unknown;
   localDocuments?: unknown;
 };
 
@@ -602,11 +605,20 @@ function formatPaperPathLines(entries: RuntimePaperPathEntry[]): string[] {
     return `- ${entry.title}${pathHints.length ? ` [${pathHints.join(" | ")}]` : ""}`;
   });
 }
+/**
+ * The plugin's history for a session that cannot be resumed. The plugin
+ * chooses what fits the model (agent/context/runtimeHistory.ts) and counts
+ * what it left out; every entry it sends is replayed whole.
+ */
 function formatFallbackHistory(
   runtimeRequest: RuntimeRequestShape | undefined,
 ): string[] {
-  if (!runtimeRequest || !Array.isArray(runtimeRequest.history)) return [];
-  const entries = runtimeRequest.history
+  if (!runtimeRequest) return [];
+  // No list is no messages; the note on omitted ones can still go.
+  const history = Array.isArray(runtimeRequest.history)
+    ? runtimeRequest.history
+    : [];
+  const entries = history
     .map((entry) => {
       const record = asRecord(entry);
       if (!record) return null;
@@ -621,21 +633,33 @@ function formatFallbackHistory(
       const content =
         typeof record.content === "string" ? record.content.trim() : "";
       if (!role || !content) return null;
-      return {
-        role,
-        content:
-          content.length > 2000
-            ? `${content.slice(0, 1999).trimEnd()}...`
-            : content,
-      };
+      return { role, content };
     })
     .filter((entry): entry is { role: "assistant" | "user"; content: string } =>
       Boolean(entry),
-    )
-    .slice(-24);
-  if (!entries.length) return [];
+    );
+  const omitted =
+    typeof runtimeRequest.historyOmitted === "number" &&
+    runtimeRequest.historyOmitted > 0
+      ? Math.floor(runtimeRequest.historyOmitted)
+      : 0;
+  // With no message that fit, the note on the omitted ones still goes.
+  if (!entries.length && !omitted) return [];
+  const chatId =
+    typeof runtimeRequest.historyChatId === "string"
+      ? runtimeRequest.historyChatId.trim()
+      : "";
+  const omittedLabel = `${omitted} earlier message${omitted === 1 ? "" : "s"}`;
   return [
     "Local Zotero conversation history for continuity because the prior Claude session could not be resumed:",
+    // Worded as the plugin's renderOmittedHistoryNote (runtimeHistory.ts).
+    ...(omitted
+      ? [
+          chatId
+            ? `(${omittedLabel} did not fit and are not shown. Read them with past_chat_read({ chat: "${chatId}" }), which lists this conversation's questions, then with message: <number>.)`
+            : `(${omittedLabel} did not fit and are not shown.)`,
+        ]
+      : []),
     ...entries.map(
       (entry, index) => `${index + 1}. ${entry.role}: ${entry.content}`,
     ),
@@ -650,14 +674,6 @@ function buildPromptText(
   const trimmedUserMessage = userMessage.trim();
   const localPdfs = collectLocalPdfs(runtimeRequest);
   const includeFallbackHistory = metadata?.claudeResumeFallbackHistory === true;
-  if (/^\/compact(?:\s|$)/i.test(trimmedUserMessage)) return "/compact";
-  if (
-    trimmedUserMessage.startsWith("/") &&
-    !localPdfs.length &&
-    !includeFallbackHistory
-  ) {
-    return trimmedUserMessage;
-  }
   if (!runtimeRequest) return trimmedUserMessage;
   const turnContext =
     typeof runtimeRequest.turnContext === "string"
@@ -709,12 +725,53 @@ function buildPromptText(
   if (localPdfs.length) lines.push(renderLocalPdfPrompt(localPdfs));
   return lines.filter(Boolean).join("\n\n");
 }
+/**
+ * The prompt's text parts, in order. A slash command goes as the last part,
+ * alone, with the turn's context (quotes, papers, local PDFs, fallback
+ * history) in a part before it: Claude Code then runs the command with its
+ * own arguments and the model still sees the context (probed on Claude
+ * Agent SDK 0.3.220: a command inside a longer text gets the context as
+ * arguments). `/compact` takes no context.
+ */
+function buildPromptParts(
+  userMessage: string,
+  runtimeRequest: RuntimeRequestShape | undefined,
+  metadata?: Record<string, unknown>,
+): string[] {
+  const trimmedUserMessage = userMessage.trim();
+  if (/^\/compact(?:\s|$)/i.test(trimmedUserMessage)) return ["/compact"];
+  if (!trimmedUserMessage.startsWith("/")) {
+    return [buildPromptText(userMessage, runtimeRequest, metadata)];
+  }
+  const context = buildPromptText("", runtimeRequest, metadata);
+  return context ? [context, trimmedUserMessage] : [trimmedUserMessage];
+}
+
+/** The user message's content: its text parts, then the images. */
+function buildUserContent(
+  parts: string[],
+  imagePayloads: NonNullable<ReturnType<typeof parseImageDataUrl>>[],
+): string | SDKUserMessage["message"]["content"] {
+  if (parts.length === 1 && !imagePayloads.length) return parts[0];
+  return [
+    ...parts.map((text) => ({ type: "text" as const, text })),
+    ...imagePayloads.map((entry) => ({
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: entry.mediaType,
+        data: entry.data,
+      },
+    })),
+  ];
+}
+
 async function buildPromptInput(
   request: RuntimeTurnRequest,
   metadata: Record<string, unknown>,
 ): Promise<string | AsyncIterable<SDKUserMessage>> {
   const runtimeRequest = toRuntimeRequest(request, metadata);
-  const promptText = buildPromptText(
+  const promptParts = buildPromptParts(
     request.userMessage,
     runtimeRequest,
     metadata,
@@ -733,24 +790,12 @@ async function buildPromptInput(
     ...screenshotPayloads,
     ...attachmentImagePayloads,
   ].slice(0, 8);
-  if (!imagePayloads.length) return promptText;
+  const content = buildUserContent(promptParts, imagePayloads);
+  if (typeof content === "string") return content;
   const userEvent: SDKUserMessage = {
     type: "user",
     parent_tool_use_id: null,
-    message: {
-      role: "user",
-      content: [
-        { type: "text", text: promptText },
-        ...imagePayloads.map((entry) => ({
-          type: "image" as const,
-          source: {
-            type: "base64" as const,
-            media_type: entry.mediaType,
-            data: entry.data,
-          },
-        })),
-      ],
-    },
+    message: { role: "user", content },
   };
   return (async function* () {
     yield userEvent;
@@ -1056,6 +1101,22 @@ export function readClaudeExecutableIdentity(
     return [target, stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino].join("|");
   } catch {
     return `${path}|absent`;
+  }
+}
+
+/** The hot runtime signature with its permission mode replaced. */
+function withSignaturePermissionMode(
+  signature: string | undefined,
+  mode: PermissionMode,
+): string | undefined {
+  if (!signature) return signature;
+  try {
+    const parsed = JSON.parse(signature) as Record<string, unknown>;
+    if (!("permissionMode" in parsed)) return signature;
+    parsed.permissionMode = mode;
+    return JSON.stringify(parsed);
+  } catch {
+    return signature;
   }
 }
 
@@ -2207,6 +2268,49 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
   }
 
   /**
+   * Changes the permission mode of the conversation's running hot turn, so
+   * its later tool calls follow the new mode. The SDK changes it only on a
+   * streaming-input query, so a cold turn, or no turn at all, cannot take
+   * it; the mode then applies from the next turn. Requests already waiting
+   * for an answer keep their callback: the plugin withdraws them.
+   */
+  async setPermissionMode(params: {
+    conversationKey: string;
+    permissionMode: string;
+  }): Promise<RuntimePermissionModeResult> {
+    const mode = parsePermissionModeOverride({
+      permissionMode: params.permissionMode,
+    });
+    if (!mode) {
+      return {
+        status: "rejected",
+        reason: "failed",
+        message: `Unknown permission mode: ${params.permissionMode}`,
+      };
+    }
+    const entry = this.hotRuntimePool.get(params.conversationKey);
+    if (!entry || !entry.currentTurn || !entry.query) {
+      return { status: "rejected", reason: "no_active_turn" };
+    }
+    try {
+      await entry.query.setPermissionMode(mode);
+    } catch (error) {
+      return {
+        status: "rejected",
+        reason: "failed",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    // The next turn asks for this mode: the runtime already has it, so the
+    // turn keeps the runtime instead of restarting it for a mode change.
+    entry.configSignature = withSignaturePermissionMode(
+      entry.configSignature,
+      mode,
+    );
+    return { status: "applied" };
+  }
+
+  /**
    * Sends a message into the conversation's running hot turn (steering).
    * Resolves `delivered` once the CLI folded it into the turn; a cold turn,
    * or no turn at all, cannot take it.
@@ -2251,7 +2355,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
   ): Promise<SDKUserMessage> {
     const metadata = parseMetadata(request.metadata, this.options);
     const runtimeRequest = toRuntimeRequest(request, metadata);
-    const promptText = buildPromptText(
+    const promptParts = buildPromptParts(
       request.userMessage,
       runtimeRequest,
       metadata,
@@ -2270,31 +2374,13 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       ...screenshotPayloads,
       ...attachmentImagePayloads,
     ].slice(0, 8);
-    if (!imagePayloads.length) {
-      return {
-        type: "user",
-        parent_tool_use_id: null,
-        session_id: request.providerSessionId,
-        message: { role: "user", content: promptText },
-      };
-    }
     return {
       type: "user",
       parent_tool_use_id: null,
       session_id: request.providerSessionId,
       message: {
         role: "user",
-        content: [
-          { type: "text", text: promptText },
-          ...imagePayloads.map((entry) => ({
-            type: "image" as const,
-            source: {
-              type: "base64" as const,
-              media_type: entry.mediaType,
-              data: entry.data,
-            },
-          })),
-        ],
+        content: buildUserContent(promptParts, imagePayloads),
       },
     };
   }
@@ -3013,52 +3099,51 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     const allowedTools = localPdfs.length
       ? mergedAllowedTools?.filter((tool) => tool !== "Read")
       : mergedAllowedTools;
-    const canUseTool =
-      effectivePermissionMode === "bypassPermissions"
-        ? undefined
-        : async (
-            toolName: string,
-            input: Record<string, unknown>,
-            sdkOptions: {
-              signal: AbortSignal;
-              title?: string;
-              description?: string;
-              displayName?: string;
-              toolUseID: string;
-              blockedPath?: string;
-              decisionReason?: string;
-            },
-          ): Promise<PermissionResult> => {
-            const { requestId, promise } = globalPermissionStore.create(
-              sdkOptions.toolUseID,
-              toolName,
-              input,
-              {
-                title: sdkOptions.title,
-                description: sdkOptions.description,
-                displayName: sdkOptions.displayName,
-                blockedPath: sdkOptions.blockedPath,
-                decisionReason: sdkOptions.decisionReason,
-              },
-            );
-            onPermissionRequired?.({
-              type: "confirmation_required",
-              payload: {
-                requestId,
-                action: buildPermissionAction({
-                  toolName,
-                  title: sdkOptions.title,
-                  description: sdkOptions.description,
-                  displayName: sdkOptions.displayName,
-                  blockedPath: sdkOptions.blockedPath,
-                  decisionReason: sdkOptions.decisionReason,
-                  toolInput: input,
-                }),
-                sessionId: providerSessionId,
-              },
-            });
-            return promise;
-          };
+    // Every turn gets the callback, Bypass included: the mode can change
+    // while the turn runs, and a stricter mode must still be able to ask.
+    const canUseTool = async (
+      toolName: string,
+      input: Record<string, unknown>,
+      sdkOptions: {
+        signal: AbortSignal;
+        title?: string;
+        description?: string;
+        displayName?: string;
+        toolUseID: string;
+        blockedPath?: string;
+        decisionReason?: string;
+      },
+    ): Promise<PermissionResult> => {
+      const { requestId, promise } = globalPermissionStore.create(
+        sdkOptions.toolUseID,
+        toolName,
+        input,
+        {
+          title: sdkOptions.title,
+          description: sdkOptions.description,
+          displayName: sdkOptions.displayName,
+          blockedPath: sdkOptions.blockedPath,
+          decisionReason: sdkOptions.decisionReason,
+        },
+      );
+      onPermissionRequired?.({
+        type: "confirmation_required",
+        payload: {
+          requestId,
+          action: buildPermissionAction({
+            toolName,
+            title: sdkOptions.title,
+            description: sdkOptions.description,
+            displayName: sdkOptions.displayName,
+            blockedPath: sdkOptions.blockedPath,
+            decisionReason: sdkOptions.decisionReason,
+            toolInput: input,
+          }),
+          sessionId: providerSessionId,
+        },
+      });
+      return promise;
+    };
     return Object.fromEntries(
       Object.entries({
         ...metadata,

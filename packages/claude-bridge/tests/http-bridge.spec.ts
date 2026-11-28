@@ -740,6 +740,68 @@ describe("http bridge server", () => {
     }
   });
 
+  // Stop in Zotero aborts its /run-turn request; the provider turn must be
+  // cancelled with it, not left running to its end (issue #594).
+  it("cancels the provider turn when the client drops its run-turn request", async () => {
+    let providerSignal: AbortSignal | undefined;
+    let started!: () => void;
+    const providerStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const runtimeClient: ClaudeCodeRuntimeClient = {
+      async startTurn(request) {
+        providerSignal = request.signal;
+        started();
+        return {
+          runId: "run-http-stop",
+          events: {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "message_delta", payload: { delta: "thinking" } };
+              // A long turn: it ends only when it is cancelled.
+              await new Promise<void>((resolve) => {
+                if (request.signal?.aborted) resolve();
+                request.signal?.addEventListener("abort", () => resolve(), {
+                  once: true,
+                });
+              });
+            },
+          },
+        };
+      },
+    };
+    const base = new ClaudeCodeRuntimeAdapter({
+      runtimeClient,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    const server = await startHttpBridgeServer({
+      adapter: new Llm4ZoteroAgentBackendAdapter({ adapter: base }),
+    });
+    const client = new AbortController();
+    try {
+      const response = await fetch(
+        `http://${server.host}:${server.port}/run-turn`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            conversationKey: "conv-stop",
+            userText: "go",
+          }),
+          signal: client.signal,
+        },
+      );
+      expect(response.ok).toBe(true);
+      await providerStarted;
+      client.abort();
+      await response.text().catch(() => undefined);
+      for (let i = 0; i < 100 && !providerSignal?.aborted; i += 1)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(providerSignal?.aborted).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("returns 400 for invalid payload", async () => {
     const runtimeClient: ClaudeCodeRuntimeClient = {
       async startTurn() {

@@ -50,7 +50,7 @@ pref("claudeCodeLegacyDaemonNoticeShown", false);
 pref("claudeCodeLegacyDaemonCheck", true);
 pref("agentClaudeConfigSource", "default");
 pref("agentPermissionMode", "safe");
-pref("claudeCodePermissionMode", "default");
+pref("claudeCodePermissionMode", "auto");
 pref("claudeCodePermissionModeMigrationDone", false);
 // Complete permission mode for the in-plugin Original Agent. Claude Code and
 // Codex retain their independent native permission profiles.
@@ -62,7 +62,8 @@ pref("webAccessProvider", "tavily");
 pref("anysearchApiKey", "");
 pref("conversationSystem", "upstream");
 pref("enableCodexAppServerMode", false);
-pref("codexAppServerModel", "gpt-5.4");
+pref("codexAppServerModel", "");
+pref("codexAppServerCatalogDefaultModel", "");
 pref("codexAppServerReasoning", "auto");
 pref("codexAppServerPath", "");
 pref("codexHome", "");
@@ -71,10 +72,9 @@ pref("codexAppServerZoteroMcpToolsEnabled", true);
 pref("codexAppServerNativeApprovalsEnabled", false);
 pref("codexAppServerApprovalsReviewer", "user");
 pref("codexAppServerPermissionProfile", ":read-only");
-pref(
-  "codexAppServerPermissionState",
-  '{"boundary":{"kind":"profile","profileId":":workspace"},"approvalOverride":{"policy":"on-request","reviewer":"user"}}',
-);
+// Empty: Codex uses "Approve for me" when guardian approval is available,
+// and "Ask for approval" otherwise (permissionProfiles.ts).
+pref("codexAppServerPermissionState", "");
 pref("codexAppServerPermissionStateMigrationDone", false);
 pref("codexNativeSkillMode", "native");
 pref("codexNativeSkillRoutingMode", "hybrid");
@@ -88,7 +88,7 @@ pref("addedRuntimeSystems", "");
 pref("antigravityConversationModeMap", "");
 pref("antigravityGlobalConversationMap", "");
 pref("antigravityLastAllocatedConversationKeyMap", "");
-pref("antigravityPermissionMode", "default");
+pref("antigravityPermissionMode", "auto");
 pref("antigravityRuntimeModel", "");
 pref("antigravityThoughtLevel", "");
 pref("antigravityBinaryPath", "");

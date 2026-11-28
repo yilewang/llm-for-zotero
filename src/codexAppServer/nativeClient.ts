@@ -1,5 +1,7 @@
+import { beginRuntimeTurn } from "../agent/runtimeTurnsInFlight";
 import { appLogger } from "../core/logging";
 import { resolveRequestContentInputs } from "../agent/model/messageBuilder";
+import { resolveSharedCodexAppServerPath } from "./binaryPath";
 import { createAbortController } from "../utils/apiHelpers";
 import { readNativeQuestions } from "./nativeQuestions";
 import type {
@@ -14,6 +16,7 @@ import type {
   AgentConfirmationResolution,
   AgentPendingAction,
   AgentPendingField,
+  AgentRuntimeRequest,
 } from "../agent/types";
 import type { CodexConversationKind, PaperContextRef } from "../shared/types";
 import { NOTE_EDITING_QUOTE_BLOCK_GUIDANCE } from "../shared/quoteGuidance";
@@ -27,6 +30,7 @@ import {
 } from "../shared/instructionContracts";
 import {
   addZoteroMcpToolActivityObserver,
+  collectZoteroMcpTurnToolGuidance,
   ZOTERO_MCP_SERVER_NAME,
   ZOTERO_MCP_SAFE_READ_TOOL_NAMES,
   getZoteroMcpServerName,
@@ -47,9 +51,9 @@ import {
 import {
   extractCodexAppServerThreadId,
   extractCodexAppServerTurnId,
+  getCodexAppServerProcessForThread,
   getOrCreateCodexAppServerProcess,
   isCodexAppServerThreadStartInstructionsUnsupportedError,
-  resolveCodexAppServerBinaryPath,
   resolveCodexAppServerReasoningParams,
   resolveCodexAppServerTurnInputWithFallback,
   retireCodexAppServerProcessAfterTurnFailure,
@@ -62,6 +66,7 @@ import {
 } from "../utils/codexAppServerProcess";
 import {
   clearCodexConversationSessionMetadata,
+  forgetCodexThread,
   getCodexConversationSummary,
   upsertCodexConversationSummary,
 } from "./store";
@@ -71,10 +76,15 @@ import {
   readCodexPermissionStatePref,
 } from "./prefs";
 import {
+  getCodexPermissionCapabilities,
   isCodexMethodNotFound,
   resolveCodexPermissionExecution,
+  resolveCodexPermissionPreference,
+  type CodexPermissionCapabilities,
   type CodexPermissionExecution,
 } from "./permissionProfiles";
+import { openCodexLivePermissionMode } from "./livePermissionMode";
+import type { LivePermissionModeRegistration } from "../agent/steering/livePermissionMode";
 import {
   codexZoteroMcpWriteApprovalMode,
   deserializeCodexPermissionState,
@@ -112,8 +122,12 @@ import {
   type ExternalRuntimeEffect,
   type ExternalRuntimeEffectOutcome,
 } from "../agent/contracts/externalRuntimeEffects";
-import { buildVisibleTurnContextBlock } from "../agent/context/turnContextEnvelope";
-import { renderSelectedTextAnchorContext } from "../services/context/selectedTextAnchorFormatting";
+import {
+  renderRuntimePromptBlocks,
+  type RuntimePromptInput,
+} from "../agent/context/turnPromptBlocks";
+import { resolveTurnUserRequestText } from "../agent/context/turnMaterial";
+import { renderAttachedFilesPromptBlocks } from "../shared/attachedFilesPromptText";
 import {
   CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
   resolveCodexNativeRuntimeCwd,
@@ -532,9 +546,13 @@ export function buildCodexMcpToolActivityEvent(
   event: ZoteroMcpToolActivityEvent,
   correlationId?: string,
 ): import("../agent/types").AgentEvent {
+  const itemId = correlationId || event.requestId;
+  // A running call's progress moves that call's row; it is not a row.
+  if (event.phase === "progress")
+    return { type: "tool_progress", callId: itemId, ...event.progress };
   return {
     type: "codex_tool_activity",
-    itemId: correlationId || event.requestId,
+    itemId,
     phase: event.phase,
     toolName: event.toolName,
     toolLabel: event.toolLabel,
@@ -1640,52 +1658,71 @@ function formatPaperContextLine(
   return `- Active paper context: ${pieces.join(", ")}`;
 }
 
-function buildCodexNativeVisibleTurnContextBlock(params: {
-  scope: CodexNativeConversationScope;
-  skillContext?: CodexNativeSkillContext;
-  /** A raw-PDF turn has no paper_read: selection hints name no call. */
-  rawPdfMode?: boolean;
-}): string {
-  const { scope, skillContext } = params;
-  const visibleContext = buildVisibleTurnContextBlock({
-    conversationKind: scope.kind === "paper" ? "paper" : "global",
-    libraryID: scope.libraryID,
-    libraryName: scope.libraryName,
-    activeItemId: scope.activeItemId,
-    activePaperTitle: scope.paperTitle,
-    activePaperContext: scope.paperContext,
-    selectedPaperContexts: skillContext?.selectedPaperContexts,
-    pdfPaperContexts: skillContext?.pdfPaperContexts,
-    localDocuments: skillContext?.localDocuments,
-    fullTextPaperContexts: skillContext?.fullTextPaperContexts,
-    pinnedPaperContexts: skillContext?.pinnedPaperContexts,
-    selectedCollectionContexts: skillContext?.selectedCollectionContexts,
-    selectedTagContexts: skillContext?.selectedTagContexts,
-    selectedTextContexts: skillContext?.selectedTextContexts,
-    resolvedSelectedTextAnchors: skillContext?.resolvedSelectedTextAnchors,
-    selectedTexts: skillContext?.selectedTexts,
-    selectedTextSources: skillContext?.selectedTextSources,
-    selectedTextPaperContexts: skillContext?.selectedTextPaperContexts,
-    selectedTextNoteContexts: skillContext?.selectedTextNoteContexts,
-    screenshots: skillContext?.screenshots,
-    attachments: skillContext?.attachments,
-    activeNoteContext: scope.activeNoteId
-      ? {
-          noteId: scope.activeNoteId,
-          title: scope.activeNoteTitle || "Active note",
-          noteKind:
-            scope.activeNoteKind === "standalone" ? "standalone" : "item",
-          parentItemId: scope.activeNoteParentItemId,
-          noteText: "",
-        }
-      : undefined,
-  });
-  const anchorContext = renderSelectedTextAnchorContext({
-    selectedTextContexts: skillContext?.selectedTextContexts || [],
-    anchors: skillContext?.resolvedSelectedTextAnchors || [],
-    readCalls: !params.rawPdfMode,
-  });
-  return [visibleContext, anchorContext].filter(Boolean).join("\n\n");
+/**
+ * The text of a Codex turn's latest user message: the prompt's turn blocks
+ * (turnPromptBlocks.ts, Codex's delivery table: the Zotero context the turn
+ * refers to, the material the user attached, the scope rules and the
+ * matching tool guidance), then the user's words, then the attached files'
+ * text. Built from the prepared request, as the original agent builds its
+ * turn message, so a quote or an open note reaches Codex as it reaches
+ * every other runtime.
+ */
+export function buildCodexTurnUserText(
+  request: AgentRuntimeRequest,
+  rawPdfMode: boolean,
+): string {
+  const { turn } = renderRuntimePromptBlocks(
+    "codex",
+    buildCodexRuntimePromptInput(request, rawPdfMode),
+  );
+  const userRequest = `User request:\n${resolveTurnUserRequestText(request)}`;
+  return [
+    [turn, userRequest].filter(Boolean).join("\n\n"),
+    ...renderAttachedFilesPromptBlocks(
+      (request.attachments || []).filter(
+        (attachment) => attachment.category !== "image",
+      ),
+    ),
+  ].join("\n");
+}
+
+/** What the shared block renderers read for a Codex turn. */
+export function buildCodexRuntimePromptInput(
+  request: AgentRuntimeRequest,
+  rawPdfMode: boolean,
+): RuntimePromptInput {
+  return {
+    request,
+    rawPdfMode,
+    // Codex's manifest carries the standing blocks (CODEX_DELIVERY).
+    agentFilesInstruction: "",
+    toolGuidance: collectZoteroMcpTurnToolGuidance(request, { rawPdfMode }),
+  };
+}
+
+/**
+ * The messages with the latest user message's text replaced; its images
+ * stay, after the text.
+ */
+function replaceLatestUserText(
+  messages: ChatMessage[],
+  text: string,
+): ChatMessage[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== "user") continue;
+    const images =
+      typeof message.content === "string"
+        ? []
+        : message.content.filter((part) => part.type !== "text");
+    const next = messages.slice();
+    next[index] = {
+      ...message,
+      content: images.length ? [{ type: "text", text }, ...images] : text,
+    };
+    return next;
+  }
+  return messages;
 }
 
 function buildCodexNativeScopedMcpScope(params: {
@@ -1765,7 +1802,6 @@ export function buildZoteroEnvironmentManifest(params: {
   mcpWarning?: string;
   skillInstructionBlock?: string;
   priorReadContextBlock?: string;
-  resourceContextBlock?: string;
   rawPdfMode?: boolean;
   /** Where saved files go and when to show a page in the answer instead. */
   agentFilesInstruction?: string;
@@ -1848,7 +1884,6 @@ export function buildZoteroEnvironmentManifest(params: {
       lines.join("\n"),
       notesDirectoryConfig,
       agentFilesInstruction,
-      params.resourceContextBlock || "",
       priorReadContextBlock,
       params.skillInstructionBlock || "",
       finalRawPdfPolicy,
@@ -1865,7 +1900,6 @@ export function buildZoteroEnvironmentManifest(params: {
       lines.join("\n"),
       notesDirectoryConfig,
       agentFilesInstruction,
-      params.resourceContextBlock || "",
       priorReadContextBlock,
       params.skillInstructionBlock || "",
       finalRawPdfPolicy,
@@ -1900,7 +1934,6 @@ export function buildZoteroEnvironmentManifest(params: {
     lines.join("\n"),
     notesDirectoryConfig,
     agentFilesInstruction,
-    params.resourceContextBlock || "",
     priorReadContextBlock,
     params.skillInstructionBlock || "",
     finalRawPdfPolicy,
@@ -1918,7 +1951,8 @@ function prefixUserContentWithContext(
   const contextBlock = /^Zotero context for this turn:/i.test(prefix)
     ? prefix
     : `Zotero context for this turn:\n${prefix}`;
-  const textPrefix = `${contextBlock}\n\nUser request:\n`;
+  // The content already names the user's request (buildCodexTurnUserText).
+  const textPrefix = `${contextBlock}\n\n`;
   if (typeof content === "string") {
     return `${textPrefix}${content}`;
   }
@@ -2034,6 +2068,7 @@ async function loadStoredProviderSession(params: {
 async function clearStoredProviderSession(params: {
   conversationKey: number;
   expectedProviderSessionId?: string;
+  instanceID?: string;
   hooks?: CodexNativeStoreHooks;
 }): Promise<void> {
   if (params.hooks?.clearProviderSessionId) {
@@ -2045,11 +2080,14 @@ async function clearStoredProviderSession(params: {
       "Codex cannot clear the prior provider session after a raw-PDF turn.",
     );
   }
-  const current = await getCodexConversationSummary(params.conversationKey);
-  await clearCodexConversationSessionMetadata(
-    params.conversationKey,
-    params.expectedProviderSessionId,
-    current?.instanceID,
+  // The turn's own instance: a chat cleared and reused meanwhile keeps its
+  // new session. Under the lock, as every change of the chat's session.
+  await withConversationWriteLock(params.conversationKey, () =>
+    clearCodexConversationSessionMetadata(
+      params.conversationKey,
+      params.expectedProviderSessionId,
+      params.instanceID,
+    ),
   );
 }
 
@@ -2545,15 +2583,37 @@ async function resolveNativeThread(params: {
     }
   }
 
-  const thread = await startNativeThread({
-    proc: params.proc,
-    model: params.model,
-    developerInstructions:
-      params.newThreadDeveloperInstructions ?? params.developerInstructions,
-    config: params.config,
-    cwd: params.cwd,
-    permissionExecution: params.permissionExecution,
-  });
+  let thread: Awaited<ReturnType<typeof startNativeThread>>;
+  try {
+    thread = await startNativeThread({
+      proc: params.proc,
+      model: params.model,
+      developerInstructions:
+        params.newThreadDeveloperInstructions ?? params.developerInstructions,
+      config: params.config,
+      cwd: params.cwd,
+      permissionExecution: params.permissionExecution,
+    });
+  } catch (error) {
+    // The stored thread could not be resumed and has an archive queued; with
+    // no replacement either, the chat must not keep naming it, or the next
+    // turn resumes an archived thread with what it had read.
+    if (storedThreadId && !params.forceReplacement) {
+      await withConversationWriteLock(params.scope.conversationKey, () =>
+        forgetCodexThread({
+          conversationKey: params.scope.conversationKey,
+          threadId: storedThreadId,
+          instanceID: params.scope.instanceID,
+        }),
+      ).catch((forgetError) =>
+        appLogger.warn(
+          "Codex app-server native: could not forget the unresumable thread",
+          forgetError,
+        ),
+      );
+    }
+    throw error;
+  }
   if (
     areConversationWritesFrozen(params.scope.conversationKey) ||
     !isConversationWriteGenerationCurrent(
@@ -2808,7 +2868,7 @@ export async function listCodexAppServerModels(
     processKey?: string;
   } = {},
 ): Promise<unknown> {
-  const codexPath = resolveCodexAppServerBinaryPath(params.codexPath);
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
   const proc = await getOrCreateCodexAppServerProcess(
     params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
     { codexPath },
@@ -2868,8 +2928,13 @@ export function buildForkedCodexThreadMcpConfig(
  * created with "writes" from an "auto" thread asked before the write), so
  * the fork's stored record names it.
  */
-export function forkedCodexThreadMcpWriteApproval(): "writes" | "auto" {
-  const saved = readCodexPermissionStatePref();
+export function forkedCodexThreadMcpWriteApproval(
+  capabilities: CodexPermissionCapabilities,
+): "writes" | "auto" {
+  const saved = resolveCodexPermissionPreference({
+    preference: readCodexPermissionStatePref(),
+    capabilities,
+  });
   return saved.error
     ? "writes"
     : codexZoteroMcpWriteApprovalMode(withReadOnlyAsking(saved.state));
@@ -2894,7 +2959,7 @@ export async function forkCodexAppServerThreadWithRecord(params: {
   codexPath?: string;
   processKey?: string;
 }): Promise<CodexForkedThread> {
-  const codexPath = resolveCodexAppServerBinaryPath(params.codexPath);
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
   const proc = await getOrCreateCodexAppServerProcess(
     params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
     { codexPath },
@@ -2903,7 +2968,9 @@ export async function forkCodexAppServerThreadWithRecord(params: {
     threadId: params.threadId,
   };
   // Computed once: the config binds it and the record names it.
-  const mcpWriteApproval = forkedCodexThreadMcpWriteApproval();
+  const mcpWriteApproval = forkedCodexThreadMcpWriteApproval(
+    await getCodexPermissionCapabilities({ proc }),
+  );
   const config = buildForkedCodexThreadMcpConfig(
     params.targetConversationKey,
     params.targetInstanceID,
@@ -2968,9 +3035,12 @@ export async function archiveCodexAppServerThread(params: {
   codexPath?: string;
   processKey?: string;
 }): Promise<void> {
-  const codexPath = resolveCodexAppServerBinaryPath(params.codexPath);
-  const proc = await getOrCreateCodexAppServerProcess(
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
+  // The thread's own process, which a failure or an upgrade may have taken
+  // out of the cache while another chat's turn still runs on it.
+  const proc = await getCodexAppServerProcessForThread(
     params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
+    params.threadId,
     { codexPath },
   );
   await proc.sendRequest("thread/archive", { threadId: params.threadId });
@@ -2986,7 +3056,7 @@ export async function compactCodexAppServerThread(params: {
   if (params.signal?.aborted) {
     throw createNativeClientAbortError();
   }
-  const codexPath = resolveCodexAppServerBinaryPath(params.codexPath);
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
   const proc = await getOrCreateCodexAppServerProcess(
     params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
     { codexPath },
@@ -3107,7 +3177,19 @@ function buildNativeDiagnostics(params: {
   };
 }
 
-export async function runCodexAppServerNativeTurn(input: {
+export async function runCodexAppServerNativeTurn(
+  input: CodexAppServerNativeTurnInput,
+): Promise<CodexNativeTurnResult> {
+  // In flight until it settles, so the chat's thread is not archived under it.
+  const settled = beginRuntimeTurn(input.scope.conversationKey);
+  try {
+    return await runRegisteredCodexAppServerNativeTurn(input);
+  } finally {
+    settled();
+  }
+}
+
+type CodexAppServerNativeTurnInput = {
   executionRequest: import("../agent/types").AgentRuntimeRequest;
   eventJournal: import("../agent/store/traceStore").AgentRunEventJournal;
   scope: CodexNativeConversationScope;
@@ -3150,7 +3232,11 @@ export async function runCodexAppServerNativeTurn(input: {
   onApprovalRequest?: (
     request: CodexNativeApprovalRequest,
   ) => unknown | Promise<unknown>;
-}): Promise<CodexNativeTurnResult> {
+};
+
+async function runRegisteredCodexAppServerNativeTurn(
+  input: CodexAppServerNativeTurnInput,
+): Promise<CodexNativeTurnResult> {
   const params = {
     ...input,
     sourceMessageTimestamp:
@@ -3193,7 +3279,7 @@ export async function runCodexAppServerNativeTurn(input: {
   const redactText = (value: string): string =>
     turnPathRedactor.redactTerminalText(value);
   const redactTerminalText = redactText;
-  const codexPath = resolveCodexAppServerBinaryPath(params.codexPath);
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
   const processKey = params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY;
   try {
     const skillContext = params.skillContext;
@@ -3468,6 +3554,7 @@ export async function runCodexAppServerNativeTurn(input: {
           assertTurnStillLive();
           activeTurnIdentity = { threadId: args.thread.threadId };
           let steering: TurnSteeringRegistration | undefined;
+          let liveMode: LivePermissionModeRegistration | undefined;
           turnStarted = new Promise<void>((resolve) => {
             resolveTurnStarted = resolve;
           });
@@ -3580,6 +3667,10 @@ export async function runCodexAppServerNativeTurn(input: {
             text = await waitForCodexAppServerTurnCompletion({
               proc,
               threadId: args.thread.threadId,
+              // A stop's interrupt keeps the turn in flight until codex has
+              // stopped on the thread, so a Retry cannot archive it sooner.
+              holdWhileInterrupting: () =>
+                beginRuntimeTurn(params.scope.conversationKey),
               childThreadIds,
               startTurn: async () => {
                 const turnResult = await proc.sendRequest("turn/start", {
@@ -3611,6 +3702,15 @@ export async function runCodexAppServerNativeTurn(input: {
                   sendSteer: (request) =>
                     proc.sendRequest("turn/steer", request),
                   publish: publishHost,
+                });
+                liveMode = openCodexLivePermissionMode({
+                  conversationKey: params.scope.conversationKey,
+                  threadId: args.thread.threadId,
+                  turnId,
+                  appliedState: permissionExecution.state,
+                  capabilities: permissionExecution.capabilities,
+                  sendRequest: (method, request) =>
+                    proc.sendRequest(method, request),
                 });
                 await publishHost({
                   type: "provider_event",
@@ -3693,6 +3793,7 @@ export async function runCodexAppServerNativeTurn(input: {
             flushStreamText();
           } finally {
             steering?.close();
+            liveMode?.close();
             resolveTurnStarted();
             unregisterMcpToolActivity();
             await Promise.all(Array.from(pendingMcpActivity));
@@ -3825,20 +3926,17 @@ export async function runCodexAppServerNativeTurn(input: {
           params.onSkillActivated?.(skillId);
         }
         const rawPdfMode = currentTurnHasLocalPdfs;
-        const visibleTurnContextBlock = buildCodexNativeVisibleTurnContextBlock(
-          {
-            scope: scopeWithProfile,
-            skillContext,
-            rawPdfMode,
-          },
-        );
         const optimisticMcpReady = mcpEnabled;
+        const turnMessages = replaceLatestUserText(
+          params.messages,
+          buildCodexTurnUserText(params.executionRequest, rawPdfMode),
+        );
         const messagesForNativeTurn = rawPdfMode
           ? ensureLatestUserNativeSkillMentions(
-              params.messages,
+              turnMessages,
               skillContext?.forcedSkillIds || [],
             )
-          : params.messages;
+          : turnMessages;
         const developerEnvironmentText = buildZoteroEnvironmentManifest({
           scope: scopeWithProfile,
           mcpEnabled,
@@ -3846,7 +3944,6 @@ export async function runCodexAppServerNativeTurn(input: {
           mcpWarning,
           skillInstructionBlock,
           priorReadContextBlock,
-          resourceContextBlock: visibleTurnContextBlock,
           rawPdfMode,
           agentFilesInstruction: await buildAgentFilesInstructionForScope({
             conversationKind:
@@ -4012,21 +4109,15 @@ export async function runCodexAppServerNativeTurn(input: {
           }
         }
         const contextPlacement = resolveNativeContextPlacement(thread);
-        const latestUserFallbackContextText = [
-          visibleTurnContextBlock,
-          buildZoteroEnvironmentManifest({
-            scope: scopeWithProfile,
-            mcpEnabled,
-            mcpReady,
-            mcpWarning,
-            skillInstructionBlock,
-            priorReadContextBlock,
-            resourceContextBlock: "",
-            rawPdfMode,
-          }),
-        ]
-          .filter(Boolean)
-          .join("\n\n");
+        const latestUserFallbackContextText = buildZoteroEnvironmentManifest({
+          scope: scopeWithProfile,
+          mcpEnabled,
+          mcpReady,
+          mcpWarning,
+          skillInstructionBlock,
+          priorReadContextBlock,
+          rawPdfMode,
+        });
         const nativeMessages = buildNativeMessages({
           messages: messagesForNativeTurn,
           includeVisibleHistory: true,
@@ -4037,7 +4128,6 @@ export async function runCodexAppServerNativeTurn(input: {
             mcpWarning,
             skillInstructionBlock: "",
             priorReadContextBlock: "",
-            resourceContextBlock: "",
             rawPdfMode,
           }),
           prefixLatestUserWithContext:
@@ -4171,6 +4261,8 @@ export async function runCodexAppServerNativeTurn(input: {
           await clearStoredProviderSession({
             conversationKey: params.scope.conversationKey,
             expectedProviderSessionId: storedThreadId,
+            // The instance the turn started on (the panel's scope has none).
+            instanceID: scopeWithProfile.instanceID,
             hooks: params.hooks,
           });
         }

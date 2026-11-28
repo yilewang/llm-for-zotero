@@ -204,6 +204,21 @@ describe("workflow: MCP tool result size", function () {
         }),
       );
     }
+    // The library text index fills in the background; a retrieval made
+    // while it still indexes these papers finds fewer passages than one made
+    // a moment later, and the tests compare two retrievals.
+    try {
+      assert.isTrue(
+        await api.waitForLibraryTextIndexIdle(120_000),
+        "the library text index finished",
+      );
+    } finally {
+      await api.setLibraryTextIndexUserIdle(null);
+    }
+    const coverage = await api.libraryTextIndexCoverage(
+      fixtures.map((fixture) => fixture.pdfAttachmentId),
+    );
+    assert.isEmpty(coverage.missing, "every paper is indexed");
   });
 
   after(async function () {
@@ -331,6 +346,50 @@ describe("workflow: MCP tool result size", function () {
       assert.include(refused.content[0].text, "not available over MCP");
     } finally {
       api.clearScopedMcpScope(scope.token);
+    }
+  });
+
+  it("returns a rendered page as an image to a runtime whose model reads images, after the JSON text", async function () {
+    // What the calling runtime's model reads rides on its MCP scope, as the
+    // host sets it from the runtime's own declaration.
+    const token = api.registerScopedMcpScope({
+      libraryID: Zotero.Libraries.userLibraryID,
+      kind: "global",
+      runId: `mcp-result-size-render:${Date.now()}`,
+      runtimeAuthority: "claude",
+      model: "workflow-model",
+      contentInputs: { images: true, pdfDocuments: true, nativeFiles: true },
+    }).token;
+    try {
+      const response = await rpc(
+        "tools/call",
+        {
+          name: "paper_read",
+          arguments: {
+            mode: "visual",
+            target: { itemId: fixtures[0].parentItemId },
+            pages: [1],
+          },
+        },
+        token,
+      );
+      const [text, ...rest] = response.content as Array<Record<string, any>>;
+      assert.equal(text.type, "text");
+      const payload = JSON.parse(text.text);
+      assert.isTrue(payload.ok, text.text.slice(0, 500));
+      const imageArtifacts = (payload.artifacts || []).filter(
+        (artifact: { kind: string }) => artifact.kind === "image",
+      );
+      assert.isNotEmpty(imageArtifacts, "the page render is an image artifact");
+      // One image part per image artifact, as the plugin Agent's model gets.
+      const images = rest.filter((part) => part.type === "image");
+      assert.lengthOf(images, imageArtifacts.length);
+      for (const [index, part] of images.entries()) {
+        assert.equal(part.mimeType, imageArtifacts[index].mimeType);
+        assert.isAbove(String(part.data).length, 100);
+      }
+    } finally {
+      api.clearScopedMcpScope(token);
     }
   });
 

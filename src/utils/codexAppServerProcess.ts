@@ -14,6 +14,7 @@ import { getRuntimeCpuArch, getRuntimePlatformInfo } from "./runtimePlatform";
 import { getReasoningDefaultLevelForModel } from "./reasoningProfiles";
 import { extractContextCacheUsage } from "../contextCache/manager";
 import { appLogger } from "../core/logging";
+import { trimmedString } from "../core/values";
 import { KeyedProcessPool } from "./keyedProcessPool";
 import {
   hasLaunchFingerprintChanged,
@@ -232,6 +233,17 @@ export class CodexAppServerProcessRetiredError extends Error {
   }
 }
 
+let launchChildForTests: (() => unknown) | undefined;
+
+/**
+ * Workflow-test seam: while set, every app-server spawn talks to the child
+ * this returns (a scripted app server) instead of launching codex. The
+ * protocol handshake and everything after it run as they do for codex.
+ */
+export function setCodexAppServerChildForTests(launch?: () => unknown): void {
+  launchChildForTests = launch;
+}
+
 export class CodexAppServerProcess {
   private readonly connection: StdioJsonRpcConnection;
   private requestHandlers = new Map<string, Set<RequestRegistration>>();
@@ -287,6 +299,12 @@ export class CodexAppServerProcess {
   static async spawn(
     options: CodexAppServerProcessOptions = {},
   ): Promise<CodexAppServerProcess> {
+    if (launchChildForTests) {
+      return CodexAppServerProcess.startAndInitialize(
+        launchChildForTests(),
+        "codex app-server (workflow test)",
+      );
+    }
     const Subprocess = await CodexAppServerProcess.loadSubprocessModule();
     const info = getRuntimePlatformInfo();
     const binary = await resolveCodexBinary(options.codexPath);
@@ -314,10 +332,19 @@ export class CodexAppServerProcess {
       );
     }
 
-    const instance = new CodexAppServerProcess(
+    return CodexAppServerProcess.startAndInitialize(
       proc,
       formatLaunchDescription(command, args),
+      launchFingerprint,
     );
+  }
+
+  private static async startAndInitialize(
+    proc: unknown,
+    launchDescription: string,
+    launchFingerprint: LaunchFingerprint | null = null,
+  ): Promise<CodexAppServerProcess> {
+    const instance = new CodexAppServerProcess(proc, launchDescription);
     instance.launchFingerprint = launchFingerprint;
     instance.connection.start();
     try {
@@ -434,16 +461,47 @@ export class CodexAppServerProcess {
       });
   }
 
-  sendRequest(
+  async sendRequest(
     method: string,
     params?: unknown,
     timeoutMs = DEFAULT_CODEX_APP_SERVER_REQUEST_TIMEOUT_MS,
     options: SendRequestOptions = {},
   ): Promise<unknown> {
-    return this.connection.sendRequest(method, params, {
+    const result = await this.connection.sendRequest(method, params, {
       timeoutMs,
       failOnTimeout: options.failProcessOnTimeout !== false,
     });
+    this.noteThreadOwnership(method, params, result);
+    return result;
+  }
+
+  /**
+   * The threads this process holds: codex lets only the process that opened
+   * a thread archive it ("already has an active writer" from another one).
+   */
+  private readonly heldThreads = new Set<string>();
+
+  private noteThreadOwnership(
+    method: string,
+    params: unknown,
+    result: unknown,
+  ): void {
+    if (
+      method === "thread/start" ||
+      method === "thread/resume" ||
+      method === "thread/fork"
+    ) {
+      const threadId = extractCodexAppServerThreadId(result);
+      if (threadId) this.heldThreads.add(threadId);
+    } else if (method === "thread/archive") {
+      const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
+      if (typeof threadId === "string") this.heldThreads.delete(threadId);
+    }
+  }
+
+  /** Whether this process opened the thread and has not archived it. */
+  holdsThread(threadId: string): boolean {
+    return this.heldThreads.has(threadId);
   }
 
   sendNotification(method: string, params?: unknown): void {
@@ -572,6 +630,11 @@ export class CodexAppServerProcess {
 
   onActivity(handler: ActivityHandler): () => void {
     return this.connection.onActivity(handler);
+  }
+
+  /** Whether the app-server connection has closed. */
+  isClosed(): boolean {
+    return this.connection.isClosed();
   }
 
   onClose(handler: (reason?: string) => void): () => void {
@@ -1184,6 +1247,12 @@ export function waitForCodexAppServerTurnCompletion(params: {
   }) => void | Promise<void>;
   signal?: AbortSignal;
   interruptOnAbort?: boolean;
+  /**
+   * Called when a stop sends `turn/interrupt`; the result is called once the
+   * interrupt settled. The caller keeps the conversation's turn in flight
+   * that long: codex runs on the thread until then.
+   */
+  holdWhileInterrupting?: () => () => void;
   cacheKey?: string;
   processOptions?: CodexAppServerProcessOptions;
   timeoutMs?: number;
@@ -1536,6 +1605,8 @@ export function waitForCodexAppServerTurnCompletion(params: {
         // The interrupted turn stays live on the server until the interrupt
         // answers, so it keeps its own hold for the decision below.
         const releaseHold = proc.holdActiveTurn();
+        const releaseCaller = params.holdWhileInterrupting?.();
+        let interruptFailed = false;
         void proc
           .sendRequest(
             "turn/interrupt",
@@ -1553,8 +1624,39 @@ export function waitForCodexAppServerTurnCompletion(params: {
               ),
             );
             retireProcess();
+            interruptFailed = true;
           })
-          .finally(releaseHold);
+          .finally(() => {
+            releaseHold();
+            if (!interruptFailed || proc.isClosed()) {
+              releaseCaller?.();
+              return;
+            }
+            // A failed interrupt is no proof the turn stopped: the retired
+            // process may still run it for another chat's sake. The caller's
+            // hold lasts until codex completes this turn or the process
+            // closes, whichever comes first.
+            let released = false;
+            const release = () => {
+              if (released) return;
+              released = true;
+              offCompleted();
+              offClose();
+              releaseCaller?.();
+            };
+            const offCompleted = proc.onNotification(
+              "turn/completed",
+              (value) => {
+                if (!value || typeof value !== "object") return;
+                const record = value as Record<string, any>;
+                const eventThread = record.threadId || record.thread?.id;
+                if (eventThread && eventThread !== params.threadId) return;
+                if (extractCodexAppServerNotificationTurnId(value) === turnId)
+                  release();
+              },
+            );
+            const offClose = proc.onClose(release);
+          });
       } else {
         retireProcess();
       }
@@ -1941,7 +2043,11 @@ export function waitForCodexAppServerTurnCompletion(params: {
 
     const unsubCompleted = subscribe("turn/completed", (rawParams: unknown) => {
       const notification = rawParams as {
-        turn?: { id?: string; status?: string };
+        turn?: {
+          id?: string;
+          status?: string;
+          error?: { message?: unknown; additionalDetails?: unknown } | null;
+        };
         turnId?: string;
         status?: string;
       };
@@ -1972,9 +2078,19 @@ export function waitForCodexAppServerTurnCompletion(params: {
           } else if (status === "interrupted") {
             settle(() => reject(createAbortError()));
           } else {
+            // Codex's own reason (turn.error) tells the user what to change;
+            // the status alone does not.
+            const reason = [
+              trimmedString(notification.turn?.error?.message),
+              trimmedString(notification.turn?.error?.additionalDetails),
+            ]
+              .filter(Boolean)
+              .join(" — ");
             settle(() =>
               reject(
-                new Error(`Turn ended with status: ${status ?? "unknown"}`),
+                new Error(
+                  reason || `Turn ended with status: ${status ?? "unknown"}`,
+                ),
               ),
             );
           }
@@ -2915,7 +3031,47 @@ export function detachCachedCodexAppServerProcess(
   proc: CodexAppServerProcess,
   options: CodexAppServerProcessOptions = {},
 ): void {
-  processPool.detach(buildProcessCacheKey(cacheKey, options), proc);
+  detachUntilClosed(buildProcessCacheKey(cacheKey, options), proc);
+}
+
+/**
+ * Processes taken out of the cache that still run (other turns finish on
+ * them). They still hold the threads they opened, so a thread's archive
+ * goes to the one that holds it (getCodexAppServerProcessForThread).
+ */
+const detachedProcesses = new Map<string, Set<CodexAppServerProcess>>();
+
+function detachUntilClosed(poolKey: string, proc: CodexAppServerProcess) {
+  processPool.detach(poolKey, proc);
+  if (proc.isClosed()) return;
+  let set = detachedProcesses.get(poolKey);
+  if (!set) {
+    set = new Set();
+    detachedProcesses.set(poolKey, set);
+  }
+  set.add(proc);
+  proc.onClose(() => {
+    const current = detachedProcesses.get(poolKey);
+    current?.delete(proc);
+    if (current && !current.size) detachedProcesses.delete(poolKey);
+  });
+}
+
+/**
+ * The process to send a request about this thread to: a process taken out
+ * of the cache that is still running and holds the thread, else the cached
+ * one. Codex refuses an archive from any process but the thread's own.
+ */
+export async function getCodexAppServerProcessForThread(
+  cacheKey: string,
+  threadId: string,
+  options: CodexAppServerProcessOptions = {},
+): Promise<CodexAppServerProcess> {
+  const poolKey = buildProcessCacheKey(cacheKey, options);
+  for (const proc of detachedProcesses.get(poolKey) || []) {
+    if (!proc.isClosed() && proc.holdsThread(threadId)) return proc;
+  }
+  return getOrCreateCodexAppServerProcess(cacheKey, options);
 }
 
 /**
@@ -2991,7 +3147,7 @@ export async function getOrCreateCodexAppServerProcess(
     appLogger.info(
       "Codex changed on disk since its app-server started; starting the new version",
     );
-    processPool.detach(poolKey, pooled);
+    detachUntilClosed(poolKey, pooled);
     pooled.destroyWhenIdle();
   }
   return processPool.get(poolKey, () => CodexAppServerProcess.spawn(options));

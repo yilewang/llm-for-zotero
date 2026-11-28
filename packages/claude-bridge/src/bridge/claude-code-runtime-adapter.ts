@@ -4,6 +4,7 @@ import type {
   RuntimeAccountQuotaOptions,
   RuntimeModelInfo,
   RuntimePermissionModeCatalog,
+  RuntimePermissionModeResult,
   RuntimeSteerResult,
 } from "../runtime.js";
 import type { SessionMapper } from "../session-link/session-mapper.js";
@@ -35,6 +36,22 @@ type ResumeSource =
   | "force_fresh"
   | "history_gap"
   | "local_pdf";
+
+/**
+ * True when the plugin sent chat history this turn can be given: messages,
+ * or only the count of those that did not fit (the note on them still goes).
+ */
+function hasReplayableHistory(request: RunTurnRequest): boolean {
+  const runtimeRequest = request.runtimeRequest as
+    | { history?: unknown; historyOmitted?: unknown }
+    | undefined;
+  return (
+    (Array.isArray(runtimeRequest?.history) &&
+      runtimeRequest.history.length > 0) ||
+    (typeof runtimeRequest?.historyOmitted === "number" &&
+      runtimeRequest.historyOmitted > 0)
+  );
+}
 
 export class ClaudeCodeRuntimeAdapter {
   get supportsStructuredCompletion(): boolean {
@@ -396,14 +413,12 @@ export class ClaudeCodeRuntimeAdapter {
           (await this.sessionMapper.getByPrefix(
             `${baseConversationKey}::provider:`,
           ));
-        // A recycled conversation key may already belong to a new provider
-        // session. An old cleanup job must never remove that newer mapping.
-        if (
-          currentProviderSessionId &&
-          currentProviderSessionId !== expectedProviderSessionId
-        ) {
-          return;
-        }
+        // A drop that names a session drops only that session. When the
+        // conversation maps another one (a recycled key), or none (the named
+        // session is already gone, and a fresh turn may be starting that
+        // has not published its own yet), there is nothing of it to drop,
+        // and bumping the fence would cut off that newer turn.
+        if (currentProviderSessionId !== expectedProviderSessionId) return;
       }
       this.bumpLifecycleEpoch(baseConversationKey);
       await this.sessionMapper.delete(baseConversationKey);
@@ -425,6 +440,15 @@ export class ClaudeCodeRuntimeAdapter {
     if (!this.runtimeClient.steerTurn)
       return { status: "rejected", reason: "no_active_turn" };
     return this.runtimeClient.steerTurn(params);
+  }
+
+  async setPermissionMode(params: {
+    conversationKey: string;
+    permissionMode: string;
+  }): Promise<RuntimePermissionModeResult> {
+    if (!this.runtimeClient.setPermissionMode)
+      return { status: "rejected", reason: "no_active_turn" };
+    return this.runtimeClient.setPermissionMode(params);
   }
 
   async retainHotRuntime(
@@ -539,8 +563,16 @@ export class ClaudeCodeRuntimeAdapter {
     if (this.lifecycleEpoch(request.conversationKey) !== lifecycleEpoch) {
       throw new Error("Conversation lifecycle changed before provider start");
     }
+    // A turn that starts a new Claude session (the first turn, or one after
+    // an edit, a retry or a forced fresh start dropped the old session) gets
+    // the chat's history, which the plugin sends with every turn; on the
+    // first turn there is none. /compact has nothing to compact there.
+    const startsWithoutHistory =
+      !providerSessionId &&
+      hasReplayableHistory(request) &&
+      !/^\/compact(?:\s|$)/i.test(request.userMessage.trim());
     const effectiveRequest =
-      isLocalPdfTurn || hasHistoryGap
+      isLocalPdfTurn || hasHistoryGap || startsWithoutHistory
         ? this.withResumeFallbackHistory(request)
         : request;
 

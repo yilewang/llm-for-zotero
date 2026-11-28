@@ -1344,6 +1344,14 @@ export type WorkflowTestApi = {
     providerProtocol: ProviderProtocol;
   }) => Promise<{ text: string; textDeltas: string[]; reasoning: string[] }>;
   /**
+   * Renders one turn's prompt for the original agent and every external
+   * runtime from the same request, through each runtime's own prompt
+   * assembly (runtimePromptParity.workflow.test.ts).
+   */
+  renderRuntimePromptParity: (
+    params: RuntimePromptParityInput,
+  ) => Promise<RuntimePromptParityResult>;
+  /**
    * Sends one plain-chat request that carries document context, the way a
    * paper chat does, once through callLLM and once through callLLMStream.
    */
@@ -1475,6 +1483,14 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./interruptedContractReplay").exerciseInterruptedLegacyContract
   >;
+  /** A Codex mode picked mid-turn (codexLiveModeReplay.ts). */
+  exerciseCodexLivePermissionMode: (input: {
+    panelId: string;
+    conversationKey: number;
+    itemId: number;
+  }) => ReturnType<
+    typeof import("./codexLiveModeReplay").exerciseCodexLivePermissionMode
+  >;
   exerciseCodexApprovalFailClosed: (input: {
     panelId: string;
     itemId: number;
@@ -1483,6 +1499,15 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./codexApprovalReplay").exerciseCodexApprovalFailClosed
   >;
+  /**
+   * The Codex mode a turn runs with for a saved state (or none), given
+   * whether Codex auto-review is on: the footer's selected row and the
+   * state the turn applies.
+   */
+  resolveCodexPermissionDefault: (input: {
+    guardianApprovalEnabled: boolean;
+    savedState?: string;
+  }) => { selectedKey: string; executionState: unknown };
   /** Runs the plugin's own `initUserSkills` against the real skills folder. */
   runUserSkillsInit: () => Promise<void>;
   /** The skill files shipped in this build, by filename. */
@@ -1496,6 +1521,14 @@ export type WorkflowTestApi = {
     >
   >;
   /** One Antigravity turn through the real panel against a fake agy. */
+  /** One read through the Antigravity reader against a stand-in agy. */
+  readWithAntigravityReader: (
+    input: Parameters<
+      typeof import("./antigravityTurnReplay").readWithAntigravityReader
+    >[0],
+  ) => ReturnType<
+    typeof import("./antigravityTurnReplay").readWithAntigravityReader
+  >;
   exerciseAntigravityTurn: (input: {
     panelId: string;
     scenario: import("./antigravityTurnReplay").AntigravityTurnScenario;
@@ -1519,6 +1552,11 @@ export type WorkflowTestApi = {
    */
   exerciseSteeringReplay: (input: {
     panelId: string;
+    /**
+     * The turn makes one model call, during which the queued message is
+     * steered: it cannot reach the turn and must go back to the queue.
+     */
+    steerDuringOnlyCall?: boolean;
   }) => ReturnType<typeof import("./steeringReplay").exerciseSteeringReplay>;
   /** A long job over a folder's papers; only the model is scripted. */
   exerciseLongJobReplay: (input: {
@@ -1563,6 +1601,26 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./paperDecisionsReplay").callScopedMcpToolForConversation
   >;
+  /**
+   * The owners a long call's progress passes through, as the plugin runs
+   * them: each runtime's mapping of a Zotero MCP activity, the Codex trace
+   * controller, and the plugin Agent's digest host.
+   */
+  toolProgress: {
+    claudeEvent: typeof import("../../agent/externalRuntimeTurnHost").buildMcpToolActivityEvent;
+    codexJournalEvent: typeof import("../../codexAppServer/nativeClient").buildCodexMcpToolActivityEvent;
+    createCodexTrace: typeof import("./codexNativeTrace/controller").createCodexNativeActivityTraceController;
+    runDigestParts: typeof import("../../agent/digests/digestJobHost").runDigestParts;
+  };
+  /**
+   * One tools/call through the plugin's MCP endpoint under `scope`, with
+   * every activity the call's observers received, progress included.
+   */
+  callScopedMcpTool: (
+    input: Parameters<
+      typeof import("./paperDecisionsReplay").callScopedMcpTool
+    >[0],
+  ) => ReturnType<typeof import("./paperDecisionsReplay").callScopedMcpTool>;
   /**
    * Registers a scope token in the plugin's MCP server, as a connected
    * runtime's turn does, so several tools/call requests that send it in the
@@ -1838,6 +1896,47 @@ export type WorkflowTestApi = {
       "forcedSkillIds" | "selectedTagContexts" | "attachedConversations"
     >,
   ) => Promise<{ conversationKey: number; sendSettledSequenceBefore: number }>;
+  /**
+   * Loads a scripted past chat of these messages through the real loader
+   * and renders its attached-chat section for the built-in agent with this
+   * full-text budget (pastConversationLoader.renderPastChatSections).
+   */
+  renderPastChatSectionForTests: (input: {
+    messages: Array<{ role: "user" | "assistant"; text: string }>;
+    fullTextBudgetTokens: number;
+  }) => Promise<{ section: string; tokens: number }>;
+  /**
+   * Resets the runtime session of the panel's chat as a Retry or Edit does
+   * (runtimeSessionReset.detachRuntimeSessionForResend); resolves with
+   * whether it could.
+   */
+  resetPanelRuntimeSessionForTests: (panelId: string) => Promise<boolean>;
+  /**
+   * Removes the provider cleanup jobs of these conversations, so one a test
+   * left (a failed scripted archive) is never retried against a real
+   * runtime later. Other conversations' jobs stay.
+   */
+  clearCleanupJobsForTests: (conversationKeys: number[]) => Promise<void>;
+  /**
+   * Makes this conversation's pending provider cleanup jobs due and runs the
+   * background cleanup worker once (processPendingConversationCleanupJobs).
+   */
+  runCleanupJobsNowForTests: (conversationKey: number) => Promise<void>;
+  /**
+   * Stores a provider cleanup job naming `providerSessionId` for the
+   * conversation, as a reset that did not reach the provider leaves one.
+   */
+  enqueueSessionCleanupJobForTests: (input: {
+    system: "codex" | "claude_code";
+    conversationKey: number;
+    providerSessionId: string;
+  }) => Promise<void>;
+  /**
+   * Lets every panel Send continue into the real `sendQuestion` until the
+   * next `reset`, which captures sends again. For tests that drive the
+   * panel's own buttons against a real or scripted runtime.
+   */
+  passPanelSendsThrough: () => void;
   /**
    * Runs the real `retryLatestAssistantResponse` for the panel with
    * `entryId` (default: the selected model entry), as the retry model menu
@@ -2134,6 +2233,12 @@ export type WorkflowTestApi = {
   configureCodexModelCatalogs: (
     responses: WorkflowTestCodexModelCatalogResponse[],
   ) => void;
+  /**
+   * Routes Codex app-server spawns to `launch` (a scripted app server, see
+   * test/helpers/fakeCodexAppServer.ts); no argument restores codex. Stops
+   * the cached app servers either way, so the next turn starts a new one.
+   */
+  useCodexAppServerChildForTests: (launch?: () => unknown) => Promise<void>;
   /**
    * Sets the Antigravity model catalog the pickers read, so a test never
    * starts agy; null forgets it.
@@ -2673,6 +2778,17 @@ export type WorkflowTestApi = {
    * that open to fail, waits for the open to settle, and clears the hook.
    * `interceptorHit` records whether the hook was consulted for that key.
    */
+  /**
+   * Picks a runtime from the badge menu while opening its library chat fails;
+   * resolves with where the panel settled.
+   */
+  pickPanelRuntimeWithForcedOpenFailure: (
+    panelId: string,
+    system: ConversationSystem,
+  ) => Promise<{
+    diagnostics: WorkflowTestDiagnostics;
+    interceptorHit: boolean;
+  }>;
   clickPanelHistoryRowWithForcedOpenFailure: (
     panelId: string,
     conversationKey: number,
@@ -2805,4 +2921,55 @@ export type WorkflowTestApi = {
     entryId: string,
     inputTokenCap: number,
   ) => Promise<WorkflowTestDiagnostics>;
+};
+
+/** One turn for the runtime prompt parity check. */
+export type RuntimePromptParityInput = {
+  userText: string;
+  conversationKind: "global" | "paper";
+  /** The paper chat's item, or the reader's attachment. */
+  activeItemId?: number;
+  selectedTextContexts?: import("../../shared/types").SelectedTextContext[];
+  selectedPaperContexts?: import("../../shared/types").PaperContextRef[];
+  selectedCollectionContexts?: import("../../shared/types").CollectionContextRef[];
+  activeNoteContext?: import("../../shared/types").ActiveNoteContext;
+  clarificationHistory?: Array<{ question: string; answer: string }>;
+  /** The user's custom instructions (the systemPrompt pref). */
+  systemPrompt?: string;
+  /** Sets the notes directory for this render; restored after. */
+  notesDirectoryPath?: string;
+  /** Renders the turn in a temporary side chat. */
+  sideChat?: boolean;
+  /** A raw-PDF turn on this PDF. */
+  localPdf?: {
+    itemId: number;
+    contextItemId: number;
+    title: string;
+    path: string;
+  };
+};
+
+/** A runtime's decision about one block (turnPromptBlocks.ts). */
+export type RuntimePromptParityDelivery = {
+  kind: "send" | "transport" | "replaced" | "notApplicable";
+  placement?: "standing" | "turn";
+  /** For a text block: the shared renderer has text for external runtimes. */
+  rendered?: boolean;
+};
+
+export type RuntimePromptParityRuntime = {
+  deliveries: Record<string, RuntimePromptParityDelivery>;
+  /** Each `send` block's text for this turn. */
+  blocks: Record<string, string>;
+  /** The standing instructions the runtime's transport sends. */
+  standing: string;
+  /** The text the runtime's transport sends with the turn. */
+  turn: string;
+};
+
+export type RuntimePromptParityResult = {
+  textBlockIds: string[];
+  transportBlockIds: string[];
+  native: { system: string; turn: string };
+  runtimes: Record<RuntimeConversationSystem, RuntimePromptParityRuntime>;
 };

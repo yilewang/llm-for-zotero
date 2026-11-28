@@ -23,21 +23,30 @@
  * that runs the turn.
  */
 
+import { beginRuntimeTurn } from "./runtimeTurnsInFlight";
 import { appLogger } from "../core/logging";
 import { resolveAgentRuntimeRequest } from "./context/resolvedAgentRequest";
 import { validateLocalPdfDocumentBatch } from "./context/localDocumentBatch";
-import { buildVisibleTurnContextBlock } from "./context/turnContextEnvelope";
-import { renderTurnMaterialForModel } from "./context/turnMaterial";
+import {
+  renderRuntimePromptBlocks,
+  type RenderedRuntimePrompt,
+  type RuntimePromptInput,
+} from "./context/turnPromptBlocks";
+import type { RuntimeConversationSystem } from "../core/conversations/conversationSystems";
+import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
+import { buildAgentFilesInstructionForScope } from "../utils/agentFilesDirectory";
 import { loadLatestDocumentForRun } from "./documents/store";
 import { rememberOutsidePapers } from "./context/outsidePaperRecords";
 import { paperLedgerUpdateFromMcpActivity } from "./context/taskPaperLedgerRecorder";
 import {
+  getActiveTurnPaper,
   listTurnPapersWithRoles,
   type TurnPaperRole,
 } from "./context/turnPaperScope";
 import { settleExternalTurn } from "./execution/externalTurnSettlement";
 import {
   addZoteroMcpToolActivityObserver,
+  collectZoteroMcpTurnToolGuidance,
   registerScopedZoteroMcpScope,
   updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
@@ -82,6 +91,12 @@ import {
   type TurnSteeringHandle,
   type TurnSteeringRegistration,
 } from "./steering/turnSteering";
+import {
+  openLivePermissionMode,
+  trackWithdrawableApproval as trackWithdrawableApprovalForConversation,
+  type LivePermissionModeHandle,
+  type LivePermissionModeRegistration,
+} from "./steering/livePermissionMode";
 import {
   assertRequiredCodexZoteroMcpToolsReady,
   preflightCodexZoteroMcpServer,
@@ -136,24 +151,50 @@ export function requestLocalDocuments(
 }
 
 /**
- * What an external runtime's prompt states about the turn before the user's
- * words: the Zotero context the turn refers to, then the material the user
- * attached (the open note, the selected passages). Claude Code and
- * Antigravity both send this, so each sees the same turn the original agent
- * sees.
+ * What an external runtime's prompt carries from the plugin, rendered from
+ * the shared block list (agent/context/turnPromptBlocks.ts) by the runtime's
+ * delivery table: the standing instructions, and the turn's context (the
+ * Zotero context the turn refers to, the material the user attached, the
+ * scope rules and the matching tool guidance) that goes before the user's
+ * words. Claude Code and Antigravity both send it, so each sees what the
+ * original agent sees, except where its table records a decision.
  */
-export function renderExternalRuntimeTurnContext(
+export async function renderExternalRuntimePrompt(
+  system: RuntimeConversationSystem,
   request: AgentRuntimeRequest,
-): string {
-  return [
-    buildVisibleTurnContextBlock(request),
-    ...renderTurnMaterialForModel(request, {
-      // A raw-PDF turn has no paper_read, so a page hint names no call.
-      readCalls: !requestLocalDocuments(request).length,
-    }),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+): Promise<RenderedRuntimePrompt> {
+  return renderRuntimePromptBlocks(
+    system,
+    await buildExternalRuntimePromptInput(request),
+  );
+}
+
+/** What the shared block renderers read for an external runtime's turn. */
+export async function buildExternalRuntimePromptInput(
+  request: AgentRuntimeRequest,
+): Promise<RuntimePromptInput> {
+  const rawPdfMode = requestLocalDocuments(request).length > 0;
+  // A raw-PDF turn saves no files, and a side chat is read-only.
+  const agentFilesInstruction =
+    rawPdfMode || isEphemeralConversationKey(request.conversationKey)
+      ? ""
+      : await buildAgentFilesInstructionForScope({
+          conversationKind:
+            request.turnPaperScope.conversationKind === "paper"
+              ? "paper"
+              : "global",
+          libraryID: request.libraryID || request.turnPaperScope.libraryID,
+          paperItemId: (
+            getActiveTurnPaper(request.turnPaperScope) ||
+            request.turnPaperScope.papers[0]?.paper
+          )?.itemId,
+        });
+  return {
+    request,
+    rawPdfMode,
+    agentFilesInstruction,
+    toolGuidance: collectZoteroMcpTurnToolGuidance(request, { rawPdfMode }),
+  };
 }
 
 /**
@@ -195,13 +236,17 @@ export function copyMcpCallEvidenceToRequest(
 export function buildMcpToolActivityEvent(
   event: ZoteroMcpToolActivityEvent,
 ): AgentEvent {
+  const itemId = `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`;
+  // A running call's progress moves that call's row; it is not a row.
+  if (event.phase === "progress")
+    return { type: "tool_progress", callId: itemId, ...event.progress };
   const quoteCitations =
     event.phase === "completed" && event.ok && event.quoteCitations?.length
       ? event.quoteCitations
       : undefined;
   return {
     type: "codex_tool_activity",
-    itemId: `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`,
+    itemId,
     phase: event.phase,
     toolName: event.toolName,
     toolLabel: event.toolLabel,
@@ -220,6 +265,11 @@ export function buildMcpToolActivityEvent(
 /** What the host hands a transport while it prepares the turn. */
 export type ExternalTurnPrepareContext = {
   request: AgentRuntimeRequest;
+  /**
+   * Whether this turn gives the runtime the Zotero tools (past_chat_read
+   * among them); decided once, before the prompt is built.
+   */
+  offersZoteroTools: boolean;
   /** Records and delivers a profiling stage before the run exists. */
   recordProfiling(stage: string): Promise<void>;
   writeAllowed(): boolean;
@@ -259,12 +309,25 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
   ): void;
   /**
    * Shows a review card owned by the host and waits for the answer; a stop,
-   * a Clear, or `signal` aborting answers it as declined.
+   * a Clear, or `signal` aborting answers it as declined. `onOpen` gets the
+   * open card's `settle`, for a transport that answers it itself when the
+   * permission mode changes (Antigravity, livePermissionMode.ts).
    */
   requestInteraction(
     action: AgentPendingAction,
     signal?: AbortSignal,
+    options?: {
+      onOpen?: (
+        settle: (resolution: AgentConfirmationResolution) => void,
+      ) => void;
+    },
   ): Promise<AgentConfirmationResolution>;
+  /**
+   * Marks a runtime permission prompt registered with
+   * `registerPendingConfirmation` as one a mode change may withdraw. Call
+   * the returned function once it is answered.
+   */
+  trackWithdrawableApproval(requestId: string): () => void;
   writeAllowed(): boolean;
   /**
    * Lets the user steer this turn while it runs. The transport opens it once
@@ -273,6 +336,14 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
    * the runtime has the message.
    */
   openSteering(handle: TurnSteeringHandle): TurnSteeringRegistration;
+  /**
+   * Lets the user change this turn's permission mode while it runs. The
+   * transport opens it once its runtime can take a mode mid-turn; the host
+   * closes it when `run` returns.
+   */
+  openLivePermissionMode(
+    handle: LivePermissionModeHandle,
+  ): LivePermissionModeRegistration;
 };
 
 export type ExternalRuntimeTransport<TPrepared, TServers> = {
@@ -298,6 +369,22 @@ export type ExternalRuntimeTransport<TPrepared, TServers> = {
 };
 
 export async function runExternalRuntimeTurn<TPrepared, TServers>(
+  rawParams: ExternalRunTurnParams,
+  options: {
+    coreRuntime: AgentRuntime;
+    transport: ExternalRuntimeTransport<TPrepared, TServers>;
+  },
+): Promise<AgentRuntimeOutcome> {
+  // In flight until it settles, so the chat's session is not reset under it.
+  const settled = beginRuntimeTurn(rawParams.request.conversationKey);
+  try {
+    return await runRegisteredExternalRuntimeTurn(rawParams, options);
+  } finally {
+    settled();
+  }
+}
+
+async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
   rawParams: ExternalRunTurnParams,
   options: {
     coreRuntime: AgentRuntime;
@@ -469,8 +556,11 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       await notifyIfLive(makeProfilingEvent(stage));
     };
     await recordProfiling("frontend.run_turn.enter");
+    const offersZoteroTools =
+      Boolean(transport.zoteroMcp) && isNativeZoteroMcpToolsEnabled();
     const prepared = await transport.prepare({
       request: params.request,
+      offersZoteroTools,
       recordProfiling,
       writeAllowed,
     });
@@ -488,9 +578,19 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
      * Shows a review card and waits for the user's answer. A stop, a
      * Clear, or `signal` aborting answers it as declined.
      */
+    const trackWithdrawableApproval = (requestId: string): (() => void) =>
+      trackWithdrawableApprovalForConversation(
+        params.request.conversationKey,
+        (resolution) => coreRuntime.resolveConfirmation(requestId, resolution),
+      );
     const requestInteraction = async (
       action: AgentPendingAction,
       signal?: AbortSignal,
+      options?: {
+        onOpen?: (
+          settle: (resolution: AgentConfirmationResolution) => void,
+        ) => void;
+      },
     ): Promise<AgentConfirmationResolution> => {
       if (!writeAllowed() || params.signal?.aborted || signal?.aborted)
         return { approved: false };
@@ -501,6 +601,9 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       const abort = () => coreRuntime.resolveConfirmation(requestId, false);
       params.signal?.addEventListener("abort", abort, { once: true });
       signal?.addEventListener("abort", abort, { once: true });
+      options?.onOpen?.((resolution) =>
+        coreRuntime.resolveConfirmation(requestId, resolution),
+      );
       try {
         const event: AgentEvent = {
           type: "confirmation_required",
@@ -541,8 +644,19 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       steeringRegistrations.push(registration);
       return registration;
     };
+    const liveModeRegistrations: LivePermissionModeRegistration[] = [];
+    const openLivePermissionModeForTurn = (
+      handle: LivePermissionModeHandle,
+    ): LivePermissionModeRegistration => {
+      const registration = openLivePermissionMode(
+        params.request.conversationKey,
+        handle,
+      );
+      liveModeRegistrations.push(registration);
+      return registration;
+    };
     try {
-      if (transport.zoteroMcp && isNativeZoteroMcpToolsEnabled()) {
+      if (transport.zoteroMcp && offersZoteroTools) {
         const mcp = transport.zoteroMcp;
         const rawPdfMode = requestLocalDocuments(params.request).length > 0;
         const profileSignature = mcp.profileSignature();
@@ -624,10 +738,14 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
         registerPendingConfirmation: (requestId, resolve) =>
           coreRuntime.registerPendingConfirmation(requestId, resolve),
         requestInteraction,
+        trackWithdrawableApproval,
         writeAllowed,
         openSteering,
+        openLivePermissionMode: openLivePermissionModeForTurn,
       });
       for (const registration of steeringRegistrations.splice(0))
+        registration.close();
+      for (const registration of liveModeRegistrations.splice(0))
         registration.close();
       await Promise.all(pendingMcpActivity);
       // Only an answered turn has a finalized document, and it is keyed by
@@ -758,6 +876,8 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
           };
     } finally {
       for (const registration of steeringRegistrations.splice(0))
+        registration.close();
+      for (const registration of liveModeRegistrations.splice(0))
         registration.close();
       // Every row is written before the turn counts as settled; closing
       // the writer never throws.

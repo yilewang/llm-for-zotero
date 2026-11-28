@@ -1,4 +1,5 @@
 import { appLogger } from "../../../../core/logging";
+import { getWorkflowTestConversationOpenFailure } from "../../workflowTestHooks";
 import { createElement } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
 import { createHistoryActivityIndicator } from "../../historyActivity";
@@ -2079,6 +2080,13 @@ export function createHistoryLifecycleController(
       return false;
     }
     const system = getConversationSystem();
+    if (
+      getWorkflowTestConversationOpenFailure()?.({
+        system,
+        conversationKey: normalizedConversationKey,
+      })
+    )
+      return false;
     // Deliberate navigation: the user wants this key alive again, so a stale
     // just-deleted tombstone must not keep its catalog row suppressed. It also
     // means this surface has chosen where it sits, so any remembered surrender

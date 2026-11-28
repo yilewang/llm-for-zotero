@@ -51,6 +51,7 @@ import {
   resolvePaperContextDisplayMetadata,
 } from "../../services/paperContent/paperAttribution";
 import type { PaperContextRef, QuoteCitation } from "../../shared/types";
+import type { AgentToolProgress } from "../types";
 import {
   describeNotFound,
   describeReadScope,
@@ -284,6 +285,48 @@ export type PaperDigestJobParams = {
    */
   wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
+
+/**
+ * One call's digest progress, for its trace row: `start` reports the papers
+ * the call will read before the first one, `settle` each paper as its digest
+ * or failure is decided. A call that runs several jobs (a `task_update` with
+ * two digest parts) counts them all against the one total. A report that
+ * fails never stops the digest.
+ */
+export function createDigestCallProgress(params: {
+  total: number;
+  report?: (progress: AgentToolProgress) => Promise<void>;
+  titleOf: (itemId: number) => string | undefined;
+}): {
+  start: () => Promise<void>;
+  settle: (itemId: number, ok: boolean) => Promise<void>;
+} {
+  let completed = 0;
+  let failed = 0;
+  const send = async (latest?: AgentToolProgress["latest"]) => {
+    if (!params.report || params.total <= 0) return;
+    try {
+      await params.report({
+        work: "summarize_papers",
+        completed,
+        total: params.total,
+        failed,
+        ...(latest ? { latest } : {}),
+      });
+    } catch {
+      // Progress is for the reader; the digest stands without it.
+    }
+  };
+  return {
+    start: () => send(),
+    settle: (itemId, ok) => {
+      completed += 1;
+      if (!ok) failed += 1;
+      const title = params.titleOf(itemId);
+      return send({ ...(title ? { title } : {}), ok });
+    },
+  };
+}
 
 export type PaperDigestJobResult = {
   /** Scope order. */

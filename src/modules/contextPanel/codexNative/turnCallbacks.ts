@@ -6,6 +6,24 @@
  */
 import { appLogger } from "../../../core/logging";
 import {
+  readPermissionModeWithdrawal,
+  reportWithdrawnRequestAnswered,
+  trackWithdrawableApproval,
+  withPermissionModeToolLabel,
+} from "../../../agent/steering/livePermissionMode";
+
+/** What a Codex built-in approval is for, in a trace row's words. */
+function codexBuiltInApprovalToolLabel(method: string): string {
+  if (/commandExecution|execCommand/i.test(method)) return "command";
+  if (/fileChange|applyPatch/i.test(method)) return "file change";
+  if (/permissions/i.test(method)) return "permission request";
+  return "Codex request";
+}
+import {
+  codexRunningTurnRunsZoteroToolsUnasked,
+  trackOpenCodexZoteroToolCard,
+} from "../../../codexAppServer/livePermissionMode";
+import {
   readNativeQuestions,
   buildNativeQuestionAction,
   nativeQuestionAnswers,
@@ -35,6 +53,7 @@ import {
   type CodexNativeDiagnostics,
 } from "../../../codexAppServer/nativeClient";
 import { formatCodexZoteroMcpError } from "../../../codexAppServer/mcpErrors";
+import { resolveCodexTurnModel } from "../../../codexAppServer/modelCatalog";
 import type {
   ModelTurnOutcome,
   ReasoningEvent,
@@ -278,6 +297,8 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
   ) => Promise<AgentConfirmationResolution>;
   nextRequestId?: () => string;
   isCurrent?: () => boolean;
+  /** The turn's conversation: its built-in approval cards are withdrawable. */
+  conversationKey?: number;
 }): Promise<unknown> {
   const questions = readNativeQuestions(params.request);
   const defaultDecision = resolveCodexNativeApprovalRequest(params.request);
@@ -323,22 +344,46 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
   // Codex gets its own accept or decline.
   const zoteroApproval = readZoteroMcpToolApproval(params.request);
   if (zoteroApproval) {
+    // The mode was changed mid-turn to one that runs Zotero tools unasked:
+    // Codex still asks (the thread keeps its rule), so the plugin answers.
+    if (
+      params.conversationKey !== undefined &&
+      codexRunningTurnRunsZoteroToolsUnasked(params.conversationKey)
+    ) {
+      return zoteroMcpToolApprovalResponse({ approved: true });
+    }
     const requestId =
       params.nextRequestId?.() ||
       `codex-zotero-approval-${Date.now()}-${++codexNativeApprovalRequestCounter}`;
     const action = buildZoteroMcpToolApprovalPendingAction(zoteroApproval);
+    // While the card is open, a mode change may allow it.
+    const untrackOpenCard =
+      params.conversationKey === undefined
+        ? () => undefined
+        : trackOpenCodexZoteroToolCard(params.conversationKey, (resolution) =>
+            getAgentApi().resolveConfirmation(
+              requestId,
+              withPermissionModeToolLabel(
+                resolution,
+                zoteroApproval.toolName || "Zotero tool",
+              ),
+            ),
+          );
     try {
       params.setStatusSafely("Codex is waiting for your approval", "sending");
       params.trace?.noteMcpConfirmationRequired?.(requestId, action);
-      const resolution = await (
-        params.showActionCard || showNativeMcpActionCard
-      )(
-        params.body,
-        requestId,
-        action,
-        params.request.signal,
-        Boolean(params.trace?.noteMcpConfirmationRequired),
-      );
+      let resolution: AgentConfirmationResolution;
+      try {
+        resolution = await (params.showActionCard || showNativeMcpActionCard)(
+          params.body,
+          requestId,
+          action,
+          params.request.signal,
+          Boolean(params.trace?.noteMcpConfirmationRequired),
+        );
+      } finally {
+        untrackOpenCard();
+      }
       if (
         params.request.signal?.aborted ||
         (params.isCurrent && !params.isCurrent())
@@ -382,16 +427,43 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
     `codex-native-approval-${Date.now()}-${++codexNativeApprovalRequestCounter}`;
   const action = buildCodexNativeApprovalPendingAction(params.request);
   const showActionCard = params.showActionCard || showNativeMcpActionCard;
+  // Codex's own permission prompt: a mode change may withdraw it, which
+  // answers it as declined (livePermissionMode.ts).
+  const untrackWithdrawable =
+    params.conversationKey === undefined
+      ? () => undefined
+      : trackWithdrawableApproval(params.conversationKey, (resolution) =>
+          getAgentApi().resolveConfirmation(
+            requestId,
+            withPermissionModeToolLabel(
+              resolution,
+              codexBuiltInApprovalToolLabel(params.request.method),
+            ),
+          ),
+        );
   try {
     params.setStatusSafely("Codex is waiting for your approval", "sending");
     params.trace?.noteMcpConfirmationRequired?.(requestId, action);
-    const resolution = await showActionCard(
-      params.body,
-      requestId,
-      action,
-      params.request.signal,
-      Boolean(params.trace?.noteMcpConfirmationRequired),
-    );
+    let resolution: AgentConfirmationResolution;
+    try {
+      resolution = await showActionCard(
+        params.body,
+        requestId,
+        action,
+        params.request.signal,
+        Boolean(params.trace?.noteMcpConfirmationRequired),
+      );
+    } finally {
+      untrackWithdrawable();
+    }
+    // A withdrawn request is answered with a decline; the note telling the
+    // agent to retry follows it.
+    const withdrawal = readPermissionModeWithdrawal(resolution);
+    if (withdrawal && params.conversationKey !== undefined)
+      reportWithdrawnRequestAnswered(
+        params.conversationKey,
+        withdrawal.modeLabel,
+      );
     if (params.isCurrent && !params.isCurrent()) {
       return defaultDecision.response;
     }
@@ -633,6 +705,9 @@ function buildCodexNativeTurnCallbacks(ctx: {
       if (!isLive()) return;
       flushResponseStream("event");
       codexActivityTrace?.appendHostEvent(event);
+      // A paper a running Zotero call finished (paper_digest), for Task
+      // progress while the call runs.
+      if (event.type === "paper_ledger_update") applyTaskProgress(event);
     },
     onMcpToolActivity: (event) => {
       if (!isLive()) return;
@@ -694,6 +769,7 @@ function buildCodexNativeTurnCallbacks(ctx: {
         setStatusSafely,
         isCurrent: () =>
           requireCurrentPanelOwnership(body, ctx.item, "agent-confirmation"),
+        conversationKey: ctx.conversationKey,
       });
     },
   };
@@ -717,8 +793,18 @@ export async function runCodexNativePanelTurn(
   panel: Parameters<typeof buildCodexNativeTurnCallbacks>[0],
   runNativeTurn: typeof runCodexAppServerNativeTurn = runCodexAppServerNativeTurn,
 ): Promise<ModelTurnOutcome> {
+  // Codex decides which models exist: a turn with no model, or with a
+  // retired plugin default, runs Codex's default, named on the answer.
+  const model = await resolveCodexTurnModel({
+    model: turn.model,
+    codexPath: turn.codexPath,
+  });
+  if (model && model !== turn.model) {
+    panel.assistantMessage.modelName = model;
+  }
   const result = await runNativeTurn({
     ...turn,
+    model,
     ...buildCodexNativeTurnCallbacks(panel),
   });
   panel.assistantMessage.agentRunId = result.agentRunId;

@@ -48,6 +48,7 @@ import type {
   AgentToolArtifact,
   AgentToolContext,
   AgentToolDefinition,
+  AgentToolProgress,
   AgentToolResult,
   ExhaustiveReadBackend,
   PreparedToolExecution,
@@ -96,6 +97,7 @@ import type {
 } from "../context/readObservationTypes";
 import {
   attestAndRecordRead,
+  buildPaperLedgerUpdateEvent,
   recordTaskPaperDecisions,
 } from "../context/taskPaperLedgerRecorder";
 import {
@@ -115,7 +117,10 @@ import { getNotesDirectoryConfig } from "../../utils/notesDirectoryConfig";
 import { OUTSIDE_SEARCH_NEED_SENTENCE } from "../tools/read/outsideSearchNeed";
 import { LITERATURE_SOURCE_SENTENCE } from "../tools/read/literatureSearch";
 import { SCOPELESS_MCP_RUN_PREFIX } from "../tools/read/outsideSearchLedger";
-import { toolGuidanceItems } from "../tools/guidance";
+import {
+  collectMatchingToolGuidance,
+  toolGuidanceItems,
+} from "../tools/guidance";
 import {
   PAST_CHAT_ATTACH_TOOL_NAME,
   PAST_CHAT_READ_TOOL_NAME,
@@ -474,7 +479,7 @@ type ZoteroMcpScopeMetadata = {
   attachedConversationScope?: AttachedConversationRef[];
   exhaustiveReadBackend?: Extract<
     ExhaustiveReadBackend,
-    "codex_responses" | "claude_bridge" | "unavailable"
+    "codex_responses" | "claude_bridge" | "antigravity_session" | "unavailable"
   >;
   /**
    * The reader model the user picked for this runtime (an entry ID or a model
@@ -695,6 +700,45 @@ export function getZoteroMcpDirectPdfToolNames(): string[] {
   );
 }
 
+/**
+ * The guidance of the Zotero MCP tools that matches a turn, for an external
+ * runtime's turn prompt (turnPromptBlocks.ts, block `toolGuidance`).
+ *
+ * The original agent receives a tool's guidance only on the turns it
+ * matches. An MCP catalog is static, so the tools in MCP_GUIDANCE_TOOL_NAMES
+ * carry theirs on the description instead and are left out here; every
+ * other listed tool's matching guidance goes with the turn, as it does for
+ * the original agent. An external runtime routes no skills before the turn,
+ * so only the skills the user selected count as matched.
+ */
+export function collectZoteroMcpTurnToolGuidance(
+  request: AgentRuntimeRequest,
+  options: { rawPdfMode: boolean },
+): string[] {
+  const deps = registeredMcpDeps;
+  if (!deps) return [];
+  const listed = new Set(
+    options.rawPdfMode
+      ? getZoteroMcpDirectPdfToolNames()
+      : getZoteroMcpAllowedToolNames(),
+  );
+  const tools = deps.toolRegistry
+    .listTools()
+    .filter(
+      (tool) =>
+        isMcpExposedTool(tool) &&
+        listed.has(tool.name) &&
+        !MCP_GUIDANCE_TOOL_NAMES.has(tool.name),
+    )
+    .map((tool) => deps.toolRegistry.getTool(tool.name))
+    .filter((tool): tool is NonNullable<typeof tool> => Boolean(tool));
+  return collectMatchingToolGuidance(
+    request,
+    tools,
+    request.forcedSkillIds || [],
+  );
+}
+
 function getZoteroMcpToolApprovalOverrides(
   toolNames: string[],
   writeApprovalMode: CodexZoteroMcpWriteApprovalMode,
@@ -894,8 +938,10 @@ function normalizeNoteKind(value: unknown): "item" | "standalone" | undefined {
 /** A scope names its full-read backend; anything else cannot read in full. */
 function normalizeScopeExhaustiveReadBackend(
   value: ZoteroMcpActiveScope["exhaustiveReadBackend"],
-): "codex_responses" | "claude_bridge" | "unavailable" {
-  return value === "codex_responses" || value === "claude_bridge"
+): "codex_responses" | "claude_bridge" | "antigravity_session" | "unavailable" {
+  return value === "codex_responses" ||
+    value === "claude_bridge" ||
+    value === "antigravity_session"
     ? value
     : "unavailable";
 }
@@ -1674,14 +1720,9 @@ function isMcpToolVisibleInScope(
   // task_update tracks the in-plugin Agent's own parts.
   if (CURATED_PLAN_TOOL_NAMES.has(tool.name))
     return tool.name === "submit_document";
-  // The per-paper reader needs the chat's own runtime to read with; a
-  // client without one (no scope, or no native runtime) never sees it.
-  if (
-    tool.name === "paper_digest" &&
-    scope?.exhaustiveReadBackend !== "codex_responses" &&
-    scope?.exhaustiveReadBackend !== "claude_bridge"
-  )
-    return false;
+  // The per-paper reader needs a model to read with (`scopeHasReader`); a
+  // client without one never sees it.
+  if (tool.name === "paper_digest" && !scopeHasReader(scope)) return false;
   if (!hasRawPdfScope(scope)) return true;
   return getZoteroMcpDirectPdfToolNames().includes(tool.name);
 }
@@ -1695,15 +1736,25 @@ function describeMcpHostAccess(toolName: string): string | undefined {
 }
 
 /**
- * paper_read's full mode needs a tool-free reader: the chat's own runtime
- * (Codex, Claude Code) or a reader model the user picked. A scope with
- * neither (an Antigravity chat without a picked reader) cannot run it.
+ * Whether the scope's turn has a tool-free reader for the host's per-paper
+ * reading (paper_digest, paper_read's full mode): the chat's own runtime
+ * (Codex, Claude Code, Antigravity) or a reader model the user picked.
  */
+function scopeHasReader(scope: ZoteroMcpActiveScope | null): boolean {
+  return (
+    scope?.exhaustiveReadBackend === "codex_responses" ||
+    scope?.exhaustiveReadBackend === "claude_bridge" ||
+    scope?.exhaustiveReadBackend === "antigravity_session" ||
+    Boolean(scope?.readerSelection)
+  );
+}
+
+/** A scope with no reader (`scopeHasReader`) cannot run a full read. */
 function isFullPaperReadUnavailable(
   scope: ZoteroMcpActiveScope | null,
 ): boolean {
   return (
-    scope?.exhaustiveReadBackend === "unavailable" && !scope.readerSelection
+    scope?.exhaustiveReadBackend === "unavailable" && !scopeHasReader(scope)
   );
 }
 
@@ -2084,32 +2135,38 @@ function getMcpToolPresentationLabel(
   return resolveAgentToolPresentationLabel(deps.toolRegistry.getTool(toolName));
 }
 
-function buildMcpToolActivityEvent(params: {
-  id: string | number | null | undefined;
-  phase: "started" | "completed";
-  toolName: string;
-  toolLabel?: string;
-  args?: unknown;
-  ok?: boolean;
-  error?: string;
-  quoteCitations?: QuoteCitation[];
-  artifacts?: AgentToolArtifact[];
-  actionReceipts?: AgentActionReceipt[];
-  workCategory?: import("../types").AgentWorkCategory;
-  verifiedReadSources?: VerifiedReadSource[];
-  readObservations?: readonly TrustedReadObservation[];
-  outsidePapers?: readonly OutsidePaperRecord[];
-  publishedDocumentId?: string;
-  paperLedgerDelta?: TaskPaperLedgerDelta;
-  mutability?: "read" | "write";
-  scope: ZoteroMcpActiveScope | null;
-  libraryID: number;
-}): ZoteroMcpToolActivityEvent {
+function buildMcpToolActivityEvent(
+  params: {
+    id: string | number | null | undefined;
+    toolName: string;
+    toolLabel?: string;
+    args?: unknown;
+    ok?: boolean;
+    error?: string;
+    quoteCitations?: QuoteCitation[];
+    artifacts?: AgentToolArtifact[];
+    actionReceipts?: AgentActionReceipt[];
+    workCategory?: import("../types").AgentWorkCategory;
+    verifiedReadSources?: VerifiedReadSource[];
+    readObservations?: readonly TrustedReadObservation[];
+    outsidePapers?: readonly OutsidePaperRecord[];
+    publishedDocumentId?: string;
+    paperLedgerDelta?: TaskPaperLedgerDelta;
+    mutability?: "read" | "write";
+    scope: ZoteroMcpActiveScope | null;
+    libraryID: number;
+  } & (
+    | { phase: "started" | "completed" }
+    | { phase: "progress"; progress: AgentToolProgress }
+  ),
+): ZoteroMcpToolActivityEvent {
   return {
     requestId: formatMcpToolActivityRequestId(params.id),
     runId: params.scope?.runId,
     conversationGeneration: params.scope?.conversationGeneration,
-    phase: params.phase,
+    ...(params.phase === "progress"
+      ? { phase: params.phase, progress: params.progress }
+      : { phase: params.phase }),
     toolName: params.toolName,
     toolLabel: params.toolLabel,
     serverName: ZOTERO_MCP_SERVER_NAME,
@@ -2939,9 +2996,31 @@ async function handleToolsCall(
     );
     toolContext.extendAttachedConversationScope = (ref) =>
       extendScopedMcpAttachedConversationScope(headers, ref);
+    const callId = `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    toolContext.toolCallId = callId;
+    // A paper's Task progress row as it lands, through the turn's own event
+    // channel; the call's full record follows when it returns.
+    toolContext.publishPaperLedgerDelta = async (delta) => {
+      await scope?.publishHostEvent?.(buildPaperLedgerUpdateEvent(delta));
+    };
+    // The call's counted work reaches its row while it runs: MCP itself
+    // answers a call once, so progress travels as the call's own activity.
+    toolContext.reportProgress = async (progress) =>
+      emitZoteroMcpToolActivity(
+        buildMcpToolActivityEvent({
+          id,
+          phase: "progress",
+          toolName: name,
+          toolLabel,
+          workCategory,
+          progress,
+          scope,
+          libraryID: callScope.libraryID,
+        }),
+      );
     let prepared = await deps.toolRegistry.prepareExecution(
       {
-        id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        id: callId,
         name,
         arguments: scopeArgs.toolArgs,
       },

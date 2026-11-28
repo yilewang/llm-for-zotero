@@ -8814,6 +8814,38 @@ label.llm-search-results-item:hover {
   font-weight: 400;
 }
 
+/* A running call's counted work: its text, a thin bar, the unit read last. */
+.llm-at-text-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.llm-at-progress-bar {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  height: 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--stroke-secondary);
+}
+
+.llm-at-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.llm-at-progress-latest {
+  color: var(--fill-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .llm-agent-process-details {
   display: flex;
   flex-direction: column;
@@ -16627,9 +16659,41 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 2px;
   flex: 0 0 auto;
   min-width: 0;
+}
+
+/* More (⋯): opens the Text size menu, styled as on the Inline Ask card but
+   in the color of the row's other icons (the three thin dots read faint in
+   the secondary color). The action row's layout hides its slot when the row
+   runs short. */
+.llm-actions .llm-text-size-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--fill-primary);
+  font-family: inherit;
+  font-size: 15px;
+  letter-spacing: 1px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.llm-actions .llm-text-size-btn:hover:not(:disabled),
+.llm-actions .llm-text-size-btn[aria-expanded="true"] {
+  background: transparent;
+  border-color: transparent;
 }
 
 .llm-action-slot.llm-model-dropdown {
@@ -18564,12 +18628,14 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   display: block !important;
 }
-:root[data-llm-pane-view="chat"]
+/* A note selected in the library keeps the pane: the chat waits behind it
+   (persistentLibraryChatPane.ts sets the note-view attribute). */
+:root[data-llm-pane-view="chat"]:not([data-llm-library-note-view])
   #zotero-item-pane-content
   > :not(#zotero-item-details) {
   visibility: hidden;
 }
-:root[data-llm-pane-view="chat"]
+:root[data-llm-pane-view="chat"]:not([data-llm-library-note-view])
   #zotero-item-pane-content
   > #zotero-item-details {
   visibility: visible;

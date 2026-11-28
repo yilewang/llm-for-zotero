@@ -65,10 +65,13 @@ async function waitFor(
   return true;
 }
 
-export async function exerciseSteeringReplay(panel: {
-  body: HTMLElement;
-  item: Zotero.Item;
-}): Promise<SteeringReplayResult> {
+export async function exerciseSteeringReplay(
+  panel: {
+    body: HTMLElement;
+    item: Zotero.Item;
+  },
+  options: { steerDuringOnlyCall?: boolean } = {},
+): Promise<SteeringReplayResult> {
   const { body, item } = panel;
   const key = getConversationKey(item);
   const deps = buildAgentEngineDepsForTests(
@@ -119,6 +122,16 @@ export async function exerciseSteeringReplay(panel: {
             await waitFor(() => Boolean(button() && !button()!.disabled));
             steerButtonEnabled = Boolean(button() && !button()!.disabled);
             button()?.click();
+            if (options.steerDuringOnlyCall) {
+              return {
+                kind: "final" as const,
+                text: answer,
+                assistantMessage: {
+                  role: "assistant" as const,
+                  content: answer,
+                },
+              };
+            }
             return {
               kind: "tool_calls" as const,
               calls: [call],
@@ -155,7 +168,18 @@ export async function exerciseSteeringReplay(panel: {
       }));
     const message = deps.chatHistory.get(key)?.at(-1);
     const trace = await getAgentRunTrace(message?.agentRunId || "");
-    await waitFor(() => Boolean(body.querySelector(".llm-agent-steering")));
+    if (options.steerDuringOnlyCall) {
+      // The undelivered message goes back to the queue, which sends it once
+      // the turn has let go of the conversation.
+      await waitFor(
+        () =>
+          !getQueuedFollowUps(threadKey).some((entry) => entry.steering) &&
+          !getQueuedFollowUps(threadKey).length,
+        3_000,
+      );
+    } else {
+      await waitFor(() => Boolean(body.querySelector(".llm-agent-steering")));
+    }
     return {
       steerButtonEnabled,
       secondCallUserTexts,

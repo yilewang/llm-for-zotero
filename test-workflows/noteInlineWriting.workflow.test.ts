@@ -38,6 +38,7 @@ const SAVED_PREF_KEYS = [
   "inlineAskPrompts",
   "noteInlinePrompts",
   "noteInlineDeletedPrompts",
+  "inlineAskTextSize",
 ];
 /** The shortcut prefs each case starts without. */
 const PROMPT_PREF_KEYS = [
@@ -355,7 +356,8 @@ describe("workflow: inline writing popup in the note editor", function () {
       )
         .filter((node) => (node as HTMLElement).offsetParent !== null)
         .map((node) => node.getAttribute("data-llm-note-inline-action")),
-      ["rewrite", "expand", "proofread", "ask-in-sidebar", "send"],
+      // The library pane gives its sidebar to the note: no Ask in sidebar.
+      ["rewrite", "expand", "proofread", "send"],
     );
     assert.ok(card.querySelector("[data-llm-note-inline-composer]"));
     assert.equal(
@@ -389,6 +391,100 @@ describe("workflow: inline writing popup in the note editor", function () {
     const popupRect = card.getBoundingClientRect();
     assert.isAbove(popupRect.top, frame.top, "the popup sits on the note");
 
+    editor.collapse();
+    await until(() => !editor.card(), "the popup to close");
+  });
+
+  it("sets its text size from the More menu, keeps the selection, and shares the size with Inline Ask", async function () {
+    Zotero.Prefs.set(PREF_PREFIX + "inlineAskTextSize", 100, true);
+    const editor = await openEditor(fixture.noteItemId);
+    editor.select(SOURCE);
+    let card = (await until(() => editor.card(), "the popup"))!;
+    const view = card.ownerDocument!.defaultView!;
+    const composerFont = () =>
+      parseFloat(
+        view.getComputedStyle(
+          editor
+            .card()!
+            .querySelector("[data-llm-note-inline-composer]") as Element,
+        )!.fontSize,
+      );
+    const more = card.querySelector(
+      "[data-llm-note-inline-more='menu']",
+    ) as HTMLElement;
+    assert.ok(more, "More sits in the composer");
+    assert.equal(
+      more.nextElementSibling?.getAttribute("data-llm-note-inline-action"),
+      "send",
+      "More sits just left of Send",
+    );
+    assert.equal(card.getAttribute("data-text-size"), "100");
+    const before = composerFont();
+    more.click();
+    const menu = (await until(
+      () => card.querySelector("[data-llm-note-inline-more-menu='true']"),
+      "the Text size menu",
+    ))!;
+    const value = () =>
+      menu.querySelector("[data-llm-note-inline-text-size-value='true']")
+        ?.textContent;
+    assert.equal(value(), "100%");
+    (
+      menu.querySelector(
+        "[data-llm-note-inline-text-size-step='larger']",
+      ) as HTMLElement
+    ).click();
+    await until(() => value() === "110%", "one step larger");
+    assert.equal(card.getAttribute("data-text-size"), "110");
+    assert.closeTo(composerFont(), before * 1.1, 0.2, "the text scales");
+    assert.equal(
+      Zotero.Prefs.get(PREF_PREFIX + "inlineAskTextSize", true),
+      110,
+      "Inline Ask's saved size",
+    );
+    assert.equal(
+      editor.doc.defaultView!.getSelection()!.toString(),
+      SOURCE,
+      "the note keeps its selection",
+    );
+    assert.isFalse(
+      card.contains(Zotero.getMainWindow().document.activeElement),
+      "the popup still does not take the keyboard",
+    );
+    // Escape closes the menu first, then the popup.
+    editor.doc.dispatchEvent(
+      new editor.doc.defaultView!.KeyboardEvent("keydown", { key: "Escape" }),
+    );
+    await until(
+      () => !card.querySelector("[data-llm-note-inline-more-menu='true']"),
+      "Escape to close the menu",
+    );
+    assert.ok(editor.card(), "the popup stays open");
+
+    // The next popup opens at the saved size, and Reset returns to 100%.
+    editor.collapse();
+    await until(() => !editor.card(), "the popup to close");
+    editor.select(SOURCE);
+    card = (await until(() => editor.card(), "the popup again"))!;
+    assert.equal(card.getAttribute("data-text-size"), "110");
+    (
+      card.querySelector("[data-llm-note-inline-more='menu']") as HTMLElement
+    ).click();
+    (
+      (await until(
+        () =>
+          card.querySelector("[data-llm-note-inline-text-size-step='reset']"),
+        "Reset",
+      )) as HTMLElement
+    ).click();
+    await until(
+      () => card.getAttribute("data-text-size") === "100",
+      "Reset to 100%",
+    );
+    assert.equal(
+      Zotero.Prefs.get(PREF_PREFIX + "inlineAskTextSize", true),
+      100,
+    );
     editor.collapse();
     await until(() => !editor.card(), "the popup to close");
   });
@@ -573,11 +669,26 @@ describe("workflow: inline writing popup in the note editor", function () {
     );
   });
 
-  /** Selects SOURCE in the open note and hands it to the paper's chat. */
+  it("offers Ask in sidebar in the note's own tab, where the chat sits beside the note", async function () {
+    const win = Zotero.getMainWindow() as any;
+    const tab = await openEditorTab(fixture.noteItemId);
+    try {
+      tab.select(SOURCE);
+      const card = (await until(() => tab.card(), "the popup"))!;
+      assert.ok(
+        card.querySelector("[data-llm-note-inline-action='ask-in-sidebar']"),
+      );
+    } finally {
+      win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
+      win.Zotero_Tabs.select("zotero-pane");
+    }
+  });
+
+  /** Selects SOURCE in the note's tab and hands it to the paper's chat. */
   async function handSelectionToSidebar() {
     // The paper's chat, mounted in the main window as the side pane holds it.
     const panel = await api().renderPanelForItem(fixture.parentItemId);
-    const editor = await openEditor(fixture.noteItemId);
+    const editor = await openEditorTab(fixture.noteItemId);
     editor.select(SOURCE);
     const card = (await until(() => editor.card(), "the card"))!;
     (
@@ -598,6 +709,9 @@ describe("workflow: inline writing popup in the note editor", function () {
       await delay(50);
       diagnostics = await api().getDiagnostics(panel.panelId);
     }
+    const win = Zotero.getMainWindow() as any;
+    win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
+    win.Zotero_Tabs.select("zotero-pane");
     return { panel, diagnostics };
   }
 
@@ -638,7 +752,7 @@ describe("workflow: inline writing popup in the note editor", function () {
       assert.equal(library.conversationKind, "global");
       const notePanel = await api().renderPanelForItem(standalone.noteItemId);
 
-      const editor = await openEditor(standalone.noteItemId);
+      const editor = await openEditorTab(standalone.noteItemId);
       editor.select(SOURCE);
       const card = (await until(() => editor.card(), "the card"))!;
       (
@@ -669,6 +783,10 @@ describe("workflow: inline writing popup in the note editor", function () {
         "the library chat is not the note's chat",
       );
     } finally {
+      const win = Zotero.getMainWindow() as any;
+      if (win.Zotero_Tabs.selectedID !== "zotero-pane")
+        win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
+      win.Zotero_Tabs.select("zotero-pane");
       await api().cleanupFixture(standalone);
     }
   });
@@ -754,7 +872,8 @@ describe("workflow: inline writing popup in the note editor", function () {
     const card = (await until(() => editor.card(), "the popup"))!;
     const rowMenu = openShortcutMenu(
       card,
-      card.querySelector("[data-llm-note-inline-action='ask-in-sidebar']")!,
+      card.querySelector("[data-llm-note-inline-action='proofread']")!
+        .parentElement!,
     );
     assert.deepEqual(
       rowMenu.map((entry) => entry.action),

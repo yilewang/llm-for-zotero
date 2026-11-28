@@ -96,6 +96,7 @@ export type PanelDomRefs = {
   tokenUsageEl: HTMLElement | null;
   chatBox: HTMLDivElement | null;
   panelRoot: HTMLDivElement | null;
+  textSizeBtn: HTMLButtonElement | null;
 };
 
 export function getPanelDomRefs(body: Element): PanelDomRefs {
@@ -106,6 +107,9 @@ export function getPanelDomRefs(body: Element): PanelDomRefs {
     ) as HTMLDivElement | null,
     sendBtn: body.querySelector("#llm-send") as HTMLButtonElement | null,
     cancelBtn: body.querySelector("#llm-cancel") as HTMLButtonElement | null,
+    textSizeBtn: body.querySelector(
+      "#llm-text-size",
+    ) as HTMLButtonElement | null,
     modelBtn: body.querySelector(
       "#llm-model-toggle",
     ) as HTMLButtonElement | null,

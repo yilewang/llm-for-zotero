@@ -30,9 +30,12 @@ import {
   type AcpToolCall,
 } from "../shared/acpProtocol";
 import type { AgentRuntime } from "../agent/runtime";
+import { buildPermissionModeAllowance } from "../agent/steering/livePermissionMode";
+import { getAntigravityPermissionOptions } from "../shared/permissionOptions";
 import type {
   AgentEvent,
   AgentPendingAction,
+  AgentConfirmationResolution,
   AgentRuntimeOutcome,
   AgentRuntimeRequest,
 } from "../agent/types";
@@ -47,10 +50,15 @@ import {
   type ExternalRuntimeTransport,
   type ExternalTurnOutcome,
   type ExternalTurnRunContext,
+  renderExternalRuntimePrompt,
 } from "../agent/externalRuntimeTurnHost";
 import { buildAgentModelCapabilities } from "../agent/model/contentCapabilities";
 import type { AgentContentInputCapabilities } from "../agent/types";
-import { AGENT_PERSONA_INSTRUCTIONS } from "../agent/model/agentPersona";
+import type { RenderedRuntimePrompt } from "../agent/context/turnPromptBlocks";
+import {
+  renderRuntimeHistoryTranscript,
+  selectRuntimeHistory,
+} from "../agent/context/runtimeHistory";
 import {
   ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES,
   ZOTERO_MCP_SAFE_READ_TOOL_NAMES,
@@ -78,6 +86,7 @@ import {
 } from "./agyToolCalls";
 import {
   ANTIGRAVITY_EAGER_ZOTERO_TOOL_NAMES,
+  getAntigravityRuntimeCwd,
   prepareAgyProfile,
   type AgyMcpServer,
   type AgyProfile,
@@ -120,9 +129,6 @@ function getZoteroDataDirectory(): string {
 }
 
 /** Every Antigravity conversation of a profile runs in this folder. */
-export function getAntigravityRuntimeCwd(): string {
-  return joinLocalPath(getZoteroAgentRuntimeRootDir(), "antigravity");
-}
 
 /**
  * What agy's model reads: an image block is seen by the model; other files
@@ -134,36 +140,40 @@ const ANTIGRAVITY_CONTENT_INPUTS: AgentContentInputCapabilities = {
   nativeFiles: false,
 };
 
+/**
+ * The tool kinds agy asks about in each session mode, as observed in agy
+ * (Zotero tools aside: agy asks before every MCP tool, and the plugin
+ * applies the chip to them). An unknown kind counts as asked.
+ */
+const AGY_ASKED_KINDS: Record<string, ReadonlySet<string>> = {
+  default: new Set(["edit", "delete", "move", "execute", "mcp"]),
+  plan: new Set(["edit", "delete", "move", "execute", "mcp"]),
+  "accept-edits": new Set(["delete", "execute", "mcp"]),
+  auto: new Set(["delete"]),
+};
+
+function agyAsksInMode(mode: string, kind: string | undefined): boolean {
+  return AGY_ASKED_KINDS[mode]?.has(kind || "") ?? true;
+}
+
+/** A Zotero tool the chip lets run without asking in this mode. */
+function zoteroToolRunsUnasked(tool: string, writesAllowed: boolean): boolean {
+  return (
+    (ZOTERO_MCP_SAFE_READ_TOOL_NAMES as readonly string[]).includes(tool) ||
+    (writesAllowed &&
+      !(ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES as readonly string[]).includes(tool))
+  );
+}
+
+/** An agy permission card that is open, with what it asks about. */
+type OpenAgyAsk = {
+  kind: string | undefined;
+  zoteroTool: string | null;
+  settle: (resolution: AgentConfirmationResolution) => void;
+};
+
 const DENIED_TURN_TEXT =
   "Antigravity stopped this turn because a tool request was declined. Allow the tool or rephrase the request to continue.";
-
-const ANTIGRAVITY_SEARCH_ROUTES =
-  "Search tools: the Zotero MCP tools read the turn's papers (paper_read), search the library (library_retrieve, library_search), search scholarly sources (literature_search), and read a found paper's abstract and open-access text (literature_read). Write web search queries in the user's language by default.";
-
-/**
- * agy shows its model a tool result whole only up to about 10 KB. A longer
- * one arrives with its middle removed and a note naming the file that holds
- * all of it, and the model answers from the shortened result unless it is
- * told to open that file (probed on agy 1.5.17: a summary used a fifth of a
- * 40 KB result without this instruction, and all of it with).
- */
-const ANTIGRAVITY_LONG_RESULT_RULE =
-  "A tool result longer than about 10 KB reaches you with its middle removed and a note naming the file that holds the full output. Whenever a result carries that note, read the whole file it names before you answer; never answer from a shortened result.";
-
-/** The standing instructions sent once at the start of a session. */
-export function buildAntigravityInstructions(rawPdfMode: boolean): string {
-  return [
-    "## Original agent-mode Zotero behavior",
-    ...AGENT_PERSONA_INSTRUCTIONS,
-    rawPdfMode
-      ? "You receive Zotero MCP access for metadata and write operations. For raw-PDF identities, use the exact current-turn local paths instead of Zotero paper-content retrieval."
-      : "You receive Zotero access through the scoped Zotero MCP tools. Use library_search, library_retrieve, library_read, and paper_read for Zotero library or paper-content questions before relying on filesystem exploration or conversation-visible snippets.",
-    ANTIGRAVITY_SEARCH_ROUTES,
-    ANTIGRAVITY_LONG_RESULT_RULE,
-    'If the turn includes selected collection or tag scopes, resolve phrases like "this folder", "this collection", and "this tag" against those selected Zotero scopes.',
-    "A note you are asked to write is a Zotero note: use the Zotero note_write tool, not a file-writing tool. note_write is the only note path Zotero can authorize, journal, and verify against the saved note.",
-  ].join("\n\n");
-}
 
 /** The agy session mode for a permission setting (full access runs as default). */
 export function resolveAntigravitySessionMode(
@@ -428,6 +438,11 @@ type AntigravityPrepared = {
   cwd: string;
   sessionMode: string;
   rawPdfMode: boolean;
+  /**
+   * The prompt's blocks: the standing ones become a new session's system
+   * prompt, the turn ones go before the user's words.
+   */
+  prompt: RenderedRuntimePrompt;
 };
 
 /** The turn's Zotero MCP server, as agy's config names it. */
@@ -616,7 +631,9 @@ function createPermissionHandler(options: {
    * that reach the computer itself (commands, files, scripts) are not
    * library writes: outside full access they always ask.
    */
-  allowZoteroWrites: boolean;
+  allowZoteroWrites: () => boolean;
+  /** The turn's open cards, which a mode change answers (openAsks). */
+  openAsks: Set<OpenAgyAsk>;
   /** Files agy reads without asking (see isFreeFileRead). */
   freeReads: {
     attachedPaths: readonly string[];
@@ -624,8 +641,14 @@ function createPermissionHandler(options: {
   };
   onDenied: () => void;
 }) {
-  const { ctx, zoteroServerName, onDenied, freeReads, allowZoteroWrites } =
-    options;
+  const {
+    ctx,
+    zoteroServerName,
+    onDenied,
+    freeReads,
+    allowZoteroWrites,
+    openAsks,
+  } = options;
   return async (
     params: AcpRequestPermissionParams,
     signal: AbortSignal,
@@ -634,25 +657,24 @@ function createPermissionHandler(options: {
       ? zoteroToolNameOf(params.toolCall, zoteroServerName)
       : null;
     // The Zotero tools' reads are safe; their writes follow the chip.
-    if (
-      zoteroTool &&
-      ((ZOTERO_MCP_SAFE_READ_TOOL_NAMES as readonly string[]).includes(
-        zoteroTool,
-      ) ||
-        (allowZoteroWrites &&
-          !(ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES as readonly string[]).includes(
-            zoteroTool,
-          )))
-    ) {
+    if (zoteroTool && zoteroToolRunsUnasked(zoteroTool, allowZoteroWrites())) {
       return chooseOption(params.options, true);
     }
     if (isFreeFileRead(params.toolCall, freeReads)) {
       return chooseOption(params.options, true);
     }
-    const resolution = await ctx.requestInteraction(
-      buildAntigravityPermissionAction(params),
-      signal,
-    );
+    // While the card is open, a mode change may answer it (openAsks).
+    let open: OpenAgyAsk | undefined;
+    const resolution = await ctx
+      .requestInteraction(buildAntigravityPermissionAction(params), signal, {
+        onOpen: (settle) => {
+          open = { kind: params.toolCall.kind, zoteroTool, settle };
+          openAsks.add(open);
+        },
+      })
+      .finally(() => {
+        if (open) openAsks.delete(open);
+      });
     if (!resolution.approved) onDenied();
     return chooseOption(params.options, Boolean(resolution.approved));
   };
@@ -681,7 +703,7 @@ export function createAntigravityTransport(
       client,
       request,
       cwd: launch.cwd,
-      instructions: buildAntigravityInstructions(prepared.rawPdfMode),
+      instructions: prepared.prompt.standing,
     });
     await rememberAntigravitySession(
       request,
@@ -722,15 +744,31 @@ export function createAntigravityTransport(
         mapping = mapping.then(() => mapper.handle(notification));
       },
     );
-    const input = await buildAntigravityPromptInput(request);
+    // A new session holds none of the chat: the history goes first, chosen
+    // to fit the model (A7 in the runtime parity plan).
+    const historyTranscript = session.isNew
+      ? renderRuntimeHistoryTranscript(
+          selectRuntimeHistory(request, {
+            pastChatReadAvailable: Boolean(ctx.zoteroMcp),
+          }),
+          "this Antigravity session starts without it",
+        )
+      : "";
+    const input = await buildAntigravityPromptInput(
+      request,
+      [historyTranscript, prepared.prompt.turn].filter(Boolean).join("\n\n"),
+    );
+    // The session's mode now; a mode picked mid-turn changes it.
+    let sessionMode = prepared.sessionMode;
+    const openAsks = new Set<OpenAgyAsk>();
     const stopPermissions = client.setPermissionHandler(
       session.sessionId,
       createPermissionHandler({
         ctx,
         zoteroServerName,
-        allowZoteroWrites:
-          prepared.sessionMode === "auto" ||
-          prepared.sessionMode === "accept-edits",
+        allowZoteroWrites: () =>
+          sessionMode === "auto" || sessionMode === "accept-edits",
+        openAsks,
         freeReads: {
           attachedPaths: input.attachedPaths,
           readableRoots: [getZoteroDataDirectory()],
@@ -760,6 +798,36 @@ export function createAntigravityTransport(
         return { status: "delivered" };
       },
     });
+    // A mode picked while the prompt runs changes the session's mode. Full
+    // access is agy's process flag, so moving to or from it waits for the
+    // next turn. agy ends its turn on a refusal, so open cards are not
+    // withdrawn: each is answered under the new mode's rule, and one the
+    // mode would not ask about is allowed and runs in this turn.
+    const liveMode = ctx.openLivePermissionMode({
+      conversationSystem: "antigravity",
+      applySavedMode: async () => {
+        const mode = getAntigravityPermissionModePref();
+        if (mode === "full-access" || launch.skipPermissions)
+          return { status: "next_turn" };
+        if (session.state.modeId !== mode) {
+          await client.setMode(session.sessionId, mode);
+          session.state.modeId = mode;
+        }
+        sessionMode = mode;
+        const writesAllowed = mode === "auto" || mode === "accept-edits";
+        const modeLabel =
+          getAntigravityPermissionOptions().find(
+            (option) => option.selectionKey === `antigravity:${mode}`,
+          )?.fullLabel || mode;
+        for (const ask of Array.from(openAsks)) {
+          const asked = ask.zoteroTool
+            ? !zoteroToolRunsUnasked(ask.zoteroTool, writesAllowed)
+            : agyAsksInMode(mode, ask.kind);
+          if (!asked) ask.settle(buildPermissionModeAllowance(modeLabel));
+        }
+        return { status: "applied" };
+      },
+    });
     try {
       let result: Awaited<ReturnType<typeof client.prompt>>;
       try {
@@ -768,6 +836,7 @@ export function createAntigravityTransport(
         });
       } finally {
         steering.close();
+        liveMode.close();
       }
       await mapping;
       if (result.stopReason === "cancelled" && signal?.aborted) {
@@ -805,6 +874,7 @@ export function createAntigravityTransport(
         cwd,
         sessionMode: resolveAntigravitySessionMode(mode),
         rawPdfMode: Boolean(request.localDocuments?.length),
+        prompt: await renderExternalRuntimePrompt("antigravity", request),
       };
     },
     zoteroMcp: {
@@ -813,9 +883,9 @@ export function createAntigravityTransport(
         buildExternalRuntimeZoteroMcpScope(request, profileSignature, {
           runtimeAuthority: "antigravity",
           contentInputs: ANTIGRAVITY_CONTENT_INPUTS,
-          // agy cannot be called for a sub-read; a full read needs the
-          // reader model the user picked for Antigravity.
-          exhaustiveReadBackend: "unavailable",
+          // A paper is read in a tool-free agy session of its own
+          // (readerCompletion.ts), or by the reader model the user picked.
+          exhaustiveReadBackend: "antigravity_session",
         }),
       scopeToken: resolveClaudeBridgeMcpScopeToken,
       buildServerConfig: ({ profileSignature, scopeToken, rawPdfMode }) => {

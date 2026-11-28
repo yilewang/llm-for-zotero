@@ -845,6 +845,8 @@ describe("workflow: standalone side panel", function () {
     assert.deepEqual(readOnly.composer!.toolButtons, [
       "Add this paper to main chat",
       "Open as main chat",
+      // More still opens Text size: it only changes how the chat reads.
+      "\u22EF",
     ]);
     assert.equal(readOnly.composer!.statusClass, "llm-status");
 
