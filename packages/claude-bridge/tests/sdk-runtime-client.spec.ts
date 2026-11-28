@@ -892,7 +892,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(remainingTypes).toContain("final");
   });
 
-  it("omits host permission callback in yolo/bypass mode", async () => {
+  it("keeps the host permission callback in yolo/bypass mode, for a stricter mode set mid-turn", async () => {
     let seenOptions: Record<string, unknown> = {};
     const runtime = new ClaudeAgentSdkRuntimeClient({
       queryImpl(args) {
@@ -921,7 +921,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
 
     expect(seenOptions.permissionMode).toBe("bypassPermissions");
     expect(seenOptions.allowDangerouslySkipPermissions).toBe(true);
-    expect(seenOptions.canUseTool).toBeUndefined();
+    expect(typeof seenOptions.canUseTool).toBe("function");
     expect(globalPermissionStore.pendingCount()).toBe(0);
   });
 
@@ -1033,7 +1033,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       [
         ["default", true],
         ["auto", true],
-        ["bypassPermissions", false],
+        ["bypassPermissions", true],
       ].flatMap(([permissionMode, hasCanUseTool]) => [
         {
           permissionMode,

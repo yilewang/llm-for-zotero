@@ -52,6 +52,7 @@ import {
 import { disposeSetupHandlers } from "./modules/contextPanel/setupHandlers";
 import { clearQueuedFollowUpState } from "./modules/contextPanel/queuedFollowUps";
 import { clearTurnSteeringState } from "./agent/steering/turnSteering";
+import { clearLivePermissionModeState } from "./agent/steering/livePermissionMode";
 import { closeAllAddonDialogs } from "./utils/dialogRegistry";
 import { closeAllTornChatWindows } from "./modules/contextPanel/tornChatWindows";
 import {
@@ -922,6 +923,7 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   }
   await runShutdownStep("queued follow-ups", clearQueuedFollowUpState);
   await runShutdownStep("turn steering", clearTurnSteeringState);
+  await runShutdownStep("live permission mode", clearLivePermissionModeState);
   await runShutdownStep("panel state", clearAllState);
   await runShutdownStep("panel surfaces", () => {
     disposePanelSurfaces?.();

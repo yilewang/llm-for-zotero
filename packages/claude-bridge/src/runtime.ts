@@ -26,6 +26,15 @@ export type RuntimeSteerResult =
       message?: string;
     };
 
+/** The answer to a permission mode change for a running turn. */
+export type RuntimePermissionModeResult =
+  | { status: "applied" }
+  | {
+      status: "rejected";
+      reason: "no_active_turn" | "failed";
+      message?: string;
+    };
+
 export interface ProviderEvent {
   type: ProviderEventType;
   payload: JsonObject;
@@ -164,6 +173,11 @@ export interface ClaudeCodeRuntimeClient {
     conversationKey: string;
     text: string;
   }): Promise<RuntimeSteerResult>;
+  /** Changes the permission mode of the conversation's running turn. */
+  setPermissionMode?(params: {
+    conversationKey: string;
+    permissionMode: string;
+  }): Promise<RuntimePermissionModeResult>;
   invalidateAllHotRuntimes?(): Promise<void>;
   listCommands?(options?: {
     settingSources?: Array<"user" | "project" | "local">;

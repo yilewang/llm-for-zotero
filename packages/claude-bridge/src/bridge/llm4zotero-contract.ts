@@ -100,6 +100,15 @@ export interface Llm4ZoteroSteerTurnRequest {
   scopeLabel?: string;
 }
 
+/** Changes the permission mode of the conversation's running turn. */
+export interface Llm4ZoteroSetPermissionModeRequest {
+  conversationKey: string | number;
+  permissionMode: string;
+  scopeType?: "paper" | "open" | "folder" | "tag" | "tagset" | "custom";
+  scopeId?: string;
+  scopeLabel?: string;
+}
+
 export interface Llm4ZoteroSessionInvalidationRequest {
   conversationKey: string | number;
   scopeType?: "paper" | "open" | "folder" | "tag" | "tagset" | "custom";

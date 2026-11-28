@@ -13,6 +13,7 @@ import {
   syncTaskAnswerCitations,
   taskTurnIndexFor,
 } from "../taskProgress/store";
+import { readPermissionModeWithdrawal } from "../../../agent/steering/livePermissionMode";
 /**
  * Agent mode execution engine.
  *
@@ -600,10 +601,18 @@ export function createAgentTurnEventHandler(
         settledConfirmationIds.add(event.requestId);
         closeInlineConfirmationCard(body, ui, event.requestId);
         queueRefresh();
-        setStatusSafely(
-          event.approved ? "Approval sent" : "Action denied",
-          "sending",
-        );
+        {
+          // A card a mode change withdrew or allowed is no refusal.
+          const modeChange = readPermissionModeWithdrawal(event);
+          setStatusSafely(
+            modeChange
+              ? `Re-checking under ${modeChange.modeLabel}`
+              : event.approved
+                ? "Approval sent"
+                : "Action denied",
+            "sending",
+          );
+        }
         return;
       case "message_delta": {
         // The answer is streaming: the row says so and an open overlay

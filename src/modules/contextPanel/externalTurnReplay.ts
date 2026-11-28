@@ -41,6 +41,9 @@ import {
   enqueueConversationCleanupJob,
 } from "../../core/conversations/conversationCleanupJobs";
 import { getCoreAgentRuntime } from "../../agent";
+import { applySavedPermissionModeToRunningTurns } from "../../agent/steering/livePermissionMode";
+import { setClaudePermissionModePref } from "../../claudeCode/prefs";
+import type { ClaudePermissionMode } from "../../shared/claudePermissionMode";
 import {
   bindClaudeBridgeConversationSystem,
   createExternalBackendBridgeRuntime,
@@ -84,6 +87,15 @@ export type FakeBridgeStep =
   | {
       steer: string;
       answer: { status: "delivered" } | { status: "rejected"; reason: string };
+    }
+  /**
+   * The user picks `switchMode` in the footer while the turn runs: the mode
+   * is saved and applied to running turns; the fake bridge answers
+   * `/set-permission-mode` with `answer`.
+   */
+  | {
+      switchMode: ClaudePermissionMode;
+      answer: { status: "applied" } | { status: "rejected"; reason: string };
     };
 
 /** One retry after the turn; several run in order. */
@@ -161,7 +173,16 @@ export type ExternalTurnResult = {
     turnContext: string;
   } | null;
   /** Answers the plugin sent to `/resolve-confirmation`. */
-  confirmationAnswers: Array<{ requestId: string; approved: boolean }>;
+  confirmationAnswers: Array<{
+    requestId: string;
+    approved: boolean;
+    actionId?: string;
+    data?: unknown;
+  }>;
+  /** Bodies the plugin sent to `/set-permission-mode`. */
+  setModeRequests: Array<Record<string, unknown>>;
+  /** What applying the mode answered, per `switchMode` step. */
+  modeSwitchResults: Array<{ applied: number; deferred: number }>;
   /** Results of `mcpCall` steps: the JSON-RPC result or error text. */
   mcpCallResults: Array<{ ok: boolean; text: string }>;
   /** Whether the turn's MCP scope still answered after the turn. */
@@ -255,8 +276,11 @@ type ScriptState = {
 
   payload: Record<string, unknown> | null;
   localDocumentPaths: string[][];
-  confirmationAnswers: Array<{ requestId: string; approved: boolean }>;
+  confirmationAnswers: ExternalTurnResult["confirmationAnswers"];
   confirmationWaiters: Array<() => void>;
+  setModeAnswers: Array<Record<string, unknown>>;
+  setModeRequests: Array<Record<string, unknown>>;
+  modeSwitchResults: Array<{ applied: number; deferred: number }>;
   mcpCallResults: Array<{ ok: boolean; text: string }>;
   abort: () => void;
   bump: () => void;
@@ -399,6 +423,12 @@ function streamScript(
         } else if ("steer" in step) {
           state.steerAnswers.push(step.answer);
           state.steerResults.push(await state.steer(step.steer));
+        } else if ("switchMode" in step) {
+          state.setModeAnswers.push(step.answer);
+          setClaudePermissionModePref(step.switchMode);
+          state.modeSwitchResults.push(
+            await applySavedPermissionModeToRunningTurns("claude_code"),
+          );
         }
       }
     } finally {
@@ -487,6 +517,10 @@ function installFakeBridgeFetch(state: ScriptState): () => void {
       state.steerRequests.push(body);
       return jsonResponse(200, state.steerAnswers.shift() ?? {});
     }
+    if (path === "/set-permission-mode") {
+      state.setModeRequests.push(body);
+      return jsonResponse(200, state.setModeAnswers.shift() ?? {});
+    }
     if (path.startsWith("/session-info?")) {
       // The session the real bridge reports after a turn; the panel saves
       // its id on the chat.
@@ -547,6 +581,10 @@ function installFakeBridgeFetch(state: ScriptState): () => void {
       state.confirmationAnswers.push({
         requestId: String(body.requestId || ""),
         approved: Boolean(body.approved),
+        ...(typeof body.actionId === "string"
+          ? { actionId: body.actionId }
+          : {}),
+        ...(body.data !== undefined ? { data: body.data } : {}),
       });
       for (const wake of state.confirmationWaiters.splice(0)) wake();
       return jsonResponse(200, { ok: true });
@@ -609,6 +647,9 @@ export async function exerciseClaudeBridgeTurn(
     payload: null,
     confirmationAnswers: [],
     confirmationWaiters: [],
+    setModeAnswers: [],
+    setModeRequests: [],
+    modeSwitchResults: [],
     mcpCallResults: [],
     abort: () => deps.currentAbortController(key)?.abort(),
     bump: () => void bumpConversationWriteGeneration(key),
@@ -968,6 +1009,8 @@ export async function exerciseClaudeBridgeTurn(
       runtimeCalls,
       steerRequests: state.steerRequests,
       steerResults: state.steerResults,
+      setModeRequests: state.setModeRequests,
+      modeSwitchResults: state.modeSwitchResults,
       steerableAfterTurn: canSteerTurn(key),
       localDocumentPaths: state.localDocumentPaths,
     };

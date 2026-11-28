@@ -8,7 +8,7 @@ const ZOTERO_SERVER = "llm_for_zotero_profile_abc123";
  * 2026-10-31; only the server name and the ids differ): a library_update
  * that proposes one tag on a fixture item.
  */
-function zoteroWriteApproval(itemId: number, tag: string) {
+export function zoteroWriteApproval(itemId: number, tag: string) {
   return {
     method: "mcpServer/elicitation/request",
     params: {

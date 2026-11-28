@@ -30,9 +30,12 @@ import {
   type AcpToolCall,
 } from "../shared/acpProtocol";
 import type { AgentRuntime } from "../agent/runtime";
+import { buildPermissionModeAllowance } from "../agent/steering/livePermissionMode";
+import { getAntigravityPermissionOptions } from "../shared/permissionOptions";
 import type {
   AgentEvent,
   AgentPendingAction,
+  AgentConfirmationResolution,
   AgentRuntimeOutcome,
   AgentRuntimeRequest,
 } from "../agent/types";
@@ -135,6 +138,38 @@ const ANTIGRAVITY_CONTENT_INPUTS: AgentContentInputCapabilities = {
   images: true,
   pdfDocuments: false,
   nativeFiles: false,
+};
+
+/**
+ * The tool kinds agy asks about in each session mode, as observed in agy
+ * (Zotero tools aside: agy asks before every MCP tool, and the plugin
+ * applies the chip to them). An unknown kind counts as asked.
+ */
+const AGY_ASKED_KINDS: Record<string, ReadonlySet<string>> = {
+  default: new Set(["edit", "delete", "move", "execute", "mcp"]),
+  plan: new Set(["edit", "delete", "move", "execute", "mcp"]),
+  "accept-edits": new Set(["delete", "execute", "mcp"]),
+  auto: new Set(["delete"]),
+};
+
+function agyAsksInMode(mode: string, kind: string | undefined): boolean {
+  return AGY_ASKED_KINDS[mode]?.has(kind || "") ?? true;
+}
+
+/** A Zotero tool the chip lets run without asking in this mode. */
+function zoteroToolRunsUnasked(tool: string, writesAllowed: boolean): boolean {
+  return (
+    (ZOTERO_MCP_SAFE_READ_TOOL_NAMES as readonly string[]).includes(tool) ||
+    (writesAllowed &&
+      !(ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES as readonly string[]).includes(tool))
+  );
+}
+
+/** An agy permission card that is open, with what it asks about. */
+type OpenAgyAsk = {
+  kind: string | undefined;
+  zoteroTool: string | null;
+  settle: (resolution: AgentConfirmationResolution) => void;
 };
 
 const DENIED_TURN_TEXT =
@@ -596,7 +631,9 @@ function createPermissionHandler(options: {
    * that reach the computer itself (commands, files, scripts) are not
    * library writes: outside full access they always ask.
    */
-  allowZoteroWrites: boolean;
+  allowZoteroWrites: () => boolean;
+  /** The turn's open cards, which a mode change answers (openAsks). */
+  openAsks: Set<OpenAgyAsk>;
   /** Files agy reads without asking (see isFreeFileRead). */
   freeReads: {
     attachedPaths: readonly string[];
@@ -604,8 +641,14 @@ function createPermissionHandler(options: {
   };
   onDenied: () => void;
 }) {
-  const { ctx, zoteroServerName, onDenied, freeReads, allowZoteroWrites } =
-    options;
+  const {
+    ctx,
+    zoteroServerName,
+    onDenied,
+    freeReads,
+    allowZoteroWrites,
+    openAsks,
+  } = options;
   return async (
     params: AcpRequestPermissionParams,
     signal: AbortSignal,
@@ -614,25 +657,24 @@ function createPermissionHandler(options: {
       ? zoteroToolNameOf(params.toolCall, zoteroServerName)
       : null;
     // The Zotero tools' reads are safe; their writes follow the chip.
-    if (
-      zoteroTool &&
-      ((ZOTERO_MCP_SAFE_READ_TOOL_NAMES as readonly string[]).includes(
-        zoteroTool,
-      ) ||
-        (allowZoteroWrites &&
-          !(ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES as readonly string[]).includes(
-            zoteroTool,
-          )))
-    ) {
+    if (zoteroTool && zoteroToolRunsUnasked(zoteroTool, allowZoteroWrites())) {
       return chooseOption(params.options, true);
     }
     if (isFreeFileRead(params.toolCall, freeReads)) {
       return chooseOption(params.options, true);
     }
-    const resolution = await ctx.requestInteraction(
-      buildAntigravityPermissionAction(params),
-      signal,
-    );
+    // While the card is open, a mode change may answer it (openAsks).
+    let open: OpenAgyAsk | undefined;
+    const resolution = await ctx
+      .requestInteraction(buildAntigravityPermissionAction(params), signal, {
+        onOpen: (settle) => {
+          open = { kind: params.toolCall.kind, zoteroTool, settle };
+          openAsks.add(open);
+        },
+      })
+      .finally(() => {
+        if (open) openAsks.delete(open);
+      });
     if (!resolution.approved) onDenied();
     return chooseOption(params.options, Boolean(resolution.approved));
   };
@@ -716,14 +758,17 @@ export function createAntigravityTransport(
       request,
       [historyTranscript, prepared.prompt.turn].filter(Boolean).join("\n\n"),
     );
+    // The session's mode now; a mode picked mid-turn changes it.
+    let sessionMode = prepared.sessionMode;
+    const openAsks = new Set<OpenAgyAsk>();
     const stopPermissions = client.setPermissionHandler(
       session.sessionId,
       createPermissionHandler({
         ctx,
         zoteroServerName,
-        allowZoteroWrites:
-          prepared.sessionMode === "auto" ||
-          prepared.sessionMode === "accept-edits",
+        allowZoteroWrites: () =>
+          sessionMode === "auto" || sessionMode === "accept-edits",
+        openAsks,
         freeReads: {
           attachedPaths: input.attachedPaths,
           readableRoots: [getZoteroDataDirectory()],
@@ -753,6 +798,36 @@ export function createAntigravityTransport(
         return { status: "delivered" };
       },
     });
+    // A mode picked while the prompt runs changes the session's mode. Full
+    // access is agy's process flag, so moving to or from it waits for the
+    // next turn. agy ends its turn on a refusal, so open cards are not
+    // withdrawn: each is answered under the new mode's rule, and one the
+    // mode would not ask about is allowed and runs in this turn.
+    const liveMode = ctx.openLivePermissionMode({
+      conversationSystem: "antigravity",
+      applySavedMode: async () => {
+        const mode = getAntigravityPermissionModePref();
+        if (mode === "full-access" || launch.skipPermissions)
+          return { status: "next_turn" };
+        if (session.state.modeId !== mode) {
+          await client.setMode(session.sessionId, mode);
+          session.state.modeId = mode;
+        }
+        sessionMode = mode;
+        const writesAllowed = mode === "auto" || mode === "accept-edits";
+        const modeLabel =
+          getAntigravityPermissionOptions().find(
+            (option) => option.selectionKey === `antigravity:${mode}`,
+          )?.fullLabel || mode;
+        for (const ask of Array.from(openAsks)) {
+          const asked = ask.zoteroTool
+            ? !zoteroToolRunsUnasked(ask.zoteroTool, writesAllowed)
+            : agyAsksInMode(mode, ask.kind);
+          if (!asked) ask.settle(buildPermissionModeAllowance(modeLabel));
+        }
+        return { status: "applied" };
+      },
+    });
     try {
       let result: Awaited<ReturnType<typeof client.prompt>>;
       try {
@@ -761,6 +836,7 @@ export function createAntigravityTransport(
         });
       } finally {
         steering.close();
+        liveMode.close();
       }
       await mapping;
       if (result.stopReason === "cancelled" && signal?.aborted) {
