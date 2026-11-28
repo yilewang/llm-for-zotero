@@ -271,6 +271,13 @@ export type StandaloneSidePanelDeps = {
     | "resolveScopeLabel"
     | "showRuntimeLabel"
   >;
+  /**
+   * One chat by its key, as the history list shows it, however far down the
+   * list it is; null when the list would not show it.
+   */
+  loadHistoryEntry: (
+    conversationKey: number,
+  ) => Promise<ConversationHistoryEntry | null>;
   /** The portal item a history entry's conversation renders on. */
   buildHistoryEntryItem: (
     entry: ConversationHistoryEntry,
@@ -1565,11 +1572,8 @@ export function createStandaloneSidePanel(
     if (disposed || !tabsState.open) return;
     if (!Number.isFinite(previousKey) || previousKey <= 0) return;
     if (previousKey === deps.getMainContext().conversationKey) return;
-    const entries = await deps.historyList.loadEntries();
+    const previous = await deps.loadHistoryEntry(previousKey);
     if (disposed || !tabsState.open) return;
-    const previous = entries.find(
-      (candidate) => candidate.conversationKey === previousKey,
-    );
     if (previous) restoreReadOnlyTab(previous, index);
   };
 
@@ -2541,10 +2545,7 @@ export function createStandaloneSidePanel(
     if (conversationKey === deps.getMainContext().conversationKey) {
       return Boolean(flash());
     }
-    const entries = await deps.historyList.loadEntries();
-    const entry = entries.find(
-      (candidate) => candidate.conversationKey === conversationKey,
-    );
+    const entry = await deps.loadHistoryEntry(conversationKey);
     if (!entry || disposed) return false;
     if (!(await deps.openAsMainChat(entry))) return false;
     // The main chat draws the switched-to chat on its own time.

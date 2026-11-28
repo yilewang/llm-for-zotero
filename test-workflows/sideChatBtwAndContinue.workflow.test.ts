@@ -83,12 +83,13 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
     table: "paper" | "global",
     key: number,
     title: string,
+    lastActivityAt = Date.now(),
   ) {
     await Zotero.DB.queryAsync(
       `UPDATE llm_for_zotero_${table}_conversations
           SET user_turn_count = 1, title = ?, last_activity_at = ?
         WHERE conversation_key = ?`,
-      [title, Date.now(), key],
+      [title, lastActivityAt, key],
     );
   }
 
@@ -398,5 +399,76 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
     assert.deepEqual(await storedTexts(promotedKey), [QUESTION, ANSWER]);
     const link = await getConversationForkLink(promotedKey);
     assert.equal(link?.sourceConversationKey, mainKey);
+  });
+
+  it("shows an old main chat read-only after Continue, behind more than a hundred newer chats", async function () {
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Side chat continue old main",
+      pdfTitle: "Side chat continue old main PDF",
+      pages: ["Side chat continue old main: one short page of text."],
+    });
+    fixtures.push(fixture);
+    await api.openStandaloneForItem(fixture.parentItemId);
+    await api.clickStandaloneTab("open");
+    await api.startNewStandaloneConversation();
+    const seeded = await api.seedStandaloneConversation([
+      { role: "user", text: "continue-old-main-question" },
+      { role: "assistant", text: "continue-old-main-answer" },
+    ]);
+    const mainKey = Number(seeded.conversationKey);
+    const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+    await markListed(
+      "global",
+      mainKey,
+      "Continue old main chat",
+      Date.now() - YEAR_MS,
+    );
+    // More newer chats than the History list holds, so the main chat is not
+    // among the chats that list shows.
+    const newer = [];
+    try {
+      for (let index = 0; index < 101; index++) {
+        newer.push(
+          await api.seedHistoryConversation({
+            system: "upstream",
+            kind: "global",
+            userText: `continue-old-main-newer-${index}`,
+            assistantText: `continue-old-main-newer-answer-${index}`,
+          }),
+        );
+      }
+
+      await api.clickStandaloneSidePanelControl("toggle");
+      await api.clickStandaloneSidePanelControl("new-sidechat");
+      const QUESTION = "continue-old-main-side-question";
+      const ANSWER = "continue-old-main-side-answer";
+      await api.sendStandaloneSideChat(QUESTION);
+      const stream = await provider.waitForStream(QUESTION, 20_000);
+      stream.push(ANSWER);
+      stream.finish();
+      await waitForSide(
+        (state) =>
+          Boolean(
+            state.sideChat?.messageTexts.some((text) =>
+              text.includes(ANSWER),
+            ) && !state.sideChat.continueDisabled,
+          ),
+        "the side answer arrives",
+        30_000,
+      );
+
+      await api.clickStandaloneSidePanelControl("sidechat-continue-main");
+      await waitForSide(
+        (state) =>
+          state.main.conversationKey !== mainKey &&
+          state.main.conversationKey > 0 &&
+          state.readOnly?.conversationKey === mainKey,
+        "the old main chat shows read-only",
+      );
+    } finally {
+      for (const chat of newer) {
+        await api.deleteSeededHistoryConversation(chat);
+      }
+    }
   });
 });
