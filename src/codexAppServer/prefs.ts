@@ -1,9 +1,3 @@
-declare const Services:
-  | {
-      prefs?: { prefHasUserValue?: (key: string) => boolean };
-    }
-  | undefined;
-
 import {
   isRuntimeConversationSystemEnabled,
   setRuntimeConversationSystemEnabled,
@@ -32,6 +26,7 @@ import {
 } from "./permissionState";
 import {
   getZoteroPrefs,
+  prefHasUserValue,
   prefKey,
   readPositiveIntMapPref,
   readPositiveIntPref,
@@ -41,20 +36,6 @@ import {
 } from "../utils/pluginPrefs";
 
 export type CodexNativeSkillMode = "native" | "legacy" | "off";
-
-export function codexPrefHasUserValue(key: string): boolean {
-  try {
-    if (getZoteroPrefs()?.prefHasUserValue) {
-      return Boolean(getZoteroPrefs()?.prefHasUserValue?.(prefKey(key)));
-    }
-    if (typeof Services !== "undefined" && Services?.prefs?.prefHasUserValue) {
-      return Boolean(Services.prefs.prefHasUserValue(prefKey(key)));
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
 
 function setJsonPref(key: string, value: Record<string, number>): void {
   writePref(key, JSON.stringify(value));
@@ -118,7 +99,7 @@ export type CodexPermissionStatePreference = {
 };
 
 export function readCodexPermissionStatePref(): CodexPermissionStatePreference {
-  const hasUserValue = codexPrefHasUserValue("codexAppServerPermissionState");
+  const hasUserValue = prefHasUserValue("codexAppServerPermissionState");
   const raw = readStringPref("codexAppServerPermissionState").trim();
   if (!raw) {
     return {

@@ -12,8 +12,11 @@ export type ZoteroPrefsAPI = {
   get?: (key: string, global?: boolean) => unknown;
   set?: (key: string, value: unknown, global?: boolean) => void;
   clear?: (key: string, global?: boolean) => void;
-  prefHasUserValue?: (key: string) => boolean;
 };
+
+declare const Services:
+  | { prefs?: { prefHasUserValue?: (key: string) => boolean } }
+  | undefined;
 
 /** Zotero's preference store, or null outside Zotero. */
 export function getZoteroPrefs(): ZoteroPrefsAPI | null {
@@ -26,6 +29,21 @@ export function getZoteroPrefs(): ZoteroPrefsAPI | null {
 /** The full name of one of the plugin's preferences. */
 export function prefKey(key: string): string {
   return `${config.prefsPrefix}.${key}`;
+}
+
+/**
+ * Whether the user saved a value for the preference, as opposed to it
+ * holding the shipped default. Outside Zotero this is false.
+ */
+export function prefHasUserValue(key: string): boolean {
+  try {
+    return Boolean(
+      typeof Services !== "undefined" &&
+      Services?.prefs?.prefHasUserValue?.(prefKey(key)),
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The preference when it holds a string, otherwise "". */

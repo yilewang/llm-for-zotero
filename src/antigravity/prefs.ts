@@ -214,7 +214,7 @@ export function getAntigravityPermissionModePref(): AntigravityPermissionMode {
   const value = String(
     getZoteroPrefs()?.get?.(prefKey(PERMISSION_MODE_PREF), true) || "",
   ).trim();
-  return isAntigravityPermissionMode(value) ? value : "default";
+  return isAntigravityPermissionMode(value) ? value : "auto";
 }
 
 export function setAntigravityPermissionModePref(

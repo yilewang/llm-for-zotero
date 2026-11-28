@@ -3,7 +3,8 @@ import {
   type PermissionOption,
 } from "../shared/permissionOptions";
 import {
-  normalizeClaudePermissionMode,
+  FALLBACK_CLAUDE_PERMISSION_MODE,
+  isClaudePermissionMode,
   type ClaudePermissionMode,
 } from "../shared/claudePermissionMode";
 import { claudeBridgeFetch } from "./bridgeProcess";
@@ -56,8 +57,8 @@ export async function fetchClaudePermissionModeCatalog(params: {
   const options = modes.flatMap((entry) => {
     if (!entry || typeof entry !== "object") return [];
     const record = entry as Record<string, unknown>;
-    const id = normalizeClaudePermissionMode(record.id);
-    if (record.id !== id) return [];
+    const id = record.id;
+    if (!isClaudePermissionMode(id)) return [];
     return [
       buildClaudePermissionOption({
         id,
@@ -94,8 +95,16 @@ export function reconcileClaudePermissionMode(params: {
     (option) => option.selectionKey === `claude:${params.selectedId}`,
   );
   if (selected?.available) return { selectedId: params.selectedId };
+  const fallback = params.options.find(
+    (option) =>
+      option.selectionKey === `claude:${FALLBACK_CLAUDE_PERMISSION_MODE}` &&
+      option.available,
+  )
+    ? FALLBACK_CLAUDE_PERMISSION_MODE
+    : "default";
+  const fallbackLabel = fallback === "default" ? "Default" : "Accept edits";
   return {
-    selectedId: "default",
-    warning: `${selected?.fullLabel || params.selectedId} is unavailable. Claude Code permission mode was reset to Default.`,
+    selectedId: fallback,
+    warning: `${selected?.fullLabel || params.selectedId} is unavailable. Claude Code permission mode was reset to ${fallbackLabel}.`,
   };
 }

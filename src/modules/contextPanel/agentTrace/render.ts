@@ -1,5 +1,6 @@
 import { fnv1a32, fnv1a32Raw } from "../../../utils/fnv1a";
 import { openWebSourceLink } from "../webSourcesSidePanel";
+import { readPermissionModeWithdrawal } from "../../../agent/steering/livePermissionMode";
 import { CONTENT_FLAT_SCOPE_CLASS } from "../contentChrome";
 import type {
   AgentActionSummaryResultCard,
@@ -3897,9 +3898,20 @@ function summarizeAgentTraceConfirmationResolved(
   approved: boolean,
   actionId: string | undefined,
   request?: AgentTraceRequestSummary,
+  data?: unknown,
 ): AgentTraceSummaryRow {
   const toolName = action.toolName;
   const label = toolLabelFromEvent(toolName);
+  // Withdrawn by a permission mode change: the agent calls the tool again
+  // and the runtime checks it under the new mode (livePermissionMode.ts).
+  const withdrawal = readPermissionModeWithdrawal({ actionId, data });
+  if (withdrawal) {
+    return {
+      kind: "tool",
+      icon: "↻",
+      text: `Re-checking ${label} under ${withdrawal.modeLabel}`,
+    };
+  }
   const selectedActionLabel =
     action.actions?.find((entry) => entry.id === actionId)?.label ||
     (approved ? action.confirmLabel : action.cancelLabel);
@@ -5068,6 +5080,7 @@ function appendSharedAgentTraceEvent(
           entry.payload.approved,
           entry.payload.actionId,
           ctx.requestSummary,
+          entry.payload.data,
         ),
         ...(action.interaction === "user_input"
           ? {
