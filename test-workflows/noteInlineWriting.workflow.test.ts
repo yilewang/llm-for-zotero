@@ -355,7 +355,8 @@ describe("workflow: inline writing popup in the note editor", function () {
       )
         .filter((node) => (node as HTMLElement).offsetParent !== null)
         .map((node) => node.getAttribute("data-llm-note-inline-action")),
-      ["rewrite", "expand", "proofread", "ask-in-sidebar", "send"],
+      // The library pane gives its sidebar to the note: no Ask in sidebar.
+      ["rewrite", "expand", "proofread", "send"],
     );
     assert.ok(card.querySelector("[data-llm-note-inline-composer]"));
     assert.equal(
@@ -573,11 +574,26 @@ describe("workflow: inline writing popup in the note editor", function () {
     );
   });
 
-  /** Selects SOURCE in the open note and hands it to the paper's chat. */
+  it("offers Ask in sidebar in the note's own tab, where the chat sits beside the note", async function () {
+    const win = Zotero.getMainWindow() as any;
+    const tab = await openEditorTab(fixture.noteItemId);
+    try {
+      tab.select(SOURCE);
+      const card = (await until(() => tab.card(), "the popup"))!;
+      assert.ok(
+        card.querySelector("[data-llm-note-inline-action='ask-in-sidebar']"),
+      );
+    } finally {
+      win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
+      win.Zotero_Tabs.select("zotero-pane");
+    }
+  });
+
+  /** Selects SOURCE in the note's tab and hands it to the paper's chat. */
   async function handSelectionToSidebar() {
     // The paper's chat, mounted in the main window as the side pane holds it.
     const panel = await api().renderPanelForItem(fixture.parentItemId);
-    const editor = await openEditor(fixture.noteItemId);
+    const editor = await openEditorTab(fixture.noteItemId);
     editor.select(SOURCE);
     const card = (await until(() => editor.card(), "the card"))!;
     (
@@ -598,6 +614,9 @@ describe("workflow: inline writing popup in the note editor", function () {
       await delay(50);
       diagnostics = await api().getDiagnostics(panel.panelId);
     }
+    const win = Zotero.getMainWindow() as any;
+    win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
+    win.Zotero_Tabs.select("zotero-pane");
     return { panel, diagnostics };
   }
 
@@ -638,7 +657,7 @@ describe("workflow: inline writing popup in the note editor", function () {
       assert.equal(library.conversationKind, "global");
       const notePanel = await api().renderPanelForItem(standalone.noteItemId);
 
-      const editor = await openEditor(standalone.noteItemId);
+      const editor = await openEditorTab(standalone.noteItemId);
       editor.select(SOURCE);
       const card = (await until(() => editor.card(), "the card"))!;
       (
@@ -669,6 +688,10 @@ describe("workflow: inline writing popup in the note editor", function () {
         "the library chat is not the note's chat",
       );
     } finally {
+      const win = Zotero.getMainWindow() as any;
+      if (win.Zotero_Tabs.selectedID !== "zotero-pane")
+        win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
+      win.Zotero_Tabs.select("zotero-pane");
       await api().cleanupFixture(standalone);
     }
   });
@@ -754,7 +777,8 @@ describe("workflow: inline writing popup in the note editor", function () {
     const card = (await until(() => editor.card(), "the popup"))!;
     const rowMenu = openShortcutMenu(
       card,
-      card.querySelector("[data-llm-note-inline-action='ask-in-sidebar']")!,
+      card.querySelector("[data-llm-note-inline-action='proofread']")!
+        .parentElement!,
     );
     assert.deepEqual(
       rowMenu.map((entry) => entry.action),
