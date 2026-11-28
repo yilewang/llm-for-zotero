@@ -1,10 +1,11 @@
 /**
- * Shared helpers for the live runtime tests (upstream, Claude Code, Codex)
- * and the DB upgrade phases.
+ * Shared helpers for the live runtime tests (upstream, Claude Code, Codex,
+ * Antigravity) and the DB upgrade phases.
  *
  * This file only imports types from src, so a copy of it runs against an
  * older checkout too (the DB upgrade runner copies it next to its tests).
  */
+import type { ConversationSystem } from "../../src/core/conversations/conversationSystems";
 import type {
   WorkflowTestApi,
   WorkflowTestConversationPersistenceSnapshot,
@@ -17,20 +18,20 @@ declare const Services: any;
 export const PREF_PREFIX = "extensions.zotero.llmforzotero";
 export const LIVE_MODEL_ENTRY_ID = "live-runtime-model";
 
-export type LiveSystem = "upstream" | "claude_code" | "codex";
+/**
+ * Every conversation system the plugin ships. The tables below are keyed by
+ * it, so adding a runtime to the plugin fails the type check until the live
+ * runtime tests cover that runtime too.
+ */
+export type LiveSystem = ConversationSystem;
 export type LiveKind = "paper" | "library";
-
-export const LIVE_SYSTEMS: readonly LiveSystem[] = [
-  "upstream",
-  "claude_code",
-  "codex",
-];
 
 /** The persisted message table of each conversation store. */
 export const MESSAGE_TABLES: Record<LiveSystem, string> = {
   upstream: "llm_for_zotero_chat_messages",
   claude_code: "llm_for_zotero_claude_messages",
   codex: "llm_for_zotero_codex_messages",
+  antigravity: "llm_for_zotero_antigravity_messages",
 };
 
 /** The persisted catalog tables of each conversation store. */
@@ -41,7 +42,12 @@ export const CATALOG_TABLES: Record<LiveSystem, string[]> = {
   ],
   claude_code: ["llm_for_zotero_claude_conversations"],
   codex: ["llm_for_zotero_codex_conversations"],
+  antigravity: ["llm_for_zotero_antigravity_conversations"],
 };
+
+export const LIVE_SYSTEMS: readonly LiveSystem[] = Object.keys(
+  MESSAGE_TABLES,
+) as LiveSystem[];
 
 export function env(name: string): string {
   try {
@@ -77,9 +83,9 @@ export function randomTag(): string {
 
 /**
  * The prefs a live runtime turn needs in a fresh scaffold profile: the
- * upstream model entry from the live credentials, both runtimes enabled, and
- * the Codex binary and model. Values come from env so no user path is
- * committed.
+ * upstream model entry from the live credentials, every runtime enabled, and
+ * the runtime binaries and models. Values come from env so no user path is
+ * committed; an unset Antigravity path lets the plugin look agy up.
  */
 export function liveRuntimePrefs(
   system: LiveSystem,
@@ -88,16 +94,21 @@ export function liveRuntimePrefs(
 ): Record<string, unknown> {
   const codexPath = env("LLM_FOR_ZOTERO_LIVE_CODEX_PATH");
   const claudeModel = env("LLM_FOR_ZOTERO_LIVE_CLAUDE_MODEL");
+  const antigravityPath = env("LLM_FOR_ZOTERO_LIVE_ANTIGRAVITY_PATH");
+  const antigravityModel = env("LLM_FOR_ZOTERO_LIVE_ANTIGRAVITY_MODEL");
   return {
     conversationSystem: system,
     enableClaudeCodeMode: true,
     enableCodexAppServerMode: true,
+    enableAntigravityMode: true,
+    ...(antigravityPath ? { antigravityBinaryPath: antigravityPath } : {}),
+    ...(antigravityModel ? { antigravityRuntimeModel: antigravityModel } : {}),
     modelProviderGroups: JSON.stringify([
       {
         id: "live-runtime-provider",
         apiBase: credentials.apiBase,
         apiKey: credentials.apiKey,
-        authMode: "api_key",
+        authMode: credentials.authMode ?? "api_key",
         providerProtocol: credentials.providerProtocol,
         models: [
           {
