@@ -93,6 +93,7 @@ import {
   renderPendingActionCard,
   renderAgentTrace,
   disposeAgentTrace,
+  buildAgentTraceDisplayItems,
 } from "./agentTrace/render";
 import { disposeSetupHandlers, setupHandlers } from "./setupHandlers";
 import {
@@ -12043,6 +12044,23 @@ export function installWorkflowTestHarness(targetAddon: {
         messages: prepared.messages,
         capped: prepared.inputCap.capped,
         effects: prepared.inputCap.effects,
+      };
+    },
+    projectAgentActivityText: (events, message, userMessage) => {
+      assertWorkflowTestEnabled();
+      const perf = Zotero.getMainWindow().performance!;
+      const start = perf.now();
+      const { items } = buildAgentTraceDisplayItems(
+        events,
+        userMessage ?? null,
+        message,
+      );
+      const ms = perf.now() - start;
+      return {
+        ms,
+        inlineTexts: items.flatMap((item) =>
+          item.type === "inline_text" ? [item.text] : [],
+        ),
       };
     },
     mountAgentActivityTrace: (message) => {

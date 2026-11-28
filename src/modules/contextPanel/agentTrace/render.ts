@@ -135,6 +135,7 @@ import {
   appendAgentTraceText,
   type AgentTraceCompactor,
 } from "./traceReducer";
+import { InlineTextDedupeIndex } from "./inlineTextDedupe";
 import {
   applyAgentTraceEventToScan,
   createAgentTraceEventScan,
@@ -4350,17 +4351,6 @@ function buildInitialAgentMessage(requestChips: AgentTraceChip[]): string {
     : "Checking the current request and Zotero context.";
 }
 
-function replaceInlineTextDedupeKey(
-  visibleInlineText: Set<string>,
-  previousText: string,
-  nextText: string,
-): void {
-  const previousKey = normalizeInlineTextForDedupe(previousText);
-  if (previousKey) visibleInlineText.delete(previousKey);
-  const nextKey = normalizeInlineTextForDedupe(nextText);
-  if (nextKey) visibleInlineText.add(nextKey);
-}
-
 /**
  * A replay repeats a whole streamed message, while a streamed token is a few
  * characters that can match the tail by chance: `}` after `}`, `$` after `$`.
@@ -4376,23 +4366,29 @@ function isReplayedInlineTail(previousKey: string, chunkKey: string): boolean {
   return before < 0 || /\s/.test(previousKey[before]!);
 }
 
-/** `chunk` is already sanitized: the caller remembers it per payload. */
+/**
+ * `chunk` is already sanitized: the caller remembers it per payload. Keys
+ * come from `visibleInlineText`, which extends the growing passage's key by
+ * the chunk alone, so a rebuild costs the text's length, not chunks × length.
+ */
 function appendInterleavedInlineText(
   items: AgentTraceDisplayItem[],
   chunk: string,
-  visibleInlineText: Set<string>,
+  visibleInlineText: InlineTextDedupeIndex,
 ): void {
   if (!chunk) return;
 
   const lastItem = items[items.length - 1];
   if (lastItem?.type === "inline_text") {
     if (!chunk.trim()) {
+      const previousText = lastItem.text;
       lastItem.text += chunk;
+      visibleInlineText.noteAppended(lastItem, previousText, chunk, false);
       return;
     }
 
     const previousText = lastItem.text;
-    const previousKey = normalizeInlineTextForDedupe(previousText);
+    const previousKey = visibleInlineText.keyOf(lastItem);
     const chunkKey = normalizeInlineTextForDedupe(chunk);
     const chunkLooksLikeReplay = !/^\s/.test(chunk);
 
@@ -4410,15 +4406,13 @@ function appendInterleavedInlineText(
       previousKey.length > 1 &&
       chunkKey.startsWith(previousKey)
     ) {
-      const nextText = chunk.trim();
-      lastItem.text = nextText;
-      replaceInlineTextDedupeKey(visibleInlineText, previousText, nextText);
+      lastItem.text = chunk.trim();
+      visibleInlineText.noteReplaced(lastItem);
       return;
     }
 
-    const nextText = `${previousText}${chunk}`;
-    lastItem.text = nextText;
-    replaceInlineTextDedupeKey(visibleInlineText, previousText, nextText);
+    lastItem.text = `${previousText}${chunk}`;
+    visibleInlineText.noteAppended(lastItem, previousText, chunk);
     return;
   }
 
@@ -4426,8 +4420,12 @@ function appendInterleavedInlineText(
   if (!text) return;
   const dedupeKey = normalizeInlineTextForDedupe(text);
   if (!dedupeKey || visibleInlineText.has(dedupeKey)) return;
-  visibleInlineText.add(dedupeKey);
-  items.push({ type: "inline_text", text });
+  const passage: Extract<AgentTraceDisplayItem, { type: "inline_text" }> = {
+    type: "inline_text",
+    text,
+  };
+  visibleInlineText.add(passage);
+  items.push(passage);
 }
 
 function getFinalTraceText(events: readonly AgentRunEventRecord[]): string {
@@ -4505,7 +4503,7 @@ type AgentTraceAdapterContext = {
   reasoningSegmentCounts: Map<string, number>;
   reasoningStepCounter: number;
   fallbackReasoningStep: number;
-  visibleInlineText: Set<string>;
+  visibleInlineText: InlineTextDedupeIndex;
   intermediateInlineTextItems: Set<
     Extract<AgentTraceDisplayItem, { type: "inline_text" }>
   >;
@@ -4560,18 +4558,16 @@ function rollbackInlineTraceText(
     const item = ctx.items[index];
     if (item.type !== "inline_text") continue;
     const previousText = item.text;
-    const previousKey = normalizeInlineTextForDedupe(previousText);
-    if (previousKey) ctx.visibleInlineText.delete(previousKey);
     if (remaining >= previousText.length) {
       remaining -= previousText.length;
+      ctx.visibleInlineText.remove(item);
       ctx.intermediateInlineTextItems.delete(item);
       ctx.items.splice(index, 1);
       continue;
     }
     item.text = previousText.slice(0, previousText.length - remaining);
     remaining = 0;
-    const nextKey = normalizeInlineTextForDedupe(item.text);
-    if (nextKey) ctx.visibleInlineText.add(nextKey);
+    ctx.visibleInlineText.noteReplaced(item);
   }
 }
 
@@ -5855,7 +5851,7 @@ function projectAgentTrace(
     reasoningSegmentCounts: new Map<string, number>(),
     reasoningStepCounter: 0,
     fallbackReasoningStep: 1,
-    visibleInlineText: new Set<string>(),
+    visibleInlineText: new InlineTextDedupeIndex(),
     intermediateInlineTextItems: new Set(),
     finalizedMaterials: new Map<string, TraceMaterialAnnouncement>(),
     failedMaterialWrites: new Set<string>(),
@@ -7440,9 +7436,25 @@ export function renderAgentTrace({
         const chips = renderAgentTraceChips(doc, itemEntry.chips);
         if (chips) summary.appendChild(chips);
         actionWrap.appendChild(summary);
-        actionWrap.appendChild(renderAgentTraceDetailsBody(doc, actionDetails));
+        // A row's details (a tool's arguments and results, often many
+        // kilobytes drawn as code) are built when the row first opens: a
+        // finished run's rows start closed, and building every one up front
+        // was most of the cost of opening a long conversation.
+        let detailsBuilt = false;
+        const buildDetails = () => {
+          if (detailsBuilt) return;
+          detailsBuilt = true;
+          actionWrap.appendChild(
+            renderAgentTraceDetailsBody(doc, actionDetails),
+          );
+        };
+        if ((actionWrap as HTMLDetailsElement).open) buildDetails();
+        // Built before the native toggle opens the row, so it never opens
+        // empty; `toggle` covers rows opened from code.
+        summary.addEventListener("click", buildDetails);
         actionWrap.addEventListener("toggle", () => {
           const open = Boolean((actionWrap as HTMLDetailsElement).open);
+          if (open) buildDetails();
           agentTraceActionExpandedCache.set(expansionKey, open);
         });
       } else {

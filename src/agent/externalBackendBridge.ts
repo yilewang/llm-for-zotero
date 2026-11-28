@@ -1003,16 +1003,31 @@ function fromExternalActionName(actionName: string): string | null {
   return tool || null;
 }
 
+/**
+ * The Claude SDK's raw per-token envelope (`stream_event`). The bridge also
+ * sends what it carries as its own events (`message_delta`, `reasoning`,
+ * `usage`), and nothing in the plugin reads the envelope. Kept, it became one
+ * stored row per token between the answer's chunks, which kept them from
+ * merging: a recorded turn held 1,797 of them.
+ */
+function isSdkStreamEnvelope(line: BridgeLine): boolean {
+  return (
+    line.type === "event" &&
+    line.event.type === "provider_event" &&
+    line.event.providerType === "stream_event"
+  );
+}
+
 async function streamBridgeLines(
   response: Response,
   onLine: (line: BridgeLine) => void | Promise<void>,
 ): Promise<void> {
+  const deliver = async (line: BridgeLine | null) => {
+    if (line && !isSdkStreamEnvelope(line)) await onLine(line);
+  };
   if (!response.body) {
     const text = await response.text();
-    for (const chunk of text.split("\n")) {
-      const line = parseLine(chunk);
-      if (line) await onLine(line);
-    }
+    for (const chunk of text.split("\n")) await deliver(parseLine(chunk));
     return;
   }
 
@@ -1030,17 +1045,13 @@ async function streamBridgeLines(
     while (idx !== -1) {
       const rawLine = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 1);
-      const line = parseLine(rawLine);
-      if (line) await onLine(line);
+      await deliver(parseLine(rawLine));
       idx = buffer.indexOf("\n");
     }
   }
 
   buffer += decoder.decode(new Uint8Array());
-  if (buffer.trim()) {
-    const line = parseLine(buffer);
-    if (line) await onLine(line);
-  }
+  if (buffer.trim()) await deliver(parseLine(buffer));
 }
 
 /**

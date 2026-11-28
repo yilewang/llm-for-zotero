@@ -887,8 +887,18 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
         ],
       } as any,
     ]);
+    // A row's details are built when the reader opens the row.
+    const openTraceRows = () => {
+      for (const summary of qa(
+        ".llm-agent-process-action-expandable:not([open]) > summary",
+      ))
+        (summary as HTMLElement).click();
+    };
     await until(
-      () => qa(".llm-agent-trace-code .llm-codeblock-shell").length >= 1,
+      () => {
+        openTraceRows();
+        return qa(".llm-agent-trace-code .llm-codeblock-shell").length >= 1;
+      },
       () =>
         `trace code blocks: ${qa(".llm-agent-trace-code .llm-codeblock-shell").length}`,
       30_000,

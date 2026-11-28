@@ -115,6 +115,46 @@ describe("workflow: Claude Code turn host", function () {
     assert.isFalse(result.steerableAfterTurn);
   });
 
+  it("records a long stream completely and in order, without the SDK's per-token envelopes", async function () {
+    const runId = `claude-run-${Date.now()}`;
+    // What the bridge sends for each token: the SDK's raw envelope, then the
+    // text it carries as its own event.
+    const envelope = {
+      line: {
+        type: "event",
+        event: {
+          type: "provider_event",
+          providerType: "stream_event",
+          payload: { event: { type: "content_block_delta" } },
+        },
+      },
+    };
+    const words = Array.from({ length: 40 }, (_, index) => `w${index} `);
+    const result = await run({
+      question: "Stream a long answer.",
+      steps: [
+        start(runId),
+        ...words.flatMap((word) => [envelope, delta(word)]),
+        completed(runId, words.join("")),
+      ],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.equal(result.runStatus, "completed");
+    assert.equal(
+      result.storedEvents.filter((type) => type === "message_delta").length,
+      words.length,
+    );
+    // Every delivered event is stored, in the order the panel received it.
+    assert.deepEqual(result.storedEvents, result.deliveredEvents);
+    // The envelope reaches neither the panel nor the run's rows; the only
+    // provider events left are the turn's own profiling stages.
+    const providerEvents = result.deliveredEvents.filter(
+      (type) => type === "provider_event",
+    ).length;
+    assert.isBelow(providerEvents, words.length, JSON.stringify(result));
+    assert.include(result.messageText || "", "w39");
+  });
+
   it("sends the Zotero context and each quoted passage with the user's words", async function () {
     const runId = `claude-run-${Date.now()}`;
     const quote = "Attention lets every token weigh every other token.";
@@ -257,7 +297,10 @@ describe("workflow: Claude Code turn host", function () {
       (type) => type === "message_delta",
     ).length;
     assert.equal(deltasDelivered, 1, JSON.stringify(result));
-    assert.equal(
+    // Rows are written in batches, as the in-plugin runtime writes them, and
+    // nothing is written once the conversation is cleared: the delta sent
+    // before the Clear is stored only if its batch was written by then.
+    assert.isAtMost(
       result.storedEvents.filter((type) => type === "message_delta").length,
       1,
     );

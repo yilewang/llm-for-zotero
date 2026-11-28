@@ -190,6 +190,7 @@ import {
 } from "./store/traceStore";
 import {
   createRunEventWriter,
+  RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY,
   type RunEventRow,
   type RunEventWriter,
 } from "./store/runEventWriter";
@@ -413,26 +414,6 @@ const END_STATES_RECORDED_WITHOUT_OUTCOMES: ReadonlySet<RunEndState> =
  * import) is not waited for: the turn goes on as it did before it waited.
  */
 const STOPPED_RUN_WAIT_MS = 60_000;
-
-/**
- * Run events written (with every row buffered before them) before the panel
- * sees them: the durable boundaries a reload must find. Deltas, statuses and
- * other progress reach the panel first and are written with their batch, at
- * most 250 ms or 64 rows later; a crash loses at most that buffer.
- */
-const FLUSH_BEFORE_DELIVERY: ReadonlySet<AgentEvent["type"]> = new Set<
-  AgentEvent["type"]
->([
-  "tool_call",
-  "tool_result",
-  "tool_error",
-  "final",
-  "material_finalized",
-  "execution_checkpoint",
-  "execution_checkpoint_delta",
-  "confirmation_required",
-  "confirmation_resolved",
-]);
 
 /**
  * The latest turn this process started in each conversation, until it
@@ -1283,7 +1264,7 @@ export class AgentRuntime {
           });
           // A durable boundary is written before the panel sees it; a delta
           // reaches the panel first and is written with its batch.
-          if (FLUSH_BEFORE_DELIVERY.has(redactedEvent.type))
+          if (RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY.has(redactedEvent.type))
             await writer.flush();
           if (writeAllowed()) await params.onEvent?.(redactedEvent);
         }

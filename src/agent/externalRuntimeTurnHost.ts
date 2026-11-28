@@ -9,7 +9,9 @@
  * - guards every delivery and write on the conversation's write generation,
  *   so a Clear mid-turn stops the turn from touching the conversation;
  * - records the run and its events (events before the run id is known wait,
- *   then land in order), redacting local paths;
+ *   then land in order), redacting local paths; rows are written in batches
+ *   off the stream's path, as the in-plugin runtime writes them, and every
+ *   row is written before the run is marked finished;
  * - opens the per-turn Zotero MCP scope: review cards for the tools that ask
  *   the user, tool activity rows, read evidence, paper-ledger updates, and
  *   the scope's closing when the turn ends;
@@ -47,10 +49,16 @@ import {
   LocalDocumentPathStreamRedactor,
 } from "./privacy/localDocumentPathRedaction";
 import {
-  appendAgentRunEvent,
+  appendAgentRunEvents,
   createAgentRun,
   finishAgentRun,
 } from "./store/traceStore";
+import {
+  createRunEventWriter,
+  RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY,
+  type RunEventRow,
+  type RunEventWriter,
+} from "./store/runEventWriter";
 import type { AgentRuntime } from "./runtime";
 import type {
   AgentConfirmationResolution,
@@ -353,11 +361,62 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     const turnPathRedactor = new LocalDocumentPathStreamRedactor(
       params.request.conversationKey,
     );
+    // The run's event rows, batched like the in-plugin runtime's: a delta
+    // reaches the panel first and is written with its batch; a durable
+    // boundary is written, with every row before it, before the panel sees it.
+    let runEvents: RunEventWriter | null = null;
+    // The run's `final` rows a failed batch lost; retried once at run end.
+    const lostFinalRows: RunEventRow[] = [];
+    const openRunEvents = (runId: string): RunEventWriter =>
+      createRunEventWriter({
+        persist: (rows) =>
+          persistIfLive(() => appendAgentRunEvents(runId, rows)).then(
+            () => undefined,
+          ),
+        setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+        clearTimeout: (handle) =>
+          globalThis.clearTimeout(
+            handle as ReturnType<typeof globalThis.setTimeout>,
+          ),
+        onError: (error) =>
+          appLogger.warn(
+            `LLM Agent: ${transport.logLabel} run event persistence failed`,
+            error,
+          ),
+        onBatchFailed: (rows) => {
+          for (const row of rows)
+            if (row.event.type === "final") lostFinalRows.push(row);
+        },
+      });
+    /** Writes the rows buffered so far; the writer stays open. */
+    const flushRunEvents = async (): Promise<void> => {
+      await runEvents?.flush();
+    };
+    /** Writes every buffered row of the current run; before it ends. */
+    const settleRunEvents = async (): Promise<void> => {
+      const writer = runEvents;
+      runEvents = null;
+      if (!writer) return;
+      await writer.close();
+      const rows = lostFinalRows.splice(0);
+      if (!rows.length || !persistedRunId) return;
+      const runId = persistedRunId;
+      try {
+        await persistIfLive(() => appendAgentRunEvents(runId, rows));
+      } catch (error) {
+        appLogger.warn(
+          `LLM Agent: ${transport.logLabel} rewriting the final event failed`,
+          error,
+        );
+      }
+    };
     const ensurePersistedRun = async (runId: string): Promise<void> => {
       const normalized = (runId || "").trim();
       if (!normalized) return;
       if (!writeAllowed()) return;
       if (!persistedRunCreated || persistedRunId !== normalized) {
+        // A previous run's rows land under that run before the id moves on.
+        await settleRunEvents();
         persistedRunId = normalized;
         persistedSeq = 0;
         await persistIfLive(() =>
@@ -372,26 +431,37 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
         );
         persistedRunCreated = writeAllowed();
         if (!persistedRunCreated) return;
+        const writer = openRunEvents(persistedRunId);
+        runEvents = writer;
         if (pendingEventsBeforeRunId.length) {
           for (const event of pendingEventsBeforeRunId.splice(0)) {
             persistedSeq += 1;
-            await persistIfLive(() =>
-              appendAgentRunEvent(persistedRunId, persistedSeq, event),
-            );
+            writer.enqueue({
+              seq: persistedSeq,
+              event,
+              createdAt: Date.now(),
+            });
           }
+          // The events from before the run started are written with it.
+          await writer.flush();
         }
       }
     };
     const appendPersistedEvent = async (event: AgentEvent): Promise<void> => {
       const redactedEvent = turnPathRedactor.redactTerminalValue(event);
-      if (!persistedRunCreated || !persistedRunId) {
+      const writer = runEvents;
+      if (!persistedRunCreated || !persistedRunId || !writer) {
         pendingEventsBeforeRunId.push(redactedEvent);
         return;
       }
       persistedSeq += 1;
-      await persistIfLive(() =>
-        appendAgentRunEvent(persistedRunId, persistedSeq, redactedEvent),
-      );
+      writer.enqueue({
+        seq: persistedSeq,
+        event: redactedEvent,
+        createdAt: Date.now(),
+      });
+      if (RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY.has(redactedEvent.type))
+        await writer.flush();
     };
     const recordProfiling = async (stage: string): Promise<void> => {
       const event = makeProfilingEvent(stage);
@@ -616,6 +686,7 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       const finalRunId = persistedRunId || safeOutcome.runId;
       if (finalRunId) {
         await ensurePersistedRun(finalRunId);
+        await settleRunEvents();
         await persistIfLive(() =>
           finishAgentRun(
             finalRunId,
@@ -630,6 +701,8 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     } catch (error) {
       const failedRunStatus = params.signal?.aborted ? "cancelled" : "failed";
       if (persistedRunId) {
+        // The rows emitted so far are written before the ending is.
+        await flushRunEvents();
         await persistIfLive(() =>
           finishAgentRun(
             persistedRunId,
@@ -667,6 +740,7 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
       };
       await appendPersistedEvent(fallbackEvent);
       await notifyIfLive(fallbackEvent);
+      await settleRunEvents();
       await persistIfLive(() =>
         finishAgentRun(fallbackRunId, failedRunStatus, message),
       );
@@ -685,6 +759,9 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     } finally {
       for (const registration of steeringRegistrations.splice(0))
         registration.close();
+      // Every row is written before the turn counts as settled; closing
+      // the writer never throws.
+      await settleRunEvents();
       unregisterMcpToolActivity();
       clearScopedMcpScope();
     }
