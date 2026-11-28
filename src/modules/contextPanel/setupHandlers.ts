@@ -224,7 +224,6 @@ import {
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
-  getWorkflowTestHistoryOpenFailure,
   getWorkflowTestSendInterceptor,
   notifyWorkflowTestSendSettled,
 } from "./workflowTestHooks";
@@ -1778,23 +1777,46 @@ export function setupHandlers(
     if (nextSystem === "claude_code") {
       warmClaudeModeCaches();
     }
+    // The runtime is chosen above before its conversation opens below. A
+    // conversation that cannot open must not leave the badge naming a runtime
+    // the panel is not on: a message would then go to the runtime of the chat
+    // still mounted, with the other runtime's model.
+    const restorePreviousSystem = () => {
+      panelChoices.setConversationSystem(previousSystem);
+      currentConversationSystem = previousSystem;
+      syncQueuedFollowUpRegistration();
+      updateRuntimeSwitchControls();
+      updateRuntimeModeButton();
+    };
+    /** Puts the previous runtime and chat back after a refused open. */
+    const restorePreviousConversation = async (
+      previousItem: Zotero.Item | null,
+      previousBasePaperItem: Zotero.Item | null,
+    ): Promise<false> => {
+      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      restorePreviousSystem();
+      if (item !== previousItem && previousItem) {
+        item = previousItem;
+        basePaperItem = previousBasePaperItem;
+        syncConversationIdentity();
+        await ensureConversationLoaded(item as Zotero.Item, { body });
+        if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      }
+      restoreDraftInputForCurrentConversation();
+      refreshChatPreservingScroll();
+      resetComposePreviewUI();
+      updateModelButton();
+      updateReasoningButton();
+      updateRuntimeSwitchControls();
+      void refreshGlobalHistoryHeader();
+      return false;
+    };
+    const previousItem = item;
+    const previousBasePaperItem = basePaperItem;
     const target = options?.target;
     if (target) {
-      // The panel has not left its conversation yet: put the runtime back.
-      const restorePreviousSystem = () => {
-        panelChoices.setConversationSystem(previousSystem);
-        currentConversationSystem = previousSystem;
-        syncQueuedFollowUpRegistration();
-        updateRuntimeSwitchControls();
-        updateRuntimeModeButton();
-      };
       if (target.kind === "global") {
-        const loaded = getWorkflowTestHistoryOpenFailure()?.({
-          system: nextSystem,
-          conversationKey: target.conversationKey,
-        })
-          ? false
-          : await switchGlobalConversation(target.conversationKey);
+        const loaded = await switchGlobalConversation(target.conversationKey);
         if (
           !loaded &&
           item &&
@@ -1829,8 +1851,6 @@ export function setupHandlers(
         restorePreviousSystem();
         return false;
       }
-      const previousItem = item;
-      const previousBasePaperItem = basePaperItem;
       item = nextItem;
       basePaperItem = nextBasePaperItem;
       syncConversationIdentity();
@@ -1841,26 +1861,12 @@ export function setupHandlers(
       if (loaded) return true;
       // The target could not open. Put the previous runtime and chat back; the
       // caller restores the remembered keys, so they agree with the panel.
-      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
-      restorePreviousSystem();
-      item = previousItem;
-      basePaperItem = previousBasePaperItem;
-      syncConversationIdentity();
-      await ensureConversationLoaded(item as Zotero.Item, { body });
-      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
-      restoreDraftInputForCurrentConversation();
-      refreshChatPreservingScroll();
-      resetComposePreviewUI();
-      updateModelButton();
-      updateReasoningButton();
-      updateRuntimeSwitchControls();
-      void refreshGlobalHistoryHeader();
-      return false;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     if (isGlobalMode()) {
       if (forceFresh) {
-        await createAndSwitchGlobalConversation(true);
-        return true;
+        if (await createAndSwitchGlobalConversation(true)) return true;
+        return restorePreviousConversation(previousItem, previousBasePaperItem);
       }
       const surface = selectionSurface();
       const nextConversationKey = isRuntimeSystem(nextSystem)
@@ -1884,16 +1890,19 @@ export function setupHandlers(
               ? buildDefaultUpstreamGlobalConversationKey(libraryID)
               : Math.floor(activeKey);
           })();
-      if (nextConversationKey > 0) {
-        await switchGlobalConversation(nextConversationKey);
-      } else {
-        await createAndSwitchGlobalConversation();
-      }
-      return true;
+      const opened =
+        nextConversationKey > 0
+          ? await switchGlobalConversation(nextConversationKey)
+          : await createAndSwitchGlobalConversation();
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     if (forceFresh) {
       const rawBaseItem = resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) return false;
+      if (!rawBaseItem) {
+        restorePreviousSystem();
+        return false;
+      }
       const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
         conversationSystem: nextSystem,
         surface: selectionSurface(),
@@ -1911,16 +1920,20 @@ export function setupHandlers(
         (nextBasePaperItem &&
           !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
       ) {
+        restorePreviousSystem();
         return false;
       }
       item = nextItem;
       basePaperItem = nextBasePaperItem;
       syncConversationIdentity();
-      await createAndSwitchPaperConversation(true);
-      return true;
+      if (await createAndSwitchPaperConversation(true)) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     const rawBaseItem = resolveCurrentPaperBaseItem();
-    if (!rawBaseItem) return false;
+    if (!rawBaseItem) {
+      restorePreviousSystem();
+      return false;
+    }
     const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
       conversationSystem: nextSystem,
       surface: selectionSurface(),
@@ -1938,6 +1951,7 @@ export function setupHandlers(
       (nextBasePaperItem &&
         !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
     ) {
+      restorePreviousSystem();
       return false;
     }
     item = nextItem;

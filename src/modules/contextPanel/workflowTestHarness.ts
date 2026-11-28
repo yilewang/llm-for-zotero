@@ -278,7 +278,7 @@ import {
 import {
   getWorkflowTestSendSettledSequence,
   getWorkflowTestSendInterceptor,
-  setWorkflowTestHistoryOpenFailure,
+  setWorkflowTestConversationOpenFailure,
   getWorkflowTestFinalRequestInterceptor,
   setWorkflowTestFinalRequestInterceptor,
   setWorkflowTestSendInterceptor,
@@ -2518,6 +2518,40 @@ async function pickPanelRuntime(
   throw new Error(
     `Timed out waiting for panel runtime ${system} after a badge pick: ${JSON.stringify(diagnostics)}`,
   );
+}
+
+/**
+ * Picks `system` from the badge menu while opening its library chat fails,
+ * and reports where the panel settled once the switch ended.
+ */
+async function pickPanelRuntimeWithForcedOpenFailure(
+  panelId: string,
+  system: ConversationSystem,
+): Promise<{ diagnostics: WorkflowTestDiagnostics; interceptorHit: boolean }> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  let interceptorHit = false;
+  setWorkflowTestConversationOpenFailure((target) => {
+    if (target.system !== system) return false;
+    interceptorHit = true;
+    return true;
+  });
+  try {
+    await clickRuntimeMenuOptionIn(panel.body, "Panel", system);
+    const deadline = Date.now() + 15000;
+    let diagnostics = await getDiagnostics(panelId);
+    await Zotero.Promise.delay(150);
+    while (Date.now() < deadline) {
+      diagnostics = await getDiagnostics(panelId);
+      if (diagnostics.runtimeMenuEntries.every((entry) => !entry.disabled))
+        break;
+      await Zotero.Promise.delay(25);
+    }
+    await Zotero.Promise.delay(150);
+    return { diagnostics: await getDiagnostics(panelId), interceptorHit };
+  } finally {
+    setWorkflowTestConversationOpenFailure(null);
+  }
 }
 
 async function measurePanelFooterLayout(
@@ -10673,7 +10707,7 @@ async function clickPanelHistoryRowWithForcedOpenFailure(
     );
   }
   let interceptorHit = false;
-  setWorkflowTestHistoryOpenFailure((target) => {
+  setWorkflowTestConversationOpenFailure((target) => {
     if (target.conversationKey !== conversationKey || target.system !== system)
       return false;
     interceptorHit = true;
@@ -10697,7 +10731,7 @@ async function clickPanelHistoryRowWithForcedOpenFailure(
     await Zotero.Promise.delay(150);
     return { diagnostics: await getDiagnostics(panelId), interceptorHit };
   } finally {
-    setWorkflowTestHistoryOpenFailure(null);
+    setWorkflowTestConversationOpenFailure(null);
   }
 }
 
@@ -13120,6 +13154,7 @@ export function installWorkflowTestHarness(targetAddon: {
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,
     clickPanelHistoryRowWithForcedOpenFailure,
+    pickPanelRuntimeWithForcedOpenFailure,
     clickPanelHistoryRowsRapidly,
     searchAndOpenPanelHistory,
     renamePanelHistoryConversation,
