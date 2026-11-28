@@ -34,6 +34,8 @@ import { createChatLatestButton } from "./chatLatestButton";
 import {
   SIDE_CHAT_SLASH_ITEM_ID,
   SIDE_CHAT_SLASH_SEPARATOR_ATTR,
+  SIDE_QUESTION_COMMAND,
+  SIDE_QUESTION_SLASH_ITEM_ID,
 } from "./sideChatSlashItem";
 import { createTaskProgressToggleButton } from "./taskProgress/toggleButton";
 import { createTaskProgressCurtain } from "./taskProgress/view";
@@ -748,7 +750,25 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   slashSideChatBtn.disabled = true;
   slashSideChatBtn.setAttribute("aria-disabled", "true");
   slashSideChatBtn.style.display = "none";
-  slashList.append(slashSideChatSeparator, slashSideChatBtn);
+  // "/btw" asks the next message in a new side chat; shown with "Add side
+  // chat" (syncSideChatSlashItem).
+  const slashSideQuestionBtn = makeSlashItem(
+    SIDE_QUESTION_SLASH_ITEM_ID,
+    SIDE_QUESTION_COMMAND,
+    t("Ask a side question in a new side chat"),
+  );
+  slashSideQuestionBtn.classList.add("llm-action-picker-item-stacked");
+  slashSideQuestionBtn.append(
+    createElement(doc, "span", "llm-action-picker-hint", {
+      textContent: t("Ask a side question in a new side chat"),
+    }),
+  );
+  slashSideQuestionBtn.style.display = "none";
+  slashList.append(
+    slashSideChatSeparator,
+    slashSideQuestionBtn,
+    slashSideChatBtn,
+  );
   slashMenu.append(slashList);
   // slashMenu is appended to composeArea below (after composeArea is created)
 

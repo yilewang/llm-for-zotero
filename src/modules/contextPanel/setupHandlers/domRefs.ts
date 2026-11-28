@@ -52,6 +52,7 @@ export type PanelDomRefs = {
   slashPdfPageOption: HTMLButtonElement | null;
   slashPdfMultiplePagesOption: HTMLButtonElement | null;
   slashSideChatOption: HTMLButtonElement | null;
+  slashSideQuestionOption: HTMLButtonElement | null;
   imagePreview: HTMLDivElement | null;
   contextPreviews: HTMLDivElement | null;
   selectedContextList: HTMLDivElement | null;
@@ -230,6 +231,9 @@ export function getPanelDomRefs(body: Element): PanelDomRefs {
     ) as HTMLButtonElement | null,
     slashSideChatOption: body.querySelector(
       "#llm-slash-side-chat-option",
+    ) as HTMLButtonElement | null,
+    slashSideQuestionOption: body.querySelector(
+      "#llm-slash-btw-option",
     ) as HTMLButtonElement | null,
     imagePreview: body.querySelector(
       "#llm-image-preview",

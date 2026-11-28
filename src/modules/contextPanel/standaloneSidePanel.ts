@@ -98,10 +98,8 @@ import {
 } from "./sideChatContext";
 import {
   CLOSED_SIDE_PANEL_TABS,
-  SIDE_PANEL_MAX_TABS,
   appendSideChatContextNote,
   buildSidePanelExcludedKeys,
-  canOpenSidePanelTab,
   closeSidePanel,
   closeSidePanelTab,
   findLastFinishedAnswerText,
@@ -148,9 +146,11 @@ import {
 import {
   chatHistory,
   getAbortController,
+  isRequestPending,
   loadedConversationKeys,
   readOnlyBorrowedConversationKeys,
   setResponseActionRunner,
+  subscribeRequestActivity,
   unregisterContextPanel,
 } from "./state";
 import {
@@ -158,6 +158,10 @@ import {
   startSideSurfaceChoicesFromStandalone,
 } from "./surfaceChoices";
 import { setNeutralStatus, setStatus } from "./textUtils";
+import {
+  seededTurnsFromChatMessages,
+  type SeedConversationFailure,
+} from "./seededConversation";
 import { copyTextToClipboard } from "./clipboard";
 import { flushPendingChatRender } from "./progressiveChatRender";
 import { renderRenderedMarkdownInto } from "./renderedMarkdown";
@@ -348,6 +352,10 @@ type ReadOnlyTabView = TabViewBase & {
 
 type SideChatTabView = TabViewBase & {
   kind: "sidechat";
+  /** Continue as main chat: the side chat becomes a saved main chat. */
+  continueButton: HTMLButtonElement;
+  /** A Continue as main chat is saving this side chat. */
+  continuing: boolean;
   clearButton: HTMLButtonElement;
   conversationKey: number;
   context: SideChatContext;
@@ -807,19 +815,6 @@ export function createStandaloneSidePanel(
       }) === true
     );
   };
-  /** The tab limit, said in the main chat's footer. */
-  const reportTabLimit = () => {
-    const status = mainBody.querySelector("#llm-status") as HTMLElement | null;
-    if (status) {
-      setStatus(
-        status,
-        t(
-          "The side panel holds {count} tabs. Close one to open another.",
-        ).replace("{count}", `${SIDE_PANEL_MAX_TABS}`),
-        "warning",
-      );
-    }
-  };
 
   const excludedKeys = () =>
     buildSidePanelExcludedKeys(deps.getMainContext().conversationKey);
@@ -1199,10 +1194,6 @@ export function createStandaloneSidePanel(
   };
   const openHistoryTab = () => {
     const result = openHistorySidePanelTab(tabsState, nextTabId("history"));
-    if (result.refused) {
-      reportTabLimit();
-      return;
-    }
     if (result.opened && result.tabId) {
       views.set(result.tabId, buildHistoryView(result.tabId));
     }
@@ -1492,10 +1483,6 @@ export function createStandaloneSidePanel(
       conversationKey: entry.conversationKey,
       replaceId: fromHistoryId,
     });
-    if (result.refused) {
-      reportTabLimit();
-      return false;
-    }
     if (result.opened && result.tabId) {
       const item = deps.buildHistoryEntryItem(entry);
       if (!item) return false;
@@ -1595,6 +1582,7 @@ export function createStandaloneSidePanel(
     view.clearButton.disabled = isEphemeralConversationBusy(
       view.conversationKey,
     );
+    syncContinueButton(view);
     // The tab is titled by the chat's first question once it is asked.
     setTabTitle(
       view,
@@ -1750,12 +1738,19 @@ export function createStandaloneSidePanel(
     row
       .querySelector(".llm-standalone-content-title-text")
       ?.after(createPill(t("Temporary"), "temporary"));
+    const continueButton = createIconButton(
+      doc,
+      "llm-standalone-side-panel-icon-continue-main",
+      t("Continue as main chat"),
+    );
+    continueButton.dataset.sideChatAction = "continue-main";
+    continueButton.disabled = true;
     const clearButton = createIconButton(
       doc,
       "llm-standalone-side-panel-icon-clear",
       t("Clear side chat"),
     );
-    actions.appendChild(clearButton);
+    actions.append(continueButton, clearButton);
     const body = createElement(doc, "div", "llm-standalone-side-body");
     body.dataset.standalone = "true";
     root.append(row, body);
@@ -1773,6 +1768,8 @@ export function createStandaloneSidePanel(
       tabTitle,
       confirm: null,
       disposed: false,
+      continueButton,
+      continuing: false,
       clearButton,
       conversationKey,
       context,
@@ -1782,7 +1779,82 @@ export function createStandaloneSidePanel(
       followRetryTimer: null,
     };
     clearButton.addEventListener("click", () => clearSideChat(view));
+    continueButton.addEventListener("click", () => {
+      void continueAsMainChat(view).catch((err) => {
+        appLogger.warn("LLM: side chat continue as main chat failed", err);
+        syncContinueButton(view);
+      });
+    });
     return view;
+  };
+
+  // -- Continue as main chat ------------------------------------------------
+  const isMainChatBusy = () =>
+    isRequestPending(deps.getMainContext().conversationKey);
+  /** Greyed while either chat answers, or before the side chat has an answer. */
+  const syncContinueButton = (view: SideChatTabView) => {
+    if (view.disposed) return;
+    view.continueButton.disabled =
+      view.continuing ||
+      isEphemeralConversationBusy(view.conversationKey) ||
+      isMainChatBusy() ||
+      !hasFinishedAnswer(sideChatMessages(view));
+  };
+  // Either chat starting or ending an answer changes what the button allows.
+  const unsubscribeRequestActivity = subscribeRequestActivity(() => {
+    if (disposed) return;
+    for (const view of sideChatViews()) syncContinueButton(view);
+  });
+  const CONTINUE_FAILURE_TEXT: Record<SeedConversationFailure, string> = {
+    busy: "The main chat is answering. Try again when it finishes.",
+    webchat: "A WebChat main chat cannot take a side chat.",
+    unavailable: "The main chat cannot take this side chat now.",
+    failed: "Could not save the side chat as a main chat.",
+  };
+  /**
+   * The side chat's turns become a saved chat in the main chat's runtime,
+   * linked back to the main chat it branched from. The window switches to
+   * it, the side chat's tab closes, and the chat the main column showed
+   * takes the tab's place read-only (as after "Open as main chat").
+   */
+  const continueAsMainChat = async (view: SideChatTabView) => {
+    syncContinueButton(view);
+    if (disposed || view.disposed || view.continueButton.disabled) return;
+    const turns = seededTurnsFromChatMessages(sideChatMessages(view));
+    const handle = mainHandle();
+    if (!turns.length || !handle) return;
+    const previousKey = deps.getMainContext().conversationKey;
+    view.continuing = true;
+    syncContinueButton(view);
+    let result: Awaited<ReturnType<typeof handle.startConversationWithTurns>>;
+    try {
+      result = await handle.startConversationWithTurns({
+        origin: "sidechat",
+        kind: view.context.kind,
+        paperItemId:
+          view.context.kind === "paper" ? view.context.paperItemID : undefined,
+        turns,
+        forkSourceConversationKey: previousKey,
+      });
+    } finally {
+      view.continuing = false;
+    }
+    if (view.disposed) return;
+    if (!result.ok) {
+      const status = view.body.querySelector(
+        "#llm-status",
+      ) as HTMLElement | null;
+      if (status) {
+        setStatus(status, t(CONTINUE_FAILURE_TEXT[result.reason]), "warning");
+      }
+      syncContinueButton(view);
+      return;
+    }
+    const index = tabsState.tabs.findIndex((tab) => tab.id === view.id);
+    closeTabNow(view.id);
+    if (result.conversationKey !== previousKey) {
+      await showPreviousMainChat(previousKey, index);
+    }
   };
 
   const stopSideChatRequest = (view: SideChatTabView) => {
@@ -1875,15 +1947,11 @@ export function createStandaloneSidePanel(
     mountSideChatBody(view);
   };
 
-  /** Opens a new side chat tab; null when the panel is full or read only. */
+  /** Opens a new side chat tab; null in a read-only panel. */
   const openNewSideChat = (): SideChatTabView | null => {
     if (deps.readOnly) return null;
     const id = nextTabId("sidechat");
     const result = openSideChatSidePanelTab(openSidePanel(tabsState), id);
-    if (result.refused) {
-      reportTabLimit();
-      return null;
-    }
     const view = buildSideChatView(id);
     views.set(id, view);
     setTabsState(result.state);
@@ -2226,10 +2294,6 @@ export function createStandaloneSidePanel(
       itemKey,
       replaceId,
     });
-    if (result.refused) {
-      reportTabLimit();
-      return false;
-    }
     const replaced = replaceId ? views.get(replaceId) : undefined;
     if (result.opened && result.tabId) {
       views.set(
@@ -2728,10 +2792,6 @@ export function createStandaloneSidePanel(
   };
   const openMiscTab = () => {
     const result = openMiscSidePanelTab(tabsState, nextTabId("misc"));
-    if (result.refused) {
-      reportTabLimit();
-      return;
-    }
     if (result.opened && result.tabId) {
       views.set(result.tabId, buildMiscView(result.tabId));
     } else if (result.tabId) {
@@ -2934,10 +2994,6 @@ export function createStandaloneSidePanel(
       openSidePanel(tabsState),
       nextTabId("progress"),
     );
-    if (result.refused) {
-      reportTabLimit();
-      return null;
-    }
     if (result.opened && result.tabId) {
       views.set(result.tabId, buildTaskProgressView(result.tabId));
     }
@@ -3276,17 +3332,9 @@ export function createStandaloneSidePanel(
     }
     strip.hidden = !open;
     newTabButton.hidden = !open;
-    const full = !canOpenSidePanelTab(tabsState);
     if (open && !activeView) {
       const page = ensureNewTabPage();
       page.root.hidden = false;
-      if (page.sideChatRow) page.sideChatRow.disabled = full;
-      page.historyRow.disabled =
-        full && !tabsState.tabs.some((tab) => tab.kind === "history");
-      page.miscRow.disabled =
-        full && !tabsState.tabs.some((tab) => tab.kind === "misc");
-      page.progressRow.disabled =
-        full && !tabsState.tabs.some((tab) => tab.kind === "progress");
       scheduleNewTabAlign();
     } else if (newTabPage) {
       newTabPage.root.hidden = true;
@@ -3538,6 +3586,15 @@ export function createStandaloneSidePanel(
             focusInput: true,
           });
         },
+        askSideQuestion: (question, context) => {
+          const view = openNewSideChat();
+          const handle = view ? getPanelHandle(view.body) : undefined;
+          if (!handle) return false;
+          void handle.sendQuestion(question, context).catch((err) => {
+            appLogger.warn("LLM: /btw side question failed", err);
+          });
+          return true;
+        },
       },
     });
   };
@@ -3602,6 +3659,7 @@ export function createStandaloneSidePanel(
       disposeAllViews();
       for (const key of [...stashedWorkspaces.keys()]) dropWorkspace(key);
       disposed = true;
+      unsubscribeRequestActivity();
       unregisterTaskProgressDock();
       unregisterSidePanelItemHost(doc, itemHost);
       unregisterSidePanelWebHost(doc, webHost);

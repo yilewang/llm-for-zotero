@@ -997,7 +997,7 @@ function createReaderPanelReach(
     for (;;) {
       const current = resolveReaderPopupPanel(event);
       const handle = current ? getPanelHandle(current.body) : undefined;
-      if (handle) return handle.startPaperConversationWithTurns(input);
+      if (handle) return handle.startConversationWithTurns(input);
       if (Date.now() >= deadline) {
         appLogger.warn(
           "LLM: Continue in sidebar found no reader panel to take the chat",

@@ -282,11 +282,19 @@ import {
   buildSeededConversationMessages,
   buildSeededConversationTitleSeed,
   normalizeSeededTurns,
-  SEEDED_CONVERSATION_HANDOVER_SOURCE,
   seededConversationNeedsHandover,
-  seedPaperConversationRefusal,
+  seedConversationRefusal,
 } from "./seededConversation";
 import { createChatInputLock } from "./chatInputLock";
+import {
+  addComposerContextHandoff,
+  readComposerContextHandoff,
+} from "./contexts/composerContextHandoff";
+import {
+  askSideQuestionFromSlashItem,
+  isSideQuestionAvailable,
+  parseSideQuestionCommand,
+} from "./sideChatSlashItem";
 import {
   getActiveContextAttachmentFromTabs,
   addSelectedTextContext,
@@ -908,6 +916,7 @@ export function setupHandlers(
     slashPdfPageOption,
     slashPdfMultiplePagesOption,
     slashSideChatOption,
+    slashSideQuestionOption,
     imagePreview,
     contextPreviews,
     selectedContextList,
@@ -7746,8 +7755,53 @@ export function setupHandlers(
         }
       }
     },
-    startPaperConversationWithTurns: async (input) => {
-      const refusal = seedPaperConversationRefusal({
+    takeComposerContext: () => {
+      const textKey = getTextContextConversationKey();
+      if (setupHandlersCleaned || !item || !textKey) return null;
+      const itemId = item.id;
+      const handoff = readComposerContextHandoff({ itemId, textKey });
+      withScrollGuard(chatBox, conversationKey, () => {
+        retainPinnedImageState(itemId);
+        retainPinnedFileState(itemId);
+        composeContextStore.attachedConversations.delete(itemId);
+        retainPinnedTextState(textKey);
+        updateImagePreviewPreservingScroll();
+        updateFilePreviewPreservingScroll();
+        updatePaperPreviewPreservingScroll();
+        updateSelectedTextPreviewPreservingScroll();
+      });
+      return handoff;
+    },
+    sendQuestion: async (text, context) => {
+      const question = String(text || "").trim();
+      if (setupHandlersCleaned || !item || !question) return false;
+      const currentItem = item;
+      // Load first: a first load restores the composer's chips and must not
+      // run over the handed-over ones.
+      await ensureConversationLoaded(currentItem, { body });
+      if (setupHandlersCleaned || item !== currentItem) return false;
+      const textKey = getTextContextConversationKey();
+      if (context && textKey) {
+        withScrollGuard(chatBox, conversationKey, () => {
+          addComposerContextHandoff(
+            { itemId: currentItem.id, textKey },
+            context,
+          );
+          updateImagePreviewPreservingScroll();
+          updateFilePreviewPreservingScroll();
+          updatePaperPreviewPreservingScroll();
+          updateSelectedTextPreviewPreservingScroll();
+        });
+      }
+      inputBox.value = question;
+      const EventCtor =
+        (body.ownerDocument?.defaultView as any)?.Event ?? Event;
+      inputBox.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      await executeSend();
+      return true;
+    },
+    startConversationWithTurns: async (input) => {
+      const refusal = seedConversationRefusal({
         panelAlive: !setupHandlersCleaned && Boolean(item),
         noteSession: isNoteSession(),
         runtimeSwitchInFlight: runtimeSystemSwitchInFlight,
@@ -7757,15 +7811,18 @@ export function setupHandlers(
       if (refusal) return { ok: false, reason: refusal };
       const turns = normalizeSeededTurns(input.turns);
       if (!turns.length) return { ok: false, reason: "failed" };
-      const created =
-        await historyLifecycleController.createSeededPaperConversation({
+      const created = await historyLifecycleController.createSeededConversation(
+        {
+          kind: input.kind,
           paperItemID: input.paperItemId,
           messages: buildSeededConversationMessages(
             { ...input, turns },
             Date.now(),
           ),
           titleSeed: buildSeededConversationTitleSeed(turns),
-        });
+          forkSourceConversationKey: input.forkSourceConversationKey,
+        },
+      );
       if (!created.ok) return created;
       const shown =
         !setupHandlersCleaned &&
@@ -7773,15 +7830,13 @@ export function setupHandlers(
         getConversationKey(item as Zotero.Item) === created.conversationKey;
       let handover = false;
       if (shown && seededConversationNeedsHandover(created.system)) {
-        // A fresh Claude Code session gets no stored history: the passage
-        // and turns go with the next message as an "Inline Ask" chip.
-        handover = panelHandle.addTextContext(
-          buildSeededConversationHandover({
-            selectedTextContext: input.selectedTextContext,
-            turns,
-          }),
-          { source: SEEDED_CONVERSATION_HANDOVER_SOURCE, focusInput: true },
-        );
+        // A fresh provider session gets no stored history: the turns go
+        // with the next message as a transcript chip.
+        const chip = buildSeededConversationHandover({ ...input, turns });
+        handover = panelHandle.addTextContext(chip.text, {
+          source: chip.source,
+          focusInput: true,
+        });
       } else if (shown) {
         inputBox.focus({ preventScroll: true });
       }
@@ -8271,6 +8326,8 @@ export function setupHandlers(
     clearCommandChip,
     clearCommandRowSelection,
     getActiveCommandAction,
+    activateSideQuestion,
+    isSideQuestionActive,
     consumeForcedSkillIds,
     handleInlineCommand,
     consumeActiveActionToken,
@@ -8957,6 +9014,45 @@ export function setupHandlers(
       }
       return;
     }
+    // "/btw": the question goes to a new side chat with the composer's
+    // context; the main chat sends nothing. An empty composer keeps the chip.
+    // Typed out in full ("/btw question") it does the same. Checked before
+    // the follow-up queue: a side question is for while the main chat works.
+    const askSideQuestion = (question: string) => {
+      const asked = askSideQuestionFromSlashItem(body, question, () =>
+        panelHandle.takeComposerContext(),
+      );
+      if (asked) {
+        clearCommandChip();
+        inputBox.value = "";
+        const EvtCtor =
+          (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+        inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+        persistDraftInputForCurrentConversation();
+      } else if (status) {
+        setStatus(status, t("Side chats are not available here"), "error");
+      }
+    };
+    if (isSideQuestionActive()) {
+      const question = inputBox?.value?.trim() ?? "";
+      if (question) askSideQuestion(question);
+      return;
+    }
+    const typedSideQuestion = isSideQuestionAvailable(body)
+      ? parseSideQuestionCommand(inputBox?.value ?? "")
+      : null;
+    if (typedSideQuestion !== null) {
+      closeSlashMenu();
+      if (typedSideQuestion) {
+        askSideQuestion(typedSideQuestion);
+      } else {
+        // A bare "/btw" becomes the chip.
+        inputBox.value = "";
+        activateSideQuestion();
+        persistDraftInputForCurrentConversation();
+      }
+      return;
+    }
     if (isQueuedFollowUpSendAvailable()) {
       const queuedText = inputBox?.value?.trim() ?? "";
       if (queuedText) {
@@ -9396,6 +9492,8 @@ export function setupHandlers(
     slashPdfPageOption,
     slashPdfMultiplePagesOption,
     slashSideChatOption,
+    slashSideQuestionOption,
+    activateSideQuestion,
     modelMenu,
     reasoningMenu,
     retryModelMenu,
