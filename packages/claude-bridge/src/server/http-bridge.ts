@@ -12,6 +12,7 @@ import type {
   Llm4ZoteroRunTurnRequest,
   Llm4ZoteroRuntimeRetentionRequest,
   Llm4ZoteroSessionInvalidationRequest,
+  Llm4ZoteroSetPermissionModeRequest,
   Llm4ZoteroSteerTurnRequest,
 } from "../bridge/llm4zotero-contract.js";
 
@@ -359,6 +360,23 @@ function toSteerTurnPayload(body: unknown): Llm4ZoteroSteerTurnRequest {
   };
 }
 
+function toSetPermissionModePayload(
+  body: unknown,
+): Llm4ZoteroSetPermissionModeRequest {
+  const invalidation = toSessionInvalidationPayload(body);
+  const permissionMode = (body as Record<string, unknown>).permissionMode;
+  if (typeof permissionMode !== "string" || !permissionMode.trim()) {
+    throw new Error("permissionMode must be a non-empty string");
+  }
+  return {
+    conversationKey: invalidation.conversationKey,
+    scopeType: invalidation.scopeType,
+    scopeId: invalidation.scopeId,
+    scopeLabel: invalidation.scopeLabel,
+    permissionMode,
+  };
+}
+
 function toSessionInvalidationPayload(
   body: unknown,
 ): Llm4ZoteroSessionInvalidationRequest {
@@ -694,6 +712,21 @@ export async function startHttpBridgeServer(
           return;
         }
         const outcome = await options.adapter.steerTurn(payload);
+        sendJson(res, 200, outcome);
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/set-permission-mode") {
+        let payload: Llm4ZoteroSetPermissionModeRequest;
+        try {
+          payload = toSetPermissionModePayload(await readJson(req));
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          sendJson(res, 400, { error: message });
+          return;
+        }
+        const outcome = await options.adapter.setPermissionMode(payload);
         sendJson(res, 200, outcome);
         return;
       }

@@ -7,6 +7,7 @@ import type {
   Llm4ZoteroRunTurnParams,
   Llm4ZoteroRuntimeRetentionRequest,
   Llm4ZoteroSessionInvalidationRequest,
+  Llm4ZoteroSetPermissionModeRequest,
   Llm4ZoteroSteerTurnRequest,
 } from "./llm4zotero-contract.js";
 import { mapToLlm4ZoteroEvent } from "../event-mapper/map-to-llm4zotero-event.js";
@@ -16,6 +17,7 @@ import type {
   RuntimeAccountQuota,
   RuntimeModelCatalog,
   RuntimePermissionModeCatalog,
+  RuntimePermissionModeResult,
   RuntimeSteerResult,
 } from "../runtime.js";
 
@@ -502,6 +504,20 @@ export class Llm4ZoteroAgentBackendAdapter {
     return this.adapter.steerTurn({
       conversationKey: scopedConversationKey,
       text: params.text,
+    });
+  }
+
+  /** The permission mode of the conversation's running turn, in its scope. */
+  async setPermissionMode(
+    params: Llm4ZoteroSetPermissionModeRequest,
+  ): Promise<RuntimePermissionModeResult> {
+    const scopedConversationKey = buildScopedConversationKey(
+      String(params.conversationKey),
+      toScopeInfo(params),
+    );
+    return this.adapter.setPermissionMode({
+      conversationKey: scopedConversationKey,
+      permissionMode: params.permissionMode,
     });
   }
 

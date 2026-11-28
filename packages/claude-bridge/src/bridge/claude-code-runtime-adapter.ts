@@ -4,6 +4,7 @@ import type {
   RuntimeAccountQuotaOptions,
   RuntimeModelInfo,
   RuntimePermissionModeCatalog,
+  RuntimePermissionModeResult,
   RuntimeSteerResult,
 } from "../runtime.js";
 import type { SessionMapper } from "../session-link/session-mapper.js";
@@ -439,6 +440,15 @@ export class ClaudeCodeRuntimeAdapter {
     if (!this.runtimeClient.steerTurn)
       return { status: "rejected", reason: "no_active_turn" };
     return this.runtimeClient.steerTurn(params);
+  }
+
+  async setPermissionMode(params: {
+    conversationKey: string;
+    permissionMode: string;
+  }): Promise<RuntimePermissionModeResult> {
+    if (!this.runtimeClient.setPermissionMode)
+      return { status: "rejected", reason: "no_active_turn" };
+    return this.runtimeClient.setPermissionMode(params);
   }
 
   async retainHotRuntime(
