@@ -35,6 +35,7 @@ import {
   type CodexNativeDiagnostics,
 } from "../../../codexAppServer/nativeClient";
 import { formatCodexZoteroMcpError } from "../../../codexAppServer/mcpErrors";
+import { resolveCodexTurnModel } from "../../../codexAppServer/modelCatalog";
 import type {
   ModelTurnOutcome,
   ReasoningEvent,
@@ -720,8 +721,18 @@ export async function runCodexNativePanelTurn(
   panel: Parameters<typeof buildCodexNativeTurnCallbacks>[0],
   runNativeTurn: typeof runCodexAppServerNativeTurn = runCodexAppServerNativeTurn,
 ): Promise<ModelTurnOutcome> {
+  // Codex decides which models exist: a turn with no model, or with a
+  // retired plugin default, runs Codex's default, named on the answer.
+  const model = await resolveCodexTurnModel({
+    model: turn.model,
+    codexPath: turn.codexPath,
+  });
+  if (model && model !== turn.model) {
+    panel.assistantMessage.modelName = model;
+  }
   const result = await runNativeTurn({
     ...turn,
+    model,
     ...buildCodexNativeTurnCallbacks(panel),
   });
   panel.assistantMessage.agentRunId = result.agentRunId;

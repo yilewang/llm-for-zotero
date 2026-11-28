@@ -14,6 +14,7 @@ import { getRuntimeCpuArch, getRuntimePlatformInfo } from "./runtimePlatform";
 import { getReasoningDefaultLevelForModel } from "./reasoningProfiles";
 import { extractContextCacheUsage } from "../contextCache/manager";
 import { appLogger } from "../core/logging";
+import { trimmedString } from "../core/values";
 import { KeyedProcessPool } from "./keyedProcessPool";
 import {
   hasLaunchFingerprintChanged,
@@ -2042,15 +2043,14 @@ export function waitForCodexAppServerTurnCompletion(params: {
 
     const unsubCompleted = subscribe("turn/completed", (rawParams: unknown) => {
       const notification = rawParams as {
-        turn?: { id?: string; status?: string; error?: { message?: unknown } };
+        turn?: {
+          id?: string;
+          status?: string;
+          error?: { message?: unknown; additionalDetails?: unknown } | null;
+        };
         turnId?: string;
         status?: string;
       };
-      // Codex says why a turn failed (an unsupported model, a usage limit).
-      const errorMessage =
-        typeof notification.turn?.error?.message === "string"
-          ? notification.turn.error.message.trim()
-          : "";
       const completedTurnId =
         typeof notification.turn?.id === "string"
           ? notification.turn.id
@@ -2078,11 +2078,18 @@ export function waitForCodexAppServerTurnCompletion(params: {
           } else if (status === "interrupted") {
             settle(() => reject(createAbortError()));
           } else {
+            // Codex's own reason (turn.error) tells the user what to change;
+            // the status alone does not.
+            const reason = [
+              trimmedString(notification.turn?.error?.message),
+              trimmedString(notification.turn?.error?.additionalDetails),
+            ]
+              .filter(Boolean)
+              .join(" — ");
             settle(() =>
               reject(
                 new Error(
-                  errorMessage ||
-                    `Turn ended with status: ${status ?? "unknown"}`,
+                  reason || `Turn ended with status: ${status ?? "unknown"}`,
                 ),
               ),
             );

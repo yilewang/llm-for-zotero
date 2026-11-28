@@ -9,6 +9,11 @@ import {
 } from "../codex/catalogSelection";
 import { CODEX_REASONING_OPTIONS } from "./constants";
 import { listCodexAppServerModels } from "./nativeClient";
+import {
+  getCodexRuntimeModelPref,
+  setCodexCatalogDefaultModelPref,
+  setCodexRuntimeModelPref,
+} from "./prefs";
 import { trimmedString } from "../core/values";
 
 /** Escape hatch in the model picker: the user names a model by hand. */
@@ -26,6 +31,8 @@ export type CodexAppServerModelCatalogEntry = {
   hidden: boolean;
   supportedReasoningEfforts: string[];
   defaultReasoningEffort?: string;
+  /** Codex's own default model (model/list `isDefault`). */
+  isDefault: boolean;
 };
 
 export type CodexAppServerModelCatalog = {
@@ -46,6 +53,9 @@ export type ListCodexAppServerModelsFn = (
   params: ListCodexAppServerModelsParams,
 ) => Promise<unknown>;
 
+/** This session's catalog per Codex binary, loaded by the first Codex turn. */
+const sessionCatalogs = new Map<string, Promise<CodexAppServerModelCatalog>>();
+
 let catalogLoaderForTests:
   | ((params: { codexPath?: string }) => Promise<CodexAppServerModelCatalog>)
   | undefined;
@@ -54,6 +64,8 @@ export function setCodexAppServerModelCatalogLoaderForTests(
   loader?: typeof catalogLoaderForTests,
 ): void {
   catalogLoaderForTests = loader;
+  // A new catalog source: the next Codex turn asks it again.
+  sessionCatalogs.clear();
 }
 
 function normalizeReasoningEfforts(value: unknown): string[] {
@@ -94,7 +106,39 @@ function normalizeCatalogModel(
       record.supportedReasoningEfforts,
     ),
     ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    isDefault: record.isDefault === true,
   };
+}
+
+/** Codex's default model in a catalog: the one it marks, else its first. */
+export function getCodexCatalogDefaultModel(
+  models: CodexAppServerModelCatalogEntry[],
+): string {
+  return (models.find((entry) => entry.isDefault) ?? models[0])?.model ?? "";
+}
+
+/**
+ * The model this plugin used to save as every user's Codex pick when none
+ * was chosen. Codex no longer offers it to ChatGPT sign-ins, so a saved copy
+ * that the loaded catalog does not offer is dropped for Codex's default.
+ */
+const RETIRED_PLUGIN_DEFAULT_CODEX_MODEL = "gpt-5.4";
+
+/** Remembers a loaded catalog's default and retires the old plugin default. */
+function recordLoadedCodexCatalog(
+  models: CodexAppServerModelCatalogEntry[],
+): void {
+  const defaultModel = getCodexCatalogDefaultModel(models);
+  if (!defaultModel) return;
+  setCodexCatalogDefaultModelPref(defaultModel);
+  const offered = (model: string) =>
+    models.some((entry) => entry.model.toLowerCase() === model.toLowerCase());
+  if (
+    getCodexRuntimeModelPref() === RETIRED_PLUGIN_DEFAULT_CODEX_MODEL &&
+    !offered(RETIRED_PLUGIN_DEFAULT_CODEX_MODEL)
+  ) {
+    setCodexRuntimeModelPref("");
+  }
 }
 
 function normalizeCatalogPage(value: unknown): {
@@ -126,7 +170,9 @@ export async function loadCodexAppServerModelCatalog(params: {
   listModels?: ListCodexAppServerModelsFn;
 }): Promise<CodexAppServerModelCatalog> {
   if (catalogLoaderForTests && !params.listModels) {
-    return catalogLoaderForTests(params);
+    const catalog = await catalogLoaderForTests(params);
+    recordLoadedCodexCatalog(catalog.models);
+    return catalog;
   }
   const listModels = params.listModels || listCodexAppServerModels;
   const includeHidden = params.includeHidden === true;
@@ -158,7 +204,39 @@ export async function loadCodexAppServerModelCatalog(params: {
     cursor = page.nextCursor;
   }
 
+  recordLoadedCodexCatalog(models);
   return { models };
+}
+
+/**
+ * The model a Codex turn runs. The first turn of a session asks Codex for
+ * its catalog (later turns reuse it), which refreshes Codex's default and
+ * retires the old plugin default. A turn without a model, or with the
+ * retired default Codex does not offer, runs Codex's default; a catalog that
+ * cannot load leaves the model as it is, and Codex reports any problem.
+ */
+export async function resolveCodexTurnModel(params: {
+  model: string;
+  codexPath?: string;
+}): Promise<string> {
+  const key = params.codexPath || "";
+  let pending = sessionCatalogs.get(key);
+  if (!pending) {
+    pending = loadCodexAppServerModelCatalog({ codexPath: params.codexPath });
+    sessionCatalogs.set(key, pending);
+    pending.catch(() => sessionCatalogs.delete(key));
+  }
+  const models = await pending.then(
+    (catalog) => catalog.models,
+    () => [] as CodexAppServerModelCatalogEntry[],
+  );
+  const model = params.model.trim();
+  const retired =
+    model.toLowerCase() === RETIRED_PLUGIN_DEFAULT_CODEX_MODEL &&
+    models.length > 0 &&
+    !models.some((entry) => entry.model.toLowerCase() === model.toLowerCase());
+  if (model && !retired) return model;
+  return getCodexCatalogDefaultModel(models) || model;
 }
 
 export function formatCodexAppServerReasoningLabel(value: string): string {

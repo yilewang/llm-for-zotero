@@ -20,6 +20,7 @@ function model(
     description: "",
     hidden: false,
     supportedReasoningEfforts: efforts,
+    isDefault: false,
   };
 }
 
