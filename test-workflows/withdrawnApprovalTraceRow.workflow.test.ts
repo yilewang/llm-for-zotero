@@ -88,6 +88,23 @@ describe("workflow: an approval card withdrawn by a mode change", function () {
     assert.notInclude(texts.join(" "), "Cancelled");
   });
 
+  it("names the tool a Codex approval card was for", function () {
+    const records = events({
+      approved: true,
+      actionId: "permission_mode_changed",
+      data: {
+        permissionModeChange: {
+          modeLabel: "Approve for me",
+          toolLabel: "library_update",
+        },
+      },
+    });
+    const required = records[0].payload as { action: { toolName: string } };
+    required.action.toolName = "codex_native_approval";
+    const texts = rowTexts(records);
+    assert.include(texts, "↻Re-checking library_update under Approve for me");
+  });
+
   it("still reads as a cancel when the user refused", function () {
     const texts = rowTexts(events({ approved: false, actionId: "cancel" }));
     assert.include(texts.join(" "), "Cancelled Bash");

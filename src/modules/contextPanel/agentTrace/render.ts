@@ -3909,7 +3909,7 @@ function summarizeAgentTraceConfirmationResolved(
     return {
       kind: "tool",
       icon: "↻",
-      text: `Re-checking ${label} under ${withdrawal.modeLabel}`,
+      text: `Re-checking ${withdrawal.toolLabel || label} under ${withdrawal.modeLabel}`,
     };
   }
   const selectedActionLabel =

@@ -9,7 +9,16 @@ import {
   readPermissionModeWithdrawal,
   reportWithdrawnRequestAnswered,
   trackWithdrawableApproval,
+  withPermissionModeToolLabel,
 } from "../../../agent/steering/livePermissionMode";
+
+/** What a Codex built-in approval is for, in a trace row's words. */
+function codexBuiltInApprovalToolLabel(method: string): string {
+  if (/commandExecution|execCommand/i.test(method)) return "command";
+  if (/fileChange|applyPatch/i.test(method)) return "file change";
+  if (/permissions/i.test(method)) return "permission request";
+  return "Codex request";
+}
 import {
   codexRunningTurnRunsZoteroToolsUnasked,
   trackOpenCodexZoteroToolCard,
@@ -351,7 +360,13 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
       params.conversationKey === undefined
         ? () => undefined
         : trackOpenCodexZoteroToolCard(params.conversationKey, (resolution) =>
-            getAgentApi().resolveConfirmation(requestId, resolution),
+            getAgentApi().resolveConfirmation(
+              requestId,
+              withPermissionModeToolLabel(
+                resolution,
+                zoteroApproval.toolName || "Zotero tool",
+              ),
+            ),
           );
     try {
       params.setStatusSafely("Codex is waiting for your approval", "sending");
@@ -417,7 +432,13 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
     params.conversationKey === undefined
       ? () => undefined
       : trackWithdrawableApproval(params.conversationKey, (resolution) =>
-          getAgentApi().resolveConfirmation(requestId, resolution),
+          getAgentApi().resolveConfirmation(
+            requestId,
+            withPermissionModeToolLabel(
+              resolution,
+              codexBuiltInApprovalToolLabel(params.request.method),
+            ),
+          ),
         );
   try {
     params.setStatusSafely("Codex is waiting for your approval", "sending");

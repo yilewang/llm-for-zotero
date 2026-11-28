@@ -83,26 +83,51 @@ export function buildPermissionModeAllowance(
 }
 
 /**
- * The mode a confirmation was withdrawn or allowed for by a mode change, or
- * null for any other answer.
+ * The mode-change resolution with the name of the tool its card was for,
+ * for a card whose action names no tool of its own (Codex's approvals).
+ */
+export function withPermissionModeToolLabel(
+  resolution: AgentConfirmationResolution,
+  toolLabel: string,
+): AgentConfirmationResolution {
+  if (resolution.actionId !== PERMISSION_MODE_CHANGED_ACTION_ID || !toolLabel)
+    return resolution;
+  const data = (resolution.data || {}) as {
+    permissionModeChange?: Record<string, unknown>;
+  };
+  return {
+    ...resolution,
+    data: {
+      ...data,
+      permissionModeChange: { ...data.permissionModeChange, toolLabel },
+    },
+  };
+}
+
+/**
+ * The mode a confirmation was withdrawn or allowed for by a mode change
+ * (and the tool, when the resolution names it), or null for any other
+ * answer.
  */
 export function readPermissionModeWithdrawal(resolution: {
   actionId?: string;
   data?: unknown;
-}): { modeLabel: string } | null {
+}): { modeLabel: string; toolLabel?: string } | null {
   if (resolution.actionId !== PERMISSION_MODE_CHANGED_ACTION_ID) return null;
   const change =
     resolution.data && typeof resolution.data === "object"
       ? (resolution.data as { permissionModeChange?: unknown })
           .permissionModeChange
       : null;
-  const modeLabel =
-    change && typeof change === "object"
-      ? (change as { modeLabel?: unknown }).modeLabel
-      : null;
-  return typeof modeLabel === "string" && modeLabel.trim()
-    ? { modeLabel }
-    : null;
+  if (!change || typeof change !== "object") return null;
+  const { modeLabel, toolLabel } = change as {
+    modeLabel?: unknown;
+    toolLabel?: unknown;
+  };
+  if (typeof modeLabel !== "string" || !modeLabel.trim()) return null;
+  return typeof toolLabel === "string" && toolLabel.trim()
+    ? { modeLabel, toolLabel }
+    : { modeLabel };
 }
 
 // ---------------------------------------------------------------------------
