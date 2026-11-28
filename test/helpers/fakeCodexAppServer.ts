@@ -39,6 +39,10 @@ export type FakeCodexAppServer = {
   setHoldTurns: (hold: boolean) => void;
   /** Finishes the turns held so far. */
   releaseTurns: () => void;
+  /** Finishes the turns held so far on this thread only. */
+  releaseTurnsOf: (threadId: string) => void;
+  /** While true, `turn/interrupt` fails, as when codex cannot take it. */
+  setInterruptFails: (fails: boolean) => void;
   /** The next `count` thread starts fail, as when codex cannot start one. */
   failThreadStarts: (count: number) => void;
   /** `turn/interrupt` answers after this many ms (0: at once). */
@@ -62,7 +66,8 @@ export function createFakeCodexAppServer(script: {
   let holdTurns = false;
   let failingThreadStarts = 0;
   let interruptDelayMs = 0;
-  const heldTurns: Array<() => void> = [];
+  let interruptFails = false;
+  const heldTurns: Array<{ threadId: string; finish: () => void }> = [];
 
   const answerFor = (index: number) =>
     script.answers[Math.min(index, script.answers.length - 1)] || "";
@@ -135,7 +140,7 @@ export function createFakeCodexAppServer(script: {
             params: { threadId, turn: { id: turnId, status: "completed" } },
           });
         };
-        if (holdTurns) heldTurns.push(finish);
+        if (holdTurns) heldTurns.push({ threadId, finish });
         else setTimeout(finish, 20);
         return;
       }
@@ -163,6 +168,10 @@ export function createFakeCodexAppServer(script: {
         return;
       }
       case "turn/interrupt":
+        if (interruptFails) {
+          fail("codex app-server could not interrupt the turn");
+          return;
+        }
         if (interruptDelayMs) setTimeout(() => respond({}), interruptDelayMs);
         else respond({});
         return;
@@ -215,7 +224,17 @@ export function createFakeCodexAppServer(script: {
       holdTurns = hold;
     },
     releaseTurns: () => {
-      for (const finish of heldTurns.splice(0)) finish();
+      for (const { finish } of heldTurns.splice(0)) finish();
+    },
+    releaseTurnsOf: (threadId) => {
+      for (let i = heldTurns.length - 1; i >= 0; i -= 1) {
+        if (heldTurns[i].threadId !== threadId) continue;
+        const [{ finish }] = heldTurns.splice(i, 1);
+        finish();
+      }
+    },
+    setInterruptFails: (fails) => {
+      interruptFails = fails;
     },
     failThreadStarts: (count) => {
       failingThreadStarts = count;

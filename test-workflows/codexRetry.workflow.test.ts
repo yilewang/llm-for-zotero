@@ -465,6 +465,71 @@ describe("workflow: Codex retry", function () {
       `the abandoned thread is not resumed again\n${describeRequests(after)}`,
     );
   });
+  it("releases a stopped turn whose interrupt failed once codex completes it, though another chat keeps the process", async function () {
+    const server = createFakeCodexAppServer({ answers: ["FIRST"] });
+    const panelId = await openCodexPanel(server, ["A page for the panel."]);
+    const other = await api.createPaperWithPdfFixture({
+      title: "Codex second chat fixture",
+      pages: ["A page for the other chat."],
+    });
+    try {
+      const otherPanel = (await api.renderPanelForItem(other.parentItemId))
+        .panelId;
+      openedChats.push(
+        Number((await api.getDiagnostics(otherPanel)).conversationKey),
+      );
+      await sendTurn(panelId, "Hello.", TIMEOUT_MS);
+      server.setHoldTurns(true);
+      // The other chat's turn keeps the shared process up after a retire.
+      const otherRunning = sendTurn(
+        otherPanel,
+        "Take your time.",
+        20_000,
+      ).catch(() => null);
+      for (let i = 0; i < 100 && server.turnStarts().length < 2; i += 1)
+        await Zotero.Promise.delay(50);
+      const running = sendTurn(panelId, "Stop me.", 20_000).catch(() => null);
+      for (let i = 0; i < 100 && server.turnStarts().length < 3; i += 1)
+        await Zotero.Promise.delay(50);
+      const stopped = server.turnStarts()[2];
+      assert.isOk(stopped, describeRequests(server.requests()));
+      server.setInterruptFails(true);
+      panelBody(panelId)
+        .querySelector<HTMLButtonElement>("#llm-cancel")
+        ?.click();
+      for (
+        let i = 0;
+        i < 100 &&
+        !server
+          .requests()
+          .some((request) => request.method === "turn/interrupt");
+        i += 1
+      )
+        await Zotero.Promise.delay(20);
+      await running;
+      await Zotero.Promise.delay(200);
+      // Codex has not ended the stopped turn yet.
+      const beforeCompleted =
+        await api.resetPanelRuntimeSessionForTests(panelId);
+      const beforeRelease = server.requests().length;
+      server.releaseTurnsOf(String(stopped.params.threadId || ""));
+      await Zotero.Promise.delay(300);
+      // Codex ended it; the other chat's turn still runs on the process.
+      const afterCompleted =
+        await api.resetPanelRuntimeSessionForTests(panelId);
+      server.setInterruptFails(false);
+      server.releaseTurns();
+      server.setHoldTurns(false);
+      await otherRunning;
+      assert.isFalse(beforeCompleted, "the reset waits for the stopped turn");
+      assert.isTrue(
+        afterCompleted,
+        `the stopped turn is released when codex completes it\n${describeRequests(server.requests().slice(beforeRelease))}`,
+      );
+    } finally {
+      await api.cleanupFixture(other);
+    }
+  });
   it("keeps a stopped turn in flight until codex answered its interrupt", async function () {
     const server = createFakeCodexAppServer({ answers: ["FIRST", "SECOND"] });
     const panelId = await openCodexPanel(server, ["A page for the panel."]);

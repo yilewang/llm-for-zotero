@@ -460,16 +460,47 @@ export class CodexAppServerProcess {
       });
   }
 
-  sendRequest(
+  async sendRequest(
     method: string,
     params?: unknown,
     timeoutMs = DEFAULT_CODEX_APP_SERVER_REQUEST_TIMEOUT_MS,
     options: SendRequestOptions = {},
   ): Promise<unknown> {
-    return this.connection.sendRequest(method, params, {
+    const result = await this.connection.sendRequest(method, params, {
       timeoutMs,
       failOnTimeout: options.failProcessOnTimeout !== false,
     });
+    this.noteThreadOwnership(method, params, result);
+    return result;
+  }
+
+  /**
+   * The threads this process holds: codex lets only the process that opened
+   * a thread archive it ("already has an active writer" from another one).
+   */
+  private readonly heldThreads = new Set<string>();
+
+  private noteThreadOwnership(
+    method: string,
+    params: unknown,
+    result: unknown,
+  ): void {
+    if (
+      method === "thread/start" ||
+      method === "thread/resume" ||
+      method === "thread/fork"
+    ) {
+      const threadId = extractCodexAppServerThreadId(result);
+      if (threadId) this.heldThreads.add(threadId);
+    } else if (method === "thread/archive") {
+      const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
+      if (typeof threadId === "string") this.heldThreads.delete(threadId);
+    }
+  }
+
+  /** Whether this process opened the thread and has not archived it. */
+  holdsThread(threadId: string): boolean {
+    return this.heldThreads.has(threadId);
   }
 
   sendNotification(method: string, params?: unknown): void {
@@ -1596,14 +1627,34 @@ export function waitForCodexAppServerTurnCompletion(params: {
           })
           .finally(() => {
             releaseHold();
-            // A failed interrupt is no proof the turn stopped: the retired
-            // process may still run it for a sibling's sake. The caller's
-            // hold lasts until that process has closed.
-            if (interruptFailed && !proc.isClosed()) {
-              proc.onClose(() => releaseCaller?.());
-            } else {
+            if (!interruptFailed || proc.isClosed()) {
               releaseCaller?.();
+              return;
             }
+            // A failed interrupt is no proof the turn stopped: the retired
+            // process may still run it for another chat's sake. The caller's
+            // hold lasts until codex completes this turn or the process
+            // closes, whichever comes first.
+            let released = false;
+            const release = () => {
+              if (released) return;
+              released = true;
+              offCompleted();
+              offClose();
+              releaseCaller?.();
+            };
+            const offCompleted = proc.onNotification(
+              "turn/completed",
+              (value) => {
+                if (!value || typeof value !== "object") return;
+                const record = value as Record<string, any>;
+                const eventThread = record.threadId || record.thread?.id;
+                if (eventThread && eventThread !== params.threadId) return;
+                if (extractCodexAppServerNotificationTurnId(value) === turnId)
+                  release();
+              },
+            );
+            const offClose = proc.onClose(release);
           });
       } else {
         retireProcess();
@@ -2965,7 +3016,47 @@ export function detachCachedCodexAppServerProcess(
   proc: CodexAppServerProcess,
   options: CodexAppServerProcessOptions = {},
 ): void {
-  processPool.detach(buildProcessCacheKey(cacheKey, options), proc);
+  detachUntilClosed(buildProcessCacheKey(cacheKey, options), proc);
+}
+
+/**
+ * Processes taken out of the cache that still run (other turns finish on
+ * them). They still hold the threads they opened, so a thread's archive
+ * goes to the one that holds it (getCodexAppServerProcessForThread).
+ */
+const detachedProcesses = new Map<string, Set<CodexAppServerProcess>>();
+
+function detachUntilClosed(poolKey: string, proc: CodexAppServerProcess) {
+  processPool.detach(poolKey, proc);
+  if (proc.isClosed()) return;
+  let set = detachedProcesses.get(poolKey);
+  if (!set) {
+    set = new Set();
+    detachedProcesses.set(poolKey, set);
+  }
+  set.add(proc);
+  proc.onClose(() => {
+    const current = detachedProcesses.get(poolKey);
+    current?.delete(proc);
+    if (current && !current.size) detachedProcesses.delete(poolKey);
+  });
+}
+
+/**
+ * The process to send a request about this thread to: a process taken out
+ * of the cache that is still running and holds the thread, else the cached
+ * one. Codex refuses an archive from any process but the thread's own.
+ */
+export async function getCodexAppServerProcessForThread(
+  cacheKey: string,
+  threadId: string,
+  options: CodexAppServerProcessOptions = {},
+): Promise<CodexAppServerProcess> {
+  const poolKey = buildProcessCacheKey(cacheKey, options);
+  for (const proc of detachedProcesses.get(poolKey) || []) {
+    if (!proc.isClosed() && proc.holdsThread(threadId)) return proc;
+  }
+  return getOrCreateCodexAppServerProcess(cacheKey, options);
 }
 
 /**
@@ -3041,7 +3132,7 @@ export async function getOrCreateCodexAppServerProcess(
     appLogger.info(
       "Codex changed on disk since its app-server started; starting the new version",
     );
-    processPool.detach(poolKey, pooled);
+    detachUntilClosed(poolKey, pooled);
     pooled.destroyWhenIdle();
   }
   return processPool.get(poolKey, () => CodexAppServerProcess.spawn(options));

@@ -50,6 +50,7 @@ import {
 import {
   extractCodexAppServerThreadId,
   extractCodexAppServerTurnId,
+  getCodexAppServerProcessForThread,
   getOrCreateCodexAppServerProcess,
   isCodexAppServerThreadStartInstructionsUnsupportedError,
   resolveCodexAppServerReasoningParams,
@@ -3017,8 +3018,11 @@ export async function archiveCodexAppServerThread(params: {
   processKey?: string;
 }): Promise<void> {
   const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
-  const proc = await getOrCreateCodexAppServerProcess(
+  // The thread's own process, which a failure or an upgrade may have taken
+  // out of the cache while another chat's turn still runs on it.
+  const proc = await getCodexAppServerProcessForThread(
     params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
+    params.threadId,
     { codexPath },
   );
   await proc.sendRequest("thread/archive", { threadId: params.threadId });
