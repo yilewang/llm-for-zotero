@@ -1366,6 +1366,16 @@ export type WorkflowTestApi = {
     deliver(conversationKey: number): Promise<void>;
     dispose(): void;
   };
+  /**
+   * Builds a run's activity list the way the panel does and returns its
+   * streamed-text entries, with how long the build took. A message marked
+   * streaming goes through the live path; otherwise the completed one.
+   */
+  projectAgentActivityText(
+    events: import("../../agent/types").AgentRunEventRecord[],
+    message: import("./types").Message,
+    userMessage?: import("./types").Message,
+  ): { ms: number; inlineTexts: string[] };
   mountAgentActivityTrace(message: import("./types").Message): {
     root: HTMLElement;
     render(
