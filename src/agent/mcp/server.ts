@@ -48,6 +48,7 @@ import type {
   AgentToolArtifact,
   AgentToolContext,
   AgentToolDefinition,
+  AgentToolProgress,
   AgentToolResult,
   ExhaustiveReadBackend,
   PreparedToolExecution,
@@ -96,6 +97,7 @@ import type {
 } from "../context/readObservationTypes";
 import {
   attestAndRecordRead,
+  buildPaperLedgerUpdateEvent,
   recordTaskPaperDecisions,
 } from "../context/taskPaperLedgerRecorder";
 import {
@@ -2126,32 +2128,38 @@ function getMcpToolPresentationLabel(
   return resolveAgentToolPresentationLabel(deps.toolRegistry.getTool(toolName));
 }
 
-function buildMcpToolActivityEvent(params: {
-  id: string | number | null | undefined;
-  phase: "started" | "completed";
-  toolName: string;
-  toolLabel?: string;
-  args?: unknown;
-  ok?: boolean;
-  error?: string;
-  quoteCitations?: QuoteCitation[];
-  artifacts?: AgentToolArtifact[];
-  actionReceipts?: AgentActionReceipt[];
-  workCategory?: import("../types").AgentWorkCategory;
-  verifiedReadSources?: VerifiedReadSource[];
-  readObservations?: readonly TrustedReadObservation[];
-  outsidePapers?: readonly OutsidePaperRecord[];
-  publishedDocumentId?: string;
-  paperLedgerDelta?: TaskPaperLedgerDelta;
-  mutability?: "read" | "write";
-  scope: ZoteroMcpActiveScope | null;
-  libraryID: number;
-}): ZoteroMcpToolActivityEvent {
+function buildMcpToolActivityEvent(
+  params: {
+    id: string | number | null | undefined;
+    toolName: string;
+    toolLabel?: string;
+    args?: unknown;
+    ok?: boolean;
+    error?: string;
+    quoteCitations?: QuoteCitation[];
+    artifacts?: AgentToolArtifact[];
+    actionReceipts?: AgentActionReceipt[];
+    workCategory?: import("../types").AgentWorkCategory;
+    verifiedReadSources?: VerifiedReadSource[];
+    readObservations?: readonly TrustedReadObservation[];
+    outsidePapers?: readonly OutsidePaperRecord[];
+    publishedDocumentId?: string;
+    paperLedgerDelta?: TaskPaperLedgerDelta;
+    mutability?: "read" | "write";
+    scope: ZoteroMcpActiveScope | null;
+    libraryID: number;
+  } & (
+    | { phase: "started" | "completed" }
+    | { phase: "progress"; progress: AgentToolProgress }
+  ),
+): ZoteroMcpToolActivityEvent {
   return {
     requestId: formatMcpToolActivityRequestId(params.id),
     runId: params.scope?.runId,
     conversationGeneration: params.scope?.conversationGeneration,
-    phase: params.phase,
+    ...(params.phase === "progress"
+      ? { phase: params.phase, progress: params.progress }
+      : { phase: params.phase }),
     toolName: params.toolName,
     toolLabel: params.toolLabel,
     serverName: ZOTERO_MCP_SERVER_NAME,
@@ -2981,9 +2989,31 @@ async function handleToolsCall(
     );
     toolContext.extendAttachedConversationScope = (ref) =>
       extendScopedMcpAttachedConversationScope(headers, ref);
+    const callId = `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    toolContext.toolCallId = callId;
+    // A paper's Task progress row as it lands, through the turn's own event
+    // channel; the call's full record follows when it returns.
+    toolContext.publishPaperLedgerDelta = async (delta) => {
+      await scope?.publishHostEvent?.(buildPaperLedgerUpdateEvent(delta));
+    };
+    // The call's counted work reaches its row while it runs: MCP itself
+    // answers a call once, so progress travels as the call's own activity.
+    toolContext.reportProgress = async (progress) =>
+      emitZoteroMcpToolActivity(
+        buildMcpToolActivityEvent({
+          id,
+          phase: "progress",
+          toolName: name,
+          toolLabel,
+          workCategory,
+          progress,
+          scope,
+          libraryID: callScope.libraryID,
+        }),
+      );
     let prepared = await deps.toolRegistry.prepareExecution(
       {
-        id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        id: callId,
         name,
         arguments: scopeArgs.toolArgs,
       },

@@ -2041,6 +2041,45 @@ export function buildDigestFailureLedgerDelta(
   return delta;
 }
 
+/**
+ * Where one paper of a running `paper_digest` call stands as soon as it
+ * lands, for Task progress to count while the call runs: the paper's state
+ * (read, skimmed, or matched for a failure) and nothing else. Its reads and
+ * the observations a document cites it by come when the call returns, from
+ * `paperDigestSeeds`, under the call's own id; states only rise, so the two
+ * never count the paper twice.
+ */
+export function buildDigestLandedLedgerDelta(params: {
+  runId?: string;
+  callId: string;
+  paper: TaskPaperDigestPaper;
+  /** The paper's digest; absent when it failed. */
+  digest?: TaskPaperDigestInput;
+  /** Why it failed; absent when it was digested. */
+  failureReason?: string;
+}): TaskPaperLedgerDelta {
+  const paper = digestPaper(
+    params.paper,
+    params.digest ? digestPaperState(params.digest) : "matched",
+  );
+  const source = params.digest
+    ? digestTextSource(params.digest)
+    : params.failureReason === TASK_PAPER_DIGEST_NO_TEXT_REASON
+      ? "none"
+      : undefined;
+  if (source) paper.text = source;
+  return digestDeltaShell(
+    {
+      runId: params.runId,
+      callId: params.callId,
+      toolName: "paper_digest",
+      paper: params.paper,
+    },
+    `${params.callId}:landed:${params.paper.itemId}`,
+    paper,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Agent decisions
 // ---------------------------------------------------------------------------

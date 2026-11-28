@@ -57,6 +57,7 @@ import {
   DIGEST_FAILURE_REASONS,
   DIGEST_SCOPE_EMPTY_REASONS,
   DIGEST_TEXT_MAX_CHARS,
+  createDigestCallProgress,
   digestMissesNamedSections,
   digestSourceLabel,
   runPaperDigestJob,
@@ -80,7 +81,10 @@ import {
   createHandleStorePaperDigestCache,
   type DigestJobHostDeps,
 } from "../../digests/digestJobHost";
-import { taskPaperDigestPartLabel } from "../../context/taskPaperLedger";
+import {
+  buildDigestLandedLedgerDelta,
+  taskPaperDigestPartLabel,
+} from "../../context/taskPaperLedger";
 import { createSectionPicker } from "../../digests/sectionPicker";
 
 export const PAPER_DIGEST_TOOL_NAME = "paper_digest";
@@ -517,6 +521,41 @@ export async function executePaperDigest(
     ...(pickQuestion ? { question: pickQuestion } : {}),
     ...(context.signal ? { signal: context.signal } : {}),
   });
+  /** A landed paper's state, for Task progress while the call runs. */
+  const publishLanded = async (
+    itemId: number,
+    outcome: { digest?: HostPaperDigest; failureReason?: string },
+  ) => {
+    const paper = resolved.get(itemId);
+    if (!paper?.libraryID || !context.publishPaperLedgerDelta) return;
+    try {
+      await context.publishPaperLedgerDelta(
+        buildDigestLandedLedgerDelta({
+          runId: context.runId,
+          callId: context.toolCallId || `paper_digest:${runId}`,
+          paper: {
+            libraryID: paper.libraryID,
+            itemId,
+            ...(paper.contextItemId
+              ? { contextItemId: paper.contextItemId }
+              : {}),
+            ...(paper.title ? { title: paper.title } : {}),
+            ...(paper.year ? { year: paper.year } : {}),
+            ...(paper.firstCreator ? { creator: paper.firstCreator } : {}),
+          },
+          ...outcome,
+        }),
+      );
+    } catch {
+      // The row arrives with the call's result all the same.
+    }
+  };
+  const progress = createDigestCallProgress({
+    total: readable.length,
+    report: context.reportProgress,
+    titleOf,
+  });
+  if (readable.length) await progress.start();
   const job = readable.length
     ? await runPaperDigestJob({
         targets: readable,
@@ -545,9 +584,18 @@ export async function executePaperDigest(
         signal: context.signal,
         cache,
         ...(deps.wait ? { wait: deps.wait } : {}),
-        // The MCP server records the rows once the call returns.
-        onDigest: async () => undefined,
-        onFailure: async () => undefined,
+        // The MCP server records the rows once the call returns; as each
+        // paper lands it moves the call's progress and its Task progress row.
+        onDigest: async (digest) => {
+          await progress.settle(digest.itemId, true);
+          await publishLanded(digest.itemId, { digest });
+        },
+        onFailure: async (failure) => {
+          await progress.settle(failure.itemId, false);
+          await publishLanded(failure.itemId, {
+            failureReason: failure.reason,
+          });
+        },
       })
     : { digests: [], failures: [], pending: [], publishErrors: 0 };
 

@@ -633,6 +633,9 @@ function buildCodexNativeTurnCallbacks(ctx: {
       if (!isLive()) return;
       flushResponseStream("event");
       codexActivityTrace?.appendHostEvent(event);
+      // A paper a running Zotero call finished (paper_digest), for Task
+      // progress while the call runs.
+      if (event.type === "paper_ledger_update") applyTaskProgress(event);
     },
     onMcpToolActivity: (event) => {
       if (!isLive()) return;

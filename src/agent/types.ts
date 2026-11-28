@@ -467,6 +467,24 @@ export type ToolSpec = ToolSpecBase &
     | { interaction?: never; requiresConfirmation?: never }
   );
 
+/**
+ * What a tool doing counted work inside one call (a host digest of many
+ * papers) has done so far: sent once when the work starts, then once as each
+ * unit finishes, so the trace can say "12 of 30 papers" while the call runs.
+ *
+ * `work` names the kind of work; the trace owns the words for it.
+ */
+export type AgentToolProgress = {
+  work: "summarize_papers";
+  /** Units finished, failures included. */
+  completed: number;
+  total: number;
+  /** Of `completed`, the units that failed. */
+  failed: number;
+  /** The unit that finished last; absent before the first one. */
+  latest?: { title?: string; ok: boolean };
+};
+
 export type AgentEvent =
   | {
       type: "execution_checkpoint";
@@ -590,6 +608,19 @@ export type AgentEvent =
        */
       quoteCitations?: QuoteCitation[];
     }
+  | ({
+      /**
+       * How far one running tool call has got through its counted work,
+       * reported by the tool as each unit finishes (`AgentToolProgress`).
+       *
+       * `callId` names the call's own trace row: the model's call id in the
+       * plugin Agent, the Zotero MCP activity's item id for a connected
+       * runtime. The trace reads the latest one per call into that row and
+       * draws no row of its own for it.
+       */
+      type: "tool_progress";
+      callId: string;
+    } & AgentToolProgress)
   | {
       type: "usage";
       inputTokens: number;
@@ -1497,6 +1528,12 @@ export type AgentToolContext = {
   publishPaperLedgerDelta?: (
     delta: import("./context/taskPaperLedger").TaskPaperLedgerDelta,
   ) => Promise<void>;
+  /**
+   * Report how far this call's counted work has got, to the call's trace row:
+   * a `tool_progress` event in the plugin Agent, a `progress` MCP activity
+   * for a connected runtime. Set per call by the host.
+   */
+  reportProgress?: (progress: AgentToolProgress) => Promise<void>;
   /**
    * Store records in the conversation's tool-result handle store, through
    * the turn's writer, and offer context_read for them.

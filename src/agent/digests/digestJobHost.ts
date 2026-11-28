@@ -89,6 +89,7 @@ import type { AgentRuntimeRequest, AgentToolContext } from "../types";
 import {
   DIGEST_FAILURE_REASONS,
   DIGEST_SCOPE_EMPTY_REASONS,
+  createDigestCallProgress,
   digestMissesNamedSections,
   digestSourceLabel,
   renderHostPaperDigests,
@@ -816,6 +817,13 @@ export async function runDigestParts(params: {
   };
   /** Each digest and failure → the part it belongs to, by object identity. */
   const partOf = new Map<object, ReturnType<typeof partInfo>>();
+  // First what this call reads of each part, so its progress names one
+  // total before the first paper; then the reads, part by part.
+  const planned: Array<{
+    requested: DigestPartRequest;
+    requestedPart: ReturnType<typeof partInfo>;
+    batch: string[];
+  }> = [];
   for (const requested of params.parts) {
     const requestedPart = partInfo(requested.taskId);
     // Failed papers whose retries are spent stay failed, reason unchanged.
@@ -850,6 +858,15 @@ export async function runDigestParts(params: {
       const key = `${requested.taskId}\u0000${target}`;
       retries.set(key, (retries.get(key) || 0) + 1);
     }
+    planned.push({ requested, requestedPart, batch });
+  }
+  const progress = createDigestCallProgress({
+    total: planned.reduce((sum, entry) => sum + entry.batch.length, 0),
+    report: context.reportProgress,
+    titleOf,
+  });
+  if (planned.length) await progress.start();
+  for (const { requested, requestedPart, batch } of planned) {
     const part = { ...requested, targets: batch };
     const { local, label } = requestedPart;
     const base = context.toolCallId || `${context.runId || "run"}:${local}`;
@@ -904,6 +921,7 @@ export async function runDigestParts(params: {
       signal,
       cache,
       onDigest: async (digest, target) => {
+        await progress.settle(digest.itemId, true);
         await recordEvidence(part.taskId, [target], []);
         const issued = await issueObservation(callId, digest);
         const paper = ledgerPaper(digest.itemId);
@@ -921,6 +939,7 @@ export async function runDigestParts(params: {
         await context.publishPaperLedgerDelta?.(delta);
       },
       onFailure: async (failure) => {
+        await progress.settle(failure.itemId, false);
         await recordEvidence(
           part.taskId,
           [],

@@ -230,13 +230,17 @@ export function copyMcpCallEvidenceToRequest(
 export function buildMcpToolActivityEvent(
   event: ZoteroMcpToolActivityEvent,
 ): AgentEvent {
+  const itemId = `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`;
+  // A running call's progress moves that call's row; it is not a row.
+  if (event.phase === "progress")
+    return { type: "tool_progress", callId: itemId, ...event.progress };
   const quoteCitations =
     event.phase === "completed" && event.ok && event.quoteCitations?.length
       ? event.quoteCitations
       : undefined;
   return {
     type: "codex_tool_activity",
-    itemId: `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`,
+    itemId,
     phase: event.phase,
     toolName: event.toolName,
     toolLabel: event.toolLabel,

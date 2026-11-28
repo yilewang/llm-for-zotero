@@ -1577,6 +1577,26 @@ export type WorkflowTestApi = {
     typeof import("./paperDecisionsReplay").callScopedMcpToolForConversation
   >;
   /**
+   * The owners a long call's progress passes through, as the plugin runs
+   * them: each runtime's mapping of a Zotero MCP activity, the Codex trace
+   * controller, and the plugin Agent's digest host.
+   */
+  toolProgress: {
+    claudeEvent: typeof import("../../agent/externalRuntimeTurnHost").buildMcpToolActivityEvent;
+    codexJournalEvent: typeof import("../../codexAppServer/nativeClient").buildCodexMcpToolActivityEvent;
+    createCodexTrace: typeof import("./codexNativeTrace/controller").createCodexNativeActivityTraceController;
+    runDigestParts: typeof import("../../agent/digests/digestJobHost").runDigestParts;
+  };
+  /**
+   * One tools/call through the plugin's MCP endpoint under `scope`, with
+   * every activity the call's observers received, progress included.
+   */
+  callScopedMcpTool: (
+    input: Parameters<
+      typeof import("./paperDecisionsReplay").callScopedMcpTool
+    >[0],
+  ) => ReturnType<typeof import("./paperDecisionsReplay").callScopedMcpTool>;
+  /**
    * Registers a scope token in the plugin's MCP server, as a connected
    * runtime's turn does, so several tools/call requests that send it in the
    * scope header share one turn's read observations. The token lasts until

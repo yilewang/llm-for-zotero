@@ -8814,6 +8814,38 @@ label.llm-search-results-item:hover {
   font-weight: 400;
 }
 
+/* A running call's counted work: its text, a thin bar, the unit read last. */
+.llm-at-text-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.llm-at-progress-bar {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  height: 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--stroke-secondary);
+}
+
+.llm-at-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.llm-at-progress-latest {
+  color: var(--fill-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .llm-agent-process-details {
   display: flex;
   flex-direction: column;
