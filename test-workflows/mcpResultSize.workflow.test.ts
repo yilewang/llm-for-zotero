@@ -334,29 +334,47 @@ describe("workflow: MCP tool result size", function () {
     }
   });
 
-  it("returns a rendered page as an image the client's model sees, after the JSON text", async function () {
-    const response = await rpc("tools/call", {
-      name: "paper_read",
-      arguments: {
-        mode: "visual",
-        target: { itemId: fixtures[0].parentItemId },
-        pages: [1],
-      },
-    });
-    const [text, ...rest] = response.content as Array<Record<string, any>>;
-    assert.equal(text.type, "text");
-    const payload = JSON.parse(text.text);
-    assert.isTrue(payload.ok, text.text.slice(0, 500));
-    const imageArtifacts = (payload.artifacts || []).filter(
-      (artifact: { kind: string }) => artifact.kind === "image",
-    );
-    assert.isNotEmpty(imageArtifacts, "the page render is an image artifact");
-    // One image block per image artifact, as the plugin Agent's model gets.
-    assert.lengthOf(rest, imageArtifacts.length);
-    for (const [index, part] of rest.entries()) {
-      assert.equal(part.type, "image");
-      assert.equal(part.mimeType, imageArtifacts[index].mimeType);
-      assert.isAbove(String(part.data).length, 100);
+  it("returns a rendered page as an image to a runtime whose model reads images, after the JSON text", async function () {
+    // What the calling runtime's model reads rides on its MCP scope, as the
+    // host sets it from the runtime's own declaration.
+    const token = api.registerScopedMcpScope({
+      libraryID: Zotero.Libraries.userLibraryID,
+      kind: "global",
+      runId: `mcp-result-size-render:${Date.now()}`,
+      runtimeAuthority: "claude",
+      model: "workflow-model",
+      contentInputs: { images: true, pdfDocuments: true, nativeFiles: true },
+    }).token;
+    try {
+      const response = await rpc(
+        "tools/call",
+        {
+          name: "paper_read",
+          arguments: {
+            mode: "visual",
+            target: { itemId: fixtures[0].parentItemId },
+            pages: [1],
+          },
+        },
+        token,
+      );
+      const [text, ...rest] = response.content as Array<Record<string, any>>;
+      assert.equal(text.type, "text");
+      const payload = JSON.parse(text.text);
+      assert.isTrue(payload.ok, text.text.slice(0, 500));
+      const imageArtifacts = (payload.artifacts || []).filter(
+        (artifact: { kind: string }) => artifact.kind === "image",
+      );
+      assert.isNotEmpty(imageArtifacts, "the page render is an image artifact");
+      // One image part per image artifact, as the plugin Agent's model gets.
+      const images = rest.filter((part) => part.type === "image");
+      assert.lengthOf(images, imageArtifacts.length);
+      for (const [index, part] of images.entries()) {
+        assert.equal(part.mimeType, imageArtifacts[index].mimeType);
+        assert.isAbove(String(part.data).length, 100);
+      }
+    } finally {
+      api.clearScopedMcpScope(token);
     }
   });
 
