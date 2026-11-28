@@ -720,8 +720,15 @@ export async function startHttpBridgeServer(
         res.setHeader("Cache-Control", "no-cache, no-transform");
         res.setHeader("Connection", "keep-alive");
 
+        // Stop in Zotero drops this request: the provider turn ends with it
+        // instead of running on to its end unseen.
+        const clientGone = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) clientGone.abort();
+        });
         const outcome = await options.adapter.runTurn({
           request: payload,
+          signal: clientGone.signal,
           onStart: (runId) => {
             writeLine(res, { type: "start", runId });
           },
