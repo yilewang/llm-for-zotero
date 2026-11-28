@@ -18627,12 +18627,14 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   display: block !important;
 }
-:root[data-llm-pane-view="chat"]
+/* A note selected in the library keeps the pane: the chat waits behind it
+   (persistentLibraryChatPane.ts sets the note-view attribute). */
+:root[data-llm-pane-view="chat"]:not([data-llm-library-note-view])
   #zotero-item-pane-content
   > :not(#zotero-item-details) {
   visibility: hidden;
 }
-:root[data-llm-pane-view="chat"]
+:root[data-llm-pane-view="chat"]:not([data-llm-library-note-view])
   #zotero-item-pane-content
   > #zotero-item-details {
   visibility: visible;

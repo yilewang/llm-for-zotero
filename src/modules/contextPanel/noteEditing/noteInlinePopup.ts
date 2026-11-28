@@ -97,8 +97,12 @@ export type NoteInlinePopupInput = {
   ) => Promise<{ text: string; errorMessage?: string }>;
   replace: (answer: string) => Promise<NoteInlinePopupResult>;
   insertBelow: (answer: string) => Promise<NoteInlinePopupResult>;
-  /** Hands the selection (and the composer's text) to the sidebar chat. */
-  askInSidebar: (composerText: string) => Promise<NoteInlinePopupResult>;
+  /**
+   * Hands the selection (and the composer's text) to the sidebar chat.
+   * Absent where no sidebar chat sits beside the note: the popup then has
+   * no Ask in sidebar button.
+   */
+  askInSidebar?: (composerText: string) => Promise<NoteInlinePopupResult>;
   createAbortController: () => { signal?: AbortSignal; abort(): void } | null;
   onClose: () => void;
 };
@@ -205,7 +209,10 @@ export function openNoteInlinePopup(
     "gap:2px",
     "margin-left:-4px",
   ]);
-  const sidebarBtn = button(input.labels.askInSidebar, "ask-in-sidebar");
+  const askInSidebar = input.askInSidebar;
+  const sidebarBtn = askInSidebar
+    ? button(input.labels.askInSidebar, "ask-in-sidebar")
+    : null;
   let shownPrompts = input.prompts.slice();
   /** The shortcut the editor is open for; id null for Add. */
   let editingPrompt: { id: string | null } | null = null;
@@ -227,7 +234,7 @@ export function openNoteInlinePopup(
       });
       actionRow.append(node);
     }
-    actionRow.append(sidebarBtn);
+    if (sidebarBtn) actionRow.append(sidebarBtn);
   };
   renderPrompts();
   // The Inline Ask card's field: the text, then a bar with the model, the
@@ -952,14 +959,15 @@ export function openNoteInlinePopup(
     composer.style.height = "auto";
     composer.style.height = `${Math.min(composer.scrollHeight, 96)}px`;
   });
-  sidebarBtn.addEventListener("click", () =>
-    runAction(
-      () => input.askInSidebar(composer.value.trim()),
-      (message) => {
-        composer.setAttribute("placeholder", message);
-      },
-    ),
-  );
+  if (sidebarBtn && askInSidebar)
+    sidebarBtn.addEventListener("click", () =>
+      runAction(
+        () => askInSidebar(composer.value.trim()),
+        (message) => {
+          composer.setAttribute("placeholder", message);
+        },
+      ),
+    );
   replaceBtn.addEventListener("click", () =>
     runAction(() => input.replace(answer), setError),
   );
