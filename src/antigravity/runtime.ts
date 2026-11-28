@@ -49,6 +49,7 @@ import {
   type ExternalTurnRunContext,
 } from "../agent/externalRuntimeTurnHost";
 import { buildAgentModelCapabilities } from "../agent/model/contentCapabilities";
+import type { AgentContentInputCapabilities } from "../agent/types";
 import { AGENT_PERSONA_INSTRUCTIONS } from "../agent/model/agentPersona";
 import {
   ZOTERO_MCP_HOST_ACCESS_TOOL_NAMES,
@@ -122,6 +123,16 @@ function getZoteroDataDirectory(): string {
 export function getAntigravityRuntimeCwd(): string {
   return joinLocalPath(getZoteroAgentRuntimeRootDir(), "antigravity");
 }
+
+/**
+ * What agy's model reads: an image block is seen by the model; other files
+ * go as links agy reads with its own tools (promptInput.ts).
+ */
+const ANTIGRAVITY_CONTENT_INPUTS: AgentContentInputCapabilities = {
+  images: true,
+  pdfDocuments: false,
+  nativeFiles: false,
+};
 
 const DENIED_TURN_TEXT =
   "Antigravity stopped this turn because a tool request was declined. Allow the tool or rephrase the request to continue.";
@@ -801,6 +812,7 @@ export function createAntigravityTransport(
       buildScope: (request, profileSignature) =>
         buildExternalRuntimeZoteroMcpScope(request, profileSignature, {
           runtimeAuthority: "antigravity",
+          contentInputs: ANTIGRAVITY_CONTENT_INPUTS,
           // agy cannot be called for a sub-read; a full read needs the
           // reader model the user picked for Antigravity.
           exhaustiveReadBackend: "unavailable",
@@ -879,11 +891,10 @@ export function createAntigravityRuntime(
       if (!isAntigravityModeEnabled()) {
         return coreRuntime.getCapabilities(request);
       }
-      // Images, PDFs, and files reach agy in a later phase.
       return buildAgentModelCapabilities({
         streaming: true,
         toolCalls: true,
-        // Images go inline; other files go as links agy reads (promptInput.ts).
+        contentInputs: ANTIGRAVITY_CONTENT_INPUTS,
         fileInputs: true,
         reasoning: true,
       });

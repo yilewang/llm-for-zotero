@@ -7,6 +7,7 @@ import type {
   TurnSteeringRegistration,
 } from "./steering/turnSteering";
 import { config } from "../../package.json";
+import type { AgentContentInputCapabilities } from "./types";
 import {
   MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_PAPER_CONTEXTS,
@@ -1457,10 +1458,20 @@ export type ExternalRuntimeMcpIdentity = {
   exhaustiveReadBackend: NonNullable<
     ZoteroMcpActiveScope["exhaustiveReadBackend"]
   >;
+  /** What the runtime's model reads, as its getCapabilities declares. */
+  contentInputs: AgentContentInputCapabilities;
+};
+
+/** Claude Code reads images, PDFs, and files. */
+const CLAUDE_BRIDGE_CONTENT_INPUTS: AgentContentInputCapabilities = {
+  images: true,
+  pdfDocuments: true,
+  nativeFiles: true,
 };
 
 const CLAUDE_MCP_IDENTITY: ExternalRuntimeMcpIdentity = {
   runtimeAuthority: "claude",
+  contentInputs: CLAUDE_BRIDGE_CONTENT_INPUTS,
   // paper_read's full mode reads with the chat's model through the bridge.
   exhaustiveReadBackend: "claude_bridge",
 };
@@ -1515,6 +1526,7 @@ export function buildExternalRuntimeZoteroMcpScope(
     model: resolveClaudeBridgeModelForMetadata(request.model),
     reasoning: request.reasoning,
     exhaustiveReadBackend: identity.exhaustiveReadBackend,
+    contentInputs: identity.contentInputs,
     // The reader model the user picked for this runtime, by entry ID or name.
     readerSelection: request.readerSelection,
     attachedConversationScope: request.attachedConversationScope,
@@ -2963,11 +2975,7 @@ export function createExternalBackendBridgeRuntime(options: {
       return buildAgentModelCapabilities({
         streaming: true,
         toolCalls: true,
-        contentInputs: {
-          images: true,
-          pdfDocuments: true,
-          nativeFiles: true,
-        },
+        contentInputs: CLAUDE_BRIDGE_CONTENT_INPUTS,
         fileInputs: true,
         reasoning: true,
       });

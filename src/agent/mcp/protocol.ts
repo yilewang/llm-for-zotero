@@ -65,8 +65,13 @@ export type McpToolCallParams = {
   arguments?: unknown;
 };
 
+export type McpTextContent = { type: "text"; text: string };
+
+/** Base64 image bytes the client's model may see (MCP `ImageContent`). */
+export type McpImageContent = { type: "image"; data: string; mimeType: string };
+
 export type McpToolCallResult = {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<McpTextContent | McpImageContent>;
   isError?: boolean;
 };
 
