@@ -13040,7 +13040,8 @@ label.llm-search-results-item:hover {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 26px;
+  /* The context chips' height, so the badge does not grow their row. */
+  min-height: 24px;
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid var(--stroke-secondary);
