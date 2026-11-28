@@ -42,11 +42,13 @@ import {
   withConversationWriteLock,
 } from "../../shared/conversationWriteFence";
 import type {
+  AgentContentInputCapabilities,
   AgentRuntimeRequest,
   AgentRuntimeRequestInput,
   AgentToolArtifact,
   AgentToolContext,
   AgentToolDefinition,
+  AgentToolResult,
   ExhaustiveReadBackend,
   PreparedToolExecution,
   ToolSpec,
@@ -76,6 +78,9 @@ import {
 import type { ZoteroMcpToolActivityEvent } from "./activityTypes";
 export type { ZoteroMcpToolActivityEvent } from "./activityTypes";
 import { buildPagedModelView } from "../execution/modelView";
+import { buildArtifactFollowupMessage } from "../model/toolArtifactDelivery";
+import { normalizeAgentContentInputs } from "../model/contentCapabilities";
+import { parseDataUrl } from "../../shared/dataUrl";
 import {
   createAgentToolResultHandleRecord,
   getAgentToolResultHandle,
@@ -417,6 +422,12 @@ type ZoteroMcpScopeMetadata = {
   ) => Promise<import("../types").AgentConfirmationResolution>;
   clarificationHistory?: AgentRuntimeRequest["clarificationHistory"];
   runtimeAuthority?: ZoteroMcpRuntimeAuthority;
+  /**
+   * What the calling runtime's model reads, as the runtime declares it
+   * (its getCapabilities). Host-set; decides whether a tool's images reach
+   * the model as image parts.
+   */
+  contentInputs?: AgentContentInputCapabilities;
   /** Host lifecycle signal; never supplied by MCP tool arguments. */
   signal?: AbortSignal;
   /** Durable provider run that owns direct document artifacts. */
@@ -978,6 +989,9 @@ function normalizeActiveScope(
       )
         ? scope.runtimeAuthority
         : undefined,
+    contentInputs: scope.contentInputs
+      ? normalizeAgentContentInputs(scope.contentInputs)
+      : undefined,
     runId: normalizeText(scope.runId, 256),
     sourceMessageTimestamp: Number.isFinite(scope.sourceMessageTimestamp)
       ? Math.floor(Number(scope.sourceMessageTimestamp))
@@ -1306,7 +1320,7 @@ function cloneMcpResultWithDuplicateMarker(
   result: McpToolCallResult,
 ): McpToolCallResult {
   const content = result.content.map((part, index) => {
-    if (index !== 0) return { ...part };
+    if (index !== 0 || part.type !== "text") return { ...part };
     try {
       const parsed = JSON.parse(part.text) as Record<string, unknown>;
       return {
@@ -2461,6 +2475,9 @@ async function formatToolResult(params: {
   observations: readonly TrustedReadObservation[];
   context: AgentToolContext;
   storeResult?: (stored: unknown) => Promise<string | undefined>;
+  /** What the calling runtime's model reads, from its MCP scope. */
+  contentInputs?: AgentContentInputCapabilities;
+  modelName?: string;
 }): Promise<McpToolCallResult> {
   const { execution, tool } = params;
   const { result } = execution;
@@ -2508,9 +2525,52 @@ async function formatToolResult(params: {
           2,
         ),
       },
+      ...(await buildMcpImageArtifactContent(
+        result,
+        params.contentInputs,
+        params.modelName,
+      )),
     ],
     ...(result.ok ? {} : { isError: true }),
   };
+}
+
+/**
+ * A call's image artifacts as the client's model sees them: the follow-up
+ * message the plugin Agent's model gets (buildArtifactFollowupMessage), in
+ * MCP parts. A model that reads images gets each image as an image part; one
+ * that does not gets the message's note saying so. A scope that declares no
+ * content inputs (a standalone client) gets neither: the JSON names the
+ * images' paths, as it always has.
+ */
+async function buildMcpImageArtifactContent(
+  result: AgentToolResult,
+  contentInputs: AgentContentInputCapabilities | undefined,
+  modelName: string | undefined,
+): Promise<McpToolCallResult["content"]> {
+  if (!contentInputs) return [];
+  const images = (result.artifacts || []).filter(
+    (artifact) => artifact.kind === "image",
+  );
+  if (!images.length) return [];
+  const message = await buildArtifactFollowupMessage(
+    { ...result, artifacts: images },
+    { contentInputs, modelName },
+  );
+  if (!message) return [];
+  if (typeof message.content === "string") {
+    return [{ type: "text", text: message.content }];
+  }
+  const parts: McpToolCallResult["content"] = [];
+  for (const part of message.content) {
+    if (part.type === "text") {
+      parts.push({ type: "text", text: part.text });
+    } else if (part.type === "image_url") {
+      const image = parseDataUrl(part.image_url.url);
+      if (image) parts.push({ type: "image", ...image });
+    }
+  }
+  return parts;
 }
 
 function rememberDocumentReadObservations(
@@ -2628,6 +2688,7 @@ function extractToolCallErrorText(
 ): string | undefined {
   if (!result.isError) return undefined;
   for (const part of result.content) {
+    if (part.type !== "text") continue;
     const text = normalizeText(part.text, 1000);
     if (!text) continue;
     try {
@@ -2979,6 +3040,8 @@ async function handleToolsCall(
       execution: prepared.execution,
       tool,
       context: toolContext,
+      contentInputs: scope?.contentInputs,
+      modelName: scope?.model,
       storeResult: pagesResults
         ? (stored) =>
             storeMcpToolResult({

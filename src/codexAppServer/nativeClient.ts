@@ -1,4 +1,5 @@
 import { appLogger } from "../core/logging";
+import { resolveRequestContentInputs } from "../agent/model/messageBuilder";
 import { createAbortController } from "../utils/apiHelpers";
 import { readNativeQuestions } from "./nativeQuestions";
 import type {
@@ -1732,6 +1733,9 @@ function buildCodexNativeScopedMcpScope(params: {
     executionContext:
       params.preparedRequest?.executionContext || params.executionContext,
     exhaustiveReadBackend: "codex_responses",
+    // What the chat's model reads, from the model catalog the Codex
+    // Responses adapter reads it from: Codex relays MCP image parts.
+    contentInputs: resolveRequestContentInputs(resolvedRequest),
     // The reader model the user picked for Codex, by entry ID or model name.
     readerSelection: resolvedRequest.readerSelection,
     attachedConversationScope: resolvedRequest.attachedConversationScope,
