@@ -1,8 +1,15 @@
 import type { ConversationSystem } from "../../shared/types";
+import {
+  steerTurn,
+  subscribeTurnSteering,
+  type TurnSteerResult,
+} from "../../agent/steering/turnSteering";
 
 export type QueuedFollowUpInput = {
   id: number;
   text: string;
+  /** Being steered into the running turn; not sent by the queue meanwhile. */
+  steering?: boolean;
 };
 
 export type QueuedFollowUpBodySync = (body: Element) => void;
@@ -99,7 +106,8 @@ export function shiftQueuedFollowUp(
 ): QueuedFollowUpInput | null {
   if (!threadKey) return null;
   const [next, ...rest] = getQueuedFollowUps(threadKey);
-  if (!next) return null;
+  // A message being steered is the turn's until its steer answers.
+  if (!next || next.steering) return null;
   setQueuedFollowUps(threadKey, rest);
   return next;
 }
@@ -228,6 +236,73 @@ export function scheduleQueuedFollowUpDrainForThread(
   }
   return false;
 }
+
+/** The conversation key a thread key names (`<system>:<key>`). */
+function threadConversationKey(threadKey: string): number | null {
+  const key = Number(threadKey.slice(threadKey.lastIndexOf(":") + 1));
+  return Number.isFinite(key) && key > 0 ? key : null;
+}
+
+function setQueuedFollowUpSteering(
+  threadKey: string,
+  id: number,
+  steering: boolean,
+): void {
+  const resolved = resolveTransferredQueuedFollowUpThread(threadKey);
+  const queue = getQueuedFollowUps(resolved);
+  if (!queue.some((entry) => entry.id === id)) return;
+  setQueuedFollowUps(
+    resolved,
+    queue.map((entry) =>
+      entry.id === id
+        ? steering
+          ? { ...entry, steering: true }
+          : { id: entry.id, text: entry.text }
+        : entry,
+    ),
+  );
+}
+
+/**
+ * Steers one queued message into the thread's running turn. Delivered, it
+ * leaves the queue (the turn shows it); otherwise it stays queued, in its
+ * place, and the queue sends it when the turn ends.
+ */
+export async function steerQueuedFollowUp(
+  threadKey: string | null,
+  id: number,
+): Promise<TurnSteerResult> {
+  const conversationKey = threadKey ? threadConversationKey(threadKey) : null;
+  const entry = threadKey
+    ? getQueuedFollowUps(
+        resolveTransferredQueuedFollowUpThread(threadKey),
+      ).find((candidate) => candidate.id === id)
+    : undefined;
+  if (!threadKey || conversationKey === null || !entry || entry.steering) {
+    return { status: "rejected", reason: "no_active_turn" };
+  }
+  setQueuedFollowUpSteering(threadKey, id, true);
+  const result = await steerTurn(conversationKey, entry.text);
+  if (result.status === "delivered") {
+    removeQueuedFollowUp(resolveTransferredQueuedFollowUpThread(threadKey), id);
+  } else {
+    setQueuedFollowUpSteering(threadKey, id, false);
+    // The turn may have ended while the steer was out: the queue sends it.
+    scheduleQueuedFollowUpDrainForThread(
+      resolveTransferredQueuedFollowUpThread(threadKey),
+    );
+  }
+  return result;
+}
+
+// A turn becoming steerable, or no longer, changes the composers showing its
+// thread: their Steer buttons follow it.
+subscribeTurnSteering((conversationKey) => {
+  for (const threadKey of Array.from(queuedFollowUpBodiesByThread.keys())) {
+    if (threadConversationKey(threadKey) === conversationKey)
+      syncQueuedFollowUpBodies(threadKey);
+  }
+});
 
 export function clearQueuedFollowUpState(): void {
   queuedFollowUpInputSeq = 0;

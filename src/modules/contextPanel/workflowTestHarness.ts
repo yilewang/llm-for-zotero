@@ -63,6 +63,7 @@ import {
   exerciseChatModeStreamingTurn,
 } from "./chatMemoryReplay";
 import { exerciseAgentDeliveryReplay } from "./agentDeliveryReplay";
+import { exerciseSteeringReplay } from "./steeringReplay";
 import { exerciseClaudeBridgeTurn } from "./externalTurnReplay";
 import {
   exerciseAntigravityTurn,
@@ -12367,6 +12368,8 @@ export function installWorkflowTestHarness(targetAddon: {
         getPanel(input.panelId),
         input.failFinalRefresh,
       ),
+    exerciseSteeringReplay: (input) =>
+      exerciseSteeringReplay(getPanel(input.panelId)),
     exerciseClaudeBridgeTurn: (input) =>
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
     exerciseAntigravityTurn: (input) =>

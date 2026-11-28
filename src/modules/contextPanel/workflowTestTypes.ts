@@ -1503,6 +1503,13 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./agentDeliveryReplay").exerciseAgentDeliveryReplay
   >;
+  /**
+   * A native turn the user steers through the composer's Steer button;
+   * only the model is scripted.
+   */
+  exerciseSteeringReplay: (input: {
+    panelId: string;
+  }) => ReturnType<typeof import("./steeringReplay").exerciseSteeringReplay>;
   /** A long job over a folder's papers; only the model is scripted. */
   exerciseLongJobReplay: (input: {
     panelId: string;

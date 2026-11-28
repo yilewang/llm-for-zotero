@@ -84,6 +84,11 @@ import {
   compactAgentTranscript,
 } from "./context/transcriptCompactor";
 import { AgentRunContinuationSession } from "./continuation/runContinuationSession";
+import { SteeringInbox } from "./steering/steeringInbox";
+import {
+  openTurnSteering,
+  type TurnSteeringRegistration,
+} from "./steering/turnSteering";
 import { ActionContractRunSession } from "./contracts/actionContractRunSession";
 import type { MaterialRef } from "./documents/materialRef";
 import { AgentFinalAnswerController } from "./finalization/finalAnswerController";
@@ -1066,6 +1071,10 @@ export class AgentRuntime {
       settled = resolve;
     });
     unsettledTurns.set(request.conversationKey, settling);
+    // Messages the user steers into this turn wait here for the next model
+    // call; the registration is opened once the turn can take them.
+    const steeringInbox = new SteeringInbox();
+    let steeringRegistration: TurnSteeringRegistration | null = null;
     try {
       const latestPriorRun = await latestSettledRun({
         conversationKey: request.conversationKey,
@@ -1810,6 +1819,10 @@ export class AgentRuntime {
         });
       }
       const continuationSession = new AgentRunContinuationSession(messages);
+      steeringRegistration = openTurnSteering(
+        request.conversationKey,
+        steeringInbox,
+      );
 
       const budgetState = buildAgentContextBudgetState({
         messages,
@@ -3333,6 +3346,21 @@ export class AgentRuntime {
               "budget_reached",
             );
           }
+          // Steering: what the user sent since the last model call joins
+          // the conversation now, as their own message, and is kept in the
+          // transcript like any other turn message.
+          if (!params.signal?.aborted)
+            await steeringInbox.drain(async (texts) => {
+              for (const text of texts) {
+                const steered: AgentUserMessage = {
+                  role: "user",
+                  content: text,
+                };
+                continuationSession.appendHostMessage(steered);
+                newTranscriptMessages.push(steered);
+                await emit({ type: "user_steering", text });
+              }
+            });
           let stepResult: { step: AgentModelStep; stepStreamedText: string };
           try {
             stepResult = await runModelStep(
@@ -4058,6 +4086,10 @@ export class AgentRuntime {
         cause: error,
       };
     } finally {
+      // Steering ends with the turn: a message it never drained goes back
+      // to the composer, which queues it as the next turn.
+      steeringRegistration?.close();
+      steeringInbox.close();
       // Every event row is written before the turn counts as settled. The
       // writer reports its own failures; closing it never throws.
       await runEvents?.close();

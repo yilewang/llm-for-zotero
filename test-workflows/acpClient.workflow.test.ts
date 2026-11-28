@@ -1,6 +1,7 @@
 import { assert } from "chai";
 import {
   AcpClient,
+  AcpNoRunningPromptError,
   AcpNotSignedInError,
   AcpUnsupportedAgentError,
   compareAgentVersions,
@@ -61,6 +62,15 @@ describe("workflow: ACP client", function () {
           result: "built",
         },
         { type: "text", text: "Build output: {{tool}}" },
+      ],
+    },
+    {
+      match: /steerable/,
+      title: "Steerable",
+      steps: [
+        { type: "text", text: "Reading. " },
+        { type: "wait", ms: 400 },
+        { type: "text", text: "Done; steered: {{steers}}." },
       ],
     },
     {
@@ -262,6 +272,34 @@ describe("workflow: ACP client", function () {
     controller.abort();
     assert.equal((await turn).stopReason, "cancelled");
     assert.equal(text(updates), "Starting ");
+  });
+
+  it("steers a running turn with a second prompt and ends with the turn", async function () {
+    const { client } = await connect({ skipPermissions: true });
+    const session = await client.newSession({ cwd: "/w", mcpServers: [] });
+    const updates = record(client, session.sessionId);
+    let ended = false;
+    const turn = client
+      .prompt(session.sessionId, [{ type: "text", text: "steerable" }])
+      .then((result) => {
+        ended = true;
+        return result;
+      });
+    for (let i = 0; i < 100 && !text(updates); i++) await settle(10);
+    // agy answers the superseded prompt at once; the turn is not over.
+    await client.steer(session.sessionId, [
+      { type: "text", text: "focus on methods" },
+    ]);
+    assert.isFalse(ended);
+    assert.isTrue(client.isPromptRunning(session.sessionId));
+    assert.equal((await turn).stopReason, "end_turn");
+    assert.equal(text(updates), "Reading. Done; steered: focus on methods.");
+    assert.isFalse(client.isPromptRunning(session.sessionId));
+    let late: unknown;
+    await client
+      .steer(session.sessionId, [{ type: "text", text: "too late" }])
+      .catch((error) => (late = error));
+    assert.instanceOf(late, AcpNoRunningPromptError);
   });
 
   it("lists only the sessions in the asked folder, though agy lists every folder", async function () {

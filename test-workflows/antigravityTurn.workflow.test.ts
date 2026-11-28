@@ -38,6 +38,15 @@ describe("workflow: Antigravity turns", function () {
       ],
     },
     {
+      match: /Read slowly so I can steer/,
+      title: "Steerable",
+      steps: [
+        { type: "text", text: "Reading. " },
+        { type: "wait", ms: 500 },
+        { type: "text", text: "Done; steered: {{steers}}." },
+      ],
+    },
+    {
       match: /search my library/,
       title: "Library search",
       steps: [
@@ -715,6 +724,24 @@ describe("workflow: Antigravity turns", function () {
     );
     assert.deepEqual(sent, [{ type: "text", text: "/compact" }]);
     assert.includeMembers(result.slashCommands, ["goal", "compact", "plan"]);
+  });
+
+  it("steers a message into the running turn as a second agy prompt", async function () {
+    const result = await run({
+      question: "Read slowly so I can steer.",
+      steerWhenText: { whenText: "Reading", steer: "focus on the methods" },
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(result.steerResult, { status: "delivered" });
+    assert.deepEqual(result.steeredTexts, ["focus on the methods"]);
+    assert.include(result.storedEvents, "user_steering");
+    // One turn: the answer carries on after the steer and ends once.
+    assert.include(
+      result.outcomeText,
+      "steered: focus on the methods",
+      JSON.stringify(result),
+    );
+    assert.equal(result.runStatus, "completed");
   });
 
   it("ends a stopped turn as cancelled", async function () {

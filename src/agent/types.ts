@@ -604,6 +604,15 @@ export type AgentEvent =
       model?: string;
     }
   | { type: "context_compacted"; automatic?: boolean }
+  | {
+      /**
+       * A message the user sent while this turn was running, delivered into
+       * the turn rather than queued behind it. Emitted once, by the runtime
+       * that delivered it, at the moment it reached the model.
+       */
+      type: "user_steering";
+      text: string;
+    }
   | { type: "fallback"; reason: string }
   | {
       /**

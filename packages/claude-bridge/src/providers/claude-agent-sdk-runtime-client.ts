@@ -44,6 +44,15 @@ import {
   type HotRuntimeEntry,
   type HotRuntimeTurn,
 } from "./hotRuntimePool.js";
+import {
+  buildSteerUserMessage,
+  hasQueuedSteers,
+  mergeDeferredFinalText,
+  observeSteerLifecycle,
+  STEERING_LIFECYCLE_CAPABILITY,
+  trackSteer,
+  type HotTurnSteerResult,
+} from "./hotTurnSteering.js";
 import { probeAccountQuota } from "./account-quota.js";
 
 type QueryFunction = (args: {
@@ -1940,6 +1949,13 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         const stepEvents = stepTracker.observe(raw);
         const currentTurn = entry.currentTurn;
         if (!currentTurn) continue;
+        // A lifecycle report about a message the user steered in is the
+        // bridge's own bookkeeping, not an event of the turn.
+        const steeringEvents = observeSteerLifecycle(currentTurn.steering, raw);
+        if (steeringEvents) {
+          for (const event of steeringEvents) currentTurn.queueEvent(event);
+          continue;
+        }
         const mapped = [...mapSdkMessageToProviderEvents(raw), ...stepEvents];
         for (const event of mapped) {
           if (event.type === "provider_event") {
@@ -1953,6 +1969,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
             }
             if (providerType === "system" && nested?.subtype === "init") {
               sawSdkInit = true;
+              entry.capabilities = Array.isArray(nested.capabilities)
+                ? nested.capabilities.filter(
+                    (value): value is string => typeof value === "string",
+                  )
+                : [];
               const sessionId =
                 (typeof nested.session_id === "string" && nested.session_id) ||
                 (typeof nested.sessionId === "string" && nested.sessionId) ||
@@ -2048,6 +2069,26 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
           if (event.type === "tool_call" || event.type === "final") {
             sawModelOutput = true;
           }
+          if (event.type === "final") {
+            const payload = event.payload as Record<string, unknown>;
+            const output =
+              typeof payload.output === "string" ? payload.output : "";
+            // A steered message still has to run: the CLI starts it next,
+            // and the turn goes on until it is done.
+            if (hasQueuedSteers(currentTurn.steering)) {
+              currentTurn.steering.deferredFinalTexts.push(
+                output || currentTurn.finalText,
+              );
+              currentTurn.finalText = "";
+              continue;
+            }
+            if (currentTurn.steering.deferredFinalTexts.length) {
+              payload.output = mergeDeferredFinalText(
+                currentTurn.steering,
+                output || currentTurn.finalText,
+              );
+            }
+          }
           currentTurn.queueEvent(event);
           if (event.type === "final") {
             this.rememberEffortSuccess(queryOptions);
@@ -2121,6 +2162,46 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
 
   async mapSdkMessageToProviderEvents(raw: unknown): Promise<ProviderEvent[]> {
     return mapSdkMessageToProviderEvents(raw);
+  }
+
+  /**
+   * Sends a message into the conversation's running hot turn (steering).
+   * Resolves `delivered` once the CLI folded it into the turn; a cold turn,
+   * or no turn at all, cannot take it.
+   */
+  async steerTurn(params: {
+    conversationKey: string;
+    text: string;
+  }): Promise<HotTurnSteerResult> {
+    const text = params.text.trim();
+    const entry = this.hotRuntimePool.get(params.conversationKey);
+    const turn = entry?.currentTurn;
+    if (!entry || !turn || !entry.query || !text || turn.compactOnly) {
+      return { status: "rejected", reason: "no_active_turn" };
+    }
+    if (!entry.capabilities?.includes(STEERING_LIFECYCLE_CAPABILITY)) {
+      return {
+        status: "rejected",
+        reason: "failed",
+        message: "This Claude Code version cannot take messages mid-turn.",
+      };
+    }
+    const message = buildSteerUserMessage({
+      text,
+      sessionId: entry.providerSessionId,
+    });
+    const delivered = trackSteer(turn.steering, message.uuid!, text);
+    try {
+      entry.pushMessage(message);
+    } catch (error) {
+      turn.steering.steers.delete(message.uuid!);
+      return {
+        status: "rejected",
+        reason: "turn_ended",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return delivered;
   }
 
   async buildHotUserMessage(

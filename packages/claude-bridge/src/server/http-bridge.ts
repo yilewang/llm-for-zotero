@@ -12,6 +12,7 @@ import type {
   Llm4ZoteroRunTurnRequest,
   Llm4ZoteroRuntimeRetentionRequest,
   Llm4ZoteroSessionInvalidationRequest,
+  Llm4ZoteroSteerTurnRequest,
 } from "../bridge/llm4zotero-contract.js";
 
 export interface HttpBridgeServerOptions {
@@ -343,6 +344,21 @@ function toRetentionPayload(body: unknown): Llm4ZoteroRuntimeRetentionRequest {
   };
 }
 
+function toSteerTurnPayload(body: unknown): Llm4ZoteroSteerTurnRequest {
+  const invalidation = toSessionInvalidationPayload(body);
+  const text = (body as Record<string, unknown>).text;
+  if (typeof text !== "string" || !text.trim()) {
+    throw new Error("text must be a non-empty string");
+  }
+  return {
+    conversationKey: invalidation.conversationKey,
+    scopeType: invalidation.scopeType,
+    scopeId: invalidation.scopeId,
+    scopeLabel: invalidation.scopeLabel,
+    text,
+  };
+}
+
 function toSessionInvalidationPayload(
   body: unknown,
 ): Llm4ZoteroSessionInvalidationRequest {
@@ -663,6 +679,21 @@ export async function startHttpBridgeServer(
           return;
         }
         const outcome = await options.adapter.invalidateSession(payload);
+        sendJson(res, 200, outcome);
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/steer-turn") {
+        let payload: Llm4ZoteroSteerTurnRequest;
+        try {
+          payload = toSteerTurnPayload(await readJson(req));
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          sendJson(res, 400, { error: message });
+          return;
+        }
+        const outcome = await options.adapter.steerTurn(payload);
         sendJson(res, 200, outcome);
         return;
       }
