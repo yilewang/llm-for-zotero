@@ -522,19 +522,11 @@ export function mapSdkMessageToProviderEvents(raw: unknown): ProviderEvent[] {
     ];
   }
 
-  if (type === "tool_progress") {
-    return [
-      providerEvent,
-      {
-        type: "status",
-        payload: {
-          phase: "tool_progress",
-          ...msg,
-          sessionId,
-        },
-      },
-    ];
-  }
+  // A tool's heartbeat (its elapsed time, every 30 seconds) is not a status
+  // the reader can use: the call's own row and the run's clock already show
+  // the wait, and a Zotero tool reports its real progress itself. As a
+  // status it reached the panel as the bare text "tool_progress".
+  if (type === "tool_progress") return [providerEvent];
 
   if (type === "stream_event") {
     const event = asRecord(msg.event);

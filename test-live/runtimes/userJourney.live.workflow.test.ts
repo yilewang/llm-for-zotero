@@ -219,6 +219,7 @@ describe("live: a user's session on each runtime", function () {
             TURN_TIMEOUT_MS,
           );
           log.push(`1: ${first.text}`);
+          assert.match(first.text, /\bOK\b/i, "the first turn answers");
 
           step.name = "2 paper";
           const paper = await sendTurn(
@@ -248,6 +249,7 @@ describe("live: a user's session on each runtime", function () {
           )?.click();
           await until(() => !panelBusy(panelId), 60_000, "Stop ends the turn");
           log.push(`3: stopped while running=${stillRunning}`);
+          assert.isTrue(stillRunning, "Stop ends a turn that is still running");
 
           step.name = "4 after stop";
           const recall = await sendTurn(

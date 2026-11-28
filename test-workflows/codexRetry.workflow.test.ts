@@ -37,6 +37,7 @@ const MODEL: CodexAppServerModelCatalogEntry = {
   description: "",
   hidden: false,
   supportedReasoningEfforts: ["low"],
+  isDefault: false,
 };
 const TIMEOUT_MS = 20_000;
 

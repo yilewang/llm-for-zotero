@@ -14,6 +14,7 @@ import { getRuntimeCpuArch, getRuntimePlatformInfo } from "./runtimePlatform";
 import { getReasoningDefaultLevelForModel } from "./reasoningProfiles";
 import { extractContextCacheUsage } from "../contextCache/manager";
 import { appLogger } from "../core/logging";
+import { trimmedString } from "../core/values";
 import { KeyedProcessPool } from "./keyedProcessPool";
 import {
   hasLaunchFingerprintChanged,
@@ -2042,7 +2043,11 @@ export function waitForCodexAppServerTurnCompletion(params: {
 
     const unsubCompleted = subscribe("turn/completed", (rawParams: unknown) => {
       const notification = rawParams as {
-        turn?: { id?: string; status?: string };
+        turn?: {
+          id?: string;
+          status?: string;
+          error?: { message?: unknown; additionalDetails?: unknown } | null;
+        };
         turnId?: string;
         status?: string;
       };
@@ -2073,9 +2078,19 @@ export function waitForCodexAppServerTurnCompletion(params: {
           } else if (status === "interrupted") {
             settle(() => reject(createAbortError()));
           } else {
+            // Codex's own reason (turn.error) tells the user what to change;
+            // the status alone does not.
+            const reason = [
+              trimmedString(notification.turn?.error?.message),
+              trimmedString(notification.turn?.error?.additionalDetails),
+            ]
+              .filter(Boolean)
+              .join(" — ");
             settle(() =>
               reject(
-                new Error(`Turn ended with status: ${status ?? "unknown"}`),
+                new Error(
+                  reason || `Turn ended with status: ${status ?? "unknown"}`,
+                ),
               ),
             );
           }

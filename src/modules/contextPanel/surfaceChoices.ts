@@ -60,10 +60,10 @@ import {
 import {
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
+  resolveCodexRuntimeModel,
   setCodexReasoningModePref,
   setCodexRuntimeModelPref,
 } from "../../codexAppServer/prefs";
-import { DEFAULT_CODEX_RUNTIME_MODEL } from "../../codexAppServer/constants";
 import {
   getAntigravityRuntimeModelPref,
   getAntigravityThoughtLevelPref,
@@ -437,11 +437,12 @@ const claudeReasoningMode = surfaceChoice<ClaudeReasoningMode>({
   normalize: (mode) => (CLAUDE_REASONING_OPTIONS.includes(mode) ? mode : null),
 });
 
+/** The Codex model a surface runs: its pick, else Codex's catalog default. */
 const codexRuntimeModel = surfaceChoice<string>({
   name: "codexRuntimeModel",
-  getPref: getCodexRuntimeModelPref,
+  getPref: () => resolveCodexRuntimeModel(getCodexRuntimeModelPref()),
   setPref: setCodexRuntimeModelPref,
-  normalize: (model) => model.trim() || DEFAULT_CODEX_RUNTIME_MODEL,
+  normalize: (model) => model.trim() || null,
 });
 
 const codexReasoningMode = surfaceChoice<string>({

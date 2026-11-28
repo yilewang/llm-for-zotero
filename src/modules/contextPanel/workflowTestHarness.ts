@@ -68,6 +68,7 @@ import { exerciseSteeringReplay } from "./steeringReplay";
 import { exerciseClaudeBridgeTurn } from "./externalTurnReplay";
 import {
   exerciseAntigravityTurn,
+  readWithAntigravityReader,
   resetAntigravityReplay,
 } from "./antigravityTurnReplay";
 import {
@@ -82,8 +83,13 @@ import {
 } from "./noteBatchRestartReplay";
 import { exerciseAgentStopRules } from "./stopRulesReplay";
 import { registerScopedZoteroMcpScope } from "../../agent/mcp/server";
+import { buildMcpToolActivityEvent } from "../../agent/externalRuntimeTurnHost";
+import { buildCodexMcpToolActivityEvent } from "../../codexAppServer/nativeClient";
+import { createCodexNativeActivityTraceController } from "./codexNativeTrace/controller";
+import { runDigestParts } from "../../agent/digests/digestJobHost";
 import {
   callScopedMcpToolForConversation,
+  callScopedMcpTool,
   exercisePaperDecisionsTurn,
 } from "./paperDecisionsReplay";
 import { mountPanelShell } from "./panelMount";
@@ -279,7 +285,7 @@ import {
 import {
   getWorkflowTestSendSettledSequence,
   getWorkflowTestSendInterceptor,
-  setWorkflowTestHistoryOpenFailure,
+  setWorkflowTestConversationOpenFailure,
   getWorkflowTestFinalRequestInterceptor,
   setWorkflowTestFinalRequestInterceptor,
   setWorkflowTestSendInterceptor,
@@ -2519,6 +2525,40 @@ async function pickPanelRuntime(
   throw new Error(
     `Timed out waiting for panel runtime ${system} after a badge pick: ${JSON.stringify(diagnostics)}`,
   );
+}
+
+/**
+ * Picks `system` from the badge menu while opening its library chat fails,
+ * and reports where the panel settled once the switch ended.
+ */
+async function pickPanelRuntimeWithForcedOpenFailure(
+  panelId: string,
+  system: ConversationSystem,
+): Promise<{ diagnostics: WorkflowTestDiagnostics; interceptorHit: boolean }> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  let interceptorHit = false;
+  setWorkflowTestConversationOpenFailure((target) => {
+    if (target.system !== system) return false;
+    interceptorHit = true;
+    return true;
+  });
+  try {
+    await clickRuntimeMenuOptionIn(panel.body, "Panel", system);
+    const deadline = Date.now() + 15000;
+    let diagnostics = await getDiagnostics(panelId);
+    await Zotero.Promise.delay(150);
+    while (Date.now() < deadline) {
+      diagnostics = await getDiagnostics(panelId);
+      if (diagnostics.runtimeMenuEntries.every((entry) => !entry.disabled))
+        break;
+      await Zotero.Promise.delay(25);
+    }
+    await Zotero.Promise.delay(150);
+    return { diagnostics: await getDiagnostics(panelId), interceptorHit };
+  } finally {
+    setWorkflowTestConversationOpenFailure(null);
+  }
 }
 
 async function measurePanelFooterLayout(
@@ -10674,7 +10714,7 @@ async function clickPanelHistoryRowWithForcedOpenFailure(
     );
   }
   let interceptorHit = false;
-  setWorkflowTestHistoryOpenFailure((target) => {
+  setWorkflowTestConversationOpenFailure((target) => {
     if (target.conversationKey !== conversationKey || target.system !== system)
       return false;
     interceptorHit = true;
@@ -10698,7 +10738,7 @@ async function clickPanelHistoryRowWithForcedOpenFailure(
     await Zotero.Promise.delay(150);
     return { diagnostics: await getDiagnostics(panelId), interceptorHit };
   } finally {
-    setWorkflowTestHistoryOpenFailure(null);
+    setWorkflowTestConversationOpenFailure(null);
   }
 }
 
@@ -12595,6 +12635,7 @@ export function installWorkflowTestHarness(targetAddon: {
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
     exerciseAntigravityTurn: (input) =>
       exerciseAntigravityTurn(getPanel(input.panelId), input.scenario),
+    readWithAntigravityReader: (input) => readWithAntigravityReader(input),
     resetAntigravityReplay: () => resetAntigravityReplay(),
     exerciseLongJobReplay: (input) =>
       exerciseLongJobReplay(getPanel(input.panelId), {
@@ -12619,6 +12660,13 @@ export function installWorkflowTestHarness(targetAddon: {
         await resolveTaskProgressPanel({ panelId }),
         input,
       ),
+    callScopedMcpTool: (input) => callScopedMcpTool(input),
+    toolProgress: {
+      claudeEvent: buildMcpToolActivityEvent,
+      codexJournalEvent: buildCodexMcpToolActivityEvent,
+      createCodexTrace: createCodexNativeActivityTraceController,
+      runDigestParts,
+    },
     registerScopedMcpScope: (scope) => {
       const registered = registerScopedZoteroMcpScope(scope);
       workflowMcpScopes.set(registered.token, registered.clear);
@@ -13153,6 +13201,7 @@ export function installWorkflowTestHarness(targetAddon: {
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,
     clickPanelHistoryRowWithForcedOpenFailure,
+    pickPanelRuntimeWithForcedOpenFailure,
     clickPanelHistoryRowsRapidly,
     searchAndOpenPanelHistory,
     renamePanelHistoryConversation,

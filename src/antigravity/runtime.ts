@@ -86,6 +86,7 @@ import {
 } from "./agyToolCalls";
 import {
   ANTIGRAVITY_EAGER_ZOTERO_TOOL_NAMES,
+  getAntigravityRuntimeCwd,
   prepareAgyProfile,
   type AgyMcpServer,
   type AgyProfile,
@@ -128,9 +129,6 @@ function getZoteroDataDirectory(): string {
 }
 
 /** Every Antigravity conversation of a profile runs in this folder. */
-export function getAntigravityRuntimeCwd(): string {
-  return joinLocalPath(getZoteroAgentRuntimeRootDir(), "antigravity");
-}
 
 /**
  * What agy's model reads: an image block is seen by the model; other files
@@ -885,9 +883,9 @@ export function createAntigravityTransport(
         buildExternalRuntimeZoteroMcpScope(request, profileSignature, {
           runtimeAuthority: "antigravity",
           contentInputs: ANTIGRAVITY_CONTENT_INPUTS,
-          // agy cannot be called for a sub-read; a full read needs the
-          // reader model the user picked for Antigravity.
-          exhaustiveReadBackend: "unavailable",
+          // A paper is read in a tool-free agy session of its own
+          // (readerCompletion.ts), or by the reader model the user picked.
+          exhaustiveReadBackend: "antigravity_session",
         }),
       scopeToken: resolveClaudeBridgeMcpScopeToken,
       buildServerConfig: ({ profileSignature, scopeToken, rawPdfMode }) => {

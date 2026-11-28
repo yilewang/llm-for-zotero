@@ -28,19 +28,28 @@
 
 import { getZoteroAgentRuntimeRootDir } from "../agent/skills/nativeSkillPaths";
 import { fnv1a32 } from "../utils/fnv1a";
-import { ensureDir, readFileBytes, writeFileBytes } from "../utils/geckoFs";
+import {
+  ensureDir,
+  readFileBytes,
+  removePathQuietly,
+  writeFileBytes,
+} from "../utils/geckoFs";
 import { joinLocalPath } from "../utils/localPath";
 import { getRuntimePlatformInfo } from "../utils/runtimePlatform";
 
 /**
  * The Zotero tools agy offers the model directly, most needed first. They
- * cover reading, search, paging a long result, citing, and note writing, and
+ * cover reading (paper_digest when a reader model is picked), search, paging
+ * a long result, citing, and note writing, and
  * fit agy's tool budget (about 42 KB of the 58 KB a profile without plugins
  * has). Every other Zotero tool stays reachable through agy's
  * `call_mcp_tool`.
  */
 export const ANTIGRAVITY_EAGER_ZOTERO_TOOL_NAMES = [
   "paper_read",
+  // Offered only once a reader model is picked for Antigravity; then it is
+  // how agy reads many papers, as Codex and Claude Code do.
+  "paper_digest",
   "library_retrieve",
   "library_search",
   "library_read",
@@ -75,18 +84,26 @@ export type AgyProfile = {
 };
 
 const PROFILE_FOLDER = "antigravity-profile";
+/** agy's data folder, shared by every conversation of the Zotero profile. */
 const DATA_FOLDER = "data";
 const SESSIONS_FOLDER = "sessions";
 /** The config folder of an agy that serves no conversation (the pickers). */
 const NO_CONVERSATION_NAME = "no-conversation";
+/**
+ * The paper reader's agy: its config (no MCP server, so no Zotero tools) and
+ * its own data folder, so its one-shot sessions never mix with the
+ * conversations' (`prepareAgyReaderProfile`).
+ */
+const READER_NAME = "reader";
+const READER_DATA_FOLDER = "reader-data";
+
+/** The folder every agy of the plugin runs in. */
+export function getAntigravityRuntimeCwd(): string {
+  return joinLocalPath(getZoteroAgentRuntimeRootDir(), "antigravity");
+}
 
 export function getAgyProfileRootDir(): string {
   return joinLocalPath(getZoteroAgentRuntimeRootDir(), PROFILE_FOLDER);
-}
-
-/** agy's data folder, shared by every conversation of the Zotero profile. */
-export function getAgyDataDir(): string {
-  return joinLocalPath(getAgyProfileRootDir(), DATA_FOLDER);
 }
 
 function configDirName(conversationKey: number | undefined): string {
@@ -132,8 +149,47 @@ export async function prepareAgyProfile(params: {
   conversationKey?: number;
   servers: readonly AgyMcpServer[];
 }): Promise<AgyProfile> {
-  const configDir = getAgyConfigDir(params.conversationKey);
-  const dataDir = getAgyDataDir();
+  return writeAgyProfile({
+    configDir: getAgyConfigDir(params.conversationKey),
+    dataFolder: DATA_FOLDER,
+    servers: params.servers,
+  });
+}
+
+/** Whether this Zotero session already cleared the reader's data folder. */
+let readerDataCleared = false;
+
+/**
+ * The profile of the agy that reads papers for the host: no MCP server, and
+ * a data folder of its own, cleared the first time a Zotero session uses it
+ * so the reader's sessions do not pile up. agy's sign-in comes from the
+ * keychain, so the reader is the user's own agy all the same.
+ */
+export async function prepareAgyReaderProfile(): Promise<AgyProfile> {
+  if (!readerDataCleared) {
+    readerDataCleared = true;
+    await removePathQuietly(
+      joinLocalPath(getAgyProfileRootDir(), READER_DATA_FOLDER),
+    );
+  }
+  return writeAgyProfile({
+    configDir: joinLocalPath(
+      getAgyProfileRootDir(),
+      SESSIONS_FOLDER,
+      READER_NAME,
+    ),
+    dataFolder: READER_DATA_FOLDER,
+    servers: [],
+  });
+}
+
+async function writeAgyProfile(params: {
+  configDir: string;
+  dataFolder: string;
+  servers: readonly AgyMcpServer[];
+}): Promise<AgyProfile> {
+  const { configDir } = params;
+  const dataDir = joinLocalPath(getAgyProfileRootDir(), params.dataFolder);
   // agy reads `<gemini dir>/config/mcp_config.json`.
   const agyConfigDir = joinLocalPath(configDir, "config");
   const configFile = joinLocalPath(agyConfigDir, "mcp_config.json");
@@ -158,7 +214,7 @@ export async function prepareAgyProfile(params: {
   return {
     configDir,
     // agy takes its data folder only as a path relative to the config one.
-    dataDirFromConfigDir: ["..", "..", DATA_FOLDER].join(separator),
+    dataDirFromConfigDir: ["..", "..", params.dataFolder].join(separator),
     dataDir,
     configSignature: fnv1a32(text),
   };

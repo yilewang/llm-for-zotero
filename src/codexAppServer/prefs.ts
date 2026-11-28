@@ -3,7 +3,6 @@ import {
   setRuntimeConversationSystemEnabled,
 } from "../shared/conversationSystemPrefs";
 import {
-  DEFAULT_CODEX_RUNTIME_MODEL,
   getCodexAllocatedConversationKeyRange,
   getCodexGlobalConversationKeyRange,
   getCodexPaperConversationKeyRange,
@@ -53,15 +52,34 @@ export function setCodexAppServerModeEnabled(enabled: boolean): void {
   setRuntimeConversationSystemEnabled("codex", enabled);
 }
 
+/** The model the user picked for Codex; "" means Codex's catalog default. */
 export function getCodexRuntimeModelPref(): CodexRuntimeModel {
-  return (
-    readStringPref("codexAppServerModel").trim() || DEFAULT_CODEX_RUNTIME_MODEL
-  );
+  return readStringPref("codexAppServerModel").trim();
 }
 
 export function setCodexRuntimeModelPref(model: string): void {
-  const normalized = model.trim() || DEFAULT_CODEX_RUNTIME_MODEL;
-  writePref("codexAppServerModel", normalized);
+  writePref("codexAppServerModel", model.trim());
+}
+
+/**
+ * The model Codex's catalog marked as its default (model/list `isDefault`)
+ * the last time the catalog loaded. A cache of Codex's answer, never a user
+ * choice, so the plugin names no model of its own that can go stale.
+ */
+export function getCodexCatalogDefaultModelPref(): string {
+  return readStringPref("codexAppServerCatalogDefaultModel").trim();
+}
+
+export function setCodexCatalogDefaultModelPref(model: string): void {
+  writePref("codexAppServerCatalogDefaultModel", model.trim());
+}
+
+/**
+ * The model a Codex turn runs: the user's pick, else Codex's catalog
+ * default. "" only before any catalog has loaded on this profile.
+ */
+export function resolveCodexRuntimeModel(choice: string): CodexRuntimeModel {
+  return choice.trim() || getCodexCatalogDefaultModelPref();
 }
 
 export function getCodexReasoningModePref(): CodexReasoningMode {

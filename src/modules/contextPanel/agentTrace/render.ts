@@ -39,6 +39,7 @@ import type {
   AgentToolArtifact,
   AgentToolEffect,
   AgentToolPresentationSummary,
+  AgentToolProgress,
   AgentToolResultCard,
   AgentToolTraceIcon,
   AgentTraceChip,
@@ -166,6 +167,16 @@ type AgentTraceSummaryRow = {
   text: string;
   /** Optional code block shown below the summary text (e.g. shell commands). */
   codeBlock?: string;
+  /**
+   * A running call's counted work, drawn under the text as a bar and the
+   * unit that finished last. Absent once the call has finished.
+   */
+  progress?: {
+    completed: number;
+    total: number;
+    /** "Just read: <title>", or what the row says before the first unit. */
+    latestText: string;
+  };
 };
 
 type AgentStagePayload = Extract<
@@ -3242,6 +3253,137 @@ function resolveToolPresentationSummary(
   return normalized || null;
 }
 
+/** The reader's words for each kind of counted work a call reports. */
+const TOOL_PROGRESS_WORDS: Readonly<
+  Record<
+    AgentToolProgress["work"],
+    { running: string; done: string; unit: string }
+  >
+> = {
+  summarize_papers: {
+    running: "Summarizing papers",
+    done: "Summarized",
+    unit: "papers",
+  },
+};
+
+/** A call's latest progress, and when it was reported. */
+type ToolProgressRecord = { progress: AgentToolProgress; at: number };
+
+/**
+ * The one row for a stretch of reading: every call that reports counted work,
+ * side by side or one after another with nothing shown between them, counts
+ * here instead of drawing its own row (`joinReadingRow`).
+ */
+type ReadingRow = {
+  item: Extract<AgentTraceDisplayItem, { type: "action" }>;
+  callIds: string[];
+};
+
+/**
+ * The reading row's words: while any call runs, "Summarizing papers · 12 of
+ * 30 papers · 1 failed" over a bar and the paper read last; once all have
+ * finished, "Summarized 29 of 30 papers · 1 failed". The total is the papers
+ * of the calls that have started, so it grows when the agent starts another.
+ */
+function readingRowSummary(
+  ctx: AgentTraceAdapterContext,
+  callIds: readonly string[],
+): AgentTraceSummaryRow {
+  let completed = 0;
+  let total = 0;
+  let failed = 0;
+  let running = false;
+  let latest: ToolProgressRecord | undefined;
+  let work: AgentToolProgress["work"] = "summarize_papers";
+  for (const callId of callIds) {
+    const record = ctx.toolProgressByCallId.get(callId);
+    if (!record) continue;
+    const { progress } = record;
+    work = progress.work;
+    completed += progress.completed;
+    total += progress.total;
+    failed += progress.failed;
+    if (!ctx.finishedCallIds.has(callId)) running = true;
+    if (progress.latest && (!latest || record.at >= latest.at)) latest = record;
+  }
+  const words = TOOL_PROGRESS_WORDS[work];
+  const failedText = failed ? ` · ${failed} failed` : "";
+  if (!running)
+    return {
+      kind: "ok",
+      icon: "\u2713",
+      text: `${words.done} ${completed - failed} of ${total} ${words.unit}${failedText}`,
+    };
+  const last = latest?.progress.latest;
+  return {
+    kind: "tool",
+    icon: "\u2192",
+    text: `${words.running} · ${completed} of ${total} ${words.unit}${failedText}`,
+    progress: {
+      completed,
+      total,
+      latestText: !last
+        ? `Reading the first ${words.unit}…`
+        : `${last.ok ? "Just read" : "Could not read"}: ${last.title || "a paper without a title"}`,
+    },
+  };
+}
+
+/**
+ * A call's progress joins the open reading row, or opens one where the
+ * reading starts. The row is rewritten in place as calls join it.
+ */
+function joinReadingRow(ctx: AgentTraceAdapterContext, callId: string): void {
+  const open = ctx.readingRow;
+  if (open) {
+    if (!open.callIds.includes(callId)) open.callIds.push(callId);
+    open.item.row = readingRowSummary(ctx, open.callIds);
+    return;
+  }
+  const item: ReadingRow["item"] = {
+    type: "action",
+    row: readingRowSummary(ctx, [callId]),
+    detailKey: `reading:${callId}`,
+  };
+  ctx.items.push(item);
+  ctx.readingRow = { item, callIds: [callId] };
+}
+
+/**
+ * A running call's bar and the unit it finished last, under its row's text.
+ * The row is rebuilt on each refresh, so nothing here is kept between them.
+ */
+function appendRowProgress(
+  doc: Document,
+  text: HTMLElement,
+  row: AgentTraceSummaryRow,
+): void {
+  const progress = row.progress;
+  if (!progress) return;
+  text.textContent = "";
+  text.classList.add("llm-at-text-progress");
+  const label = doc.createElement("span");
+  label.textContent = row.text;
+  const bar = doc.createElement("span");
+  bar.className = "llm-at-progress-bar";
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-label", row.text);
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", String(progress.total));
+  bar.setAttribute("aria-valuenow", String(progress.completed));
+  const fill = doc.createElement("span");
+  fill.className = "llm-at-progress-fill";
+  const share = progress.total > 0 ? progress.completed / progress.total : 0;
+  fill.style.width = `${Math.round(Math.min(1, Math.max(0, share)) * 1000) / 10}%`;
+  bar.appendChild(fill);
+  const latest = doc.createElement("span");
+  latest.className = "llm-at-progress-latest";
+  latest.textContent = progress.latestText;
+  latest.title = progress.latestText;
+  text.append(label, bar, latest);
+}
+
 /**
  * Whether this tool asked to stay out of the trace.
  *
@@ -4413,6 +4555,12 @@ type AgentTraceAdapterContext = {
     string,
     Extract<AgentRunEventRecord["payload"], { type: "tool_result" }>
   >;
+  /** Each call's latest progress, by the call's row key. */
+  toolProgressByCallId: Map<string, ToolProgressRecord>;
+  /** Calls whose result is in: a reading row counts them as finished. */
+  finishedCallIds: Set<string>;
+  /** The reading row still taking calls; closed by any other shown row. */
+  readingRow: ReadingRow | null;
   lastMeaningfulStatus: string | null;
   reasoningLabels: Map<string, string>;
   reasoningSegmentCounts: Map<string, number>;
@@ -4743,7 +4891,10 @@ function appendLegacyAgentTraceEvent(
       if (
         isSessionStartStatus ||
         statusText === "Compacting context…" ||
-        isHiddenClaudeStartupStatus(statusText)
+        isHiddenClaudeStartupStatus(statusText) ||
+        // Claude Code's tool heartbeat, which runs recorded before this
+        // version as a status of that bare text; the call's row shows it.
+        statusText === "tool_progress"
       ) {
         return true;
       }
@@ -4759,7 +4910,12 @@ function appendLegacyAgentTraceEvent(
       return true;
     }
     case "tool_call": {
-      if (isToolHiddenFromTrace(entry.payload.name)) return true;
+      // A call that reports counted work is told by the reading row.
+      if (
+        isToolHiddenFromTrace(entry.payload.name) ||
+        ctx.toolProgressByCallId.has(entry.payload.callId)
+      )
+        return true;
       const resultEvent = ctx.toolResultsByCallId.get(entry.payload.callId);
       const call = projectToolCall(entry.payload, resultEvent);
       let row = summarizeAgentTraceToolCall(
@@ -4928,19 +5084,27 @@ function appendCodexAgentTraceEvent(
           : []),
         ...buildAgentTraceArgsDetails(toolName, entry.payload.args),
       ].filter((detail): detail is AgentTraceDetail => Boolean(detail));
+      const activityRow = summarizeCodexToolActivity({
+        phase: entry.payload.phase,
+        toolName,
+        toolLabel: entry.payload.toolLabel,
+        serverName: entry.payload.serverName,
+        args: entry.payload.args,
+        ok: entry.payload.ok,
+        text: entry.payload.text,
+        codeBlock: entry.payload.codeBlock,
+        artifacts: entry.payload.artifacts,
+      });
+      // A call that reports counted work is told by the reading row, unless
+      // it failed: its error is its own.
+      if (
+        ctx.toolProgressByCallId.has(entry.payload.itemId) &&
+        entry.payload.ok !== false
+      )
+        return true;
       ctx.items.push({
         type: "action",
-        row: summarizeCodexToolActivity({
-          phase: entry.payload.phase,
-          toolName,
-          toolLabel: entry.payload.toolLabel,
-          serverName: entry.payload.serverName,
-          args: entry.payload.args,
-          ok: entry.payload.ok,
-          text: entry.payload.text,
-          codeBlock: entry.payload.codeBlock,
-          artifacts: entry.payload.artifacts,
-        }),
+        row: activityRow,
         workCategory: entry.payload.workCategory,
         // A write the connected client ran reaches the trace here, so its
         // receipts must be read for the same verdict an in-app write shows.
@@ -5023,6 +5187,10 @@ function appendSharedAgentTraceEvent(
     return true;
   }
   switch (entry.payload.type) {
+    // The call's progress joins the stretch's one reading row.
+    case "tool_progress":
+      joinReadingRow(ctx, entry.payload.callId);
+      return true;
     case "user_steering": {
       const text = readAgentTraceText(entry.payload.text);
       if (text) ctx.items.push({ type: "steering", text });
@@ -5743,9 +5911,22 @@ function projectAgentTrace(
     string,
     Extract<AgentRunEventRecord["payload"], { type: "tool_result" }>
   >();
+  const toolProgressByCallId = new Map<string, ToolProgressRecord>();
+  const finishedCallIds = new Set<string>();
   for (const entry of compactedEvents) {
     if (entry.payload.type === "tool_result") {
       toolResultsByCallId.set(entry.payload.callId, entry.payload);
+      finishedCallIds.add(entry.payload.callId);
+    } else if (entry.payload.type === "tool_progress") {
+      toolProgressByCallId.set(entry.payload.callId, {
+        progress: entry.payload,
+        at: entry.seq,
+      });
+    } else if (
+      entry.payload.type === "codex_tool_activity" &&
+      entry.payload.phase === "completed"
+    ) {
+      finishedCallIds.add(entry.payload.itemId);
     }
   }
   const requestChips = buildAgentTraceRequestChips(userMessage);
@@ -5758,6 +5939,9 @@ function projectAgentTrace(
     userMessage,
     pendingActions: new Map<string, AgentPendingAction>(),
     toolResultsByCallId,
+    toolProgressByCallId,
+    finishedCallIds,
+    readingRow: null,
     lastMeaningfulStatus: null,
     reasoningLabels: new Map<string, string>(),
     reasoningSegmentCounts: new Map<string, number>(),
@@ -5833,6 +6017,13 @@ function projectAgentTrace(
     ) {
       markLatestInlineTextAsIntermediate(adapterContext, itemCountBeforeEvent);
     }
+    // Anything else shown ends the stretch of reading; the next reading
+    // opens a row of its own.
+    if (
+      items.length > itemCountBeforeEvent &&
+      items[itemCountBeforeEvent] !== adapterContext.readingRow?.item
+    )
+      adapterContext.readingRow = null;
     stageGrouper.noteEvent(entry);
     stageGrouper.routeProducedItems(itemCountBeforeEvent);
   }
@@ -7349,6 +7540,7 @@ export function renderAgentTrace({
       const text = doc.createElement("span");
       text.className = `llm-at-text llm-at-${itemEntry.row.kind}-text`;
       text.textContent = itemEntry.row.text;
+      if (itemEntry.row.progress) appendRowProgress(doc, text, itemEntry.row);
       if (isExpandable) {
         row.append(icon, text);
 

@@ -33,6 +33,14 @@ import {
 import type { QuickPrompt } from "../selectionPrompt/quickPromptStore";
 import { isDarkReaderDocument } from "../selectionPrompt/readerOverlayShared";
 import { createInlineCardCloseButton } from "../selectionPrompt/inlineCardCloseButton";
+import { INLINE_ASK_TEXT_SIZES } from "../selectionPrompt/inlineAskOverlay";
+import {
+  buildTextSizeMenu,
+  MORE_BUTTON_GLYPH,
+  stepTextSize as stepTextSizeIn,
+  textSizeKeyDirection,
+  type TextSizeMenu,
+} from "../selectionPrompt/textSizeMenu";
 
 export type NoteInlinePopupRect = {
   left: number;
@@ -65,7 +73,15 @@ export type NoteInlinePopupInput = {
     /** The floating close button's tooltip. */
     close: string;
     working: string;
+    /** The More button's tooltip, and the text-size menu's strings. */
+    more: string;
+    textSize: string;
+    resetTextSize: string;
   };
+  /** The saved text size in percent (one of INLINE_ASK_TEXT_SIZES). */
+  textSize?: number;
+  /** Called when the user picks a new text size. */
+  onTextSizeChange?: (size: number) => void;
   /** The model and effort the answer uses, shown and picked in the field. */
   modelPicker: InlineAskModelPicker;
   /** Streams the answer to `instruction` about the selection. */
@@ -81,8 +97,12 @@ export type NoteInlinePopupInput = {
   ) => Promise<{ text: string; errorMessage?: string }>;
   replace: (answer: string) => Promise<NoteInlinePopupResult>;
   insertBelow: (answer: string) => Promise<NoteInlinePopupResult>;
-  /** Hands the selection (and the composer's text) to the sidebar chat. */
-  askInSidebar: (composerText: string) => Promise<NoteInlinePopupResult>;
+  /**
+   * Hands the selection (and the composer's text) to the sidebar chat.
+   * Absent where no sidebar chat sits beside the note: the popup then has
+   * no Ask in sidebar button.
+   */
+  askInSidebar?: (composerText: string) => Promise<NoteInlinePopupResult>;
   createAbortController: () => { signal?: AbortSignal; abort(): void } | null;
   onClose: () => void;
 };
@@ -114,6 +134,19 @@ export function openNoteInlinePopup(
     if (css.length) node.setAttribute("style", css.join(";"));
     return node;
   };
+  // One multiplier scales every text of the popup (not the More button or
+  // its menu), as on the Inline Ask card. Each size is its 100% value in px.
+  let textSize = INLINE_ASK_TEXT_SIZES.includes(input.textSize ?? 100)
+    ? (input.textSize ?? 100)
+    : 100;
+  const sizePx = (base: number) =>
+    `${Math.round(base * textSize * 10) / 1000}px`;
+  const scaled: Array<[HTMLElement, number]> = [];
+  const scaleText = <T extends HTMLElement>(node: T, base: number): T => {
+    scaled.push([node, base]);
+    node.style.fontSize = sizePx(base);
+    return node;
+  };
   const pillCss = [
     "display:inline-flex",
     "align-items:center",
@@ -123,7 +156,6 @@ export function openNoteInlinePopup(
     "background:none",
     `color:${palette.labelFg}`,
     "font:inherit",
-    "font-size:12px",
     "white-space:nowrap",
     "cursor:pointer",
   ];
@@ -161,9 +193,9 @@ export function openNoteInlinePopup(
     `border:1px solid ${palette.border}`,
     "border-radius:16px",
     `box-shadow:${palette.cardShadow}`,
-    "font-size:12px",
     "line-height:1.35",
   ]);
+  scaleText(root, 12);
   root.setAttribute("data-llm-note-inline-popup", "true");
   // The panel's stylesheet scope: its diff colors and text sizes.
   root.className = "llm-note-inline-popup";
@@ -177,7 +209,10 @@ export function openNoteInlinePopup(
     "gap:2px",
     "margin-left:-4px",
   ]);
-  const sidebarBtn = button(input.labels.askInSidebar, "ask-in-sidebar");
+  const askInSidebar = input.askInSidebar;
+  const sidebarBtn = askInSidebar
+    ? button(input.labels.askInSidebar, "ask-in-sidebar")
+    : null;
   let shownPrompts = input.prompts.slice();
   /** The shortcut the editor is open for; id null for Add. */
   let editingPrompt: { id: string | null } | null = null;
@@ -199,7 +234,7 @@ export function openNoteInlinePopup(
       });
       actionRow.append(node);
     }
-    actionRow.append(sidebarBtn);
+    if (sidebarBtn) actionRow.append(sidebarBtn);
   };
   renderPrompts();
   // The Inline Ask card's field: the text, then a bar with the model, the
@@ -224,7 +259,7 @@ export function openNoteInlinePopup(
     "background:transparent",
     `color:${palette.fg}`,
     "font:inherit",
-    "line-height:18px",
+    "line-height:1.5",
     "padding:0 7px 0 0",
     "max-height:96px",
   ]);
@@ -283,7 +318,6 @@ export function openNoteInlinePopup(
   const modelPairCss = [
     `color:${palette.fill2}`,
     "font-weight:600",
-    "font-size:11px",
     "line-height:1",
     "padding:5px 4px",
     "border-radius:5px",
@@ -296,9 +330,15 @@ export function openNoteInlinePopup(
     "margin:0",
     "cursor:pointer",
   ];
-  const modelLabel = el("button", [...modelPairCss, "max-width:170px"]);
+  const modelLabel = scaleText(
+    el("button", [...modelPairCss, "max-width:170px"]),
+    11,
+  );
   modelLabel.setAttribute("data-llm-inline-ask-model", "true");
-  const effortLabel = el("button", [...modelPairCss, "max-width:90px"]);
+  const effortLabel = scaleText(
+    el("button", [...modelPairCss, "max-width:90px"]),
+    11,
+  );
   effortLabel.setAttribute("data-llm-inline-ask-effort", "true");
   effortLabel.setAttribute("title", input.labels.reasoningEffort);
   for (const node of [modelLabel, effortLabel]) {
@@ -341,6 +381,7 @@ export function openNoteInlinePopup(
   };
   const showModelMenu = (kind: "model" | "effort") => {
     closeModelMenu();
+    closeTextSizeMenu();
     let menuNode: HTMLElement;
     try {
       menuNode = buildInlineAskModelMenu({
@@ -400,10 +441,51 @@ export function openNoteInlinePopup(
     toggleModelMenu("effort");
   });
   syncModelLine();
+  // More: opens the text-size menu, as on the Inline Ask card. The result
+  // view has its own, beside Discard. Neither is scaled itself.
+  const moreButtons: HTMLButtonElement[] = [];
+  const moreButton = (view: "menu" | "result") => {
+    const node = el("button", [
+      "flex:none",
+      "margin:0",
+      "padding:3px 6px",
+      "border:none",
+      "background:transparent",
+      `color:${palette.fill2}`,
+      "font-family:inherit",
+      "font-size:15px",
+      "letter-spacing:1px",
+      "line-height:1",
+      "cursor:pointer",
+    ]);
+    node.setAttribute("type", "button");
+    node.setAttribute("data-llm-note-inline-more", view);
+    node.setAttribute("title", input.labels.more);
+    node.setAttribute("aria-label", input.labels.more);
+    node.setAttribute("aria-haspopup", "menu");
+    node.setAttribute("aria-expanded", "false");
+    node.textContent = MORE_BUTTON_GLYPH;
+    node.addEventListener("mousedown", (event) => event.preventDefault());
+    node.addEventListener("mouseenter", () => {
+      node.style.color = palette.fg;
+    });
+    node.addEventListener("mouseleave", () => {
+      if (node.getAttribute("aria-expanded") !== "true")
+        node.style.color = palette.fill2;
+    });
+    node.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTextSizeMenu(node);
+    });
+    moreButtons.push(node);
+    return node;
+  };
   fieldBar.append(
     modelLabel,
     effortLabel,
     el("span", ["flex:1 1 auto"]),
+    moreButton("menu"),
     sendBtn,
   );
   composerRow.append(composer, fieldBar);
@@ -418,14 +500,16 @@ export function openNoteInlinePopup(
     "max-width:100%",
   ]);
   const resultTitle = el("div", [`color:${palette.labelFg}`]);
-  const resultText = el("div", [
-    "font-size:13px",
-    "line-height:1.45",
-    "white-space:pre-wrap",
-    "overflow-wrap:anywhere",
-    "max-height:240px",
-    "overflow:auto",
-  ]);
+  const resultText = scaleText(
+    el("div", [
+      "line-height:1.45",
+      "white-space:pre-wrap",
+      "overflow-wrap:anywhere",
+      "max-height:240px",
+      "overflow:auto",
+    ]),
+    13,
+  );
   resultText.setAttribute("data-llm-note-inline-answer", "true");
   const resultError = el("div", ["display:none", `color:${palette.labelFg}`]);
   resultError.setAttribute("data-llm-note-inline-error", "true");
@@ -438,7 +522,13 @@ export function openNoteInlinePopup(
   const insertBtn = button(input.labels.insertBelow, "insert-below");
   const spacer = el("span", ["flex:1 1 auto"]);
   const discardBtn = button(input.labels.discard, "discard");
-  resultActions.append(replaceBtn, insertBtn, spacer, discardBtn);
+  resultActions.append(
+    replaceBtn,
+    insertBtn,
+    spacer,
+    discardBtn,
+    moreButton("result"),
+  );
   const resultChange = el("div", [
     "display:none",
     "max-height:240px",
@@ -596,6 +686,13 @@ export function openNoteInlinePopup(
     const target = event.target as Node | null;
     if (promptMenu && target && !promptMenu.contains(target)) closePromptMenu();
     if (
+      textSizeMenu &&
+      target &&
+      !textSizeMenu.node.contains(target) &&
+      !moreButtons.some((node) => node.contains(target))
+    )
+      closeTextSizeMenu();
+    if (
       editingPrompt &&
       target &&
       !promptPanel.node.contains(target) &&
@@ -677,6 +774,85 @@ export function openNoteInlinePopup(
     root.style.top = `${Math.round(Math.max(8, top))}px`;
   };
 
+  // ── Text size ───────────────────────────────────────────────────────────
+  let textSizeMenu: TextSizeMenu | null = null;
+  const closeTextSizeMenu = () => {
+    if (!textSizeMenu) return;
+    textSizeMenu.node.remove();
+    textSizeMenu = null;
+    for (const node of moreButtons) {
+      node.setAttribute("aria-expanded", "false");
+      node.style.color = palette.fill2;
+    }
+  };
+  const applyTextSize = () => {
+    for (const [node, base] of scaled) node.style.fontSize = sizePx(base);
+    root.style.setProperty("--llm-font-scale", String(textSize / 100));
+    root.setAttribute("data-text-size", String(textSize));
+    textSizeMenu?.refresh();
+    reposition();
+  };
+  const stepTextSize = (direction: number) => {
+    const next = stepTextSizeIn(
+      INLINE_ASK_TEXT_SIZES,
+      textSize,
+      direction,
+      100,
+    );
+    if (next === null) return;
+    textSize = next;
+    applyTextSize();
+    try {
+      input.onTextSizeChange?.(next);
+    } catch {
+      // The size still applies to this popup.
+    }
+  };
+  /** Opens above the button, right-aligned to it, in the popup's corner. */
+  const toggleTextSizeMenu = (button: HTMLButtonElement) => {
+    if (textSizeMenu) {
+      closeTextSizeMenu();
+      return;
+    }
+    closePromptMenu();
+    closeModelMenu();
+    const menuNode = buildTextSizeMenu({
+      doc,
+      palette,
+      labels: {
+        textSize: input.labels.textSize,
+        resetTextSize: input.labels.resetTextSize,
+        defaultSize: "",
+      },
+      sizes: INLINE_ASK_TEXT_SIZES,
+      defaultSize: 100,
+      current: () => textSize,
+      onStep: stepTextSize,
+      dataPrefix: "note-inline",
+    });
+    // Picking a size keeps the focus (and the note's selection) put.
+    menuNode.node.addEventListener("mousedown", (e) => e.preventDefault());
+    root.append(menuNode.node);
+    textSizeMenu = menuNode;
+    button.setAttribute("aria-expanded", "true");
+    button.style.color = palette.fg;
+    // Placed once: a size step grows the popup under the menu, and a menu
+    // that followed the button would move the A buttons between clicks.
+    const rootRect = root.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    const menuRect = menuNode.node.getBoundingClientRect();
+    const originX = rootRect.left + root.clientLeft;
+    const originY = rootRect.top + root.clientTop;
+    let top = buttonRect.top - originY - 4 - menuRect.height;
+    if (buttonRect.top - 4 - menuRect.height < 8)
+      top = buttonRect.bottom - originY + 4;
+    menuNode.node.style.left = `${Math.max(
+      0,
+      Math.round(buttonRect.right - originX - menuRect.width),
+    )}px`;
+    menuNode.node.style.top = `${Math.round(top)}px`;
+  };
+
   const close = () => {
     if (closed) return;
     closed = true;
@@ -692,6 +868,7 @@ export function openNoteInlinePopup(
     if (closed || engaged || !instruction.trim()) return;
     engaged = true;
     closePromptMenu();
+    closeTextSizeMenu();
     streaming = true;
     answer = "";
     root.setAttribute("data-view", "result");
@@ -782,14 +959,15 @@ export function openNoteInlinePopup(
     composer.style.height = "auto";
     composer.style.height = `${Math.min(composer.scrollHeight, 96)}px`;
   });
-  sidebarBtn.addEventListener("click", () =>
-    runAction(
-      () => input.askInSidebar(composer.value.trim()),
-      (message) => {
-        composer.setAttribute("placeholder", message);
-      },
-    ),
-  );
+  if (sidebarBtn && askInSidebar)
+    sidebarBtn.addEventListener("click", () =>
+      runAction(
+        () => askInSidebar(composer.value.trim()),
+        (message) => {
+          composer.setAttribute("placeholder", message);
+        },
+      ),
+    );
   replaceBtn.addEventListener("click", () =>
     runAction(() => input.replace(answer), setError),
   );
@@ -801,11 +979,20 @@ export function openNoteInlinePopup(
     if (!acting) close();
   });
   const onKeyDown = (event: KeyboardEvent) => {
+    // Cmd/Ctrl with + - 0 in the popup sets its text size, not the note's.
+    const direction = textSizeKeyDirection(event);
+    if (direction !== null && !closed && root.contains(event.target as Node)) {
+      event.preventDefault();
+      event.stopPropagation();
+      stepTextSize(direction);
+      return;
+    }
     if (event.key === "Escape" && !closed) {
       event.preventDefault();
       event.stopPropagation();
-      // Escape closes the shortcut menu or editor first, then the popup.
-      if (promptMenu) closePromptMenu();
+      // Escape closes a menu or the shortcut editor first, then the popup.
+      if (textSizeMenu) closeTextSizeMenu();
+      else if (promptMenu) closePromptMenu();
       else if (editingPrompt) closePromptEditor();
       else close();
     }
@@ -814,6 +1001,8 @@ export function openNoteInlinePopup(
 
   syncResultButtons();
   syncSend();
+  root.style.setProperty("--llm-font-scale", String(textSize / 100));
+  root.setAttribute("data-text-size", String(textSize));
   reposition();
 
   return {
