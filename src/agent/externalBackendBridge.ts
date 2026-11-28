@@ -1,6 +1,11 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
 import { appLogger } from "../core/logging";
 import { createClaudeTurnStageTracker } from "./claudeTurnStages";
+import type {
+  TurnSteerResult,
+  TurnSteeringHandle,
+  TurnSteeringRegistration,
+} from "./steering/turnSteering";
 import { config } from "../../package.json";
 import {
   MAX_FULL_TEXT_PAPER_CONTEXTS,
@@ -866,6 +871,49 @@ async function updateExternalRuntimeRetention(params: {
   return (await response.json()) as unknown as RuntimeRetentionResponse;
 }
 
+async function steerExternalBridgeTurn(params: {
+  baseUrl: string;
+  conversationKey: number;
+  scope?: BridgeScope;
+  text: string;
+}): Promise<TurnSteerResult> {
+  const normalized = normalizeBaseUrl(params.baseUrl);
+  if (!normalized) return { status: "rejected", reason: "no_active_turn" };
+  const response = await claudeBridgeFetch(`${normalized}/steer-turn`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationKey: params.conversationKey,
+      scopeType: params.scope?.scopeType,
+      scopeId: params.scope?.scopeId,
+      scopeLabel: params.scope?.scopeLabel,
+      text: params.text,
+    }),
+  });
+  if (!response.ok) {
+    // A bridge from before steering has no such route.
+    return {
+      status: "rejected",
+      reason: response.status === 404 ? "no_active_turn" : "failed",
+      message: `Bridge HTTP ${response.status}`,
+    };
+  }
+  const result = (await response.json()) as {
+    status?: unknown;
+    reason?: unknown;
+    message?: unknown;
+  };
+  if (result?.status === "delivered") return { status: "delivered" };
+  return {
+    status: "rejected",
+    reason:
+      result?.reason === "no_active_turn" || result?.reason === "turn_ended"
+        ? result.reason
+        : "failed",
+    ...(typeof result?.message === "string" ? { message: result.message } : {}),
+  };
+}
+
 async function invalidateExternalBridgeSession(params: {
   baseUrl: string;
   conversationKey: number;
@@ -1072,6 +1120,7 @@ async function runExternalBridgeTurn(
       resolve: (resolution: AgentConfirmationResolution) => void,
     ) => void;
     resolveExternalConfirmation?: ResolveExternalConfirmation;
+    openSteering?: (handle: TurnSteeringHandle) => TurnSteeringRegistration;
   },
 ): Promise<BridgeTurnOutcome> {
   const url = `${normalizeBaseUrl(baseUrl)}/run-turn`;
@@ -1186,6 +1235,17 @@ async function runExternalBridgeTurn(
     }
     if (line.type === "start") {
       await params.onStart?.(line.runId);
+      // The bridge runs the turn now: a message the user steers in goes to
+      // it, and comes back as a `user_steering` event once Claude has it.
+      params.openSteering?.({
+        steer: (text) =>
+          steerExternalBridgeTurn({
+            baseUrl,
+            conversationKey: params.request.conversationKey,
+            scope: params.scope,
+            text,
+          }),
+      });
       return;
     }
     if (line.type === "event") {
@@ -2543,6 +2603,7 @@ export function createExternalBackendBridgeRuntime(options: {
         mcpServers: ctx.zoteroMcp?.servers,
         scope: ctx.prepared.scope,
         registerPendingConfirmation: ctx.registerPendingConfirmation,
+        openSteering: ctx.openSteering,
         resolveExternalConfirmation: (requestId, resolution) =>
           resolveClaudeBridgeConfirmation(
             ctx.prepared.bridgeUrl,

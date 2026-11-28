@@ -252,6 +252,15 @@ type AgentTraceDisplayItem =
       text: string;
       /** Drawn as the answer, below the activity rather than in it. */
       answer?: boolean;
+    }
+  | {
+      /**
+       * A message the user steered into the running turn, at the point it
+       * reached the model. Never grouped into a stage: it separates the work
+       * before it from the work it redirected.
+       */
+      type: "steering";
+      text: string;
     };
 
 type RenderAgentTraceParams = {
@@ -423,12 +432,18 @@ function appendAgentActivityDisclosure(params: {
     view.activityClock?.stop();
     const duration = formatAgentActivityDuration(durationMs);
     summary.replaceChildren();
+    // The folded activity holds the messages the user steered in; the
+    // heading says so, so they are not lost from sight.
+    const steered = list.querySelectorAll?.(".llm-agent-steering").length || 0;
+    const steeredSuffix = steered
+      ? ` · ${steered} steered message${steered === 1 ? "" : "s"}`
+      : "";
     summary.textContent =
-      planPhase === "planning"
+      (planPhase === "planning"
         ? `Planned in ${duration}`
         : planPhase === "executing"
           ? `Plan ran for ${duration}`
-          : `Worked for ${duration}`;
+          : `Worked for ${duration}`) + steeredSuffix;
   }
   if (mounted) return;
   details.append(summary, list);
@@ -5097,6 +5112,11 @@ function appendSharedAgentTraceEvent(
     return true;
   }
   switch (entry.payload.type) {
+    case "user_steering": {
+      const text = readAgentTraceText(entry.payload.text);
+      if (text) ctx.items.push({ type: "steering", text });
+      return true;
+    }
     case "material_finalized": {
       const announced = readMaterialAnnouncement(entry.payload);
       if (!announced) return true;
@@ -6944,6 +6964,20 @@ const FLUSH_LIST_CLASS = "llm-agent-activity-list-flush";
  * remembered value. A shared details array stands in by identity, so a call
  * row holding a megabyte result preview is not reserialized every refresh.
  */
+/** The user's own words, steered into the turn: drawn as their message. */
+function renderSteeringTraceItem(doc: Document, text: string): HTMLElement {
+  const wrap = doc.createElement("div");
+  wrap.className = "llm-agent-steering";
+  const bubble = doc.createElement("div");
+  bubble.className = "llm-agent-steering-text";
+  bubble.textContent = text;
+  const label = doc.createElement("div");
+  label.className = "llm-agent-steering-label";
+  label.textContent = "Steered into this turn";
+  wrap.append(bubble, label);
+  return wrap;
+}
+
 function traceItemSignature(item: AgentTraceDisplayItem): string {
   return JSON.stringify(item, (key, value) => {
     if (key === "details" && Array.isArray(value)) {
@@ -7254,6 +7288,11 @@ export function renderAgentTrace({
           messageEl.textContent = itemEntry.text;
         }
         place(messageEl);
+        continue;
+      }
+
+      if (itemEntry.type === "steering") {
+        place(renderSteeringTraceItem(doc, itemEntry.text));
         continue;
       }
 

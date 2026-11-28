@@ -69,6 +69,8 @@ import {
   getQueuedFollowUps,
   registerQueuedFollowUpBody,
   removeQueuedFollowUp,
+  steerQueuedFollowUp,
+  type QueuedFollowUpInput,
   restoreQueuedFollowUp,
   scheduleQueuedFollowUpDrainForThread,
   SCHEDULE_QUEUED_FOLLOW_UP_DRAIN_PROPERTY,
@@ -77,6 +79,7 @@ import {
   shiftQueuedFollowUp,
   unregisterQueuedFollowUpBody,
 } from "./queuedFollowUps";
+import { canSteerTurn } from "../../agent/steering/turnSteering";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
@@ -945,6 +948,7 @@ export function setupHandlers(
   let renderQueuedFollowUpInputs: () => void = () => {};
   let scheduleQueuedFollowUpDrain: () => void = () => {};
   let isQueuedFollowUpSendAvailable: () => boolean = () => false;
+  let steerComposerInput: () => boolean = () => false;
   let queueFollowUpInput: (
     text: string,
     options?: { preserveInputDraft?: boolean },
@@ -8268,6 +8272,48 @@ export function setupHandlers(
   const getQueuedFollowUpInputs = () =>
     getQueuedFollowUps(getQueuedFollowUpThreadKey());
 
+  const getActiveConversationKey = (): number | null => {
+    const key = item ? getConversationKey(item) : null;
+    return key !== null && Number.isFinite(key) ? key : null;
+  };
+
+  /**
+   * Steers a queued message into the running turn. Delivered, the turn shows
+   * it and it leaves the queue; otherwise it stays queued and is sent when
+   * the turn ends, which the status line says.
+   */
+  const steerQueuedFollowUpInput = async (id: number): Promise<void> => {
+    const result = await steerQueuedFollowUp(getQueuedFollowUpThreadKey(), id);
+    renderQueuedFollowUpInputs();
+    if (!status) return;
+    if (result.status === "delivered") {
+      setStatus(status, t("Steered into the running turn"), "sending");
+    } else if (result.reason === "failed") {
+      setStatus(
+        status,
+        result.message
+          ? `${t("Could not steer; it stays queued")}: ${result.message}`
+          : t("Could not steer; it stays queued"),
+        "warning",
+      );
+    } else {
+      setStatus(status, t("The turn ended first; it will send next"), "ready");
+    }
+  };
+
+  /** Puts a queued message back in the composer to change it. */
+  const editQueuedFollowUpInput = (entry: QueuedFollowUpInput): void => {
+    removeQueuedFollowUp(getQueuedFollowUpThreadKey(), entry.id);
+    const draft = inputBox.value.trim();
+    inputBox.value = draft ? `${entry.text}\n\n${draft}` : entry.text;
+    const EvtCtor =
+      (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+    inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+    persistDraftInputForCurrentConversation();
+    renderQueuedFollowUpInputs();
+    inputBox.focus();
+  };
+
   renderQueuedFollowUpInputs = () => {
     if (!queueBar) return;
     const queuedFollowUpInputs = getQueuedFollowUpInputs();
@@ -8280,27 +8326,58 @@ export function setupHandlers(
     const ownerDoc = body.ownerDocument!;
     queueBar.textContent = "";
     queueBar.style.display = "flex";
-
-    const rail = ownerDoc.createElement("div") as HTMLDivElement;
-    rail.className = "llm-queued-input-rail";
+    const steerable = canSteerTurn(getActiveConversationKey());
 
     const list = ownerDoc.createElement("div") as HTMLDivElement;
     list.className = "llm-queued-input-list";
     for (const entry of queuedFollowUpInputs) {
       const row = ownerDoc.createElement("div") as HTMLDivElement;
       row.className = "llm-queued-input-item";
+      row.classList.toggle("llm-queued-input-item-steering", !!entry.steering);
+
+      const tag = ownerDoc.createElement("span") as HTMLSpanElement;
+      tag.className = "llm-queued-input-tag";
+      tag.textContent = entry.steering ? t("Steering") : t("Queued");
 
       const text = ownerDoc.createElement("span") as HTMLSpanElement;
       text.className = "llm-queued-input-chip";
       text.textContent = entry.text;
       text.title = entry.text;
 
+      const steerBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      steerBtn.type = "button";
+      steerBtn.className = "llm-queued-input-steer";
+      steerBtn.textContent = t("Steer");
+      steerBtn.disabled = !steerable || !!entry.steering;
+      steerBtn.title = steerable
+        ? t("Send into the running turn now (⌘/Ctrl+Enter)")
+        : t("Sends when the current turn ends");
+      steerBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void steerQueuedFollowUpInput(entry.id);
+      });
+
+      const editBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      editBtn.type = "button";
+      editBtn.className = "llm-queued-input-icon llm-queued-input-edit";
+      editBtn.textContent = "\u270e";
+      editBtn.title = t("Edit queued message");
+      editBtn.setAttribute("aria-label", t("Edit queued message"));
+      editBtn.disabled = !!entry.steering;
+      editBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        editQueuedFollowUpInput(entry);
+      });
+
       const removeBtn = ownerDoc.createElement("button") as HTMLButtonElement;
       removeBtn.type = "button";
-      removeBtn.className = "llm-queued-input-remove";
+      removeBtn.className = "llm-queued-input-icon llm-queued-input-remove";
       removeBtn.textContent = "×";
-      removeBtn.title = "Remove queued input";
-      removeBtn.setAttribute("aria-label", "Remove queued input");
+      removeBtn.title = t("Remove queued message");
+      removeBtn.setAttribute("aria-label", t("Remove queued message"));
+      removeBtn.disabled = !!entry.steering;
       removeBtn.addEventListener("click", (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -8308,12 +8385,17 @@ export function setupHandlers(
         renderQueuedFollowUpInputs();
       });
 
-      row.append(text, removeBtn);
+      row.append(tag, text, steerBtn, editBtn, removeBtn);
       list.appendChild(row);
     }
 
-    rail.append(list);
-    queueBar.appendChild(rail);
+    const hint = ownerDoc.createElement("div") as HTMLDivElement;
+    hint.className = "llm-queued-input-hint";
+    hint.textContent = steerable
+      ? t("Enter queues · ⌘/Ctrl+Enter steers now")
+      : t("Queued messages send when the turn ends");
+
+    queueBar.append(list, hint);
   };
 
   scheduleQueuedFollowUpDrain = () => {
@@ -8340,6 +8422,28 @@ export function setupHandlers(
       activeConversationKey !== null &&
       isRequestPending(activeConversationKey),
     );
+  };
+
+  /**
+   * Cmd/Ctrl+Enter while a turn runs: the draft is queued and steered into
+   * the turn at once, or with an empty draft the oldest queued message is.
+   * Returns false when no turn is running, so the key sends as usual.
+   */
+  steerComposerInput = () => {
+    if (!isQueuedFollowUpSendAvailable()) return false;
+    const draft = inputBox?.value?.trim() ?? "";
+    if (draft && getActiveCommandAction()) return false;
+    let id: number | undefined;
+    if (draft) {
+      if (!queueFollowUpInput(draft)) return false;
+      const queued = getQueuedFollowUpInputs();
+      id = queued[queued.length - 1]?.id;
+    } else {
+      id = getQueuedFollowUpInputs().find((entry) => !entry.steering)?.id;
+    }
+    if (id === undefined) return draft.length > 0;
+    void steerQueuedFollowUpInput(id);
+    return true;
   };
 
   queueFollowUpInput = (text, options) => {
@@ -9183,6 +9287,8 @@ export function setupHandlers(
       // A held Enter that started in an inline selection prompt lands here
       // as auto-repeat after that box closes; it must not send the draft.
       if (ke.repeat) return;
+      // While a turn runs, Cmd/Ctrl+Enter steers instead of queueing.
+      if ((ke.metaKey || ke.ctrlKey) && steerComposerInput()) return;
       void executeSend();
     }
   });

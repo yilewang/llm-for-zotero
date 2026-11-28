@@ -139,6 +139,8 @@ import { enqueueConversationCleanupJob } from "../core/conversations/conversatio
 import { settleExternalTurn } from "../agent/execution/externalTurnSettlement";
 import { isCodexNativeItemType } from "./nativeActivityStages";
 import { recordOrEmpty, trimmedString } from "../core/values";
+import { openCodexTurnSteering } from "./turnSteering";
+import type { TurnSteeringRegistration } from "../agent/steering/turnSteering";
 
 const CODEX_APP_SERVER_SERVICE_NAME = "llm_for_zotero";
 export const NO_CODEX_APP_SERVER_THREAD_TO_COMPACT_MESSAGE =
@@ -3459,6 +3461,7 @@ export async function runCodexAppServerNativeTurn(input: {
           // work for a cleared generation.
           assertTurnStillLive();
           activeTurnIdentity = { threadId: args.thread.threadId };
+          let steering: TurnSteeringRegistration | undefined;
           turnStarted = new Promise<void>((resolve) => {
             resolveTurnStarted = resolve;
           });
@@ -3595,6 +3598,14 @@ export async function runCodexAppServerNativeTurn(input: {
                 if (!turnId)
                   throw new Error("Codex app-server did not return a turn ID");
                 activeTurnIdentity = { threadId: args.thread.threadId, turnId };
+                steering = openCodexTurnSteering({
+                  conversationKey: params.scope.conversationKey,
+                  threadId: args.thread.threadId,
+                  turnId,
+                  sendSteer: (request) =>
+                    proc.sendRequest("turn/steer", request),
+                  publish: publishHost,
+                });
                 await publishHost({
                   type: "provider_event",
                   providerType: "provider_run_binding",
@@ -3675,6 +3686,7 @@ export async function runCodexAppServerNativeTurn(input: {
             });
             flushStreamText();
           } finally {
+            steering?.close();
             resolveTurnStarted();
             unregisterMcpToolActivity();
             await Promise.all(Array.from(pendingMcpActivity));

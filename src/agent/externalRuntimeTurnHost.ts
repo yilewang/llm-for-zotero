@@ -70,6 +70,11 @@ import {
 } from "../shared/conversationWriteFence";
 import { isNativeZoteroMcpToolsEnabled } from "../codexAppServer/prefs";
 import {
+  openTurnSteering,
+  type TurnSteeringHandle,
+  type TurnSteeringRegistration,
+} from "./steering/turnSteering";
+import {
   assertRequiredCodexZoteroMcpToolsReady,
   preflightCodexZoteroMcpServer,
 } from "../codexAppServer/mcpSetup";
@@ -253,6 +258,13 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
     signal?: AbortSignal,
   ): Promise<AgentConfirmationResolution>;
   writeAllowed(): boolean;
+  /**
+   * Lets the user steer this turn while it runs. The transport opens it once
+   * its runtime can take input mid-turn, and may close it earlier; the host
+   * closes it when `run` returns. The transport emits `user_steering` when
+   * the runtime has the message.
+   */
+  openSteering(handle: TurnSteeringHandle): TurnSteeringRegistration;
 };
 
 export type ExternalRuntimeTransport<TPrepared, TServers> = {
@@ -448,6 +460,17 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
     let unregisterMcpToolActivity: () => void = () => undefined;
     let scopedMcpToken = "";
     const hostReceipts: AgentActionReceipt[] = [];
+    const steeringRegistrations: TurnSteeringRegistration[] = [];
+    const openSteering = (
+      handle: TurnSteeringHandle,
+    ): TurnSteeringRegistration => {
+      const registration = openTurnSteering(
+        params.request.conversationKey,
+        handle,
+      );
+      steeringRegistrations.push(registration);
+      return registration;
+    };
     try {
       if (transport.zoteroMcp && isNativeZoteroMcpToolsEnabled()) {
         const mcp = transport.zoteroMcp;
@@ -532,7 +555,10 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
           coreRuntime.registerPendingConfirmation(requestId, resolve),
         requestInteraction,
         writeAllowed,
+        openSteering,
       });
+      for (const registration of steeringRegistrations.splice(0))
+        registration.close();
       await Promise.all(pendingMcpActivity);
       // Only an answered turn has a finalized document, and it is keyed by
       // the persisted run.
@@ -657,6 +683,8 @@ export async function runExternalRuntimeTurn<TPrepared, TServers>(
             cause,
           };
     } finally {
+      for (const registration of steeringRegistrations.splice(0))
+        registration.close();
       unregisterMcpToolActivity();
       clearScopedMcpScope();
     }

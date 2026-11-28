@@ -8314,6 +8314,35 @@
   color: var(--fill-primary);
 }
 
+/* A message the user steered into the running turn: their own bubble's
+   look, smaller, at the point in the activity where it reached the model. */
+.llm-agent-steering {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  margin: 6px 0;
+}
+
+.llm-agent-steering-text {
+  max-width: 85%;
+  padding: 6px 10px;
+  border: 1px solid var(--stroke-secondary);
+  border-radius: 6px;
+  border-bottom-right-radius: 2px;
+  background: var(--material-background);
+  color: var(--fill-primary);
+  font-size: var(--llm-fs-11);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.llm-agent-steering-label {
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-10);
+}
+
 .llm-agent-process-message-success {
   color: var(--fill-primary);
 }
@@ -16437,17 +16466,12 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--fill-tertiary);
 }
 
+/* Messages sent while a turn runs (option A): each row waits for the turn
+   to end, and its Steer button sends it into the running turn now. */
 .llm-queued-input-bar {
   display: none;
-  align-items: stretch;
-  min-height: 22px;
-}
-
-.llm-queued-input-rail {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -16455,7 +16479,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -16464,53 +16487,92 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  padding: 3px 4px 3px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fill-quaternary) 68%, transparent);
+}
+
+.llm-queued-input-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--stroke-secondary) 80%, transparent);
+  border-radius: 5px;
+  color: var(--fill-secondary);
+  font-size: calc(9px * var(--llm-font-scale));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.3;
+}
+
+.llm-queued-input-item-steering .llm-queued-input-tag {
+  color: var(--color-accent, var(--fill-primary));
+  border-color: color-mix(
+    in srgb,
+    var(--color-accent, var(--fill-primary)) 55%,
+    transparent
+  );
 }
 
 .llm-queued-input-chip {
-  display: inline-flex;
-  align-items: center;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 3px 8px;
-  border: 1px solid color-mix(in srgb, var(--stroke-secondary) 70%, transparent);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--fill-quaternary) 68%, transparent);
-  color: var(--fill-secondary);
-  font-size: var(--llm-fs-10);
-  line-height: 1.25;
+  color: var(--fill-primary);
+  font-size: var(--llm-fs-11);
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.llm-queued-input-remove {
+.llm-queued-input-steer,
+.llm-queued-input-icon {
   appearance: none;
   -moz-appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--stroke-secondary) 75%, transparent);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--fill-tertiary);
+  flex: 0 0 auto;
+  height: 22px;
+  border-radius: 6px;
   font-size: var(--llm-fs-10);
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.llm-queued-input-remove {
-  width: 24px;
-  min-width: 24px;
-  padding: 0;
-  font-size: 14px;
+.llm-queued-input-steer {
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--stroke-secondary) 90%, transparent);
+  background: transparent;
+  color: var(--fill-primary);
 }
 
-.llm-queued-input-remove:hover {
+.llm-queued-input-icon {
+  width: 22px;
+  min-width: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fill-tertiary);
+  font-size: 13px;
+}
+
+.llm-queued-input-steer:hover:not(:disabled),
+.llm-queued-input-icon:hover:not(:disabled) {
   color: var(--fill-primary);
-  background: color-mix(in srgb, var(--fill-quaternary) 72%, transparent);
+  background: color-mix(in srgb, var(--fill-quaternary) 90%, transparent);
+}
+
+.llm-queued-input-steer:disabled,
+.llm-queued-input-icon:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.llm-queued-input-hint {
+  padding: 0 4px;
+  color: var(--fill-tertiary);
+  font-size: var(--llm-fs-10);
 }
 
 /* Actions Bar */

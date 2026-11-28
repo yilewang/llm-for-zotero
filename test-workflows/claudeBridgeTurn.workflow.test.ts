@@ -77,6 +77,44 @@ describe("workflow: Claude Code turn host", function () {
     assert.isFalse(result.runTurnPayload!.hasMcpServers);
   });
 
+  it("steers the running turn through the bridge and records what Claude took", async function () {
+    const runId = `claude-steer-${Date.now()}`;
+    const result = await run({
+      question: "Read the four files.",
+      steps: [
+        start(runId),
+        delta("Reading. "),
+        { steer: "focus on methods", answer: { status: "delivered" } },
+        {
+          line: {
+            type: "event",
+            event: { type: "user_steering", text: "focus on methods" },
+          },
+        },
+        delta("Methods only."),
+        {
+          steer: "a refused one",
+          answer: { status: "rejected", reason: "turn_ended" },
+        },
+        completed(runId, "Reading. Methods only."),
+      ],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(
+      result.steerRequests.map((request) => request.text),
+      ["focus on methods", "a refused one"],
+    );
+    // The same conversation the turn runs under.
+    assert.isNumber(result.steerRequests[0]?.conversationKey);
+    assert.deepEqual(result.steerResults, [
+      { status: "delivered" },
+      { status: "rejected", reason: "turn_ended" },
+    ]);
+    assert.include(result.deliveredEvents, "user_steering");
+    assert.include(result.storedEvents, "user_steering");
+    assert.isFalse(result.steerableAfterTurn);
+  });
+
   it("sends the Zotero context and each quoted passage with the user's words", async function () {
     const runId = `claude-run-${Date.now()}`;
     const quote = "Attention lets every token weigh every other token.";

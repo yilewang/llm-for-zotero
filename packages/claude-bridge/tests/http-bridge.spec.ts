@@ -45,6 +45,61 @@ async function readNdjsonLines(
 }
 
 describe("http bridge server", () => {
+  it("steers the running turn of the scoped conversation", async () => {
+    const steered: Array<{ conversationKey: string; text: string }> = [];
+    const runtimeClient: ClaudeCodeRuntimeClient = {
+      async startTurn() {
+        return { runId: "fixture", events: providerEvents([]) };
+      },
+      async steerTurn(params) {
+        steered.push(params);
+        return params.text === "late"
+          ? { status: "rejected", reason: "turn_ended" }
+          : { status: "delivered" };
+      },
+    };
+    const base = new ClaudeCodeRuntimeAdapter({
+      runtimeClient,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    const server = await startHttpBridgeServer({
+      adapter: new Llm4ZoteroAgentBackendAdapter({ adapter: base }),
+    });
+    const steer = (body: Record<string, unknown>) =>
+      fetch(`http://${server.host}:${server.port}/steer-turn`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      const delivered = await steer({
+        conversationKey: 42,
+        scopeType: "paper",
+        scopeId: "7",
+        text: "focus on the methods",
+      });
+      expect(delivered.status).toBe(200);
+      expect(await delivered.json()).toEqual({ status: "delivered" });
+      const late = await steer({ conversationKey: 42, text: "late" });
+      expect(await late.json()).toEqual({
+        status: "rejected",
+        reason: "turn_ended",
+      });
+      expect((await steer({ conversationKey: 42, text: " " })).status).toBe(
+        400,
+      );
+      // The same scoped key a turn of that conversation runs under.
+      expect(steered.map((entry) => entry.text)).toEqual([
+        "focus on the methods",
+        "late",
+      ]);
+      expect(steered[0]?.conversationKey).not.toBe(steered[1]?.conversationKey);
+      expect(steered[0]?.conversationKey).toContain("42");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("honors the host semantic deadline within the bounded completion limit", async () => {
     const deadlines: number[] = [];
     const runtimeClient: ClaudeCodeRuntimeClient = {

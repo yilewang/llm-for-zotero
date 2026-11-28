@@ -12,6 +12,11 @@
  * for real.
  */
 
+import {
+  canSteerTurn,
+  steerTurn,
+  type TurnSteerResult,
+} from "../../agent/steering/turnSteering";
 import { config } from "../../../package.json";
 import { sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests, getConversationKey } from "./chat";
@@ -51,7 +56,15 @@ export type FakeBridgeStep =
   /** Stops the turn the way the panel's Stop button does. */
   | { abort: true }
   /** Moves the conversation to a new write generation, as Clear does. */
-  | { bumpGeneration: true };
+  | { bumpGeneration: true }
+  /**
+   * The user steers `steer` into the turn, as the composer's Steer button
+   * does; the fake bridge answers `/steer-turn` with `answer`.
+   */
+  | {
+      steer: string;
+      answer: { status: "delivered" } | { status: "rejected"; reason: string };
+    };
 
 export type ExternalTurnScenario = {
   question: string;
@@ -94,6 +107,12 @@ export type ExternalTurnResult = {
   runTurnCalls: number;
   /** How many times the runtime's runTurn was called. */
   runtimeCalls: number;
+  /** Bodies the plugin sent to `/steer-turn`. */
+  steerRequests: Array<Record<string, unknown>>;
+  /** What steering answered the composer, per `steer` step. */
+  steerResults: TurnSteerResult[];
+  /** Whether the conversation could still be steered after the turn. */
+  steerableAfterTurn: boolean;
 };
 
 type ScriptState = {
@@ -105,6 +124,10 @@ type ScriptState = {
   mcpCallResults: Array<{ ok: boolean; text: string }>;
   abort: () => void;
   bump: () => void;
+  steer: (text: string) => Promise<TurnSteerResult>;
+  steerAnswers: Array<Record<string, unknown>>;
+  steerRequests: Array<Record<string, unknown>>;
+  steerResults: TurnSteerResult[];
 };
 
 function scopeTokenFromPayload(payload: Record<string, unknown> | null): {
@@ -230,6 +253,9 @@ function streamScript(
           await new Promise((resolve) => setTimeout(resolve, 50));
         } else if ("bumpGeneration" in step) {
           state.bump();
+        } else if ("steer" in step) {
+          state.steerAnswers.push(step.answer);
+          state.steerResults.push(await state.steer(step.steer));
         }
       }
     } finally {
@@ -294,6 +320,10 @@ function installFakeBridgeFetch(state: ScriptState): () => void {
       state.payload = body;
       return streamScript(state, init?.signal || undefined);
     }
+    if (path === "/steer-turn") {
+      state.steerRequests.push(body);
+      return jsonResponse(200, state.steerAnswers.shift() ?? {});
+    }
     if (path === "/resolve-confirmation") {
       state.confirmationAnswers.push({
         requestId: String(body.requestId || ""),
@@ -336,6 +366,10 @@ export async function exerciseClaudeBridgeTurn(
     mcpCallResults: [],
     abort: () => deps.currentAbortController(key)?.abort(),
     bump: () => void bumpConversationWriteGeneration(key),
+    steer: (text) => steerTurn(key, text),
+    steerAnswers: [],
+    steerRequests: [],
+    steerResults: [],
   };
   const bridgeRuntime = bindClaudeBridgeConversationSystem(
     createExternalBackendBridgeRuntime({
@@ -467,6 +501,9 @@ export async function exerciseClaudeBridgeTurn(
       scopeLiveAfterTurn,
       runTurnCalls: state.runTurnCalls,
       runtimeCalls,
+      steerRequests: state.steerRequests,
+      steerResults: state.steerResults,
+      steerableAfterTurn: canSteerTurn(key),
     };
   } finally {
     setAbortController(key, previousController);

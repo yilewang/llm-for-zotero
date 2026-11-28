@@ -11,6 +11,7 @@ export type AgentEventType =
   | "message_rollback"
   | "usage"
   | "context_compacted"
+  | "user_steering"
   | "codex_progress"
   | "final"
   | "fallback";

@@ -10,6 +10,10 @@
  * session in the same agy process or, with a new child, in a fresh one.
  */
 
+import {
+  steerTurn,
+  type TurnSteerResult,
+} from "../../agent/steering/turnSteering";
 import { config } from "../../../package.json";
 import { sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests } from "./chat";
@@ -79,6 +83,8 @@ export type AntigravityTurnScenario = {
   abortWhenText?: string;
   /** Clears the conversation once the answer contains this text. */
   clearWhenText?: string;
+  /** Steers `steer` into the turn once the answer contains `whenText`. */
+  steerWhenText?: { whenText: string; steer: string };
   /** Screenshots sent with the turn (data URLs). */
   images?: string[];
   /** Files sent with the turn. */
@@ -115,6 +121,10 @@ export type AntigravityTurnResult = {
   slashCommands: string[];
   /** The reader model the turn's request carried. */
   readerSelection?: ReaderSelection;
+  /** What steering answered, when the scenario steered. */
+  steerResult?: TurnSteerResult;
+  /** The texts of the turn's `user_steering` events. */
+  steeredTexts: string[];
 };
 
 let replayClient: AcpClient | null = null;
@@ -194,6 +204,8 @@ export async function exerciseAntigravityTurn(
   let triggered = false;
   let startedRunId = "";
   let readerSelection: ReaderSelection | undefined;
+  let steering: Promise<TurnSteerResult> | null = null;
+  const steeredTexts: string[] = [];
   deps.getAgentRuntime = () =>
     ({
       ...runtime,
@@ -209,6 +221,17 @@ export async function exerciseAntigravityTurn(
             onEvent: async (event: AgentEvent) => {
               deliveredEvents.push(event.type);
               if (event.type === "message_delta") deliveredText += event.text;
+              if (event.type === "user_steering") steeredTexts.push(event.text);
+              if (
+                !steering &&
+                scenario.steerWhenText &&
+                deliveredText.includes(scenario.steerWhenText.whenText)
+              ) {
+                steering = steerTurn(
+                  conversationKey,
+                  scenario.steerWhenText.steer,
+                );
+              }
               if (event.type === "confirmation_required") {
                 confirmations += 1;
                 if (scenario.approve !== undefined) {
@@ -299,6 +322,7 @@ export async function exerciseAntigravityTurn(
     ).catch((error) => {
       threw ||= error instanceof Error ? error.message : String(error);
     });
+    const steerResult = steering ? await steering : undefined;
     const message = deps.chatHistory.get(conversationKey)?.at(-1);
     const runId = startedRunId;
     const trace = runId ? await getAgentRunTrace(runId) : null;
@@ -341,6 +365,8 @@ export async function exerciseAntigravityTurn(
         (command) => command.name,
       ),
       ...(readerSelection ? { readerSelection } : {}),
+      ...(steerResult ? { steerResult } : {}),
+      steeredTexts,
     };
   } finally {
     setAbortController(conversationKey, previousController);

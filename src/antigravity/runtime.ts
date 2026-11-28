@@ -64,7 +64,7 @@ import { withConversationWriteLock } from "../shared/conversationWriteFence";
 import { JsonRpcResponseError } from "../utils/stdioJsonRpcConnection";
 import { ensureDir } from "../utils/geckoFs";
 import { joinLocalPath } from "../utils/localPath";
-import { AcpClient } from "./acpClient";
+import { AcpClient, AcpNoRunningPromptError } from "./acpClient";
 import {
   getOrStartAgyClient,
   holdAgyProcess,
@@ -729,10 +729,35 @@ export function createAntigravityTransport(
         },
       }),
     );
+    // While the prompt runs, a message the user steers in is sent as a
+    // second prompt, which agy folds into the running turn.
+    const steering = ctx.openSteering({
+      steer: async (text) => {
+        try {
+          await client.steer(session.sessionId, [{ type: "text", text }]);
+        } catch (error) {
+          return error instanceof AcpNoRunningPromptError
+            ? { status: "rejected", reason: "turn_ended" }
+            : {
+                status: "rejected",
+                reason: "failed",
+                message: error instanceof Error ? error.message : String(error),
+              };
+        }
+        // In order with the updates agy streams for the turn.
+        mapping = mapping.then(() => ctx.emit({ type: "user_steering", text }));
+        return { status: "delivered" };
+      },
+    });
     try {
-      const result = await client.prompt(session.sessionId, input.blocks, {
-        signal,
-      });
+      let result: Awaited<ReturnType<typeof client.prompt>>;
+      try {
+        result = await client.prompt(session.sessionId, input.blocks, {
+          signal,
+        });
+      } finally {
+        steering.close();
+      }
       await mapping;
       if (result.stopReason === "cancelled" && signal?.aborted) {
         throw createAbortError();

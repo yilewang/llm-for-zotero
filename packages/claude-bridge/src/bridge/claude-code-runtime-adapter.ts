@@ -4,6 +4,7 @@ import type {
   RuntimeAccountQuotaOptions,
   RuntimeModelInfo,
   RuntimePermissionModeCatalog,
+  RuntimeSteerResult,
 } from "../runtime.js";
 import type { SessionMapper } from "../session-link/session-mapper.js";
 import type { TraceStore } from "../trace-store/trace-store.js";
@@ -415,6 +416,15 @@ export class ClaudeCodeRuntimeAdapter {
       await this.runtimeClient.invalidateHotRuntime?.(baseConversationKey);
       await this.traceStore?.clear(baseConversationKey);
     });
+  }
+
+  async steerTurn(params: {
+    conversationKey: string;
+    text: string;
+  }): Promise<RuntimeSteerResult> {
+    if (!this.runtimeClient.steerTurn)
+      return { status: "rejected", reason: "no_active_turn" };
+    return this.runtimeClient.steerTurn(params);
   }
 
   async retainHotRuntime(
