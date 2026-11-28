@@ -2433,6 +2433,69 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     await runtime.invalidateHotRuntime("conv-hot-pdf");
   });
 
+  it("rebuilds retained hot runtime when the claude executable is upgraded on disk", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "claude-upgrade-"));
+    const executable = join(dir, "claude");
+    await writeFile(executable, "#!/bin/sh\n# 2.1.0\n");
+    let queryCount = 0;
+    const seenResumes: Array<unknown> = [];
+    let turnIndex = 0;
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      claudeCodeExecutablePath: executable,
+      queryImpl(args) {
+        const options = args.options as Record<string, unknown>;
+        const prompt = args.prompt;
+        if (typeof prompt !== "string") {
+          queryCount += 1;
+          seenResumes.push(options.resume);
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _message of prompt as AsyncIterable<unknown>) {
+              turnIndex += 1;
+              yield {
+                type: "system",
+                session_id: "sess-hot-upgrade",
+                subtype: "init",
+              };
+              yield {
+                type: "result",
+                session_id: "sess-hot-upgrade",
+                result: `ok-${turnIndex}`,
+                is_error: false,
+              };
+            }
+          },
+          close() {},
+        } as any;
+      },
+    });
+    try {
+      await runtime.retainHotRuntime(
+        { conversationKey: "conv-hot-upgrade", userMessage: "" },
+        "mount-1",
+      );
+      const runTurn = async (userMessage: string) => {
+        const turn = await runtime.startTurn({
+          conversationKey: "conv-hot-upgrade",
+          userMessage,
+        });
+        for await (const _event of turn.events) void _event;
+      };
+
+      await runTurn("hello");
+      await runTurn("unchanged");
+      expect(queryCount).toBe(1);
+
+      await writeFile(executable, "#!/bin/sh\n# 2.2.0 upgraded\n");
+      await runTurn("after upgrade");
+      expect(queryCount).toBe(2);
+      expect(seenResumes).toEqual([undefined, "sess-hot-upgrade"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rebuilds retained hot runtime when MCP server config changes", async () => {
     let queryCount = 0;
     const seenResumes: Array<unknown> = [];

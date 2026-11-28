@@ -16,6 +16,11 @@ import { extractContextCacheUsage } from "../contextCache/manager";
 import { appLogger } from "../core/logging";
 import { KeyedProcessPool } from "./keyedProcessPool";
 import {
+  hasLaunchFingerprintChanged,
+  readLaunchFingerprint,
+  type LaunchFingerprint,
+} from "./launchFingerprint";
+import {
   buildLoopbackNoProxyEnvironment,
   readRuntimeEnvValue,
 } from "./childProcessEnvironment";
@@ -249,7 +254,7 @@ export class CodexAppServerProcess {
   private activeTurnCount = 0;
   private destroyWhenIdleRequested = false;
   private serverVersion: [number, number, number] | null = null;
-  private launchFingerprint: CodexLaunchFingerprint | null = null;
+  private launchFingerprint: LaunchFingerprint | null = null;
   private injectItemsSupport: CodexAppServerInjectItemsSupport = "unknown";
   private protocolInitialized = false;
 
@@ -290,10 +295,7 @@ export class CodexAppServerProcess {
     const { command, args } = invocation;
     // Read before the launch, so an upgrade that lands during startup still
     // counts as a change on the next use.
-    const launchFingerprint = await readCodexLaunchFingerprint([
-      binary,
-      command,
-    ]);
+    const launchFingerprint = await readLaunchFingerprint([binary, command]);
     let environment = invocation.environment;
     const codexHome = getCodexHomePref();
     if (codexHome) await assertCodexHomeFolder(codexHome);
@@ -543,11 +545,8 @@ export class CodexAppServerProcess {
    * new install's helper programs (`codex-code-mode-host`) from beside its
    * original path, and their protocol no longer matches its own.
    */
-  async hasLaunchBinaryChanged(): Promise<boolean> {
-    const launched = this.launchFingerprint;
-    if (!launched) return false;
-    const current = await readCodexLaunchFingerprint(launched.paths);
-    return current !== null && current.signature !== launched.signature;
+  hasLaunchBinaryChanged(): Promise<boolean> {
+    return hasLaunchFingerprintChanged(this.launchFingerprint);
   }
 
   /** Destroys the process now, or as soon as its last live turn ends. */
@@ -577,6 +576,19 @@ export class CodexAppServerProcess {
 
   onClose(handler: (reason?: string) => void): () => void {
     return this.connection.onClose(handler);
+  }
+
+  /**
+   * Codex reports a failed tool call that never reached its tool (its
+   * code-mode host would not start, for example) only as an ERROR log line
+   * from its tool router, with no item for the turn. The message, for each
+   * such line.
+   */
+  onToolRunnerError(handler: (message: string) => void): () => void {
+    return this.connection.onStderrLine((line) => {
+      const message = parseCodexToolRouterError(line);
+      if (message) handler(message);
+    });
   }
 
   /**
@@ -1131,6 +1143,19 @@ export type CodexNativePlanProposal = {
   text: string;
 };
 
+/**
+ * The error of a Codex tool-router ERROR log line, as Codex writes it:
+ * `<time> ERROR codex_core::tools::router: error=<message>` (colored when
+ * Codex thinks it writes to a terminal). Empty for any other line.
+ */
+export function parseCodexToolRouterError(line: string): string {
+  const plain = line.replace(/\u001b\[[0-9;]*m/g, "");
+  const match = plain.match(
+    /\bERROR\s+codex_core::tools::router\s*:\s*(?:error=)?(.+)$/,
+  );
+  return match ? match[1].trim() : "";
+}
+
 export function waitForCodexAppServerTurnCompletion(params: {
   proc: CodexAppServerProcess;
   turnId?: string;
@@ -1547,6 +1572,7 @@ export function waitForCodexAppServerTurnCompletion(params: {
       unsubUsage();
       unsubItemStarted();
       unsubItemCompleted();
+      unsubToolRunnerError();
       unsubPlanUpdated();
       unsubPlanDelta();
       unsubCompleted();
@@ -1895,6 +1921,23 @@ export function waitForCodexAppServerTurnCompletion(params: {
         }
       },
     );
+
+    // The process is shared, but a tool runner that fails, fails for every
+    // turn on it, so each live turn shows the failure as a failed tool call.
+    let toolRunnerErrorCount = 0;
+    const unsubToolRunnerError = proc.onToolRunnerError((message) => {
+      if (settled) return;
+      toolRunnerErrorCount += 1;
+      const item: CodexAppServerItemEvent = {
+        id: `codex-tool-runner-error-${toolRunnerErrorCount}`,
+        type: "toolCall",
+        toolName: "exec",
+        title: "Codex tool runner",
+        status: "failed",
+        error: `Codex could not run this tool: ${message}`,
+      };
+      enqueue(() => onItemCompleted?.(item));
+    });
 
     const unsubCompleted = subscribe("turn/completed", (rawParams: unknown) => {
       const notification = rawParams as {
@@ -2841,40 +2884,6 @@ const processPool = new KeyedProcessPool<CodexAppServerProcess>(
  */
 export async function destroyAllCachedCodexAppServerProcesses(): Promise<void> {
   await processPool.destroyAll();
-}
-
-type CodexLaunchFingerprint = {
-  /** The paths as launched; each is resolved again when read. */
-  paths: string[];
-  signature: string;
-};
-
-/**
- * Where each launch path leads now (following symbolic links, as a
- * Homebrew upgrade relinks them) and that file's size and times, as one
- * comparable signature. A path that does not stat (a bare command name) is
- * recorded as such. Null when this Gecko has no stat, so nothing is ever
- * reported as changed.
- */
-async function readCodexLaunchFingerprint(
-  paths: string[],
-): Promise<CodexLaunchFingerprint | null> {
-  const io = getIOUtils();
-  if (!io?.stat) return null;
-  const launchPaths = uniquePaths(paths);
-  const parts: string[] = [];
-  for (const path of launchPaths) {
-    const target = resolveRealPath(path) || path;
-    try {
-      const stat = await io.stat(target);
-      parts.push(
-        [target, stat.size, stat.lastModified, stat.creationTime].join("|"),
-      );
-    } catch {
-      parts.push(`${target}|absent`);
-    }
-  }
-  return { paths: launchPaths, signature: parts.join("\n") };
 }
 
 function buildProcessCacheKey(

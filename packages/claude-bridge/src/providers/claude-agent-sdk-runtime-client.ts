@@ -6,7 +6,7 @@ import type {
   SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
 import { readFile } from "node:fs/promises";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type {
@@ -1028,9 +1028,32 @@ async function buildSettingsStackIdentity(
   if (!parts.length) return null;
   return createHash("sha256").update(parts.join("\n\n")).digest("hex");
 }
+/**
+ * Where the `claude` executable leads now and that file's size and times.
+ * A hot runtime keeps its `claude` process across turns; after an upgrade
+ * that process would keep running the old version beside the new install's
+ * files, so the identity is part of the runtime's signature and a changed
+ * install starts a fresh process at the next turn. Null when no executable
+ * is configured (the SDK's own copy changes only with the bridge).
+ */
+export function readClaudeExecutableIdentity(
+  executablePath: string | undefined,
+): string | null {
+  const path = executablePath?.trim();
+  if (!path) return null;
+  try {
+    const target = realpathSync(path);
+    const stat = statSync(target);
+    return [target, stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino].join("|");
+  } catch {
+    return `${path}|absent`;
+  }
+}
+
 function buildHotRuntimeSignature(
   queryOptions: Record<string, unknown>,
   metadata: Record<string, unknown>,
+  executableIdentity: string | null,
 ): string {
   const requestedModel =
     typeof queryOptions.requestedModel === "string" &&
@@ -1045,6 +1068,7 @@ function buildHotRuntimeSignature(
       ? queryOptions.requestedEffort.trim()
       : null;
   return JSON.stringify({
+    executable: executableIdentity,
     model: requestedModel,
     effort: requestedEffort,
     cwd:
@@ -1615,7 +1639,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       resumeSessionId,
       emitHotPermissionRequired,
     );
-    let signature = buildHotRuntimeSignature(queryOptions, metadata);
+    let signature = buildHotRuntimeSignature(
+      queryOptions,
+      metadata,
+      this.readExecutableIdentity(),
+    );
     const shouldRestartForConfigChange =
       Boolean(entry.query || entry.configSignature) &&
       entry.configSignature !== signature;
@@ -1683,7 +1711,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
           this.buildFailedInitEffortRetryOptions(queryOptions);
         if (!retryOptions) throw error;
         queryOptions = retryOptions;
-        signature = buildHotRuntimeSignature(queryOptions, metadata);
+        signature = buildHotRuntimeSignature(
+          queryOptions,
+          metadata,
+          this.readExecutableIdentity(),
+        );
         entry = await this.bootstrapHotRuntime(request, entry, {
           metadata,
           queryOptions,
@@ -1808,7 +1840,12 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         emitHotPermissionRequired,
       ));
     let signature =
-      seed?.signature ?? buildHotRuntimeSignature(queryOptions, metadata);
+      seed?.signature ??
+      buildHotRuntimeSignature(
+        queryOptions,
+        metadata,
+        this.readExecutableIdentity(),
+      );
     const shouldRestartForConfigChange =
       Boolean(entry.query || entry.configSignature) &&
       entry.configSignature !== signature;
@@ -1837,7 +1874,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         undefined,
         emitHotPermissionRequired,
       );
-      signature = buildHotRuntimeSignature(queryOptions, metadata);
+      signature = buildHotRuntimeSignature(
+        queryOptions,
+        metadata,
+        this.readExecutableIdentity(),
+      );
     }
 
     if (
@@ -1905,6 +1946,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     nextEntry.configSignature = buildHotRuntimeSignature(
       retryOptions,
       metadata,
+      this.readExecutableIdentity(),
     );
     nextEntry.providerIdentity = preservedProviderIdentity;
     void this.consumeHotRuntime(nextEntry, metadata, retryOptions);
@@ -3218,6 +3260,10 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       const normalized = normalizeModelName(process.env[key]);
       if (normalized) unique.add(normalized);
     }
+  }
+
+  private readExecutableIdentity(): string | null {
+    return readClaudeExecutableIdentity(this.options.claudeCodeExecutablePath);
   }
 
   private async loadQuery(): Promise<QueryFunction> {

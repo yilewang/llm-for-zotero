@@ -15,6 +15,7 @@
  * other process that runs no turn.
  */
 
+import { appLogger } from "../core/logging";
 import { AcpClient } from "./acpClient";
 import type { AgyProfile } from "./agyProfile";
 import {
@@ -28,6 +29,11 @@ import {
   type GeckoSubprocess,
 } from "../utils/geckoSubprocess";
 import { KeyedProcessPool } from "../utils/keyedProcessPool";
+import {
+  hasLaunchFingerprintChanged,
+  readLaunchFingerprint,
+  type LaunchFingerprint,
+} from "../utils/launchFingerprint";
 import { getRuntimePlatformInfo } from "../utils/runtimePlatform";
 
 export const AGY_BINARY_NAME = "agy";
@@ -214,6 +220,9 @@ export async function startAgyClient(
   }
   const binary = await resolveAgyBinary(options.agyPath);
   const args = buildAgyArguments(options);
+  // Read before the launch, so an upgrade that lands during startup still
+  // counts as a change on the next use.
+  const launchFingerprint = await readLaunchFingerprint([binary]);
   const Subprocess = loadGeckoSubprocess();
   let child;
   try {
@@ -230,16 +239,33 @@ export async function startAgyClient(
       `Failed to start agy (${binary} ${args.join(" ")}): ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return AcpClient.connect({
+  const client = await AcpClient.connect({
     child,
     label: "agy acp",
     launchDescription: `${binary} ${args.join(" ")} (in ${options.cwd})`,
   });
+  launchFingerprints.set(client, launchFingerprint);
+  return client;
 }
+
+/** The agy program each started client was launched from. */
+const launchFingerprints = new WeakMap<AcpClient, LaunchFingerprint | null>();
 
 const agyPool = new KeyedProcessPool<AcpClient>("LLM for Zotero: stop agy");
 
 const turnsByPoolKey = new Map<string, number>();
+
+/**
+ * Clients taken out of the pool after agy changed on disk, kept until no
+ * turn for their pool key runs, since a running turn still uses its client.
+ */
+const retiredByPoolKey = new Map<string, Set<AcpClient>>();
+
+function destroyRetiredAgyClients(key: string): void {
+  const retired = retiredByPoolKey.get(key);
+  retiredByPoolKey.delete(key);
+  for (const client of retired ?? []) client.destroy();
+}
 
 /**
  * Marks a turn running on the agy for these launch options, so the pool
@@ -254,26 +280,50 @@ export function holdAgyProcess(options: AgyLaunchOptions): () => void {
     if (released) return;
     released = true;
     const left = (turnsByPoolKey.get(key) ?? 1) - 1;
-    if (left > 0) turnsByPoolKey.set(key, left);
-    else turnsByPoolKey.delete(key);
+    if (left > 0) {
+      turnsByPoolKey.set(key, left);
+      return;
+    }
+    turnsByPoolKey.delete(key);
+    destroyRetiredAgyClients(key);
   };
 }
 
 /**
  * The pooled client for these launch options, starting agy on first use.
- * Every other pooled agy that runs no turn is stopped.
+ * Every other pooled agy that runs no turn is stopped. A client whose agy
+ * changed on disk (an upgrade) is replaced: new work starts on the new
+ * version, and the old process stops once no turn for these options runs.
  */
-export function getOrStartAgyClient(
+export async function getOrStartAgyClient(
   options: AgyLaunchOptions,
 ): Promise<AcpClient> {
   const key = buildAgyPoolKey(options);
   agyPool.destroyWhere(
     (pooledKey) => pooledKey !== key && !turnsByPoolKey.has(pooledKey),
   );
+  const pooled = agyPool.current(key);
+  if (
+    pooled &&
+    (await hasLaunchFingerprintChanged(launchFingerprints.get(pooled)))
+  ) {
+    appLogger.info(
+      "agy changed on disk since it started; starting the new version",
+    );
+    agyPool.detach(key, pooled);
+    if (turnsByPoolKey.has(key)) {
+      let retired = retiredByPoolKey.get(key);
+      if (!retired) retiredByPoolKey.set(key, (retired = new Set()));
+      retired.add(pooled);
+    } else {
+      pooled.destroy();
+    }
+  }
   return agyPool.get(key, () => startAgyClient(options));
 }
 
 /** Stops every pooled agy process; runs on shutdown and on quit. */
 export function destroyAllAgyClients(): Promise<void> {
+  for (const key of [...retiredByPoolKey.keys()]) destroyRetiredAgyClients(key);
   return agyPool.destroyAll();
 }

@@ -99,6 +99,8 @@ export class StdioJsonRpcConnection {
     (message: Record<string, unknown>) => void
   >();
   private readonly closeListeners = new Set<(reason?: string) => void>();
+  private readonly stderrLineListeners = new Set<(line: string) => void>();
+  private stderrLineBuffer = "";
   private readLoopPromise: Promise<void> | null = null;
   private stderrLoopPromise: Promise<void> | null = null;
   private lineBuffer = "";
@@ -210,6 +212,18 @@ export class StdioJsonRpcConnection {
     this.activityListeners.add(listener);
     return () => {
       this.activityListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Each complete line the child writes to stderr, redacted. Some runtimes
+   * report failures only there (Codex logs a failed tool runner as an ERROR
+   * line), so a turn can show them instead of leaving them to the model.
+   */
+  onStderrLine(listener: (line: string) => void): () => void {
+    this.stderrLineListeners.add(listener);
+    return () => {
+      this.stderrLineListeners.delete(listener);
     };
   }
 
@@ -452,8 +466,31 @@ export class StdioJsonRpcConnection {
         }
         if (!chunk) break;
         this.appendDiagnostic(chunk, "stderr");
+        this.dispatchStderrLines(chunk);
       }
     })();
+  }
+
+  private dispatchStderrLines(chunk: string): void {
+    this.stderrLineBuffer += chunk;
+    const lines = this.stderrLineBuffer.split(/\r?\n/);
+    this.stderrLineBuffer = lines.pop() ?? "";
+    // A runaway line without a newline must not grow without bound.
+    if (this.stderrLineBuffer.length > DIAGNOSTIC_BUFFER_MAX) {
+      this.stderrLineBuffer = "";
+    }
+    if (!this.stderrLineListeners.size) return;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const redacted = this.redact(line);
+      for (const listener of this.stderrLineListeners) {
+        try {
+          listener(redacted);
+        } catch {
+          /* observers must not affect the protocol */
+        }
+      }
+    }
   }
 
   private appendDiagnostic(chunk: string, channel: string): void {
