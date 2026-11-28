@@ -75,10 +75,15 @@ import {
   readCodexPermissionStatePref,
 } from "./prefs";
 import {
+  getCodexPermissionCapabilities,
   isCodexMethodNotFound,
   resolveCodexPermissionExecution,
+  resolveCodexPermissionPreference,
+  type CodexPermissionCapabilities,
   type CodexPermissionExecution,
 } from "./permissionProfiles";
+import { openCodexLivePermissionMode } from "./livePermissionMode";
+import type { LivePermissionModeRegistration } from "../agent/steering/livePermissionMode";
 import {
   codexZoteroMcpWriteApprovalMode,
   deserializeCodexPermissionState,
@@ -2921,8 +2926,13 @@ export function buildForkedCodexThreadMcpConfig(
  * created with "writes" from an "auto" thread asked before the write), so
  * the fork's stored record names it.
  */
-export function forkedCodexThreadMcpWriteApproval(): "writes" | "auto" {
-  const saved = readCodexPermissionStatePref();
+export function forkedCodexThreadMcpWriteApproval(
+  capabilities: CodexPermissionCapabilities,
+): "writes" | "auto" {
+  const saved = resolveCodexPermissionPreference({
+    preference: readCodexPermissionStatePref(),
+    capabilities,
+  });
   return saved.error
     ? "writes"
     : codexZoteroMcpWriteApprovalMode(withReadOnlyAsking(saved.state));
@@ -2956,7 +2966,9 @@ export async function forkCodexAppServerThreadWithRecord(params: {
     threadId: params.threadId,
   };
   // Computed once: the config binds it and the record names it.
-  const mcpWriteApproval = forkedCodexThreadMcpWriteApproval();
+  const mcpWriteApproval = forkedCodexThreadMcpWriteApproval(
+    await getCodexPermissionCapabilities({ proc }),
+  );
   const config = buildForkedCodexThreadMcpConfig(
     params.targetConversationKey,
     params.targetInstanceID,
@@ -3540,6 +3552,7 @@ async function runRegisteredCodexAppServerNativeTurn(
           assertTurnStillLive();
           activeTurnIdentity = { threadId: args.thread.threadId };
           let steering: TurnSteeringRegistration | undefined;
+          let liveMode: LivePermissionModeRegistration | undefined;
           turnStarted = new Promise<void>((resolve) => {
             resolveTurnStarted = resolve;
           });
@@ -3688,6 +3701,15 @@ async function runRegisteredCodexAppServerNativeTurn(
                     proc.sendRequest("turn/steer", request),
                   publish: publishHost,
                 });
+                liveMode = openCodexLivePermissionMode({
+                  conversationKey: params.scope.conversationKey,
+                  threadId: args.thread.threadId,
+                  turnId,
+                  appliedState: permissionExecution.state,
+                  capabilities: permissionExecution.capabilities,
+                  sendRequest: (method, request) =>
+                    proc.sendRequest(method, request),
+                });
                 await publishHost({
                   type: "provider_event",
                   providerType: "provider_run_binding",
@@ -3769,6 +3791,7 @@ async function runRegisteredCodexAppServerNativeTurn(
             flushStreamText();
           } finally {
             steering?.close();
+            liveMode?.close();
             resolveTurnStarted();
             unregisterMcpToolActivity();
             await Promise.all(Array.from(pendingMcpActivity));

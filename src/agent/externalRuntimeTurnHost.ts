@@ -92,6 +92,12 @@ import {
   type TurnSteeringRegistration,
 } from "./steering/turnSteering";
 import {
+  openLivePermissionMode,
+  trackWithdrawableApproval as trackWithdrawableApprovalForConversation,
+  type LivePermissionModeHandle,
+  type LivePermissionModeRegistration,
+} from "./steering/livePermissionMode";
+import {
   assertRequiredCodexZoteroMcpToolsReady,
   preflightCodexZoteroMcpServer,
 } from "../codexAppServer/mcpSetup";
@@ -303,12 +309,25 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
   ): void;
   /**
    * Shows a review card owned by the host and waits for the answer; a stop,
-   * a Clear, or `signal` aborting answers it as declined.
+   * a Clear, or `signal` aborting answers it as declined. `onOpen` gets the
+   * open card's `settle`, for a transport that answers it itself when the
+   * permission mode changes (Antigravity, livePermissionMode.ts).
    */
   requestInteraction(
     action: AgentPendingAction,
     signal?: AbortSignal,
+    options?: {
+      onOpen?: (
+        settle: (resolution: AgentConfirmationResolution) => void,
+      ) => void;
+    },
   ): Promise<AgentConfirmationResolution>;
+  /**
+   * Marks a runtime permission prompt registered with
+   * `registerPendingConfirmation` as one a mode change may withdraw. Call
+   * the returned function once it is answered.
+   */
+  trackWithdrawableApproval(requestId: string): () => void;
   writeAllowed(): boolean;
   /**
    * Lets the user steer this turn while it runs. The transport opens it once
@@ -317,6 +336,14 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
    * the runtime has the message.
    */
   openSteering(handle: TurnSteeringHandle): TurnSteeringRegistration;
+  /**
+   * Lets the user change this turn's permission mode while it runs. The
+   * transport opens it once its runtime can take a mode mid-turn; the host
+   * closes it when `run` returns.
+   */
+  openLivePermissionMode(
+    handle: LivePermissionModeHandle,
+  ): LivePermissionModeRegistration;
 };
 
 export type ExternalRuntimeTransport<TPrepared, TServers> = {
@@ -551,9 +578,19 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
      * Shows a review card and waits for the user's answer. A stop, a
      * Clear, or `signal` aborting answers it as declined.
      */
+    const trackWithdrawableApproval = (requestId: string): (() => void) =>
+      trackWithdrawableApprovalForConversation(
+        params.request.conversationKey,
+        (resolution) => coreRuntime.resolveConfirmation(requestId, resolution),
+      );
     const requestInteraction = async (
       action: AgentPendingAction,
       signal?: AbortSignal,
+      options?: {
+        onOpen?: (
+          settle: (resolution: AgentConfirmationResolution) => void,
+        ) => void;
+      },
     ): Promise<AgentConfirmationResolution> => {
       if (!writeAllowed() || params.signal?.aborted || signal?.aborted)
         return { approved: false };
@@ -564,6 +601,9 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
       const abort = () => coreRuntime.resolveConfirmation(requestId, false);
       params.signal?.addEventListener("abort", abort, { once: true });
       signal?.addEventListener("abort", abort, { once: true });
+      options?.onOpen?.((resolution) =>
+        coreRuntime.resolveConfirmation(requestId, resolution),
+      );
       try {
         const event: AgentEvent = {
           type: "confirmation_required",
@@ -602,6 +642,17 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         handle,
       );
       steeringRegistrations.push(registration);
+      return registration;
+    };
+    const liveModeRegistrations: LivePermissionModeRegistration[] = [];
+    const openLivePermissionModeForTurn = (
+      handle: LivePermissionModeHandle,
+    ): LivePermissionModeRegistration => {
+      const registration = openLivePermissionMode(
+        params.request.conversationKey,
+        handle,
+      );
+      liveModeRegistrations.push(registration);
       return registration;
     };
     try {
@@ -687,10 +738,14 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         registerPendingConfirmation: (requestId, resolve) =>
           coreRuntime.registerPendingConfirmation(requestId, resolve),
         requestInteraction,
+        trackWithdrawableApproval,
         writeAllowed,
         openSteering,
+        openLivePermissionMode: openLivePermissionModeForTurn,
       });
       for (const registration of steeringRegistrations.splice(0))
+        registration.close();
+      for (const registration of liveModeRegistrations.splice(0))
         registration.close();
       await Promise.all(pendingMcpActivity);
       // Only an answered turn has a finalized document, and it is keyed by
@@ -821,6 +876,8 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
           };
     } finally {
       for (const registration of steeringRegistrations.splice(0))
+        registration.close();
+      for (const registration of liveModeRegistrations.splice(0))
         registration.close();
       // Every row is written before the turn counts as settled; closing
       // the writer never throws.

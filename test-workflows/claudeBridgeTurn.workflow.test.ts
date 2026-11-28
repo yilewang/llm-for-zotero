@@ -292,6 +292,122 @@ describe("workflow: Claude Code turn host", function () {
     ]);
   });
 
+  describe("a permission mode picked while a card is open", function () {
+    const PREF = "extensions.zotero.llmforzotero.claudeCodePermissionMode";
+    let savedMode: unknown;
+    beforeEach(function () {
+      savedMode = Zotero.Prefs.get(PREF, true);
+      Zotero.Prefs.set(PREF, "default", true);
+    });
+    afterEach(function () {
+      if (savedMode === undefined) Zotero.Prefs.clear(PREF, true);
+      else Zotero.Prefs.set(PREF, savedMode as string, true);
+    });
+
+    const cardSteps = (
+      runId: string,
+      requestId: string,
+      mode: "auto" | "default" | "bypassPermissions",
+      answer: { status: "applied" } | { status: "rejected"; reason: string },
+    ) => [
+      start(runId),
+      {
+        line: {
+          type: "event",
+          event: {
+            type: "confirmation_required",
+            requestId,
+            action: {
+              toolName: "Bash",
+              title: "Allow Bash?",
+              mode: "approval",
+              confirmLabel: "Allow",
+              cancelLabel: "Deny",
+              fields: [],
+            },
+          },
+        },
+      },
+      { switchMode: mode, answer },
+      ...(mode === "auto" && answer.status === "applied"
+        ? [{ waitForConfirmation: true as const }]
+        : []),
+      delta("Done."),
+      completed(runId, "Done."),
+    ];
+
+    it("applies to the running query and withdraws the card with a retry message", async function () {
+      const runId = `claude-run-${Date.now()}`;
+      const requestId = `confirm-${Date.now()}`;
+      const result = await run({
+        question: "List the files.",
+        steps: cardSteps(runId, requestId, "auto", { status: "applied" }),
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(
+        result.setModeRequests.map((body) => body.permissionMode),
+        ["auto"],
+      );
+      assert.deepEqual(result.modeSwitchResults, [{ applied: 1, deferred: 0 }]);
+      assert.equal(result.confirmationAnswers.length, 1);
+      const [answer] = result.confirmationAnswers;
+      assert.equal(answer.requestId, requestId);
+      assert.isFalse(answer.approved);
+      assert.equal(answer.actionId, "permission_mode_changed");
+      assert.include(
+        String((answer.data as { message?: unknown })?.message),
+        "did not refuse",
+      );
+    });
+
+    it("keeps the card open when the new mode is Default", async function () {
+      const runId = `claude-run-${Date.now()}`;
+      const requestId = `confirm-${Date.now()}`;
+      const result = await run({
+        question: "List the files.",
+        approve: true,
+        steps: [
+          ...cardSteps(runId, requestId, "default", {
+            status: "applied",
+          }).slice(0, 3),
+          { waitForConfirmation: true },
+          delta("Done."),
+          completed(runId, "Done."),
+        ],
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(result.modeSwitchResults, [{ applied: 1, deferred: 0 }]);
+      assert.deepEqual(
+        result.confirmationAnswers.map(({ approved, actionId }) => ({
+          approved,
+          actionId,
+        })),
+        [{ approved: true, actionId: undefined }],
+      );
+    });
+
+    it("waits for the next turn when the query refuses the mode", async function () {
+      const runId = `claude-run-${Date.now()}`;
+      const requestId = `confirm-${Date.now()}`;
+      const result = await run({
+        question: "List the files.",
+        approve: true,
+        steps: [
+          ...cardSteps(runId, requestId, "bypassPermissions", {
+            status: "rejected",
+            reason: "failed",
+          }).slice(0, 3),
+          { waitForConfirmation: true },
+          delta("Done."),
+          completed(runId, "Done."),
+        ],
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      assert.deepEqual(result.modeSwitchResults, [{ applied: 0, deferred: 1 }]);
+      assert.isTrue(result.confirmationAnswers[0]?.approved);
+    });
+  });
+
   it("reports a bridge error as a failed turn with a status and a fallback", async function () {
     const runId = `claude-run-${Date.now()}`;
     const result = await run({

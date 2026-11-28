@@ -17,6 +17,7 @@ import type {
   RuntimeAccountQuotaOptions,
   RuntimeModelInfo,
   RuntimePermissionModeCatalog,
+  RuntimePermissionModeResult,
   RuntimeTurnRequest,
   RuntimeTurnStream,
   StructuredCompletionUsage,
@@ -1100,6 +1101,22 @@ export function readClaudeExecutableIdentity(
     return [target, stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino].join("|");
   } catch {
     return `${path}|absent`;
+  }
+}
+
+/** The hot runtime signature with its permission mode replaced. */
+function withSignaturePermissionMode(
+  signature: string | undefined,
+  mode: PermissionMode,
+): string | undefined {
+  if (!signature) return signature;
+  try {
+    const parsed = JSON.parse(signature) as Record<string, unknown>;
+    if (!("permissionMode" in parsed)) return signature;
+    parsed.permissionMode = mode;
+    return JSON.stringify(parsed);
+  } catch {
+    return signature;
   }
 }
 
@@ -2251,6 +2268,49 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
   }
 
   /**
+   * Changes the permission mode of the conversation's running hot turn, so
+   * its later tool calls follow the new mode. The SDK changes it only on a
+   * streaming-input query, so a cold turn, or no turn at all, cannot take
+   * it; the mode then applies from the next turn. Requests already waiting
+   * for an answer keep their callback: the plugin withdraws them.
+   */
+  async setPermissionMode(params: {
+    conversationKey: string;
+    permissionMode: string;
+  }): Promise<RuntimePermissionModeResult> {
+    const mode = parsePermissionModeOverride({
+      permissionMode: params.permissionMode,
+    });
+    if (!mode) {
+      return {
+        status: "rejected",
+        reason: "failed",
+        message: `Unknown permission mode: ${params.permissionMode}`,
+      };
+    }
+    const entry = this.hotRuntimePool.get(params.conversationKey);
+    if (!entry || !entry.currentTurn || !entry.query) {
+      return { status: "rejected", reason: "no_active_turn" };
+    }
+    try {
+      await entry.query.setPermissionMode(mode);
+    } catch (error) {
+      return {
+        status: "rejected",
+        reason: "failed",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    // The next turn asks for this mode: the runtime already has it, so the
+    // turn keeps the runtime instead of restarting it for a mode change.
+    entry.configSignature = withSignaturePermissionMode(
+      entry.configSignature,
+      mode,
+    );
+    return { status: "applied" };
+  }
+
+  /**
    * Sends a message into the conversation's running hot turn (steering).
    * Resolves `delivered` once the CLI folded it into the turn; a cold turn,
    * or no turn at all, cannot take it.
@@ -3039,52 +3099,51 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     const allowedTools = localPdfs.length
       ? mergedAllowedTools?.filter((tool) => tool !== "Read")
       : mergedAllowedTools;
-    const canUseTool =
-      effectivePermissionMode === "bypassPermissions"
-        ? undefined
-        : async (
-            toolName: string,
-            input: Record<string, unknown>,
-            sdkOptions: {
-              signal: AbortSignal;
-              title?: string;
-              description?: string;
-              displayName?: string;
-              toolUseID: string;
-              blockedPath?: string;
-              decisionReason?: string;
-            },
-          ): Promise<PermissionResult> => {
-            const { requestId, promise } = globalPermissionStore.create(
-              sdkOptions.toolUseID,
-              toolName,
-              input,
-              {
-                title: sdkOptions.title,
-                description: sdkOptions.description,
-                displayName: sdkOptions.displayName,
-                blockedPath: sdkOptions.blockedPath,
-                decisionReason: sdkOptions.decisionReason,
-              },
-            );
-            onPermissionRequired?.({
-              type: "confirmation_required",
-              payload: {
-                requestId,
-                action: buildPermissionAction({
-                  toolName,
-                  title: sdkOptions.title,
-                  description: sdkOptions.description,
-                  displayName: sdkOptions.displayName,
-                  blockedPath: sdkOptions.blockedPath,
-                  decisionReason: sdkOptions.decisionReason,
-                  toolInput: input,
-                }),
-                sessionId: providerSessionId,
-              },
-            });
-            return promise;
-          };
+    // Every turn gets the callback, Bypass included: the mode can change
+    // while the turn runs, and a stricter mode must still be able to ask.
+    const canUseTool = async (
+      toolName: string,
+      input: Record<string, unknown>,
+      sdkOptions: {
+        signal: AbortSignal;
+        title?: string;
+        description?: string;
+        displayName?: string;
+        toolUseID: string;
+        blockedPath?: string;
+        decisionReason?: string;
+      },
+    ): Promise<PermissionResult> => {
+      const { requestId, promise } = globalPermissionStore.create(
+        sdkOptions.toolUseID,
+        toolName,
+        input,
+        {
+          title: sdkOptions.title,
+          description: sdkOptions.description,
+          displayName: sdkOptions.displayName,
+          blockedPath: sdkOptions.blockedPath,
+          decisionReason: sdkOptions.decisionReason,
+        },
+      );
+      onPermissionRequired?.({
+        type: "confirmation_required",
+        payload: {
+          requestId,
+          action: buildPermissionAction({
+            toolName,
+            title: sdkOptions.title,
+            description: sdkOptions.description,
+            displayName: sdkOptions.displayName,
+            blockedPath: sdkOptions.blockedPath,
+            decisionReason: sdkOptions.decisionReason,
+            toolInput: input,
+          }),
+          sessionId: providerSessionId,
+        },
+      });
+      return promise;
+    };
     return Object.fromEntries(
       Object.entries({
         ...metadata,

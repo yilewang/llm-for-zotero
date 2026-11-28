@@ -14,6 +14,10 @@ import {
   steerTurn,
   type TurnSteerResult,
 } from "../../agent/steering/turnSteering";
+import {
+  applySavedPermissionModeToRunningTurns,
+  readPermissionModeWithdrawal,
+} from "../../agent/steering/livePermissionMode";
 import { config } from "../../../package.json";
 import { retryAgentTurn, sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests } from "./chat";
@@ -92,6 +96,11 @@ export type AntigravityTurnScenario = {
   clearWhenText?: string;
   /** Steers `steer` into the turn once the answer contains `whenText`. */
   steerWhenText?: { whenText: string; steer: string };
+  /**
+   * Saves this mode while the first review card is open, as the footer's
+   * mode control does, and applies it to the running turn.
+   */
+  switchModeOnFirstCard?: AntigravityPermissionMode;
   /** Screenshots sent with the turn (data URLs). */
   images?: string[];
   /** Files sent with the turn. */
@@ -141,6 +150,10 @@ export type AntigravityTurnResult = {
   readerSelection?: ReaderSelection;
   /** What steering answered, when the scenario steered. */
   steerResult?: TurnSteerResult;
+  /** With `switchModeOnFirstCard`: what applying the mode answered. */
+  modeSwitch?: { applied: number; deferred: number };
+  /** The modes review cards were withdrawn for, in order. */
+  withdrawnForModes: string[];
   /** The texts of the turn's `user_steering` events. */
   steeredTexts: string[];
   /** The local PDF files each runtime turn's request carried, in order. */
@@ -235,6 +248,9 @@ export async function exerciseAntigravityTurn(
   const deliveredEvents: string[] = [];
   let deliveredText = "";
   let confirmations = 0;
+  const withdrawnForModes: string[] = [];
+  let modeSwitching: Promise<{ applied: number; deferred: number }> | null =
+    null;
   let outcome: AgentRuntimeOutcome | null = null;
   let threw = "";
   let triggered = false;
@@ -274,9 +290,33 @@ export async function exerciseAntigravityTurn(
                   scenario.steerWhenText.steer,
                 );
               }
+              if (event.type === "confirmation_resolved") {
+                const withdrawal = readPermissionModeWithdrawal(event);
+                if (withdrawal) withdrawnForModes.push(withdrawal.modeLabel);
+              }
               if (event.type === "confirmation_required") {
                 confirmations += 1;
-                if (scenario.approve !== undefined) {
+                if (scenario.switchModeOnFirstCard && confirmations === 1) {
+                  const mode = scenario.switchModeOnFirstCard;
+                  const requestId = event.requestId;
+                  modeSwitching = new Promise((resolve) =>
+                    setTimeout(() => {
+                      setAntigravityPermissionModePref(mode);
+                      void applySavedPermissionModeToRunningTurns(
+                        "antigravity",
+                      ).then((switched) => {
+                        // A card the switch left open is answered as
+                        // `approve` says.
+                        if (scenario.approve !== undefined)
+                          coreRuntime.resolveConfirmation(
+                            requestId,
+                            scenario.approve,
+                          );
+                        resolve(switched);
+                      });
+                    }, 10),
+                  );
+                } else if (scenario.approve !== undefined) {
                   const approved = scenario.approve;
                   setTimeout(
                     () =>
@@ -434,6 +474,8 @@ export async function exerciseAntigravityTurn(
         agentRunId: stored.agentRunId,
       })),
       confirmations,
+      withdrawnForModes,
+      ...(modeSwitching ? { modeSwitch: await modeSwitching } : {}),
       storedSessionId: summary?.providerSessionId,
       ...(scenario.retry ? { sessionIdBeforeRetry } : {}),
       storedCwd: summary?.cwd,

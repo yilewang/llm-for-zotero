@@ -38,6 +38,7 @@ import {
   type CodexPermissionOptionCatalog,
 } from "../../codexAppServer/permissionProfiles";
 import { setCodexPermissionStatePref } from "../../codexAppServer/prefs";
+import { applySavedPermissionModeToRunningTurns } from "../../agent/steering/livePermissionMode";
 import { applyCodexPermissionChoice } from "../../codexAppServer/permissionState";
 import { resolveCodexNativeRuntimeCwd } from "../../codexAppServer/runtimeCwd";
 import {
@@ -203,6 +204,22 @@ export function attachFooterPermissionControl(params: {
     });
   };
 
+  /**
+   * A runtime's running turns take the newly saved mode; one that can only
+   * take it next turn gets the status note.
+   */
+  const applyToRunningTurns = (
+    system: "claude_code" | "codex" | "antigravity",
+    option: PermissionOption,
+  ) => {
+    void applySavedPermissionModeToRunningTurns(system).then(({ deferred }) => {
+      if (deferred && !disposed)
+        params.onWarning?.(
+          `${option.fullLabel} applies from your next message.`,
+        );
+    });
+  };
+
   const persistSelection = async (
     next: VisiblePermissionSurface,
     option: PermissionOption,
@@ -216,7 +233,9 @@ export function attachFooterPermissionControl(params: {
     }
     if (next.kind === "claude") {
       const mode = getClaudePermissionModeFromSelectionKey(option.selectionKey);
-      if (mode) setClaudePermissionModePref(mode);
+      if (!mode) return;
+      setClaudePermissionModePref(mode);
+      applyToRunningTurns("claude_code", option);
       return;
     }
     if (next.kind === "antigravity") {
@@ -238,6 +257,7 @@ export function attachFooterPermissionControl(params: {
         }
       }
       setAntigravityPermissionModePref(mode);
+      applyToRunningTurns("antigravity", option);
       return;
     }
     const activeCatalog = codexCatalog;
@@ -260,6 +280,7 @@ export function attachFooterPermissionControl(params: {
         choice,
       }),
     );
+    applyToRunningTurns("codex", option);
   };
 
   const render = (next: PermissionSurface) => {

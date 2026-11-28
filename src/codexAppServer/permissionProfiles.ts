@@ -18,6 +18,9 @@ import {
   type CodexApprovalsReviewer,
   type CodexPermissionChoice,
   type CodexPermissionState,
+  CODEX_APPROVE_PERMISSION_STATE,
+  CODEX_ASK_PERMISSION_STATE,
+  cloneCodexPermissionState,
   withReadOnlyAsking,
 } from "./permissionState";
 import {
@@ -381,6 +384,32 @@ function stateAvailability(params: {
   return { available: true };
 }
 
+/**
+ * The permission preference a turn runs with. A user who never chose a
+ * Codex mode gets "Approve for me" where Codex auto-review is available,
+ * and "Ask for approval" where it is not; a saved choice is kept as is.
+ */
+export function resolveCodexPermissionPreference(params: {
+  preference: CodexPermissionStatePreference;
+  capabilities: CodexPermissionCapabilities;
+}): CodexPermissionStatePreference {
+  const { preference, capabilities } = params;
+  if (preference.hasUserValue || preference.error) return preference;
+  const approve = stateAvailability({
+    state: CODEX_APPROVE_PERMISSION_STATE,
+    capabilities,
+    guardianRequired: true,
+  });
+  return {
+    ...preference,
+    state: cloneCodexPermissionState(
+      approve.available
+        ? CODEX_APPROVE_PERMISSION_STATE
+        : CODEX_ASK_PERMISSION_STATE,
+    ),
+  };
+}
+
 export function normalizeCodexProfileLabel(id: string): string {
   const normalized = id.replace(/^:/, "").replace(/[-_]+/g, " ").trim();
   return normalized || id;
@@ -401,7 +430,10 @@ export function buildCodexPermissionOptionCatalog(params: {
   capabilities: CodexPermissionCapabilities;
   preference?: CodexPermissionStatePreference;
 }): CodexPermissionOptionCatalog {
-  const preference = params.preference ?? readCodexPermissionStatePref();
+  const preference = resolveCodexPermissionPreference({
+    preference: params.preference ?? readCodexPermissionStatePref(),
+    capabilities: params.capabilities,
+  });
   const state = preference.state;
   const choices = new Map<string, CodexPermissionChoice>();
   if (params.capabilities.protocol === "legacy" && !preference.hasUserValue) {
@@ -592,7 +624,11 @@ export function buildCodexPermissionExecution(params: {
   hasExistingThread?: boolean;
   appliedState?: CodexPermissionState | null;
 }): CodexPermissionExecution {
-  const { preference, capabilities } = params;
+  const { capabilities } = params;
+  const preference = resolveCodexPermissionPreference({
+    preference: params.preference,
+    capabilities,
+  });
   if (preference.error) throw new Error(preference.error);
   if (capabilities.protocol === "legacy") {
     if (preference.hasUserValue) {

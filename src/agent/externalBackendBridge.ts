@@ -43,6 +43,13 @@ import {
   hasPendingSessionCleanupJob,
 } from "../core/conversations/conversationCleanupJobs";
 import type { ClaudePermissionMode } from "../shared/claudePermissionMode";
+import { buildClaudePermissionOption } from "../shared/permissionOptions";
+import {
+  withdrawApprovalsForModeChange,
+  type LivePermissionModeHandle,
+  type LivePermissionModeRegistration,
+  type LivePermissionModeResult,
+} from "./steering/livePermissionMode";
 import type { ConversationSystem } from "../shared/types";
 import { getClaudePermissionModePref } from "../claudeCode/prefs";
 import {
@@ -899,6 +906,47 @@ async function steerExternalBridgeTurn(params: {
   };
 }
 
+/**
+ * Changes the permission mode of the conversation's running bridge turn. A
+ * bridge from before live modes has no such route, and a cold turn or a mode
+ * the query refuses keeps the turn's mode: the mode then applies next turn.
+ */
+async function setExternalBridgePermissionMode(params: {
+  baseUrl: string;
+  conversationKey: number;
+  scope?: BridgeScope;
+  permissionMode: ClaudePermissionMode;
+}): Promise<LivePermissionModeResult> {
+  const normalized = normalizeBaseUrl(params.baseUrl);
+  if (!normalized) return { status: "next_turn" };
+  const response = await claudeBridgeFetch(
+    `${normalized}/set-permission-mode`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationKey: params.conversationKey,
+        scopeType: params.scope?.scopeType,
+        scopeId: params.scope?.scopeId,
+        scopeLabel: params.scope?.scopeLabel,
+        permissionMode: params.permissionMode,
+      }),
+    },
+  );
+  if (!response.ok) {
+    return { status: "next_turn", message: `Bridge HTTP ${response.status}` };
+  }
+  const result = (await response.json()) as {
+    status?: unknown;
+    message?: unknown;
+  };
+  if (result?.status === "applied") return { status: "applied" };
+  return {
+    status: "next_turn",
+    ...(typeof result?.message === "string" ? { message: result.message } : {}),
+  };
+}
+
 async function invalidateExternalBridgeSession(params: {
   baseUrl: string;
   conversationKey: number;
@@ -1119,6 +1167,10 @@ async function runExternalBridgeTurn(
     ) => void;
     resolveExternalConfirmation?: ResolveExternalConfirmation;
     openSteering?: (handle: TurnSteeringHandle) => TurnSteeringRegistration;
+    trackWithdrawableApproval?: (requestId: string) => () => void;
+    openLivePermissionMode?: (
+      handle: LivePermissionModeHandle,
+    ) => LivePermissionModeRegistration;
   },
 ): Promise<BridgeTurnOutcome> {
   const url = `${normalizeBaseUrl(baseUrl)}/run-turn`;
@@ -1237,6 +1289,29 @@ async function runExternalBridgeTurn(
             text,
           }),
       });
+      // A mode picked while the turn runs goes to its live query; open
+      // permission prompts are withdrawn unless the mode is Default, which
+      // asks anyway.
+      params.openLivePermissionMode?.({
+        conversationSystem: "claude_code",
+        applySavedMode: async () => {
+          const mode = getClaudePermissionModePref();
+          const result = await setExternalBridgePermissionMode({
+            baseUrl,
+            conversationKey: params.request.conversationKey,
+            scope: params.scope,
+            permissionMode: mode,
+          });
+          if (result.status !== "applied") return result;
+          if (mode !== "default") {
+            withdrawApprovalsForModeChange(
+              params.request.conversationKey,
+              buildClaudePermissionOption({ id: mode }).fullLabel,
+            );
+          }
+          return result;
+        },
+      });
       return;
     }
     if (line.type === "event") {
@@ -1246,8 +1321,12 @@ async function runExternalBridgeTurn(
         params.resolveExternalConfirmation
       ) {
         const requestId = line.event.requestId;
+        // Claude's own permission prompt: a mode change may withdraw it.
+        const untrackWithdrawable =
+          params.trackWithdrawableApproval?.(requestId) ?? (() => undefined);
         const registerResolver = () => {
           params.registerPendingConfirmation?.(requestId, (resolution) => {
+            untrackWithdrawable();
             const syncConfirmation = async (attempt = 0): Promise<void> => {
               try {
                 const result = await params.resolveExternalConfirmation?.(
@@ -2658,6 +2737,8 @@ export function createExternalBackendBridgeRuntime(options: {
         scope: ctx.prepared.scope,
         registerPendingConfirmation: ctx.registerPendingConfirmation,
         openSteering: ctx.openSteering,
+        trackWithdrawableApproval: ctx.trackWithdrawableApproval,
+        openLivePermissionMode: ctx.openLivePermissionMode,
         resolveExternalConfirmation: (requestId, resolution) =>
           resolveClaudeBridgeConfirmation(
             ctx.prepared.bridgeUrl,
