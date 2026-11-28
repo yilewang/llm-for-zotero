@@ -107,9 +107,18 @@ export async function importLocalImagesIntoNote(
   noteItemId: number,
   importer: NoteImageImporter,
   saveOptions?: NoteImageImportInput["saveOptions"],
+  options: {
+    /**
+     * Import only these files (separators read as "/"); every other local
+     * image link is left as it is.
+     */
+    onlyPaths?: ReadonlySet<string>;
+  } = {},
 ): Promise<string> {
   const markdownPattern = /!\[([^\]]*)\]\((file:\/\/\/?[^)]+)\)/g;
   const htmlPattern = /<img\s+[^>]*src\s*=\s*"(file:\/\/\/?[^"]+)"[^>]*\/?>/gi;
+  const allowed = (imagePath: string) =>
+    !options.onlyPaths || options.onlyPaths.has(imagePath.replace(/\\/g, "/"));
   let result = content;
 
   const mdMatches = [...content.matchAll(markdownPattern)];
@@ -117,7 +126,7 @@ export async function importLocalImagesIntoNote(
     const fullMatch = match[0];
     const alt = match[1];
     const imagePath = fileUrlToPath(match[2]);
-    if (!imagePath) continue;
+    if (!imagePath || !allowed(imagePath)) continue;
     try {
       const imported = await importer.importNoteImage({
         imagePath,
@@ -139,7 +148,7 @@ export async function importLocalImagesIntoNote(
   for (const match of htmlMatches) {
     const fullMatch = match[0];
     const imagePath = fileUrlToPath(match[1]);
-    if (!imagePath) continue;
+    if (!imagePath || !allowed(imagePath)) continue;
     const altMatch = fullMatch.match(/alt\s*=\s*"([^"]*)"/i);
     const alt = altMatch?.[1] || "";
     try {

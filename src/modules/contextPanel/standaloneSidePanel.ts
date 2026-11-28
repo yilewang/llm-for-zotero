@@ -1447,6 +1447,7 @@ export function createStandaloneSidePanel(
           body,
           target.contentText,
           target.quoteCitations,
+          target.answerFigures,
         );
         if (status) setStatus(status, t("Copied response"), "ready");
       } else if (action === "expand") {

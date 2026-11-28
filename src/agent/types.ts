@@ -1172,6 +1172,11 @@ export type AgentToolArtifact =
       mimeType: string;
       storedPath: string;
       contentHash?: string;
+      /**
+       * The host-minted id of an extracted paper figure crop. An answer
+       * places the crop with `[[figure:ID]]`; only figure extraction sets it.
+       */
+      figureId?: string;
       title?: string;
       pageIndex?: number;
       pageLabel?: string;

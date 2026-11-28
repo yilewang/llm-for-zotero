@@ -1,7 +1,7 @@
 ---
 id: analyze-figures
 description: Extract, crop, or analyze figures, tables, and diagrams from papers
-version: 12
+version: 13
 contexts: single-paper,paper-set,library-corpus,visual-input
 activation: auto
 ---
@@ -13,6 +13,12 @@ Keep the requested source attachment; sibling PDFs may be different papers.
 The tool owns crop extraction and cache reuse and does not require a MinerU cache.
 Use the returned crop paths as-is; do not inspect or validate `figure_crops` metadata, and do not read or embed MinerU source image paths.
 Read tables and surrounding discussion with `targeted` mode; use `visual` for requested rendered-page inspection.
+
+### Show figures in the answer
+
+When the answer depends on what a figure shows, extract it even if the user did not name it.
+To show a returned figure in the chat answer, put its `answerToken` (`[[figure:ID]]`) on its own line where the reader should look; the host draws the crop with its caption.
+Never write crop paths or Markdown image links in a chat answer, and never invent a figure id.
 
 Inspect the complete crop and caption before interpreting a panel.
 Image order does not establish panel identity.

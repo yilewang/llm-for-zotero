@@ -1,3 +1,4 @@
+import type { AnswerFigureIndex } from "../../agent/figures/answerFigures";
 import type {
   Message,
   ReasoningProviderKind,
@@ -463,6 +464,8 @@ export type ResponseActionTarget = {
   generatedImages?: GeneratedChatImage[];
   webSourceAnchors?: WebSourceAnchor[];
   agentRunId?: string;
+  /** The figures the answer's `[[figure:ID]]` tokens place. */
+  answerFigures?: AnswerFigureIndex;
 };
 
 export type ResponseActionKind = "copy" | "note" | "fork" | "delete" | "expand";

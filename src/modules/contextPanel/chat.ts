@@ -412,6 +412,15 @@ import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
 import { canEditUserPromptTurn } from "./editability";
 import { renderAgentTrace, disposeAgentTrace } from "./agentTrace/render";
 import {
+  answerFigureIndexKey,
+  indexConversationAnswerFigures,
+} from "./answerFigureBlocks";
+import {
+  expandAnswerFigureTokens,
+  type AnswerFigure,
+  type AnswerFigureIndex,
+} from "../../agent/figures/answerFigures";
+import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
   resetAssistantQuoteDisplay,
@@ -1431,6 +1440,13 @@ export function buildAssistantResponseActionTarget(params: {
         }))
       : undefined,
     agentRunId: message.agentRunId,
+    ...(menuContent.contentText.includes("[[figure:")
+      ? {
+          answerFigures: getConversationAnswerFigures(
+            chatHistory.get(conversationKey) || [],
+          ),
+        }
+      : {}),
   };
 }
 
@@ -3407,6 +3423,66 @@ function getCachedAgentRunEvents(
   return agentRunTraceCache.get(normalizedRunId) || [];
 }
 
+/** The figures a conversation's agent runs returned, from the chat's caches. */
+export function getConversationAnswerFiguresForKey(
+  conversationKey: number,
+): AnswerFigureIndex {
+  return getConversationAnswerFigures(chatHistory.get(conversationKey) || []);
+}
+
+/**
+ * What an answer's figures were drawn from: empty for text that places no
+ * figure, so a crop arriving elsewhere does not redraw it.
+ */
+function answerFiguresKeyForText(
+  text: string | undefined,
+  figures: AnswerFigureIndex,
+): string {
+  return text?.includes("[[figure:") ? answerFigureIndexKey(figures) : "";
+}
+
+/** A run's figures, kept while its event list is the same and as long. */
+const runAnswerFigureCache = new WeakMap<
+  readonly AgentRunEventRecord[],
+  { length: number; index: AnswerFigureIndex }
+>();
+
+/**
+ * The figures every agent run of the conversation returned, for the
+ * `[[figure:ID]]` tokens its answers place. A run's live events stand in
+ * until the run is cached, as for the trace.
+ */
+function getConversationAnswerFigures(
+  history: readonly Message[],
+): AnswerFigureIndex {
+  const runs: AnswerFigureIndex[] = [];
+  for (const message of history) {
+    if (message.role !== "assistant" || message.runMode !== "agent") continue;
+    const cached = getCachedAgentRunEvents(message.agentRunId);
+    const events = cached.length
+      ? cached
+      : message.pendingAgentTraceEvents || [];
+    if (!events.length) continue;
+    let entry = runAnswerFigureCache.get(events);
+    if (!entry || entry.length !== events.length) {
+      entry = {
+        length: events.length,
+        index: indexConversationAnswerFigures([events]),
+      };
+      runAnswerFigureCache.set(events, entry);
+    }
+    if (entry.index.size) runs.push(entry.index);
+  }
+  if (runs.length === 1) return runs[0];
+  const merged = new Map<string, AnswerFigure>();
+  for (const index of runs)
+    for (const [id, figure] of index) {
+      merged.delete(id);
+      merged.set(id, figure);
+    }
+  return merged;
+}
+
 const REASONING_PROVIDER_KINDS = new Set<ReasoningProviderKind>([
   "openai",
   "gemini",
@@ -3530,6 +3606,7 @@ export async function copyRenderedMarkdownToClipboard(
   body: Element,
   markdownText: string,
   quoteCitations?: QuoteCitation[],
+  answerFigures?: AnswerFigureIndex,
 ): Promise<void> {
   const currentItem = activeContextPanels.get(body)?.() || null;
   if (
@@ -3538,8 +3615,9 @@ export async function copyRenderedMarkdownToClipboard(
   ) {
     return;
   }
+  // A placed figure is copied as a Markdown image of its crop.
   const payload = buildRenderedMarkdownClipboardPayload(
-    markdownText,
+    expandAnswerFigureTokens(markdownText, answerFigures || new Map()),
     quoteCitations,
   );
   if (!payload) return;
@@ -10599,6 +10677,8 @@ type MountedAssistantView = {
   quoteOverride?: Message["quoteDisplayOverride"];
   /** The web markers the answer was drawn with (see webSourceAnchorsKey). */
   webSourceAnchorsKey: string;
+  /** The figures the answer was drawn with (see answerFigureIndexKey). */
+  answerFiguresKey: string;
   answer?: HTMLElement;
   streaming?: boolean;
   documentId?: string;
@@ -10789,6 +10869,9 @@ function updateMountedAssistantViews(
     )
       return false;
   }
+  const answerFigures = getConversationAnswerFigures(
+    chatHistory.get(getConversationKey(item)) || [],
+  );
   for (const message of messages) {
     const view = views.get(message)!;
     // As the full render: the live events stand in until the run is cached.
@@ -10798,6 +10881,7 @@ function updateMountedAssistantViews(
       : message.pendingAgentTraceEvents || [];
     const webSourceAnchors = getMessageWebSourceAnchors(message, events);
     const anchorsKey = webSourceAnchorsKey(webSourceAnchors);
+    const figuresKey = answerFiguresKeyForText(message.text, answerFigures);
     let interleaved = false;
     if (view.trace) {
       const trace = renderAgentTrace({
@@ -10809,6 +10893,7 @@ function updateMountedAssistantViews(
         previous: view.trace,
         readOnly: isChatPanelReadOnly(body),
         actionSummaryHost: view.actionSummaryHost,
+        answerFigures,
         onInterleavedText: () => {
           interleaved = true;
         },
@@ -10824,7 +10909,8 @@ function updateMountedAssistantViews(
       message.text !== view.text ||
       message.quoteCitations !== view.quoteCitations ||
       message.quoteDisplayOverride !== view.quoteOverride ||
-      anchorsKey !== view.webSourceAnchorsKey
+      anchorsKey !== view.webSourceAnchorsKey ||
+      figuresKey !== view.answerFiguresKey
     ) {
       const expandedQuoteCards = collectExpandedQuoteCardKeys(view.answer);
       if (!view.answer) {
@@ -10847,6 +10933,7 @@ function updateMountedAssistantViews(
         assistantMessage: message,
         pairedUserMessage: view.user,
         webSourceAnchors,
+        answerFigures,
         incremental: true,
         onContentRendered: () =>
           scheduleChatScrollReconciliation(getConversationKey(item), box),
@@ -10856,6 +10943,7 @@ function updateMountedAssistantViews(
       view.quoteCitations = message.quoteCitations;
       view.quoteOverride = message.quoteDisplayOverride;
       view.webSourceAnchorsKey = anchorsKey;
+      view.answerFiguresKey = figuresKey;
       updateStreamingTurnNavigator(body, message);
       if (message.text) {
         view.bubble.classList.toggle("streaming", Boolean(message.streaming));
@@ -10984,6 +11072,7 @@ function renderChatForPanel(
   // closes; they are only hidden from the render.
   const history = filterMessagesInPendingTurns(conversationKey, rawHistory);
   preloadWebSourceAnchors(body, item, history);
+  const answerFigures = getConversationAnswerFigures(rawHistory);
   const requestedRerenders = options.rerenderAssistantMessages;
   const renderedWrappers = requestedRerenders?.size
     ? (Array.from(chatBox.children) as HTMLElement[])
@@ -12267,6 +12356,7 @@ function renderChatForPanel(
               events: traceEvents,
               readOnly: isChatPanelReadOnly(body),
               actionSummaryHost,
+              answerFigures,
               onTraceMissing:
                 agentRunId && !hasCachedTrace
                   ? () => {
@@ -12312,6 +12402,7 @@ function renderChatForPanel(
               assistantMessage: msg,
               pairedUserMessage: previousUserMessage,
               webSourceAnchors,
+              answerFigures,
               onContentRendered: () => {
                 scheduleChatScrollReconciliation(conversationKey, chatBox);
               },
@@ -12417,6 +12508,7 @@ function renderChatForPanel(
           quoteCitations: msg.quoteCitations,
           quoteOverride: msg.quoteDisplayOverride,
           webSourceAnchorsKey: webSourceAnchorsKey(webSourceAnchors),
+          answerFiguresKey: answerFiguresKeyForText(msg.text, answerFigures),
           reasoning: mountedReasoning,
         });
       }
