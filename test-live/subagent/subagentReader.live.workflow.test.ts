@@ -273,6 +273,26 @@ describe("live: the built-in agent's subagent reads the papers", function () {
               `result ${payload.name}: keys=${JSON.stringify(Object.keys(record || {}))} reader=${JSON.stringify(record?.reader ?? record?.result?.reader ?? null)}`,
             );
           }
+          // LLM_FOR_ZOTERO_SUBAGENT_REPORT: where to save what the run did.
+          const reportPath = environmentValue("LLM_FOR_ZOTERO_SUBAGENT_REPORT");
+          if (reportPath) {
+            await IOUtils.writeUTF8(
+              reportPath,
+              JSON.stringify(
+                {
+                  mainModel: main!.model,
+                  subagentModel: subagent!.model,
+                  question:
+                    "For every paper in this folder, give its title and the marker substance it identified. Read each paper; do not guess.",
+                  answer: turn.answerText,
+                  toolCalls: calls,
+                  readerModels: models,
+                },
+                null,
+                2,
+              ),
+            );
+          }
           assert.isNotEmpty(
             models,
             `the run read papers through the subagent (no reader named in its tool results); its calls:\n${calls.join("\n")}`,
