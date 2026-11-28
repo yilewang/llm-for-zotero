@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * Issue #481: switching to another conversation while a send is still
@@ -11,6 +12,7 @@ const INTERCEPTED_TEXT = "Workflow request intercepted before dispatch.";
 const QUESTION = "Keep preparing this question in the background";
 
 describe("workflow: switching conversations during send preparation", function () {
+  usePlainChatMode();
   this.timeout(60000);
   let api: WorkflowTestApi;
   let fixture: Awaited<

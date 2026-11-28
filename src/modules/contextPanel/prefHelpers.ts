@@ -115,7 +115,7 @@ export function getBoolPref(key: string, defaultValue = false): boolean {
 }
 
 export function getAgentModeEnabled(): boolean {
-  return getBoolPref("enableAgentMode", false);
+  return getBoolPref("enableAgentMode", true);
 }
 
 export function getClaudeCodeModeEnabled(): boolean {

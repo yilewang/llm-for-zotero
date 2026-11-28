@@ -3,6 +3,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 function getWorkflowTestApi(): WorkflowTestApi {
   const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
@@ -11,6 +12,7 @@ function getWorkflowTestApi(): WorkflowTestApi {
 }
 
 describe("workflow: Add Text lifecycle", function () {
+  usePlainChatMode();
   this.timeout(45000);
 
   let api: WorkflowTestApi;

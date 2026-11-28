@@ -22,6 +22,15 @@ export const PAPER_CITATION_CONTRACT = [
   "State the basis of each substantive claim about a paper: from the paper (cite or anchor it), derived from the paper's stated premises (name the premise and the step), or outside this paper (name the source). When asked why or for a reason, first say in one sentence whether the paper itself states the reason; if it does not, say so before giving any derivation. Whenever the paper does not state what was asked, say so in one short sentence and then answer from the evidence. In a chat answer, put any limitation in the sentence that makes the claim it qualifies: no separate caveat paragraph, no caveat, note, or limitation section, heading, or bullet list, and no closing caveat sentence, unless the user asks for a limitations section.",
 ].join("\n");
 
+/**
+ * How an agent answer shows a paper figure: by the token the host minted for
+ * an extracted crop. Agent routes only: plain chat cannot place figures.
+ */
+export const ANSWER_FIGURE_CONTRACT = [
+  "## Figures in answers",
+  "To show a paper figure in the answer, put the answerToken ([[figure:ID]]) the host supplied with its crop on its own line where the reader should look; the host draws the crop and its caption. When the answer depends on what a figure shows and no crop was supplied, get one from paper_read in figures mode if that tool is available. Never crop or render PDF pages yourself, never write image paths or Markdown image links for paper figures in the answer, and never invent a figure ID.",
+].join("\n");
+
 /** Cross-provider completion boundary for tool-backed actions. */
 export const AGENT_ACTION_CONTRACT = [
   "## Actions",

@@ -19,7 +19,29 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function resolveNormalChatFigureInputs(params: {
+/**
+ * Plain chat sends a figure crop for the model to read but cannot show it:
+ * placing a figure in an answer is an Agent mode feature.
+ */
+const CHAT_FIGURE_DISPLAY_NOTE =
+  "This chat cannot show paper figures in the answer. If the user asks to see a figure, say that Agent mode can show it, and do not recreate the figure as a drawing.";
+
+type NormalChatFigureParams = Parameters<typeof readNormalChatFigureInputs>[0];
+
+/** The figure crops a plain-chat question names, for the model to read. */
+export async function resolveNormalChatFigureInputs(
+  params: NormalChatFigureParams,
+): Promise<NormalChatFigureInputs> {
+  const inputs = await readNormalChatFigureInputs(params);
+  // Only a question that names a figure carries an instruction.
+  if (!inputs.assistantInstruction) return inputs;
+  return {
+    ...inputs,
+    assistantInstruction: `${inputs.assistantInstruction} ${CHAT_FIGURE_DISPLAY_NOTE}`,
+  };
+}
+
+async function readNormalChatFigureInputs(params: {
   query: string;
   papers: PaperContextRef[];
   model: string;

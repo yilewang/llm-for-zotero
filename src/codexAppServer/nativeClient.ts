@@ -19,6 +19,7 @@ import type { CodexConversationKind, PaperContextRef } from "../shared/types";
 import { NOTE_EDITING_QUOTE_BLOCK_GUIDANCE } from "../shared/quoteGuidance";
 import {
   AGENT_ACTION_CONTRACT,
+  ANSWER_FIGURE_CONTRACT,
   CORE_RESEARCH_CONTRACT,
   PAPER_CITATION_CONTRACT,
   RUNTIME_CAPABILITY_CONTEXT,
@@ -1832,6 +1833,7 @@ export function buildZoteroEnvironmentManifest(params: {
   lines.push(
     CORE_RESEARCH_CONTRACT,
     PAPER_CITATION_CONTRACT,
+    ANSWER_FIGURE_CONTRACT,
     AGENT_ACTION_CONTRACT,
     RUNTIME_CAPABILITY_CONTEXT,
     SEARCH_ROUTING_CONTRACT,

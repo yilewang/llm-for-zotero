@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * The standalone sidebar's rename refuses a conversation that is still
@@ -12,6 +13,7 @@ const GENERATING_STATUS = "History is unavailable while generating";
 const TITLE_AFTER_REPLY = "Renamed after the reply";
 
 describe("workflow: standalone sidebar rename while generating", function () {
+  usePlainChatMode();
   this.timeout(60000);
   let api: WorkflowTestApi;
   let fixture: Awaited<

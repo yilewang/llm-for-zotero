@@ -11,6 +11,7 @@ import type {
   WorkflowTestFixture,
   WorkflowTestPanel,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * Characterization of the plain-chat assistant turn, end to end in the real
@@ -203,6 +204,7 @@ function createHeldStream(
 }
 
 describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
+  usePlainChatMode();
   this.timeout(180_000);
 
   const toolkit = () => (Zotero as any).LLMForZotero.data.ztoolkit;

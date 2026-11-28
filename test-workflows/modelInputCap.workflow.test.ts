@@ -4,6 +4,7 @@ import type {
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 import type { ModelProviderGroup } from "../src/utils/modelProviders";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 const PREF_PREFIX = "extensions.zotero.llmforzotero";
 const MODEL_ENTRY_ID = "workflow-qwen38-model";
@@ -56,6 +57,7 @@ function getWorkflowTestApi(): WorkflowTestApi {
 }
 
 describe("workflow: user-authoritative model input cap", function () {
+  usePlainChatMode();
   this.timeout(30000);
 
   let api: WorkflowTestApi;
