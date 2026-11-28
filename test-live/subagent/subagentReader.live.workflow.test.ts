@@ -9,18 +9,18 @@
  *
  * - answer with every paper's fact (the papers' reads reached the answer);
  * - have read papers through the subagent: the run's tool results name the
- *   reader model of each paper they read (`digestReaders`), and every one
- *   is the subagent's model, never the main model.
+ *   reader model (a full read's `reader`, a digest's `digestReaders`), and
+ *   every one is the subagent's model, never the main model.
  *
  *   ZOTERO_PLUGIN_ZOTERO_BIN_PATH=<zotero binary> \
- *   LLM_FOR_ZOTERO_TEST_ENTRIES=test-live/agent/subagentReader.live.workflow.test.ts \
+ *   LLM_FOR_ZOTERO_TEST_ENTRIES=test-live/subagent \
  *   LLM_FOR_ZOTERO_LIVE_PROFILE_PATH=<prefs.js with a Codex Direct provider> \
  *   LLM_FOR_ZOTERO_LIVE_MODEL=gpt-6.2-astra \
- *   LLM_FOR_ZOTERO_LIVE_SUBAGENT_MODEL=gpt-6.1-luna \
+ *   LLM_FOR_ZOTERO_LIVE_SUBAGENT_MODEL=gpt-6-luna \
  *   node scripts/run-workflow-tests.mjs --agent-live
  */
 import { assert } from "chai";
-import { resolveCodexDirectCredentials } from "./liveAgentCredentials";
+import { resolveCodexDirectCredentials } from "../agent/liveAgentCredentials";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
@@ -87,7 +87,7 @@ async function latestRunId(conversationKey: number): Promise<string> {
   }
 }
 
-/** The reader model of every paper the run's tool results say was read. */
+/** The reader models the run's tool results say read its papers. */
 function readerModels(events: unknown[]): string[] {
   const models: string[] = [];
   const visit = (value: unknown): void => {
@@ -97,12 +97,25 @@ function readerModels(events: unknown[]): string[] {
       return;
     }
     const record = value as Record<string, unknown>;
+    // A full read names its reader once (paper_read `reader`); a digest
+    // names each paper's (paper_digest `digestReaders`).
+    const reader = record.reader as { model?: unknown; route?: unknown };
+    if (
+      reader &&
+      typeof reader === "object" &&
+      typeof reader.model === "string" &&
+      typeof reader.route === "string"
+    )
+      models.push(reader.model);
     if (Array.isArray(record.digestReaders)) {
       for (const reader of record.digestReaders as Array<{ model?: unknown }>)
         models.push(String(reader?.model || ""));
     }
     for (const child of Object.values(record)) {
-      if (typeof child === "string" && child.includes('"digestReaders"')) {
+      if (
+        typeof child === "string" &&
+        (child.includes('"digestReaders"') || child.includes('"reader"'))
+      ) {
         try {
           visit(JSON.parse(child));
         } catch {
@@ -144,6 +157,8 @@ describe("live: the built-in agent's subagent reads the papers", function () {
       await withPrefs(
         {
           conversationSystem: "upstream",
+          enableAgentMode: true,
+          lastUsedRuntimeMode: "agent",
           enableClaudeCodeMode: false,
           enableCodexAppServerMode: false,
           modelProviderGroups: JSON.stringify(
@@ -232,9 +247,35 @@ describe("live: the built-in agent's subagent reads the papers", function () {
             runId,
           )) as { events?: unknown[] } | null;
           const models = readerModels(trace?.events || []);
+          // Which tools the run called, with their arguments, for a failure.
+          const calls = (trace?.events || [])
+            .map((event) => (event as { payload?: any }).payload)
+            .filter((payload) => payload?.type === "tool_call")
+            .map(
+              (payload) =>
+                `${payload.name} ${JSON.stringify(payload.args ?? payload.arguments ?? {}).slice(0, 160)}`,
+            );
+          for (const event of trace?.events || []) {
+            const payload = (event as { payload?: any }).payload;
+            if (payload?.type !== "tool_result") continue;
+            const content = payload.content;
+            const record =
+              typeof content === "string"
+                ? (() => {
+                    try {
+                      return JSON.parse(content);
+                    } catch {
+                      return { text: content.slice(0, 200) };
+                    }
+                  })()
+                : content;
+            calls.push(
+              `result ${payload.name}: keys=${JSON.stringify(Object.keys(record || {}))} reader=${JSON.stringify(record?.reader ?? record?.result?.reader ?? null)}`,
+            );
+          }
           assert.isNotEmpty(
             models,
-            "the run read papers through the subagent (no digestReaders in its tool results)",
+            `the run read papers through the subagent (no reader named in its tool results); its calls:\n${calls.join("\n")}`,
           );
           assert.deepEqual(
             [...new Set(models)],

@@ -16,13 +16,15 @@
  *      chat answers on its own.
  *
  *   ZOTERO_PLUGIN_ZOTERO_BIN_PATH=<zotero binary> \
- *   LLM_FOR_ZOTERO_TEST_ENTRIES=test-live/runtimes/userJourney.live.workflow.test.ts \
+ *   LLM_FOR_ZOTERO_TEST_ENTRIES=test-live/runtimes \
+ *   LLM_FOR_ZOTERO_LIVE_RUNTIME_TESTS=journey \
  *   LLM_FOR_ZOTERO_LIVE_PROFILE_PATH=<prefs.js with the built-in model> \
  *   LLM_FOR_ZOTERO_LIVE_MODEL=<built-in agent model> \
  *   LLM_FOR_ZOTERO_LIVE_CODEX_PATH=<codex binary> \
  *   node scripts/run-workflow-tests.mjs --agent-live
  *
- * Optional: LLM_FOR_ZOTERO_LIVE_JOURNEY_SYSTEMS (a subset of upstream,
+ * (LLM_FOR_ZOTERO_LIVE_RUNTIME_TESTS names none of the folder's other live
+ * tests, so only this one runs.) Optional: LLM_FOR_ZOTERO_LIVE_JOURNEY_SYSTEMS (a subset of upstream,
  * claude_code, codex, antigravity), LLM_FOR_ZOTERO_LIVE_CODEX_MODEL,
  * LLM_FOR_ZOTERO_LIVE_CLAUDE_MODEL.
  */
@@ -39,10 +41,7 @@ import {
   resolveCodexDirectCredentials,
   resolveLiveAgentCredentials,
 } from "../agent/liveAgentCredentials";
-import {
-  readFinishedAnswer,
-  sendTurn,
-} from "../../test/helpers/panelTurnActions";
+import { sendTurn } from "../../test/helpers/panelTurnActions";
 
 declare const Zotero: any;
 
@@ -106,6 +105,9 @@ async function journeyPrefs(
     ]);
     prefs.modelProviderGroupsMigrationVersion = 3;
     prefs.lastUsedModelEntryId = MODEL_ENTRY_ID;
+    // The built-in agent, not plain chat.
+    prefs.enableAgentMode = true;
+    prefs.lastUsedRuntimeMode = "agent";
   }
   return prefs;
 }
@@ -205,6 +207,8 @@ describe("live: a user's session on each runtime", function () {
             await api.selectPanelModelEntry(panelId, MODEL_ENTRY_ID);
           const diag = await api.getDiagnostics(panelId);
           assert.equal(diag.conversationSystem, system, "panel system");
+          if (system === "upstream")
+            assert.equal(diag.runtimeMode, "agent", "the built-in agent");
           chats.push(Number(diag.conversationKey));
 
           const codeWord = `CW-${randomTag().toUpperCase()}`;
@@ -271,24 +275,30 @@ describe("live: a user's session on each runtime", function () {
               ".llm-queued-input-steer",
             ) as HTMLButtonElement | null
           )?.click();
-          await until(
-            () => !panelBusy(panelId) && queuedCount(panelId) === 0,
-            TURN_TIMEOUT_MS,
-            "the steered turn and anything queued end",
+          // A runtime takes the message into the running turn; the built-in
+          // agent, between model calls only, sends one it could not take as
+          // the next turn. Either way the chat ends on its answer.
+          const steeredKey = Number(
+            (await api.getDiagnostics(panelId)).conversationKey,
           );
-          await Zotero.Promise.delay(1_000);
+          let steeredText = "";
           await until(
-            () => !panelBusy(panelId) && queuedCount(panelId) === 0,
+            async () => {
+              const last = (
+                await api.getConversationHistoryTexts(steeredKey)
+              ).memory.at(-1);
+              steeredText =
+                last?.role === "assistant" ? String(last.text || "") : "";
+              return (
+                /STEERED/.test(steeredText) &&
+                !panelBusy(panelId) &&
+                queuedCount(panelId) === 0
+              );
+            },
             TURN_TIMEOUT_MS,
-            "the chat is idle",
-          );
-          const steered = await readFinishedAnswer(panelId);
-          log.push(`5: ${String(steered?.text || "").slice(-200)}`);
-          assert.include(
-            String(steered?.text || ""),
-            "STEERED",
             "the chat ends on the steered message's answer",
           );
+          log.push(`5: ${steeredText.slice(-200)}`);
 
           step.name = "6 new chat mid-turn";
           const askedIn = Number(
@@ -308,8 +318,10 @@ describe("live: a user's session on each runtime", function () {
           let riversAnswer = "";
           await until(
             async () => {
+              // The chat's messages as the panel holds them, for every
+              // runtime (the stored rows of a runtime chat live elsewhere).
               const history = await api.getConversationHistoryTexts(askedIn);
-              const last = history.stored.at(-1) as
+              const last = history.memory.at(-1) as
                 | { role?: string; text?: string }
                 | undefined;
               riversAnswer =
@@ -330,14 +342,39 @@ describe("live: a user's session on each runtime", function () {
           assert.include(fresh.text, "READY", "the new chat answers");
           const newHistory = await api.getConversationHistoryTexts(newChat);
           assert.notMatch(
-            JSON.stringify(newHistory.stored),
+            JSON.stringify(newHistory.memory),
             /river/i,
             "the other chat's answer does not land in the new chat",
           );
         });
       } catch (error) {
+        // What the panel showed when the step failed.
+        let state = "";
+        try {
+          if (panelId) {
+            const key = Number(
+              (await api.getDiagnostics(panelId)).conversationKey,
+            );
+            const memory = (await api.getConversationHistoryTexts(key)).memory;
+            const queued = Array.from(
+              panelElement(panelId).querySelectorAll(".llm-queued-input-item"),
+            ).map((node) => String(node.textContent || "").trim());
+            const status = String(
+              panelElement(panelId).querySelector("#llm-status")?.textContent ||
+                "",
+            ).trim();
+            state = `--- panel: busy=${panelBusy(panelId)} status=${JSON.stringify(status)} queued=${JSON.stringify(queued)}\n${memory
+              .slice(-6)
+              .map(
+                (m) => `${m.role}: ${m.text.slice(0, 120).replace(/\n/g, " ")}`,
+              )
+              .join("\n")}`;
+          }
+        } catch (stateError) {
+          state = `--- no panel state: ${String(stateError)}`;
+        }
         assert.fail(
-          `${system} failed at ${step.name}: ${describeError(error)}\n${log.join("\n")}`,
+          `${system} failed at ${step.name}: ${describeError(error)}\n${log.join("\n")}\n${state}`,
         );
       } finally {
         if (panelId) {
