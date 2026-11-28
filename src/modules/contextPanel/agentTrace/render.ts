@@ -93,6 +93,14 @@ import {
   renderStreamingMarkdownInto,
 } from "../streamingMarkdown";
 import { sanitizeText } from "../../../utils/textSanitization";
+import { imageArtifactsToGeneratedImages } from "./imageArtifacts";
+import type { AnswerFigureIndex } from "../../../agent/figures/answerFigures";
+import {
+  answerFigureIndexKey,
+  figureActionStatusReporter,
+  placedAnswerFigurePaths,
+  renderAnswerFigureTokens,
+} from "../answerFigureBlocks";
 import type { Message, PaperContextRef } from "../types";
 import { createWebFaviconImage } from "../webFavicon";
 import {
@@ -282,6 +290,8 @@ type RenderAgentTraceParams = {
    * viewer must not be able to approve or cancel another chat's action.
    */
   readOnly?: boolean;
+  /** The figures the conversation's tools returned, for `[[figure:ID]]`. */
+  answerFigures?: AnswerFigureIndex;
 };
 
 /** Disable every control of an approval card; it stays visible as history. */
@@ -4151,113 +4161,6 @@ function normalizeMcpToolName(value: string): string {
   return match?.[1] || clean;
 }
 
-type ImageAgentToolArtifact = Extract<AgentToolArtifact, { kind: "image" }>;
-
-function normalizeImageArtifacts(artifacts: unknown): ImageAgentToolArtifact[] {
-  if (!Array.isArray(artifacts)) return [];
-  const images: ImageAgentToolArtifact[] = [];
-  const seenPaths = new Set<string>();
-  for (const artifact of artifacts) {
-    if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) {
-      continue;
-    }
-    const record = artifact as Partial<ImageAgentToolArtifact>;
-    const storedPath =
-      typeof record.storedPath === "string" ? record.storedPath.trim() : "";
-    const mimeType =
-      typeof record.mimeType === "string" ? record.mimeType.trim() : "";
-    if (record.kind !== "image" || !storedPath || !/^image\//i.test(mimeType)) {
-      continue;
-    }
-    if (seenPaths.has(storedPath)) continue;
-    seenPaths.add(storedPath);
-    images.push({
-      kind: "image",
-      mimeType,
-      storedPath,
-      ...(typeof record.contentHash === "string" && record.contentHash.trim()
-        ? { contentHash: record.contentHash.trim() }
-        : {}),
-      ...(typeof record.title === "string" && record.title.trim()
-        ? { title: sanitizeText(record.title).trim() }
-        : {}),
-      ...(Number.isFinite(record.pageIndex)
-        ? { pageIndex: Math.floor(Number(record.pageIndex)) }
-        : {}),
-      ...(typeof record.pageLabel === "string" && record.pageLabel.trim()
-        ? { pageLabel: sanitizeText(record.pageLabel).trim() }
-        : {}),
-      ...(record.paperContext ? { paperContext: record.paperContext } : {}),
-    });
-  }
-  return images;
-}
-
-function imageArtifactLabel(artifact: ImageAgentToolArtifact): string {
-  const title = sanitizeText(artifact.title || "").trim();
-  if (title) return title;
-  const basename = sanitizeText(
-    compactCodexNativePathBasename(artifact.storedPath),
-  );
-  if (basename) return basename;
-  const pageLabel = sanitizeText(artifact.pageLabel || "").trim();
-  return pageLabel ? `Page ${pageLabel}` : "Image artifact";
-}
-
-function imageArtifactTooltip(artifact: ImageAgentToolArtifact): string {
-  const parts = [
-    artifact.paperContext?.title,
-    artifact.pageLabel ? `Page ${artifact.pageLabel}` : "",
-    artifact.storedPath,
-  ]
-    .map((part) => sanitizeText(part || "").trim())
-    .filter(Boolean);
-  return parts.join(" · ");
-}
-
-/** The page and paper an image artifact came from, for its figure box. */
-function imageArtifactFigure(
-  artifact: ImageAgentToolArtifact,
-): GeneratedChatImage["figure"] | undefined {
-  const paper = artifact.paperContext;
-  const itemId = Math.floor(Number(paper?.itemId));
-  const contextItemId = Math.floor(Number(paper?.contextItemId));
-  const pageIndex = Number.isFinite(artifact.pageIndex)
-    ? Math.floor(Number(artifact.pageIndex))
-    : undefined;
-  const pageLabel = artifact.pageLabel?.trim();
-  const title = sanitizeText(paper?.title || "").trim();
-  const figure: NonNullable<GeneratedChatImage["figure"]> = {
-    ...(pageIndex !== undefined && pageIndex >= 0 ? { pageIndex } : {}),
-    ...(pageLabel ? { pageLabel } : {}),
-    ...(itemId > 0 && contextItemId > 0
-      ? {
-          paper: { itemId, contextItemId, ...(title ? { title } : {}) },
-        }
-      : {}),
-  };
-  return Object.keys(figure).length ? figure : undefined;
-}
-
-function imageArtifactsToGeneratedImages(
-  artifacts: unknown,
-  keyPrefix: string,
-): GeneratedChatImage[] {
-  return normalizeImageArtifacts(artifacts).map((artifact, index) => ({
-    id: `${keyPrefix}:${index}:${artifact.storedPath}${
-      artifact.contentHash ? `:${artifact.contentHash}` : ""
-    }`.slice(0, 200),
-    label: imageArtifactLabel(artifact),
-    path: artifact.storedPath,
-    ...(imageArtifactTooltip(artifact)
-      ? { revisedPrompt: imageArtifactTooltip(artifact) }
-      : {}),
-    ...(imageArtifactFigure(artifact)
-      ? { figure: imageArtifactFigure(artifact) }
-      : {}),
-  }));
-}
-
 /**
  * Whether a result's own content (or a call's own input) says it ran in
  * figure mode. The event decides, not the tool's name.
@@ -5703,22 +5606,6 @@ function createTraceStageGrouper(items: AgentTraceDisplayItem[]) {
   };
 }
 
-/** Reports a figure action's result in the panel's status line, if any. */
-function figureActionStatusReporter(
-  doc: Document,
-  anchor: HTMLElement,
-): (message: string, level: "ready" | "warning" | "error") => void {
-  return (message, level) => {
-    // Look up at click time: the document can hold more than one panel, and
-    // the strip may have moved since it was built.
-    const root = anchor.closest?.("#llm-main") as HTMLElement | null;
-    const status = (root || doc).querySelector(
-      "#llm-status",
-    ) as HTMLElement | null;
-    if (status) setStatus(status, message, level);
-  };
-}
-
 function collectDisplayItemFigureImages(
   items: readonly AgentTraceDisplayItem[],
 ): GeneratedChatImage[] {
@@ -5727,6 +5614,18 @@ function collectDisplayItemFigureImages(
     if (item.type === "image_grid" && item.figures) images.push(...item.images);
   });
   return images;
+}
+
+/** The text of the trace's answer and message items, where tokens live. */
+function collectDisplayItemTexts(
+  items: readonly AgentTraceDisplayItem[],
+): string[] {
+  const texts: string[] = [];
+  forEachAgentTraceDisplayItem(items, (item) => {
+    if (item.type === "inline_text" || item.type === "message")
+      texts.push(item.text);
+  });
+  return texts;
 }
 
 /**
@@ -6996,6 +6895,7 @@ export function renderAgentTrace({
   actionCardNavigation,
   actionSummaryHost,
   readOnly,
+  answerFigures,
 }: RenderAgentTraceParams): HTMLElement | null {
   const renderPendingCard = (
     pendingAction: Parameters<typeof renderPendingActionCard>[1],
@@ -7004,6 +6904,7 @@ export function renderAgentTrace({
     return readOnly ? lockPendingActionCard(card) : card;
   };
   const runId = message.agentRunId?.trim() || "pending";
+  const answerFiguresKey = answerFigureIndexKey(answerFigures);
   // Temporary native events remain visible until the durable run is loaded.
   // The caller supplies this callback only while that run is absent from cache.
   onTraceMissing?.();
@@ -7214,8 +7115,12 @@ export function renderAgentTrace({
       if (
         itemEntry.type === "inline_text" ||
         (itemEntry.type === "message" && itemEntry.markdown)
-      )
+      ) {
         currentSignature += `:${view.formattingVersion || 0}`;
+        // Placed figures appear when the text finishes or their crops load.
+        if (itemEntry.text.includes("[[figure:"))
+          currentSignature += `:${message.streaming ? "streaming" : "done"}:${answerFiguresKey}`;
+      }
       const old = view.items.get(currentKey);
       if (
         old?.signature === currentSignature &&
@@ -7251,6 +7156,8 @@ export function renderAgentTrace({
         bindQuoteRenderOccurrences(inlineEl, occurrences);
         try {
           renderRenderedMarkdownInto(inlineEl, inlineText, doc);
+          if (!message.streaming)
+            renderAnswerFigureTokens(inlineEl, answerFigures, doc);
         } catch {
           inlineEl.textContent = inlineText;
         }
@@ -7277,6 +7184,8 @@ export function renderAgentTrace({
             renderRenderedMarkdownInto(messageEl, markdownText, doc, {
               sideItems: false,
             });
+            if (!message.streaming)
+              renderAnswerFigureTokens(messageEl, answerFigures, doc);
           } catch {
             messageEl.textContent = markdownText;
           }
@@ -7597,10 +7506,16 @@ export function renderAgentTrace({
   // answer. A crop the answer already shows is left to the answer. The node
   // is kept while its images are unchanged, so a streaming frame does not
   // reload the pictures.
-  // Follow-up: the inline [[figure:ID]] block passes the paths it renders.
+  // A finished answer shows the figures it places; while it streams its
+  // tokens are hidden, so the strip keeps every crop until it finishes.
   const stripImages = selectFigureStripImages(
     collectDisplayItemFigureImages(processItems),
-    new Set<string>(),
+    message.streaming
+      ? new Set<string>()
+      : placedAnswerFigurePaths(
+          [message.text || "", ...collectDisplayItemTexts(processItems)],
+          answerFigures,
+        ),
   );
   if (!stripImages.length) {
     view.figures?.node.remove();

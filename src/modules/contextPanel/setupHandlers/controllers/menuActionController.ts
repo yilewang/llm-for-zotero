@@ -3,12 +3,14 @@ import {
   copyGeneratedImageToClipboard,
   copyRenderedMarkdownToClipboard,
   copyTextToClipboard,
+  getConversationAnswerFiguresForKey,
 } from "../../chat";
 import {
   buildChatHistoryNotePayload,
   createAssistantResponseNote,
   createNoteFromChatHistory,
   createStandaloneNoteFromChatHistory,
+  expandMessagesAnswerFigures,
 } from "../../notes";
 import { isGlobalPortalItem } from "../../../../services/context/portalItems";
 import { isRuntimeGlobalPortalItem } from "../../../../services/context/runtimePortalItems";
@@ -177,6 +179,7 @@ async function copyResponseTarget(
       deps.body,
       target.contentText,
       target.quoteCitations,
+      target.answerFigures,
     );
     setStatusMessage(t("Copied response"), "ready");
   } else if (target.generatedImages?.length) {
@@ -275,6 +278,7 @@ async function saveResponseTargetAsNoteOnce(
     paperContexts,
     quoteCitations,
     generatedImages,
+    answerFigures,
   } = target;
   if (!targetItem || (!contentText && !generatedImages?.length)) {
     deps.logError("LLM: Note save - missing item or response content", null);
@@ -302,6 +306,7 @@ async function saveResponseTargetAsNoteOnce(
         quoteCitations,
         generatedImages,
         figureRender,
+        answerFigures,
       });
       setStatusMessage(
         t(
@@ -322,6 +327,7 @@ async function saveResponseTargetAsNoteOnce(
       quoteCitations,
       generatedImages,
       figureRender,
+      answerFigures,
     });
     setStatusMessage(
       t(
@@ -608,7 +614,10 @@ export function attachMenuActionController(
       }
       const conversationKey = deps.getConversationKey(item);
       const payload = buildChatHistoryNotePayload(
-        deps.getHistory(conversationKey),
+        expandMessagesAnswerFigures(
+          deps.getHistory(conversationKey),
+          getConversationAnswerFiguresForKey(conversationKey),
+        ),
       );
       if (!payload.noteText) {
         setStatusMessage(t("No chat history detected."), "ready");
@@ -642,16 +651,20 @@ export function attachMenuActionController(
           setStatusMessage(t("No chat history detected."), "ready");
           return;
         }
+        const answerFigures =
+          getConversationAnswerFiguresForKey(conversationKey);
         const result = deps.isGlobalMode()
           ? await createStandaloneNoteFromChatHistory(
               currentLibraryID,
               history,
               {
                 figureRender: buildNoteFigureRenderOptions(deps),
+                answerFigures,
               },
             )
           : await createNoteFromChatHistory(currentItem, history, {
               figureRender: buildNoteFigureRenderOptions(deps),
+              answerFigures,
             });
         setStatusMessage(
           t(

@@ -1824,6 +1824,7 @@ const zhCN: Record<string, string> = {
   "Copy HTML": "复制 HTML",
   "Save as image": "另存为图片",
   "Copy image": "复制图片",
+  "This figure's image is no longer available.": "此图的图像已不可用。",
   "Save image": "保存图片",
   "Go to page": "转到页面",
   "Copy table": "复制表格",

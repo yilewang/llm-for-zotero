@@ -170,11 +170,12 @@ export function indexAnswerCitations(
 }
 
 /**
- * A citation or quote token still being written at the end of streamed text
- * ("… [[cite:Q_1", "… [[quo"), with the spaces before it.
+ * A citation, quote or figure token still being written at the end of
+ * streamed text ("… [[cite:Q_1", "… [[quo", "… [[figure:F_"), with the
+ * spaces before it.
  */
 const PARTIAL_TRAILING_TOKEN =
-  /[ \t]*\[\[(?:c(?:i(?:t(?:e(?::[^\]\n]*\]?)?)?)?)?|q(?:u(?:o(?:t(?:e(?::[^\]\n]*\]?)?)?)?)?)?)?$/;
+  /[ \t]*\[\[(?:c(?:i(?:t(?:e(?::[^\]\n]*\]?)?)?)?)?|q(?:u(?:o(?:t(?:e(?::[^\]\n]*\]?)?)?)?)?)?|f(?:i(?:g(?:u(?:r(?:e(?::[^\]\n]*\]?)?)?)?)?)?)?)?$/;
 
 export function stripPartialTrailingCitationToken(text: string): string {
   return text.replace(PARTIAL_TRAILING_TOKEN, "");
