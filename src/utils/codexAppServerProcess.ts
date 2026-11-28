@@ -249,6 +249,7 @@ export class CodexAppServerProcess {
   private activeTurnCount = 0;
   private destroyWhenIdleRequested = false;
   private serverVersion: [number, number, number] | null = null;
+  private launchFingerprint: CodexLaunchFingerprint | null = null;
   private injectItemsSupport: CodexAppServerInjectItemsSupport = "unknown";
   private protocolInitialized = false;
 
@@ -287,6 +288,12 @@ export class CodexAppServerProcess {
 
     const invocation = await buildCodexLaunchInvocation(binary, info);
     const { command, args } = invocation;
+    // Read before the launch, so an upgrade that lands during startup still
+    // counts as a change on the next use.
+    const launchFingerprint = await readCodexLaunchFingerprint([
+      binary,
+      command,
+    ]);
     let environment = invocation.environment;
     const codexHome = getCodexHomePref();
     if (codexHome) await assertCodexHomeFolder(codexHome);
@@ -309,6 +316,7 @@ export class CodexAppServerProcess {
       proc,
       formatLaunchDescription(command, args),
     );
+    instance.launchFingerprint = launchFingerprint;
     instance.connection.start();
     try {
       await instance.initialize();
@@ -527,6 +535,19 @@ export class CodexAppServerProcess {
 
   getActiveTurnCount(): number {
     return this.activeTurnCount;
+  }
+
+  /**
+   * True when the Codex install this process was started from has changed
+   * on disk since, as an upgrade does. The running process then starts the
+   * new install's helper programs (`codex-code-mode-host`) from beside its
+   * original path, and their protocol no longer matches its own.
+   */
+  async hasLaunchBinaryChanged(): Promise<boolean> {
+    const launched = this.launchFingerprint;
+    if (!launched) return false;
+    const current = await readCodexLaunchFingerprint(launched.paths);
+    return current !== null && current.signature !== launched.signature;
   }
 
   /** Destroys the process now, or as soon as its last live turn ends. */
@@ -2822,6 +2843,40 @@ export async function destroyAllCachedCodexAppServerProcesses(): Promise<void> {
   await processPool.destroyAll();
 }
 
+type CodexLaunchFingerprint = {
+  /** The paths as launched; each is resolved again when read. */
+  paths: string[];
+  signature: string;
+};
+
+/**
+ * Where each launch path leads now (following symbolic links, as a
+ * Homebrew upgrade relinks them) and that file's size and times, as one
+ * comparable signature. A path that does not stat (a bare command name) is
+ * recorded as such. Null when this Gecko has no stat, so nothing is ever
+ * reported as changed.
+ */
+async function readCodexLaunchFingerprint(
+  paths: string[],
+): Promise<CodexLaunchFingerprint | null> {
+  const io = getIOUtils();
+  if (!io?.stat) return null;
+  const launchPaths = uniquePaths(paths);
+  const parts: string[] = [];
+  for (const path of launchPaths) {
+    const target = resolveRealPath(path) || path;
+    try {
+      const stat = await io.stat(target);
+      parts.push(
+        [target, stat.size, stat.lastModified, stat.creationTime].join("|"),
+      );
+    } catch {
+      parts.push(`${target}|absent`);
+    }
+  }
+  return { paths: launchPaths, signature: parts.join("\n") };
+}
+
 function buildProcessCacheKey(
   cacheKey: string,
   options: CodexAppServerProcessOptions = {},
@@ -2911,11 +2966,24 @@ export async function runCodexAppServerTurnOnCachedProcess<T>(
   );
 }
 
+/**
+ * The cached process for the cache key, started on first use. A process
+ * whose Codex install changed on disk (an upgrade) is replaced: new work
+ * starts on the upgraded binary, and the old process stops once the turns
+ * still running on it end.
+ */
 export async function getOrCreateCodexAppServerProcess(
   cacheKey: string,
   options: CodexAppServerProcessOptions = {},
 ): Promise<CodexAppServerProcess> {
-  return processPool.get(buildProcessCacheKey(cacheKey, options), () =>
-    CodexAppServerProcess.spawn(options),
-  );
+  const poolKey = buildProcessCacheKey(cacheKey, options);
+  const pooled = processPool.current(poolKey);
+  if (pooled && (await pooled.hasLaunchBinaryChanged())) {
+    appLogger.info(
+      "Codex changed on disk since its app-server started; starting the new version",
+    );
+    processPool.detach(poolKey, pooled);
+    pooled.destroyWhenIdle();
+  }
+  return processPool.get(poolKey, () => CodexAppServerProcess.spawn(options));
 }
