@@ -2347,14 +2347,33 @@ def crop_image(
     page: dict[str, Any],
     margin_px: int,
 ) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    """The figure's rect plus a white margin. The margin is only white
+    space: on each side it stops short of page text outside the figure,
+    such as a caption set close below it."""
     sx = image.width / page["width"]
     sy = image.height / page["height"]
     left, top, right, bottom = scale_rect(rect, sx, sy)
+    room = {"left": left, "top": top, "right": image.width - right, "bottom": image.height - bottom}
+    for box in page.get("texts", []):
+        text = box.rect
+        if intersect_area(text, rect) > 0:
+            continue
+        beside_rows = text.top < rect.bottom and text.bottom > rect.top
+        beside_columns = text.left < rect.right and text.right > rect.left
+        if beside_columns and text.top >= rect.bottom:
+            room["bottom"] = min(room["bottom"], math.floor(text.top * sy) - bottom - 1)
+        elif beside_columns and text.bottom <= rect.top:
+            room["top"] = min(room["top"], top - math.ceil(text.bottom * sy) - 1)
+        elif beside_rows and text.left >= rect.right:
+            room["right"] = min(room["right"], math.floor(text.left * sx) - right - 1)
+        elif beside_rows and text.right <= rect.left:
+            room["left"] = min(room["left"], left - math.ceil(text.right * sx) - 1)
+    pad = {side: max(0, min(margin_px, space)) for side, space in room.items()}
     bbox = (
-        max(0, left - margin_px),
-        max(0, top - margin_px),
-        min(image.width, right + margin_px),
-        min(image.height, bottom + margin_px),
+        max(0, left - pad["left"]),
+        max(0, top - pad["top"]),
+        min(image.width, right + pad["right"]),
+        min(image.height, bottom + pad["bottom"]),
     )
     return image.crop(bbox), bbox
 
