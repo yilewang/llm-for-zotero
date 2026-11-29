@@ -19,6 +19,8 @@ import {
   type ReplaceNoteSelectionInput,
 } from "./actions/replaceNoteSelection";
 import { undoNoteChange } from "./actions/undoNoteChange";
+import { readTurnSafetyLimits } from "./loop/turnSafetyPrefs";
+import { getNumberPref } from "../shared/zoteroPrefs";
 import { initAgentEvidenceStore } from "./context/cacheManagement";
 import { initAgentCoverageStore } from "./context/coverageLedger";
 import { setLibraryOverviewGateway } from "./context/libraryOverview";
@@ -122,6 +124,7 @@ async function createAgentSubsystemRuntime(
   const nextRuntime = new AgentRuntime({
     registry: toolRegistry,
     adapterFactory: (request) => createAgentModelAdapter(request),
+    turnLimitsResolver: () => readTurnSafetyLimits(getNumberPref),
     paperContextResolver: (selector) =>
       zoteroGateway.resolvePaperContextTarget(selector),
     resolveTurnScopePapers: async (request) => {

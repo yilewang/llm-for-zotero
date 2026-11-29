@@ -22,6 +22,8 @@ import { ZoteroGateway } from "../../agent/services/zoteroGateway";
 import { AnthropicMessagesAgentAdapter } from "../../agent/model/anthropicMessages";
 import type { AgentStepParams } from "../../agent/model/adapter";
 import type { TurnSafetyLimits } from "../../agent/loop/turnBoundary";
+import { readTurnSafetyLimits } from "../../agent/loop/turnSafetyPrefs";
+import { getNumberPref } from "./prefHelpers";
 import type { CollectionContextRef } from "../../shared/types";
 import type { TaskPaperScopeSet } from "../../agent/context/taskPaperScopeListing";
 import type {
@@ -37,6 +39,7 @@ import {
 
 export type StopRuleScenario =
   | "runaway_search"
+  | "configured_wall_clock"
   | "late_find"
   | "non_library_work"
   | "early_not_found"
@@ -190,6 +193,9 @@ async function stopRuleTurn(
     ...(input.scope ? { resolveTurnScopePapers: async () => input.scope } : {}),
     ...(input.now ? { now: input.now } : {}),
     ...(input.turnLimits ? { turnLimits: input.turnLimits } : {}),
+    ...(!input.turnLimits
+      ? { turnLimitsResolver: () => readTurnSafetyLimits(getNumberPref) }
+      : {}),
     // The retry policy's waits are its own; the scenarios need its order.
     modelRetryBackoffMs: input.retryBackoffMs ?? [0, 0],
     adapterFactory: (request) => {
@@ -584,6 +590,18 @@ export async function exerciseAgentStopRules(
       // 7. A long job that keeps settling papers runs past every per-turn
       // limit, the clock included, and never stops budget_reached; the same
       // job stops once its papers stop settling.
+      case "configured_wall_clock": {
+        let clock = 0;
+        const turn = await stopRuleTurn(panel, {
+          question: "Run until the configured wall-clock limit stops the turn.",
+          now: () => clock,
+          step: (_messages, _params, index) => {
+            clock += 60_000;
+            return searchRound(index);
+          },
+        });
+        return { turn };
+      }
       case "long_job_clock": {
         const papers = input.papers || [];
         const collection = input.collection!;

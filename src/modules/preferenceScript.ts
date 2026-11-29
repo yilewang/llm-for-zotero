@@ -115,6 +115,10 @@ import {
   setOriginalAgentPermissionMode,
 } from "../agent/originalAgentPermissionMode";
 import {
+  readTurnSafetyPref,
+  TURN_SAFETY_PREF_SPECS,
+} from "../agent/loop/turnSafetyPrefs";
+import {
   startCopilotDeviceFlow,
   pollCopilotDeviceAuth,
   resolveCopilotAccessToken,
@@ -155,11 +159,13 @@ import {
   getMessageLineSpacingPref,
   getMessageParagraphSpacingPref,
   getMessageWordSpacingPref,
+  getNumberPref,
   setFontScalePref,
   setMessageFontFamilyPref,
   setMessageLineSpacingPref,
   setMessageParagraphSpacingPref,
   setMessageWordSpacingPref,
+  setNumberPref,
 } from "./contextPanel/prefHelpers";
 import {
   setPanelFontScalePercent,
@@ -5635,6 +5641,36 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         ),
       );
       updateOriginalPermissionDescription();
+    });
+  }
+  for (const spec of TURN_SAFETY_PREF_SPECS) {
+    const input = doc.querySelector(
+      `#${config.addonRef}-${spec.elementSuffix}`,
+    ) as HTMLInputElement | null;
+    if (!input) continue;
+    input.min = String(spec.min);
+    input.max = String(spec.max);
+    input.step = "1";
+    input.value = String(readTurnSafetyPref(spec, getNumberPref));
+    input.addEventListener("change", () => {
+      const stored = readTurnSafetyPref(spec, getNumberPref);
+      const raw = `${input.value ?? ""}`.trim();
+      const next = raw ? Number(raw) : NaN;
+      if (
+        !Number.isFinite(next) ||
+        next < spec.min ||
+        next > spec.max ||
+        Math.round(next) !== next
+      ) {
+        input.value = String(stored);
+        return;
+      }
+      const normalized = Math.min(
+        spec.max,
+        Math.max(spec.min, Math.round(next)),
+      );
+      setNumberPref(spec.pref, normalized);
+      input.value = String(normalized);
     });
   }
   if (claudeCodeModelSelect) {

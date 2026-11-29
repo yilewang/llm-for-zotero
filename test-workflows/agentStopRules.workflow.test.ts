@@ -6,6 +6,10 @@
  */
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import {
+  getNumberPref,
+  setNumberPref,
+} from "../src/modules/contextPanel/prefHelpers";
 
 /** W and S of turnBoundary.ts. */
 const W = 8;
@@ -154,7 +158,44 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("7. a long job that keeps settling papers runs past every per-turn limit, its clock included", async function () {
+  it("7. the configured wall-clock limit stops at the preference boundary", async function () {
+    const prefName = "agentTurnSafetyWallClockMinutes";
+    const previous = getNumberPref(prefName);
+    try {
+      setNumberPref(prefName, 1);
+      await withPanel(async (panelId) => {
+        const result = (await scenario(
+          panelId,
+          "configured_wall_clock",
+        )) as any;
+        assert.equal(result.turn.steps, 1, JSON.stringify(result.turn));
+        assert.equal(
+          result.turn.stopRule,
+          "budget_reached",
+          JSON.stringify(result.turn),
+        );
+        assert.equal(
+          result.turn.runStatus,
+          "failed",
+          JSON.stringify(result.turn),
+        );
+        assert.equal(
+          result.turn.end,
+          "interrupted",
+          JSON.stringify(result.turn),
+        );
+        assert.include(
+          result.turn.chatText,
+          "continue",
+          JSON.stringify(result.turn),
+        );
+      });
+    } finally {
+      setNumberPref(prefName, previous ?? 30);
+    }
+  });
+
+  it("8. a long job that keeps settling papers runs past every per-turn limit, its clock included", async function () {
     const libraryID = Zotero.Libraries.userLibraryID;
     const folder = new Zotero.Collection();
     (folder as { libraryID: number }).libraryID = libraryID;
@@ -200,7 +241,7 @@ describe("workflow: agent stop rules", function () {
     }
   });
 
-  it("8. final_only over an Anthropic tool history keeps the tools and sets tool_choice none", async function () {
+  it("9. final_only over an Anthropic tool history keeps the tools and sets tool_choice none", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "anthropic_final_only")) as any;
       const report = JSON.stringify({
@@ -234,7 +275,7 @@ describe("workflow: agent stop rules", function () {
   /** A turn record without its long prompt texts, for an assertion report. */
   const brief = (turn: any) => ({ ...turn, prompts: undefined });
 
-  it("9. a runaway of one call, or 1.4 calls, a round still ends with an answer written without tools", async function () {
+  it("10. a runaway of one call, or 1.4 calls, a round still ends with an answer written without tools", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "runaway_few_calls")) as any;
       for (const turn of [result.one, result.mixed]) {
@@ -253,7 +294,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("10. one checkpoint per turn: reading a lookalike after it, then searching again, leads to the answer without tools", async function () {
+  it("11. one checkpoint per turn: reading a lookalike after it, then searching again, leads to the answer without tools", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(
         panelId,
@@ -273,7 +314,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("11. a final-only step that still calls tools is refused once, then the host answers from its record", async function () {
+  it("12. a final-only step that still calls tools is refused once, then the host answers from its record", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "final_only_refusal")) as any;
       const stubborn = JSON.stringify(brief(result.stubborn));
@@ -291,7 +332,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("12. a provider that rejects tool_choice none with HTTP 400 gets the step again with its default choice", async function () {
+  it("13. a provider that rejects tool_choice none with HTTP 400 gets the step again with its default choice", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "tool_choice_rejected")) as any;
       const report = JSON.stringify(brief(result.turn));
@@ -310,7 +351,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("13. a final-only 'not in your library' answer is accepted as written, without a send-back", async function () {
+  it("14. a final-only 'not in your library' answer is accepted as written, without a send-back", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "final_only_absence")) as any;
       const report = JSON.stringify(brief(result.turn));
@@ -321,7 +362,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("14. a prompt the provider calls too long is compacted once; too long again, the turn stops resumable", async function () {
+  it("15. a prompt the provider calls too long is compacted once; too long again, the turn stops resumable", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "prompt_too_long")) as any;
       const report = JSON.stringify({
@@ -343,7 +384,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("15. Stop during a retry wait ends the turn at once", async function () {
+  it("16. Stop during a retry wait ends the turn at once", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "abort_during_backoff")) as any;
       const report = JSON.stringify({ ...result, turn: brief(result.turn) });
@@ -354,7 +395,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("16. a long job stopped mid-page by its safety limit resumes on 'continue' with no paper noted twice", async function () {
+  it("17. a long job stopped mid-page by its safety limit resumes on 'continue' with no paper noted twice", async function () {
     const libraryID = Zotero.Libraries.userLibraryID;
     const folder = new Zotero.Collection();
     (folder as { libraryID: number }).libraryID = libraryID;
@@ -407,7 +448,7 @@ describe("workflow: agent stop rules", function () {
     }
   });
 
-  it("17. a final-only reply with thinking and no text is asked once more, then the host answers; never an empty answer", async function () {
+  it("18. a final-only reply with thinking and no text is asked once more, then the host answers; never an empty answer", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "final_only_empty")) as any;
       const silent = JSON.stringify(brief(result.silent));
@@ -425,7 +466,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("18. twenty read-only scripts with new results get no checkpoint; twenty with the same result still reach it", async function () {
+  it("19. twenty read-only scripts with new results get no checkpoint; twenty with the same result still reach it", async function () {
     await withPanel(async (panelId) => {
       const result = (await scenario(panelId, "scripted_analysis")) as any;
       const distinct = JSON.stringify(brief(result.distinct));
@@ -453,7 +494,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("19. a step past its tool-call limit runs the first eight, a write among them, and not the ninth; the next step makes it", async function () {
+  it("20. a step past its tool-call limit runs the first eight, a write among them, and not the ninth; the next step makes it", async function () {
     await withPanel(async (panelId, paper) => {
       const result = (await scenario(panelId, "step_past_tool_limit")) as any;
       const report = JSON.stringify({ ...result, turn: brief(result.turn) });

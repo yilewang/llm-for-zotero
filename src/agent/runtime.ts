@@ -289,6 +289,8 @@ type AgentRuntimeDeps = {
    * unless a test exercises a limit without a hundred model steps.
    */
   turnLimits?: Partial<TurnSafetyLimits>;
+  /** Resolve live preference-backed safety limits at each model round. */
+  turnLimitsResolver?: () => Partial<TurnSafetyLimits>;
   /**
    * The waits before the retries of a failed model step (Rule 4); the
    * defaults unless a test exercises the retries without waiting.
@@ -602,6 +604,7 @@ export class AgentRuntime {
   private readonly resolveTurnScopePapers?: AgentRuntimeDeps["resolveTurnScopePapers"];
   private readonly stoppedRunWaitMs: number;
   private readonly turnLimits?: Partial<TurnSafetyLimits>;
+  private readonly turnLimitsResolver?: () => Partial<TurnSafetyLimits>;
   private readonly modelRetryBackoffMs?: readonly number[];
   private readonly pastConversationSource?: PastConversationSource;
   private readonly pendingConfirmations = new Map<
@@ -619,6 +622,7 @@ export class AgentRuntime {
     this.resolveTurnScopePapers = deps.resolveTurnScopePapers;
     this.stoppedRunWaitMs = deps.stoppedRunWaitMs ?? STOPPED_RUN_WAIT_MS;
     this.turnLimits = deps.turnLimits;
+    this.turnLimitsResolver = deps.turnLimitsResolver;
     this.modelRetryBackoffMs = deps.modelRetryBackoffMs;
     this.pastConversationSource = deps.pastConversationSource;
   }
@@ -3318,6 +3322,9 @@ export class AgentRuntime {
           if (round > 1 && lastClassifiedRound < round - 1)
             await publishRoundProgress(turnBoundary.noToolRound(round - 1));
           // Rule 3: a per-turn safety limit stops the turn, resumable.
+          turnBoundary.updateSafetyLimits(
+            this.turnLimitsResolver?.() ?? this.turnLimits,
+          );
           if (
             !params.signal?.aborted &&
             turnBoundary.beforeModelCall({

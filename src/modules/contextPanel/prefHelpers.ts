@@ -27,6 +27,10 @@ import type {
   ReasoningLevelSelection,
 } from "./types";
 import {
+  getNumberPref as getSharedNumberPref,
+  setNumberPref as setSharedNumberPref,
+} from "../../shared/zoteroPrefs";
+import {
   panelFontScalePercent,
   messageLineSpacingPercent,
   messageParagraphSpacingPx,
@@ -80,12 +84,11 @@ export function setStringPref(key: string, value: string): void {
 }
 
 export function getNumberPref(key: string): number | null {
-  const value = getZoteroPrefs()?.get?.(`${config.prefsPrefix}.${key}`, true);
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  return getSharedNumberPref(key);
 }
 
 export function setNumberPref(key: string, value: number): void {
-  getZoteroPrefs()?.set?.(`${config.prefsPrefix}.${key}`, value, true);
+  setSharedNumberPref(key, value);
 }
 
 /** Clears a user value so the pref reads its default again. */

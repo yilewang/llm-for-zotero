@@ -10,7 +10,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
 import {
   WORKFLOW_TEST_DIR,
@@ -32,13 +32,37 @@ import { readFileMarker, unitStem } from "./workflow-test-file-tracker.mjs";
 // Every selected file runs, even after a failure. At the end the runner lists
 // the files that passed, failed, were skipped or never ran, and prints a
 // command that reruns only the failed and unrun files.
-const command = process.platform === "win32" ? "npx.cmd" : "npx";
-const args = ["zotero-plugin", "test", "--no-watch"];
+const posix = process.platform !== "win32";
+const npmExecPath = process.env.npm_execpath;
+const winNpxCliCandidates =
+  process.platform === "win32"
+    ? [
+        npmExecPath ? resolve(dirname(npmExecPath), "npx-cli.js") : null,
+        resolve(
+          dirname(process.execPath),
+          "node_modules",
+          "npm",
+          "bin",
+          "npx-cli.js",
+        ),
+      ].filter(Boolean)
+    : [];
+const winNpxCli =
+  winNpxCliCandidates.find((candidate) => existsSync(candidate)) ?? null;
+const command =
+  process.platform === "win32"
+    ? winNpxCli && existsSync(winNpxCli)
+      ? process.execPath
+      : "npx.cmd"
+    : "npx";
+const args =
+  process.platform === "win32" && winNpxCli && existsSync(winNpxCli)
+    ? [winNpxCli, "zotero-plugin", "test", "--no-watch"]
+    : ["zotero-plugin", "test", "--no-watch"];
 const argv = process.argv.slice(2);
 const webChatLive = argv.includes("--webchat-live");
 const agentLive = argv.includes("--agent-live");
 const bail = argv.includes("--bail");
-const posix = process.platform !== "win32";
 
 // After the last test reports, Zotero can take more than a minute to quit.
 // The result is already known by then, so we stop waiting after this long.
@@ -208,6 +232,7 @@ function runScaffold({ cwd, files, port, prefix }) {
     cwd,
     stdio: ["inherit", "pipe", "pipe"],
     detached: posix,
+    shell: command === "npx.cmd",
     env: {
       ...process.env,
       NODE_ENV: "test",

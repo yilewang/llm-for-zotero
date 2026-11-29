@@ -796,7 +796,7 @@ export type ModelFailureDecision =
  * decisions made from them. One instance per turn.
  */
 export class TurnBoundary {
-  private readonly limits: TurnSafetyLimits;
+  private limits: TurnSafetyLimits;
   private readonly backoff: readonly number[];
   private readonly navigationRoundsTrigger: number;
   private readonly navigationCallsTrigger: number;
@@ -891,6 +891,11 @@ export class TurnBoundary {
     this.modelCalls += 1;
     if (Number.isFinite(inputTokens) && inputTokens > 0)
       this.inputTokens += inputTokens;
+  }
+
+  /** Refresh user-configurable safety limits before the next model step. */
+  updateSafetyLimits(limits?: Partial<TurnSafetyLimits>): void {
+    this.limits = { ...this.limits, ...(limits || {}) };
   }
 
   /** Before a model step: whether a safety limit stops the turn. */
