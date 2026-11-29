@@ -733,4 +733,113 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       api.discardSidePanelConversation(side.conversationKey);
     });
   });
+
+  it("9: the panel and the window list an old chat behind more newer chats than one fixed-size list holds", async function () {
+    const paper = await createPaper("Unified History Old Chats");
+    const YEAR_AGO = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    const oldPaperChat = await seed({
+      system: "upstream",
+      kind: "paper",
+      paperItemId: paper.parentItemId,
+      userText: "unified-old-paper-chat",
+    });
+    const oldLibraryChat = await seed({
+      system: "upstream",
+      kind: "global",
+      userText: "unified-old-library-chat",
+    });
+    await Zotero.DB.queryAsync(
+      `UPDATE llm_for_zotero_paper_conversations
+          SET last_activity_at = ?, created_at = ?
+        WHERE conversation_key = ?`,
+      [YEAR_AGO, YEAR_AGO, oldPaperChat.conversationKey],
+    );
+    await Zotero.DB.queryAsync(
+      `UPDATE llm_for_zotero_global_conversations
+          SET last_activity_at = ?, created_at = ?
+        WHERE conversation_key = ?`,
+      [YEAR_AGO, YEAR_AGO, oldLibraryChat.conversationKey],
+    );
+    for (let index = 0; index < 60; index++) {
+      await seed({
+        system: "upstream",
+        kind: "paper",
+        paperItemId: paper.parentItemId,
+        userText: `unified-newer-paper-${index}`,
+      });
+    }
+    for (let index = 0; index < 110; index++) {
+      await seed({
+        system: "upstream",
+        kind: "global",
+        userText: `unified-newer-library-${index}`,
+      });
+    }
+    const keysOf = (rows: Array<{ conversationKey: number }>) =>
+      rows.map((row) => row.conversationKey);
+
+    // The panel's History menu: the paper's chats, then the library's.
+    const panel = await api.renderPanelForItem(paper.parentItemId);
+    let state = await api.getDiagnostics(panel.panelId);
+    assert.equal(state.conversationKind, "paper", message(state));
+    const paperRows = await api.listPanelHistory(panel.panelId);
+    assert.isAbove(paperRows.length, 60, `paper rows: ${paperRows.length}`);
+    assert.include(
+      keysOf(paperRows),
+      oldPaperChat.conversationKey,
+      `the panel's paper history has the old chat among ${paperRows.length}`,
+    );
+    state = await api.togglePanelConversationMode(panel.panelId);
+    assert.equal(state.conversationKind, "global", message(state));
+    const libraryRows = await api.listPanelHistory(panel.panelId, {
+      reopen: true,
+    });
+    assert.isAbove(
+      libraryRows.length,
+      110,
+      `library rows: ${libraryRows.length}`,
+    );
+    assert.include(
+      keysOf(libraryRows),
+      oldLibraryChat.conversationKey,
+      `the panel's library history has the old chat among ${libraryRows.length}`,
+    );
+
+    // The panel's Search history popup, before anything is typed.
+    const popupRows = await api.listPanelHistorySearchPopup(panel.panelId);
+    assert.includeMembers(
+      keysOf(popupRows),
+      [oldPaperChat.conversationKey, oldLibraryChat.conversationKey],
+      `the panel's search popup lists both old chats among ${popupRows.length}`,
+    );
+
+    // The window's sidebar list, on its paper tab and its library tab. A tab
+    // switch redraws the list after a load, so read until it settles.
+    const windowRowsWith = async (key: number) => {
+      let rows = await api.listStandaloneSidebarHistory();
+      const deadline = Date.now() + 8000;
+      while (!keysOf(rows).includes(key) && Date.now() < deadline) {
+        await Zotero.Promise.delay(100);
+        rows = await api.listStandaloneSidebarHistory();
+      }
+      return rows;
+    };
+    await api.openStandaloneForItem(paper.parentItemId);
+    await api.clickStandaloneTab("paper");
+    const windowPaperRows = await windowRowsWith(oldPaperChat.conversationKey);
+    assert.include(
+      keysOf(windowPaperRows),
+      oldPaperChat.conversationKey,
+      `the window's paper list has the old chat among ${windowPaperRows.length}`,
+    );
+    await api.clickStandaloneTab("open");
+    const windowLibraryRows = await windowRowsWith(
+      oldLibraryChat.conversationKey,
+    );
+    assert.include(
+      keysOf(windowLibraryRows),
+      oldLibraryChat.conversationKey,
+      `the window's library list has the old chat among ${windowLibraryRows.length}`,
+    );
+  });
 });

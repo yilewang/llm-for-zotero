@@ -10629,6 +10629,47 @@ async function listPanelHistory(
   return Array.from(seen.values());
 }
 
+/**
+ * Opens the panel's Search history popup from its History menu and reads
+ * the rows it lists before anything is typed.
+ */
+async function listPanelHistorySearchPopup(
+  panelId: string,
+): Promise<WorkflowTestHistoryRow[]> {
+  assertWorkflowTestEnabled();
+  const body = await openPanelHistoryMenu(panelId);
+  dispatchWorkflowClick(
+    body,
+    ".llm-history-menu-search-trigger",
+    "History search trigger",
+  );
+  const readRows = () =>
+    Array.from(
+      body.querySelectorAll(
+        ".llm-standalone-search-item[data-conversation-key]",
+      ),
+    ) as HTMLElement[];
+  // The popup fills after an async load: wait for rows (or its empty
+  // marker), then until the count holds still.
+  const deadline = Date.now() + 8000;
+  let count = -1;
+  while (Date.now() < deadline) {
+    const rows = readRows();
+    const settled =
+      rows.length > 0 || body.querySelector(".llm-standalone-search-empty");
+    if (settled && rows.length === count) break;
+    count = settled ? rows.length : -1;
+    await Zotero.Promise.delay(100);
+  }
+  const seen = new Map<number, WorkflowTestHistoryRow>();
+  for (const row of readRows()) {
+    const conversationKey = Number(row.dataset.conversationKey || 0);
+    if (!conversationKey) continue;
+    seen.set(conversationKey, readWorkflowHistoryRow(row, conversationKey));
+  }
+  return Array.from(seen.values());
+}
+
 /** One history row as the reader sees it: title, runtime name, draft. */
 function readWorkflowHistoryRow(
   row: HTMLElement,
@@ -13297,6 +13338,7 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseAssistantSelectionPromptDismissal,
     cleanupFixture,
     listPanelHistory,
+    listPanelHistorySearchPopup,
     seedHistoryConversation,
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,

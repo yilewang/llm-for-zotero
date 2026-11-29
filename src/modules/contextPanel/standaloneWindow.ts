@@ -3871,7 +3871,6 @@ function openChatWindowInstance(
                 scope: "global",
                 systems: getStandaloneHistorySystems(),
                 activeSystem: currentConversationSystem,
-                limit: 50,
               })
             ).map(toSidebarConversation);
             if (cancelled || mySeq !== sidebarRenderSeq) return;
@@ -3907,7 +3906,6 @@ function openChatWindowInstance(
                 paperItemID: paperID,
                 systems: getStandaloneHistorySystems(),
                 activeSystem: currentConversationSystem,
-                limit: 50,
               })
             ).map(toSidebarConversation);
             if (cancelled || mySeq !== sidebarRenderSeq) return;

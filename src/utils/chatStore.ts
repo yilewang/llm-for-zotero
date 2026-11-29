@@ -3629,13 +3629,15 @@ export async function createPaperConversation(
 export async function listPaperConversations(
   libraryID: number,
   paperItemID: number,
-  limit: number,
+  limit: number | null,
   includeEmpty = true,
 ): Promise<PaperConversationSummary[]> {
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   const normalizedPaperItemID = normalizePaperItemID(paperItemID);
   if (!normalizedLibraryID || !normalizedPaperItemID) return [];
-  const normalizedLimit = normalizeLimit(limit, 50);
+  const normalizedLimit = normalizeOptionalLimit(limit);
+  const params: unknown[] = [normalizedLibraryID, normalizedPaperItemID];
+  if (normalizedLimit) params.push(normalizedLimit);
 
   const rows = (await Zotero.DB.queryAsync(
     `SELECT pc.conversation_id AS conversationID,
@@ -3654,8 +3656,8 @@ export async function listPaperConversations(
        AND COALESCE(pc.webchat_session, 0) = 0
        ${includeEmpty ? "" : "AND COALESCE(pc.user_turn_count, 0) > 0"}
      ORDER BY lastActivityAt DESC, pc.conversation_key DESC
-     LIMIT ?`,
-    [normalizedLibraryID, normalizedPaperItemID, normalizedLimit],
+     ${normalizedLimit ? "LIMIT ?" : ""}`,
+    params,
   )) as PaperConversationSummaryRow[] | undefined;
 
   if (!rows?.length) return [];

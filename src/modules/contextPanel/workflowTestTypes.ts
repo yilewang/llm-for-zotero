@@ -2780,6 +2780,13 @@ export type WorkflowTestApi = {
     options?: { reopen?: boolean },
   ) => Promise<WorkflowTestHistoryRow[]>;
   /**
+   * Opens the panel's Search history popup from its History menu; the rows
+   * it lists before anything is typed.
+   */
+  listPanelHistorySearchPopup: (
+    panelId: string,
+  ) => Promise<WorkflowTestHistoryRow[]>;
+  /**
    * Writes a chat (one user turn and one answer) into a runtime's catalog
    * and message store directly, as a finished chat of that runtime would be
    * stored; no Codex or Claude Code process takes part.

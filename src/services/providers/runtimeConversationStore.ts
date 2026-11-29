@@ -874,7 +874,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function listPaperConversations(
     libraryID: number,
     paperItemID: number,
-    limit = 50,
+    limit: number | null = 50,
   ): Promise<RuntimeConversationSummary[]> {
     return listConversations({
       libraryID,

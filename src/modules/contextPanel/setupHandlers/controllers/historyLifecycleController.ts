@@ -839,23 +839,17 @@ export function createHistoryLifecycleController(
     };
   };
 
-  // Every chat of the listed runtimes in this library, newest first; the
-  // search popup's list and the search fallbacks read it. Empty chats of
-  // other runtimes are left out (only the panel's own runtime shows drafts).
+  // Every chat of the listed runtimes in this library, however many, newest
+  // first; the search popup's list and the search fallbacks read it. Empty
+  // chats of other runtimes are left out (only the panel's own runtime shows
+  // drafts).
   const loadSearchableConversationHistory = async (
     libraryID: number,
-    options: {
-      limit?: number | null;
-      systems?: readonly ConversationSystem[];
-    } = {},
+    options: { systems?: readonly ConversationSystem[] } = {},
   ): Promise<ConversationHistoryEntry[]> => {
     const normalizedLibraryID =
       Number.isFinite(libraryID) && libraryID > 0 ? Math.floor(libraryID) : 0;
     if (!normalizedLibraryID) return [];
-    const searchLimit =
-      options.limit === null
-        ? null
-        : (options.limit ?? Math.max(GLOBAL_HISTORY_LIMIT, 100));
     const activeSystem = getConversationSystem();
     const systems = options.systems || deps.getHistorySystems();
     const loadSystemEntries = async (
@@ -865,7 +859,7 @@ export function createHistoryLifecycleController(
       if (isRuntimeSystem(system)) {
         const summaries = await loadAllRuntimeConversationHistory(system, {
           libraryID: normalizedLibraryID,
-          limit: searchLimit,
+          limit: null,
         });
         for (const summary of summaries) {
           const entry = createHistorySearchEntry({
@@ -886,7 +880,7 @@ export function createHistoryLifecycleController(
       }
       const summaries = await loadAllConversationHistory({
         libraryID: normalizedLibraryID,
-        limit: searchLimit,
+        limit: null,
       });
       for (const summary of summaries) {
         const entry = createHistorySearchEntry({
@@ -929,7 +923,7 @@ export function createHistoryLifecycleController(
       }
       return b.conversationKey - a.conversationKey;
     });
-    return searchLimit === null ? entries : entries.slice(0, searchLimit);
+    return entries;
   };
 
   const runHistorySearchDocumentLoads = async (
@@ -1080,7 +1074,6 @@ export function createHistoryLifecycleController(
     if (fallbackSystems.length) {
       const loadedEntries = (
         await loadSearchableConversationHistory(libraryID, {
-          limit: null,
           systems: fallbackSystems,
         })
       ).filter(
@@ -1117,9 +1110,7 @@ export function createHistoryLifecycleController(
     entries: ConversationHistoryEntry[];
     resultsByKey: Map<number, HistorySearchResult>;
   }> => {
-    const entries = (
-      await loadSearchableConversationHistory(libraryID, { limit: null })
-    ).filter(
+    const entries = (await loadSearchableConversationHistory(libraryID)).filter(
       (entry) =>
         !pendingDeletionStore.isConversationPendingDeletion(
           entry.conversationKey,
@@ -1899,7 +1890,6 @@ export function createHistoryLifecycleController(
               paperItemID,
               systems: historySystems,
               activeSystem,
-              limit: GLOBAL_HISTORY_LIMIT,
               isPendingDeletion,
             });
             if (requestId !== globalHistoryLoadSeq) return;
@@ -1984,7 +1974,6 @@ export function createHistoryLifecycleController(
             scope: "global",
             systems: historySystems,
             activeSystem,
-            limit: GLOBAL_HISTORY_LIMIT,
             isPendingDeletion,
           });
         } catch (err) {
