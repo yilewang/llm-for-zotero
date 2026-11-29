@@ -60,6 +60,7 @@ pref("tavilyApiKey", "");
 pref("openalexApiKey", "");
 pref("webAccessProvider", "tavily");
 pref("anysearchApiKey", "");
+pref("specstreamApiKey", "");
 pref("conversationSystem", "upstream");
 pref("enableCodexAppServerMode", false);
 pref("codexAppServerModel", "gpt-5.4");

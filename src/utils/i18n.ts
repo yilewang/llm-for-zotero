@@ -96,6 +96,33 @@ const zhCN: Record<string, string> = {
     "DeepSeek 搜索暂时不可用，请稍后重试。",
   "DeepSeek search needs the API key of an official DeepSeek model profile.":
     "DeepSeek 搜索需要官方 DeepSeek 模型配置中的 API 密钥。",
+  "SpecStream API key": "SpecStream API 密钥",
+  "Get a key at https://specstream.ai. Searches use the fast search unless the agent asks for an advanced search. Search queries and requested URLs are sent to SpecStream; the key stays in local Zotero preferences.":
+    "请在 https://specstream.ai 获取密钥。除非智能体要求高级搜索，否则使用快速搜索。搜索词和请求的网址会发送给 SpecStream；密钥保存在本地 Zotero 偏好设置中。",
+  "Select SpecStream before testing.": "请先选择 SpecStream 再测试。",
+  "Enter a SpecStream API key first.": "请先输入 SpecStream API 密钥。",
+  "SpecStream results": "SpecStream 结果",
+  "SpecStream test search failed.": "SpecStream 测试搜索失败。",
+  "SpecStream search needs an API key.": "SpecStream 搜索需要 API 密钥。",
+  "SpecStream rejected the request parameters.": "SpecStream 拒绝了请求参数。",
+  "SpecStream rejected the API key. Check the key in Web search settings.":
+    "SpecStream 拒绝了该 API 密钥。请检查网页搜索设置中的密钥。",
+  "SpecStream refused the call for this key. Check its scopes and spending limit at specstream.ai.":
+    "SpecStream 拒绝了此密钥的调用。请在 specstream.ai 检查其权限范围和消费上限。",
+  "SpecStream balance is used up. Add credit at specstream.ai.":
+    "SpecStream 余额已用完。请在 specstream.ai 充值。",
+  "SpecStream rate limit reached. Try again later.":
+    "SpecStream 请求已被限流，请稍后重试。",
+  "SpecStream is temporarily unavailable. Try again later.":
+    "SpecStream 暂时不可用，请稍后重试。",
+  "SpecStream request failed.": "SpecStream 请求失败。",
+  "SpecStream request failed or returned an invalid response.":
+    "SpecStream 请求失败或返回了无效响应。",
+  "SpecStream request timed out.": "SpecStream 请求超时。",
+  "SpecStream request was cancelled.": "SpecStream 请求已取消。",
+  "SpecStream returned an invalid response.": "SpecStream 返回了无效响应。",
+  "SpecStream returned an invalid results list.":
+    "SpecStream 返回了无效结果列表。",
   // ── Built-in action and skill descriptions (display only) ───────────────
   "Scan the active library for bibliographic metadata issues, then fetch canonical metadata and page through review cards for supported fixes.":
     "扫描当前文库中的书目元数据问题，获取权威元数据，并逐页展示可支持的修复供你审核。",

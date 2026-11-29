@@ -1,5 +1,6 @@
 /**
- * The shared native transport for JSON web-search APIs (AnySearch, DeepSeek).
+ * The shared native transport for JSON web-search APIs (AnySearch, DeepSeek,
+ * SpecStream).
  * Requests run anonymously in a fresh cookie context, never follow redirects,
  * never log bodies, and never parse an error body.
  */
