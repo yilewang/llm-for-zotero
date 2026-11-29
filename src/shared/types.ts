@@ -286,6 +286,12 @@ export type ActiveNoteContext = {
 import type { ConversationSystem } from "../core/conversations/conversationSystems";
 export type { ConversationSystem };
 
+/**
+ * The order a history list reads its chats in: by latest activity, or by
+ * when each chat was made. Both newest first.
+ */
+export type ConversationCatalogOrder = "recent" | "created";
+
 export type GlobalConversationSummary = {
   conversationID: string;
   conversationKey: number;

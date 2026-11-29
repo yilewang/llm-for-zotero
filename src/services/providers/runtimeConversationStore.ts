@@ -1,6 +1,9 @@
 declare const Zotero: any;
 
-import type { CodexConversationSummary } from "../../shared/types";
+import type {
+  CodexConversationSummary,
+  ConversationCatalogOrder,
+} from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
 import {
@@ -784,12 +787,65 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     return rows?.length ? toSummary(rows[0]) : null;
   }
 
-  async function listConversations(params: {
-    libraryID: number;
-    kind: RuntimeConversationKind;
-    paperItemID?: number;
-    limit?: number | null;
-  }): Promise<RuntimeConversationSummary[]> {
+  /**
+   * The first `limit` summaries of a newest-first catalog query that pass
+   * the registry check (null: every one). The check drops a row only in
+   * rare repair cases; when it drops rows from a full page, the rows after
+   * the page are read too, so a page holds `limit` listable chats while the
+   * catalog has them.
+   */
+  async function readValidSummaries(
+    query: (
+      limit: number | null,
+      offset: number,
+    ) => Promise<RuntimeConversationRow[] | undefined>,
+    limit: number | null,
+    expectedPaperItemID?: number | null,
+  ): Promise<RuntimeConversationSummary[]> {
+    const out: RuntimeConversationSummary[] = [];
+    let offset = 0;
+    for (;;) {
+      const wanted = limit === null ? null : limit - out.length;
+      const rows = (await query(wanted, offset)) || [];
+      offset += rows.length;
+      const summaries = rows
+        .map((row) => toSummary(row))
+        .filter((row): row is RuntimeConversationSummary => Boolean(row));
+      out.push(...(await filterValidSummaries(summaries, expectedPaperItemID)));
+      if (wanted === null || rows.length < wanted || out.length >= limit!) {
+        return out;
+      }
+    }
+  }
+
+  /**
+   * Which chats a list of one scope reads, newest first: `includeEmpty`
+   * false leaves out chats with no user turn yet, `order` "created" sorts
+   * by when each chat was made instead of its latest activity.
+   */
+  type ListOptions = {
+    includeEmpty?: boolean;
+    order?: ConversationCatalogOrder;
+  };
+
+  const emptyFilterSql = (options: ListOptions | undefined) =>
+    options?.includeEmpty === false
+      ? "AND COALESCE(c.user_turn_count, 0) > 0"
+      : "";
+  const orderSql = (options: ListOptions | undefined) =>
+    options?.order === "created"
+      ? `COALESCE(c.created_at, ${activitySql})`
+      : "updatedAt";
+
+  async function listConversations(
+    params: {
+      libraryID: number;
+      kind: RuntimeConversationKind;
+      paperItemID?: number;
+      limit?: number | null;
+    },
+    options?: ListOptions,
+  ): Promise<RuntimeConversationSummary[]> {
     const libraryID = normalizeLibraryID(params.libraryID);
     if (!libraryID) return [];
     const limit =
@@ -817,8 +873,9 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
        WHERE c.library_id = ?
          AND c.kind = 'paper'
          AND c.paper_item_id = ?
-       ORDER BY updatedAt DESC, c.conversation_key DESC
-       ${limit ? "LIMIT ?" : ""}`
+         ${emptyFilterSql(options)}
+       ORDER BY ${orderSql(options)} DESC, c.conversation_key DESC
+       ${limit ? "LIMIT ? OFFSET ?" : ""}`
         : `SELECT c.conversation_id AS conversationID,
               c.conversation_key AS conversationKey,
               c.library_id AS libraryID,
@@ -839,25 +896,20 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
        FROM ${tables.catalog} c
        WHERE c.library_id = ?
          AND c.kind = 'global'
-       ORDER BY updatedAt DESC, c.conversation_key DESC
-       ${limit ? "LIMIT ?" : ""}`;
-    const queryParams =
+         ${emptyFilterSql(options)}
+       ORDER BY ${orderSql(options)} DESC, c.conversation_key DESC
+       ${limit ? "LIMIT ? OFFSET ?" : ""}`;
+    const scopeParams =
       params.kind === "paper"
-        ? [
-            libraryID,
-            normalizePaperItemID(Number(params.paperItemID)) || 0,
-            ...(limit ? [limit] : []),
-          ]
-        : [libraryID, ...(limit ? [limit] : [])];
-    const rows = (await Zotero.DB.queryAsync(sql, queryParams)) as
-      | RuntimeConversationRow[]
-      | undefined;
-    if (!rows?.length) return [];
-    const summaries = rows
-      .map((row) => toSummary(row))
-      .filter((row): row is RuntimeConversationSummary => Boolean(row));
-    return filterValidSummaries(
-      summaries,
+        ? [libraryID, normalizePaperItemID(Number(params.paperItemID)) || 0]
+        : [libraryID];
+    return readValidSummaries(
+      async (pageLimit, offset) =>
+        (await Zotero.DB.queryAsync(sql, [
+          ...scopeParams,
+          ...(pageLimit ? [pageLimit, offset] : []),
+        ])) as RuntimeConversationRow[] | undefined,
+      limit,
       params.kind === "paper"
         ? normalizePaperItemID(Number(params.paperItemID))
         : null,
@@ -867,21 +919,58 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function listGlobalConversations(
     libraryID: number,
     limit: number | null = 50,
+    options?: ListOptions,
   ): Promise<RuntimeConversationSummary[]> {
-    return listConversations({ libraryID, kind: "global", limit });
+    return listConversations({ libraryID, kind: "global", limit }, options);
   }
 
   async function listPaperConversations(
     libraryID: number,
     paperItemID: number,
     limit: number | null = 50,
+    options?: ListOptions,
   ): Promise<RuntimeConversationSummary[]> {
-    return listConversations({
-      libraryID,
-      kind: "paper",
-      paperItemID,
-      limit,
-    });
+    return listConversations(
+      {
+        libraryID,
+        kind: "paper",
+        paperItemID,
+        limit,
+      },
+      options,
+    );
+  }
+
+  /**
+   * How many chats a list would read with no limit, before the per-row
+   * registry check (which drops a chat only in rare repair cases). A paper
+   * scope (`paperItemID`) counts that paper's chats; `allPapers` counts
+   * every paper chat of the library, as listAllPaperConversationsByLibrary
+   * reads them (chats with a user turn only).
+   */
+  async function countConversations(
+    params:
+      | { libraryID: number; kind: "global" }
+      | { libraryID: number; kind: "paper"; paperItemID: number }
+      | { libraryID: number; kind: "paper"; allPapers: true },
+    options?: Pick<ListOptions, "includeEmpty">,
+  ): Promise<number> {
+    const libraryID = normalizeLibraryID(params.libraryID);
+    if (!libraryID) return 0;
+    const allPapers = "allPapers" in params;
+    const paperItemID =
+      "paperItemID" in params ? normalizePaperItemID(params.paperItemID) : 0;
+    if (params.kind === "paper" && !allPapers && !paperItemID) return 0;
+    const rows = (await Zotero.DB.queryAsync(
+      `SELECT COUNT(*) AS total
+       FROM ${tables.catalog} c
+       WHERE c.library_id = ?
+         AND c.kind = ?
+         ${paperItemID ? "AND c.paper_item_id = ?" : ""}
+         ${allPapers ? "AND COALESCE(c.user_turn_count, 0) > 0" : emptyFilterSql(options)}`,
+      [libraryID, params.kind, ...(paperItemID ? [paperItemID] : [])],
+    )) as Array<{ total?: unknown }> | undefined;
+    return Math.max(0, Math.floor(Number(rows?.[0]?.total) || 0));
   }
 
   async function listAllPaperConversationsByLibrary(
@@ -891,10 +980,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const normalizedLibraryID = normalizeLibraryID(libraryID);
     if (!normalizedLibraryID) return [];
     const normalizedLimit = normalizeOptionalLimit(limit);
-    const queryParams: unknown[] = [normalizedLibraryID];
-    if (normalizedLimit) queryParams.push(normalizedLimit);
-    const rows = (await Zotero.DB.queryAsync(
-      `SELECT c.conversation_id AS conversationID,
+    const sql = `SELECT c.conversation_id AS conversationID,
             c.conversation_key AS conversationKey,
             c.library_id AS libraryID,
             c.kind AS kind,
@@ -916,14 +1002,15 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
        AND c.kind = 'paper'
        AND COALESCE(c.user_turn_count, 0) > 0
      ORDER BY updatedAt DESC, c.conversation_key DESC
-     ${normalizedLimit ? "LIMIT ?" : ""}`,
-      queryParams,
-    )) as RuntimeConversationRow[] | undefined;
-    if (!rows?.length) return [];
-    const summaries = rows
-      .map((row) => toSummary(row))
-      .filter((row): row is RuntimeConversationSummary => Boolean(row));
-    return filterValidSummaries(summaries);
+     ${normalizedLimit ? "LIMIT ? OFFSET ?" : ""}`;
+    return readValidSummaries(
+      async (pageLimit, offset) =>
+        (await Zotero.DB.queryAsync(sql, [
+          normalizedLibraryID,
+          ...(pageLimit ? [pageLimit, offset] : []),
+        ])) as RuntimeConversationRow[] | undefined,
+      normalizedLimit,
+    );
   }
 
   async function getMaxConversationKey(
@@ -2982,6 +3069,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     listGlobalConversations,
     listPaperConversations,
     listAllPaperConversationsByLibrary,
+    countConversations,
     ensureGlobalConversation,
     ensurePaperConversation,
     createGlobalConversation,

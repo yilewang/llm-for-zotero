@@ -164,6 +164,12 @@ export async function listAllClaudePaperConversationsByLibrary(
   return store.listAllPaperConversationsByLibrary(...args);
 }
 
+export async function countClaudeConversations(
+  ...args: Parameters<typeof store.countConversations>
+) {
+  return store.countConversations(...args);
+}
+
 export async function ensureClaudeGlobalConversation(
   ...args: Parameters<typeof store.ensureGlobalConversation>
 ) {

@@ -1138,6 +1138,31 @@ export type WorkflowTestHistoryRow = {
   scopeLabel?: string;
 };
 
+/**
+ * One history list, for reading or clicking its "Show older chats" row.
+ * "panel-popup" is whichever popup of the panel is open: its Search history
+ * popup or its past-chat picker. A "window-sidebar" `section` is a runtime's
+ * section of the window's list (the first section when left out).
+ */
+export type WorkflowTestHistoryList =
+  | { list: "panel-menu"; panelId: string }
+  | { list: "panel-popup"; panelId: string }
+  | { list: "window-sidebar"; section?: ConversationSystem }
+  | { list: "window-popup" }
+  | { list: "side-panel-history" };
+
+/** A list's "Show older chats" row as the reader sees it. */
+export type WorkflowTestHistoryShowMore = {
+  /** "Show 50 older chats". */
+  label: string;
+  /** The number the row says is left ("6 more" is 6). */
+  remaining: number;
+  /** Chat rows the list (or the sidebar section) shows. */
+  rowCount: number;
+  /** A sidebar section's header count; absent for other lists. */
+  sectionTotal?: number;
+};
+
 /** A chat written straight into one runtime's catalog and message store. */
 export type WorkflowTestSeededHistoryConversation = {
   system: ConversationSystem;
@@ -2780,8 +2805,9 @@ export type WorkflowTestApi = {
     options?: { reopen?: boolean },
   ) => Promise<WorkflowTestHistoryRow[]>;
   /**
-   * Opens the panel's Search history popup from its History menu; the rows
-   * it lists before anything is typed.
+   * Opens the panel's Search history popup from its History menu (unless a
+   * popup of the panel is open already); the rows it lists before anything
+   * is typed.
    */
   listPanelHistorySearchPopup: (
     panelId: string,
@@ -2857,6 +2883,26 @@ export type WorkflowTestApi = {
   ) => Promise<Record<ConversationSystem, string | null>>;
   /** Rows of the standalone window's own history list (left sidebar). */
   listStandaloneSidebarHistory: () => Promise<WorkflowTestHistoryRow[]>;
+  /**
+   * Opens the window's Search history popup (left open) and reads the rows
+   * it lists before anything is typed.
+   */
+  listStandaloneSearchPopup: () => Promise<WorkflowTestHistoryRow[]>;
+  /** The list's "Show older chats" row, or null when it shows none. */
+  readHistoryShowMore: (
+    target: WorkflowTestHistoryList,
+  ) => Promise<WorkflowTestHistoryShowMore | null>;
+  /**
+   * Clicks the list's "Show older chats" row and waits for the added rows;
+   * the row afterwards, or null once every chat is shown.
+   */
+  clickHistoryShowMore: (
+    target: WorkflowTestHistoryList,
+  ) => Promise<WorkflowTestHistoryShowMore | null>;
+  /** Chat rows the list shows; null when the list is not open. */
+  readHistoryRowCount: (
+    target: WorkflowTestHistoryList,
+  ) => Promise<number | null>;
   /** Clicks a row of the window's history list; waits for the mount. */
   clickStandaloneSidebarHistoryRow: (
     conversationKey: number,

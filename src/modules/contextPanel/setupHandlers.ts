@@ -342,6 +342,7 @@ import {
   formatAttachedConversationLabel,
   isPastConversationEntry,
   listPastConversationEntries,
+  listPastConversationPage,
   searchPastConversationEntries,
 } from "./pastConversationSource";
 import { createHistorySearchPopupController } from "./setupHandlers/controllers/historySearchPopupController";
@@ -9431,6 +9432,12 @@ export function setupHandlers(
       await listPastConversationEntries({
         libraryID: getCurrentLibraryID(),
         excludeConversationKey: item ? getConversationKey(item) : null,
+      }),
+    loadPage: async (limit) =>
+      await listPastConversationPage({
+        libraryID: getCurrentLibraryID(),
+        excludeConversationKey: item ? getConversationKey(item) : null,
+        limit,
       }),
     loadDocument: async (entry) => createHistorySearchDocument(entry, []),
     searchEntries: async (query) =>

@@ -6616,6 +6616,47 @@
   padding: 0 1px;
 }
 
+/* "Show 50 older chats · 6 more", at the end of every history list. */
+.llm-history-show-more {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--color-accent, #3584e4);
+  font-size: var(--llm-fs-12);
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+}
+.llm-history-show-more:hover,
+.llm-history-show-more:focus-visible {
+  background: color-mix(in srgb, var(--fill-quinary) 80%, transparent);
+  outline: none;
+}
+.llm-history-show-more-rest {
+  color: var(--fill-tertiary);
+  font-size: var(--llm-fs-11);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.llm-history-show-more[aria-busy="true"] {
+  color: var(--fill-tertiary);
+  cursor: default;
+}
+/* In the window's sidebar the row ends a section, at a chat row's height. */
+.llm-standalone-conv-section-rows > .llm-history-show-more {
+  align-items: center;
+  min-height: calc(var(--llm-standalone-ui-line-height) + 12px);
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: var(--llm-standalone-ui-font-size);
+}
 .llm-history-menu-empty {
   color: var(--fill-tertiary);
   font-size: var(--llm-fs-11);
