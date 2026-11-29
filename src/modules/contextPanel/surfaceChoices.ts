@@ -48,8 +48,10 @@ import {
   setConversationSystemPref,
 } from "../../shared/conversationSystemPrefs";
 import {
+  getClaudeFastModePref,
   getClaudeReasoningModePref,
   getClaudeRuntimeModelPref,
+  setClaudeFastModePref,
   setClaudeReasoningModePref,
   setClaudeRuntimeModelPref,
 } from "../../claudeCode/prefs";
@@ -60,9 +62,11 @@ import {
 import {
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
+  getCodexServiceTierPref,
   resolveCodexRuntimeModel,
   setCodexReasoningModePref,
   setCodexRuntimeModelPref,
+  setCodexServiceTierPref,
 } from "../../codexAppServer/prefs";
 import {
   getAntigravityRuntimeModelPref,
@@ -437,6 +441,14 @@ const claudeReasoningMode = surfaceChoice<ClaudeReasoningMode>({
   normalize: (mode) => (CLAUDE_REASONING_OPTIONS.includes(mode) ? mode : null),
 });
 
+/** Whether a surface runs Claude Code in fast mode (prefs.ts). */
+const claudeFastMode = surfaceChoice<boolean>({
+  name: "claudeFastMode",
+  getPref: getClaudeFastModePref,
+  setPref: setClaudeFastModePref,
+  normalize: (on) => on === true,
+});
+
 /** The Codex model a surface runs: its pick, else Codex's catalog default. */
 const codexRuntimeModel = surfaceChoice<string>({
   name: "codexRuntimeModel",
@@ -455,6 +467,14 @@ const codexReasoningMode = surfaceChoice<string>({
       ? "auto"
       : normalized;
   },
+});
+
+/** The Codex speed a surface runs: "" for Codex's default (prefs.ts). */
+const codexServiceTier = surfaceChoice<string>({
+  name: "codexServiceTier",
+  getPref: getCodexServiceTierPref,
+  setPref: setCodexServiceTierPref,
+  normalize: (tier) => tier.trim(),
 });
 
 /** The base model agy runs; "" for agy's own default. */
@@ -542,8 +562,10 @@ export const surfaceChoices = {
   conversationSystem,
   claudeRuntimeModel,
   claudeReasoningMode,
+  claudeFastMode,
   codexRuntimeModel,
   codexReasoningMode,
+  codexServiceTier,
   antigravityRuntimeModel,
   antigravityThoughtLevel,
   lastUsedReasoningLevel,
@@ -669,12 +691,18 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
     getClaudeReasoningMode: () => claudeReasoningMode.get(resolveSurface()),
     setClaudeReasoningMode: (mode: ClaudeReasoningMode) =>
       claudeReasoningMode.set(mode, resolveSurface()),
+    getClaudeFastMode: () => claudeFastMode.get(resolveSurface()),
+    setClaudeFastMode: (on: boolean) =>
+      claudeFastMode.set(on, resolveSurface()),
     getCodexRuntimeModel: () => codexRuntimeModel.get(resolveSurface()),
     setCodexRuntimeModel: (model: string) =>
       codexRuntimeModel.set(model, resolveSurface()),
     getCodexReasoningMode: () => codexReasoningMode.get(resolveSurface()),
     setCodexReasoningMode: (mode: string) =>
       codexReasoningMode.set(mode, resolveSurface()),
+    getCodexServiceTier: () => codexServiceTier.get(resolveSurface()),
+    setCodexServiceTier: (tier: string) =>
+      codexServiceTier.set(tier, resolveSurface()),
     getAntigravityRuntimeModel: () =>
       antigravityRuntimeModel.get(resolveSurface()),
     setAntigravityRuntimeModel: (model: string) =>

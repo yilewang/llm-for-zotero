@@ -1049,6 +1049,8 @@ export type AgentRuntimeRequestInput = AgentRequest & {
   history?: ChatMessage[];
   authMode?: ModelProviderAuthMode;
   claudeEffortLevel?: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Claude Code turns: run in fast mode (the Agent SDK's `fastMode`). */
+  claudeFastMode?: boolean;
   systemPrompt?: string;
   /** Optional user-defined instructions injected between persona and tool guidance */
   customInstructions?: string;

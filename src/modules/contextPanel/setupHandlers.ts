@@ -42,6 +42,13 @@ import { createNoteConversationItem } from "../../services/notes/conversationIte
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
+import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
+import { effortGaugeLevel } from "./effortGauge";
+import {
+  describeClaudeFastModeUnavailable,
+  getClaudeFastModeReport,
+  onClaudeFastModeReport,
+} from "../../claudeCode/fastModeStatus";
 import { observeHistoryActivity } from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
@@ -573,9 +580,12 @@ import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/bina
 import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
 import {
   buildCodexRuntimeModelEntries,
+  CODEX_STANDARD_SERVICE_TIER,
   getCodexAppServerReasoningChoices,
+  getCodexServiceTierChoices,
   loadCodexAppServerModelCatalog,
   resolveCodexAppServerReasoningSelection,
+  resolveCodexServiceTier,
   type CodexAppServerModelCatalogEntry,
 } from "../../codexAppServer/modelCatalog";
 import { loadAntigravityPickerModelCatalog } from "../../antigravity/runtime";
@@ -1094,6 +1104,8 @@ export function setupHandlers(
   let codexModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
   let codexModelCatalogError = "";
   let codexModelCatalogModels: CodexAppServerModelCatalogEntry[] = [];
+  /** The `service_tier` the user's Codex config sets, read with the catalog. */
+  let codexConfigServiceTier: string | undefined;
   let codexModelCatalogInFlight: Promise<void> | null = null;
   let codexModelCatalogPath = "";
   let codexModelCatalogRequestId = 0;
@@ -1255,6 +1267,81 @@ export function setupHandlers(
     });
   const getCodexReasoningChoices = () =>
     resolveCurrentCodexReasoningSelection().choices;
+  /** The speeds beyond standard the selected Codex model offers. */
+  const getCodexServiceTiers = () =>
+    getCodexServiceTierChoices({
+      models: codexModelCatalogModels,
+      selectedModel: panelChoices.getCodexRuntimeModel(),
+    });
+  /** The selected Claude model's catalog entry, once the catalog loaded. */
+  const getSelectedClaudeCatalogModel = () => {
+    const selected = panelChoices.getClaudeRuntimeModel();
+    return (
+      claudeModelCatalogModels.find((model) => model.value === selected) ||
+      claudeModelCatalogModels.find((model) => model.resolvedModel === selected)
+    );
+  };
+  /** Claude Code's fast mode, offered when the selected model supports it. */
+  const getClaudeFastModeTiers = () => {
+    if (getSelectedClaudeCatalogModel()?.supportsFastMode !== true) return [];
+    const unavailable = getClaudeFastModeUnavailableReason();
+    return [
+      {
+        id: CLAUDE_FAST_MODE_TIER.id,
+        name: t(CLAUDE_FAST_MODE_TIER.name),
+        description: t(CLAUDE_FAST_MODE_TIER.description),
+        ...(unavailable
+          ? { notice: `${t("Not used")}: ${t(unavailable)}` }
+          : {}),
+      },
+    ];
+  };
+  /**
+   * Why this chat's last fast-mode turn ran at standard speed, as Claude
+   * Code reported it; undefined when it ran fast or none has run yet.
+   */
+  const getClaudeFastModeUnavailableReason = () =>
+    item
+      ? describeClaudeFastModeUnavailable(
+          getClaudeFastModeReport(getConversationKey(item)),
+        )
+      : undefined;
+  /**
+   * The name of the faster speed the current runtime runs at, such as
+   * "Fast", or "" at standard speed.
+   */
+  const getActiveFastSpeedName = (): string => {
+    if (isClaudeConversationSystem()) {
+      // A Fast that Claude Code reported it could not serve shows no bolt;
+      // the menu's Speed row says why.
+      const [tier] = getClaudeFastModeTiers();
+      return tier && panelChoices.getClaudeFastMode() && !tier.notice
+        ? tier.name
+        : "";
+    }
+    if (isCodexConversationSystem()) {
+      const activeTier = getActiveCodexServiceTier();
+      return (
+        getCodexServiceTiers().find((tier) => tier.id === activeTier)?.name ||
+        ""
+      );
+    }
+    return "";
+  };
+  /** The tier the surface's speed choice runs at; "" for standard. */
+  const getActiveCodexServiceTier = () => {
+    const selectedModel = panelChoices
+      .getCodexRuntimeModel()
+      .trim()
+      .toLowerCase();
+    return resolveCodexServiceTier({
+      choice: panelChoices.getCodexServiceTier(),
+      model: codexModelCatalogModels.find(
+        (entry) => entry.model.toLowerCase() === selectedModel,
+      ),
+      configServiceTier: codexConfigServiceTier,
+    });
+  };
   const reconcileSelectedCodexReasoningMode = () => {
     const currentMode = panelChoices.getCodexReasoningMode();
     const reconciledMode = resolveCurrentCodexReasoningSelection().mode;
@@ -1289,6 +1376,7 @@ export function setupHandlers(
       return codexModelCatalogInFlight;
     if (pathChanged) {
       codexModelCatalogModels = [];
+      codexConfigServiceTier = undefined;
     }
     const requestId = ++codexModelCatalogRequestId;
     const isCurrentRequest = () =>
@@ -1303,6 +1391,7 @@ export function setupHandlers(
       .then((catalog) => {
         if (!isCurrentRequest()) return;
         codexModelCatalogModels = catalog.models;
+        codexConfigServiceTier = catalog.configServiceTier;
         codexModelCatalogStatus = "ready";
         codexModelCatalogError = "";
         reconcileSelectedCodexReasoningMode();
@@ -2266,6 +2355,7 @@ export function setupHandlers(
   // Preferences window (which runs in a separate window context).
   let cleanupPrefObservers: (() => void) | null = null;
   let cleanupMineruPaperSourceObservers: (() => void) | null = null;
+  let cleanupClaudeFastModeReports: (() => void) | null = null;
   let cleanupModelCapabilitySubscription: (() => void) | null = null;
   let cleanupModelProviderSync: (() => void) | null = null;
   let codexDirectController: CodexDirectModelReasoningController | null = null;
@@ -5528,6 +5618,15 @@ export function setupHandlers(
   const updateSelectedTextPreviewPreservingScroll = () => {
     schedulePanelStateRefresh();
   };
+  // A Claude Code turn reported whether it really ran in fast mode.
+  cleanupClaudeFastModeReports = onClaudeFastModeReport(() => {
+    if (setupHandlersCleaned) return;
+    updateReasoningButton();
+    if (reasoningMenu && reasoningBtn && isFloatingMenuOpen(reasoningMenu)) {
+      rebuildReasoningMenu();
+      positionComposerMenu(body, reasoningMenu, reasoningBtn);
+    }
+  });
   cleanupMineruPaperSourceObservers = (() => {
     const unsubscribeProcessing = onProcessingStatusChange(() => {
       syncMineruPaperSourceState();
@@ -7086,9 +7185,26 @@ export function setupHandlers(
               : "Not supported";
     const active = Boolean(available && activeThinking);
     const reasoningLabel = resolvedReasoningLabel;
-    const reasoningHint =
+    // The collapsed button's gauge shows this level (effortGauge.ts).
+    const effortLevel = effortGaugeLevel(
+      isClaudeConversationSystem()
+        ? getClaudeReasoningDisplayMode()
+        : isCodexConversationSystem()
+          ? panelChoices.getCodexReasoningMode()
+          : isAntigravityConversationSystem()
+            ? panelChoices.getAntigravityThoughtLevel()
+            : directSelection.choices.length
+              ? directSelection.mode
+              : selectedLevel,
+    );
+    // The speed beyond standard this chat runs at, shown as a bolt.
+    const fastSpeedName = getActiveFastSpeedName();
+    const adjustHint =
       reasoningBtn.dataset.reasoningAdjustment ||
       "Click to adjust reasoning level";
+    const reasoningHint = fastSpeedName
+      ? `${t("Speed")}: ${fastSpeedName}\n${adjustHint}`
+      : adjustHint;
     if (
       onlyIfChanged &&
       reasoningBtn.style.display === "" &&
@@ -7096,6 +7212,9 @@ export function setupHandlers(
       reasoningBtn.classList.contains("llm-reasoning-btn-unavailable") ===
         !available &&
       reasoningBtn.classList.contains("llm-reasoning-btn-active") === active &&
+      reasoningBtn.classList.contains("llm-reasoning-btn-fast") ===
+        Boolean(fastSpeedName) &&
+      reasoningBtn.dataset.effortLevel === effortLevel &&
       reasoningBtn.dataset.reasoningLabel === reasoningLabel &&
       reasoningBtn.dataset.reasoningHint === reasoningHint
     )
@@ -7108,6 +7227,11 @@ export function setupHandlers(
         !available,
       );
       reasoningBtn.classList.toggle("llm-reasoning-btn-active", active);
+      reasoningBtn.classList.toggle(
+        "llm-reasoning-btn-fast",
+        Boolean(fastSpeedName),
+      );
+      reasoningBtn.dataset.effortLevel = effortLevel;
       reasoningBtn.style.background = "";
       reasoningBtn.style.borderColor = "";
       reasoningBtn.style.color = "";
@@ -7153,6 +7277,91 @@ export function setupHandlers(
       }
       params.menu.appendChild(option);
     }
+  };
+
+  /**
+   * The Speed section of an effort menu: one on/off row per speed beyond
+   * standard the selected model offers, with its description. Off is
+   * standard speed. A model that offers none shows no section.
+   */
+  const appendSpeedToggles = (
+    menu: HTMLDivElement,
+    speeds: {
+      tiers: Array<{
+        id: string;
+        name: string;
+        description: string;
+        /** Shown instead of the description while the tier is on. */
+        notice?: string;
+      }>;
+      /** The tier the chat runs at; "" for standard. */
+      getActive: () => string;
+      /** Turns a tier on, or standard speed on for "". */
+      setActive: (id: string) => void;
+    },
+  ) => {
+    const { tiers } = speeds;
+    if (!tiers.length) return;
+    const doc = body.ownerDocument as Document;
+    appendDropdownInstruction(
+      menu,
+      t("Speed"),
+      "llm-reasoning-menu-section llm-reasoning-menu-section-divided",
+    );
+    const rows = tiers.map((tier) => {
+      const row = createElement(
+        doc,
+        "button",
+        "llm-response-menu-item llm-reasoning-option llm-reasoning-toggle",
+        { type: "button" },
+      );
+      row.setAttribute("role", "switch");
+      const text = createElement(doc, "span", "llm-reasoning-toggle-text");
+      text.appendChild(
+        createElement(doc, "span", "llm-reasoning-toggle-name", {
+          textContent: tier.name,
+        }),
+      );
+      const description = createElement(
+        doc,
+        "span",
+        "llm-reasoning-toggle-description",
+      );
+      text.appendChild(description);
+      const track = createElement(doc, "span", "llm-reasoning-toggle-switch");
+      track.setAttribute("aria-hidden", "true");
+      row.append(text, track);
+      menu.appendChild(row);
+      return { tier, row, track, description };
+    });
+    const sync = () => {
+      const activeTier = speeds.getActive();
+      for (const { tier, row, track, description } of rows) {
+        const on = activeTier === tier.id;
+        row.setAttribute("aria-checked", on ? "true" : "false");
+        track.classList.toggle("llm-reasoning-toggle-switch-on", on);
+        const notice = on ? tier.notice : undefined;
+        description.textContent = notice || tier.description;
+        description.hidden = !description.textContent;
+        description.classList.toggle(
+          "llm-reasoning-toggle-description-notice",
+          Boolean(notice),
+        );
+      }
+    };
+    for (const { tier, row } of rows) {
+      // Click only: a toggle that also ran on pointerdown would flip twice.
+      // The menu stays open and the rows update in place, keeping focus.
+      row.addEventListener("click", (event: Event) => {
+        if (!isPrimaryPointerEvent(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        speeds.setActive(speeds.getActive() === tier.id ? "" : tier.id);
+        sync();
+        updateReasoningButton();
+      });
+    }
+    sync();
   };
 
   const rebuildReasoningMenu = () => {
@@ -7253,6 +7462,12 @@ export function setupHandlers(
         option.addEventListener("click", applyClaudeSelection);
         reasoningMenu.appendChild(option);
       }
+      appendSpeedToggles(reasoningMenu, {
+        tiers: getClaudeFastModeTiers(),
+        getActive: () =>
+          panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
+        setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
+      });
       return;
     }
     if (isCodexConversationSystem()) {
@@ -7267,6 +7482,12 @@ export function setupHandlers(
           setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
           updateReasoningButton();
         },
+      });
+      appendSpeedToggles(reasoningMenu, {
+        tiers: getCodexServiceTiers(),
+        getActive: getActiveCodexServiceTier,
+        setActive: (id) =>
+          panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
       });
       return;
     }
@@ -9895,6 +10116,8 @@ export function setupHandlers(
     );
     runtimeMenuDoc.removeEventListener("keydown", onRuntimeMenuEscape, true);
     cleanupMineruPaperSourceObservers?.();
+    cleanupClaudeFastModeReports?.();
+    cleanupClaudeFastModeReports = null;
     cleanupModelCapabilitySubscription?.();
     cleanupModelCapabilitySubscription = null;
     cleanupModelProviderSync?.();

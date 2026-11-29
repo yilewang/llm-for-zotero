@@ -2534,6 +2534,74 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(seenPermissionModes).toEqual(["default", "default", "plan"]);
   });
 
+  it("opts the SDK into fast mode per turn and rebuilds the hot runtime when it changes", async () => {
+    const seenSettings: Array<unknown> = [];
+    const seenResumes: Array<unknown> = [];
+    const seenTopLevelFastMode: Array<unknown> = [];
+    let turnIndex = 0;
+
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      forwardFrontendModel: true,
+      queryImpl(args) {
+        const options = args.options as Record<string, unknown>;
+        const prompt = args.prompt;
+        if (typeof prompt !== "string") {
+          seenSettings.push(options.settings);
+          seenResumes.push(options.resume);
+          seenTopLevelFastMode.push(options.fastMode);
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _message of prompt as AsyncIterable<unknown>) {
+              turnIndex += 1;
+              yield {
+                type: "system",
+                session_id: "sess-fast",
+                subtype: "init",
+              };
+              yield {
+                type: "result",
+                session_id: "sess-fast",
+                result: `ok-${turnIndex}`,
+                is_error: false,
+              };
+            }
+          },
+          close() {},
+        } as any;
+      },
+    });
+
+    await runtime.retainHotRuntime(
+      { conversationKey: "conv-fast", userMessage: "" },
+      "mount-1",
+    );
+    for (const [userMessage, fastMode] of [
+      ["standard", undefined],
+      ["fast", true],
+      ["fast again", true],
+      ["standard again", false],
+    ] as const) {
+      const turn = await runtime.startTurn({
+        conversationKey: "conv-fast",
+        userMessage,
+        metadata: {
+          model: "opus",
+          ...(fastMode === undefined ? {} : { fastMode }),
+        },
+      });
+      for await (const _event of turn.events) {
+        void _event;
+      }
+    }
+
+    // Turning fast mode on and off each rebuild the runtime; an unchanged
+    // choice keeps it. Every rebuild resumes the same Claude session.
+    expect(seenSettings).toEqual([undefined, { fastMode: true }, undefined]);
+    expect(seenResumes).toEqual([undefined, "sess-fast", "sess-fast"]);
+    expect(seenTopLevelFastMode).toEqual([undefined, undefined, undefined]);
+  });
+
   it("uses a fresh ephemeral query for every PDF turn", async () => {
     const firstPdf = await createPdfFile("paper.pdf");
     const secondPdf = await createPdfFile("paper.pdf");

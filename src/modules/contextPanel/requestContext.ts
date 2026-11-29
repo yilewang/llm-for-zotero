@@ -50,6 +50,8 @@ export type EffectiveRequestConfig = {
   modelProviderLabel?: string;
   reasoning: LLMReasoningConfig | undefined;
   advanced: AdvancedModelParams | undefined;
+  /** Codex runtime turns: the surface's speed choice (codexAppServer/prefs). */
+  codexServiceTier?: string;
 };
 
 /** The parameters of the agent request builder. */

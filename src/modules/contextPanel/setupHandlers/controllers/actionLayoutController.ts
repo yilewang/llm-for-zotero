@@ -246,7 +246,18 @@ export function createActionLayoutController(
       const paddingWidth =
         getComputedSizePx(style, "padding-left") +
         getComputedSizePx(style, "padding-right");
-      return Math.ceil(textWidth + paddingWidth + borderWidth);
+      // An icon drawn before the label (the effort button's speed bolt).
+      // Measured on the full-label baseline; a collapsed button's own icon
+      // is not part of the label.
+      const before = button.classList.contains("llm-reasoning-btn-collapsed")
+        ? null
+        : view?.getComputedStyle(button, "::before");
+      const beforeWidth =
+        before && before.content !== "none" && before.display !== "none"
+          ? getComputedSizePx(before, "width") +
+            getComputedSizePx(before, "margin-right")
+          : 0;
+      return Math.ceil(textWidth + paddingWidth + borderWidth + beforeWidth);
     };
 
     const getSlotWidthBounds = (slot: HTMLElement | null) => {
@@ -539,6 +550,19 @@ export function createActionLayoutController(
       rememberLayout();
     };
 
+    /**
+     * Whether the applied row cuts off the model name or the effort label.
+     * The width estimate reads some controls as the squeezed row draws them
+     * (Send drew 24px of its 28px), so it can call a row that does not fit a
+     * fit; the labels as drawn are the final word, and labels that do not
+     * fit show as icons.
+     */
+    const labelsCutOff = () =>
+      [modelBtn, reasoningBtn].some(
+        (button) =>
+          Boolean(button) && button!.scrollWidth > button!.clientWidth + 1,
+      );
+
     applyMeasurementBaseline();
     for (const [index, state] of candidateStates.entries()) {
       // A wider state than the applied one must fit with room to spare.
@@ -552,6 +576,9 @@ export function createActionLayoutController(
       if (getAvailableRowWidth() + 1 < getRequiredWidth(state) + margin)
         continue;
       applyChosenState(state);
+      // Text labels never show cut off: when they do not fit, try the next
+      // state, which shows the model and effort as icons.
+      if (state.model !== "icon" && labelsCutOff()) continue;
       return;
     }
 

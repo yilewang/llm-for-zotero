@@ -60,6 +60,7 @@ declare namespace _ZoteroTypes {
       "agentClaudeConfigSource": string;
       "agentPermissionMode": string;
       "claudeCodePermissionMode": string;
+      "claudeCodeFastMode": boolean;
       "claudeCodePermissionModeMigrationDone": boolean;
       "originalAgentPermissionMode": string;
       "originalAgentPermissionModeMigrationDone": boolean;
@@ -72,6 +73,7 @@ declare namespace _ZoteroTypes {
       "codexAppServerModel": string;
       "codexAppServerCatalogDefaultModel": string;
       "codexAppServerReasoning": string;
+      "codexAppServerServiceTier": string;
       "codexAppServerPath": string;
       "codexHome": string;
       "codexAppServerConversationModeMap": string;

@@ -53,7 +53,10 @@ import {
   type CodexNativeDiagnostics,
 } from "../../../codexAppServer/nativeClient";
 import { formatCodexZoteroMcpError } from "../../../codexAppServer/mcpErrors";
-import { resolveCodexTurnModel } from "../../../codexAppServer/modelCatalog";
+import {
+  resolveCodexTurnModel,
+  resolveCodexTurnServiceTier,
+} from "../../../codexAppServer/modelCatalog";
 import type {
   ModelTurnOutcome,
   ReasoningEvent,
@@ -788,8 +791,11 @@ export const buildCodexNativeTurnCallbacksForTests =
 export async function runCodexNativePanelTurn(
   turn: Omit<
     Parameters<typeof runCodexAppServerNativeTurn>[0],
-    keyof CodexNativeTurnCallbacks
-  >,
+    keyof CodexNativeTurnCallbacks | "serviceTierForTurn"
+  > & {
+    /** The surface's speed choice; the turn sends what it resolves to. */
+    serviceTier?: string;
+  },
   panel: Parameters<typeof buildCodexNativeTurnCallbacks>[0],
   runNativeTurn: typeof runCodexAppServerNativeTurn = runCodexAppServerNativeTurn,
 ): Promise<ModelTurnOutcome> {
@@ -802,9 +808,16 @@ export async function runCodexNativePanelTurn(
   if (model && model !== turn.model) {
     panel.assistantMessage.modelName = model;
   }
-  const result = await runNativeTurn({
-    ...turn,
+  const { serviceTier, ...nativeTurn } = turn;
+  const serviceTierForTurn = await resolveCodexTurnServiceTier({
+    choice: serviceTier ?? "",
     model,
+    codexPath: turn.codexPath,
+  });
+  const result = await runNativeTurn({
+    ...nativeTurn,
+    model,
+    ...(serviceTierForTurn ? { serviceTierForTurn } : {}),
     ...buildCodexNativeTurnCallbacks(panel),
   });
   panel.assistantMessage.agentRunId = result.agentRunId;

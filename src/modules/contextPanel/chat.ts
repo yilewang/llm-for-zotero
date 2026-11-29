@@ -4423,6 +4423,7 @@ export function resolveEffectiveRequestConfig(params: {
       modelProviderLabel: "Codex",
       reasoning,
       advanced: params.advanced,
+      codexServiceTier: surfaceChoices.codexServiceTier.get(resolveSurface()),
     };
   }
 
@@ -7347,6 +7348,7 @@ export async function retryLatestAssistantResponse(
             messages: finalPrepared.messages,
             attachedPastChatText: codexPastChatText || undefined,
             reasoning: effectiveRequestConfig.reasoning,
+            serviceTier: effectiveRequestConfig.codexServiceTier,
             signal: getAbortController(conversationKey)?.signal,
             codexPath: getEffectiveCodexAppServerBinaryPath(
               effectiveRequestConfig.apiBase,
@@ -8444,6 +8446,10 @@ async function buildAgentRuntimeRequest(
             | "xhigh"
             | "max")
         : undefined,
+    claudeFastMode:
+      surfaceChoices.claudeFastMode.get(
+        params.surface || resolveSurfaceForMountedItem(params.item),
+      ) || undefined,
     advanced: params.effectiveRequestConfig.advanced,
     // The reader model picked for this runtime in the composer's model menu.
     readerSelection:
@@ -10185,6 +10191,7 @@ export async function sendQuestion(
             messages: finalPrepared.messages,
             attachedPastChatText: codexPastChatText || undefined,
             reasoning: effectiveRequestConfig.reasoning,
+            serviceTier: effectiveRequestConfig.codexServiceTier,
             signal: getAbortController(conversationKey)?.signal,
             codexPath: getEffectiveCodexAppServerBinaryPath(
               effectiveRequestConfig.apiBase,

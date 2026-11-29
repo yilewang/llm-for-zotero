@@ -14,6 +14,11 @@
 
 const zhCN: Record<string, string> = {
   // Note editor inline writing popup
+  // Codex effort menu
+  Speed: "速度",
+  Fast: "快速",
+  "Faster output, billed as extra usage": "输出更快，按额外用量计费",
+  "Not used": "未使用",
   Rewrite: "改写",
   Expand: "扩写",
   Proofread: "校对",

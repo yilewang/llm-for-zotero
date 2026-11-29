@@ -17699,6 +17699,14 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   padding-left: 6px;
 }
 
+/* With the speed bolt, the effort reads as its own group: "model  ⚡ High",
+ * not a bolt trailing the model name. */
+.llm-actions
+  .llm-reasoning-btn.llm-reasoning-btn-fast:not(.llm-reasoning-btn-collapsed) {
+  padding-left: 12px;
+  column-gap: 3px;
+}
+
 .llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
   width: var(--llm-action-dropdown-icon-width);
   min-width: var(--llm-action-dropdown-icon-width);
@@ -17742,14 +17750,80 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask-image: url("icons/action-model-chip.svg");
 }
 
+/* A collapsed effort shows a gauge whose needle marks the level
+ * (effortGauge.ts); Auto and unknown levels point straight up. */
 .llm-action-slot.llm-reasoning-dropdown
   > .llm-reasoning-btn.llm-reasoning-btn-collapsed::before {
-  mask-image: url("icons/action-reasoning-brain.svg");
-  -webkit-mask-image: url("icons/action-reasoning-brain.svg");
+  mask-image: url("icons/action-effort-gauge-auto.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-auto.svg");
+}
+
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="low"]::before {
+  mask-image: url("icons/action-effort-gauge-low.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
+}
+
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="medium"]::before {
+  mask-image: url("icons/action-effort-gauge-medium.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
+}
+
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="high"]::before {
+  mask-image: url("icons/action-effort-gauge-high.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
+}
+
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="xhigh"]::before {
+  mask-image: url("icons/action-effort-gauge-xhigh.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
+}
+
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="max"]::before {
+  mask-image: url("icons/action-effort-gauge-max.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
+}
+
+/* While a faster speed serves the chat, the collapsed gauge carries a small
+ * accent bolt at its corner, as the full label carries one before it. */
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed {
+  position: relative;
+}
+
+.llm-action-slot.llm-reasoning-dropdown
+  > .llm-reasoning-btn.llm-reasoning-btn-collapsed.llm-reasoning-btn-fast::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 11px);
+  left: calc(var(--llm-action-dropdown-icon-left-padding, 8px) + 11px);
+  width: 9px;
+  height: 9px;
+  background-color: var(--color-accent, #3584e4);
+  mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
 }
 
 .llm-reasoning-btn.llm-reasoning-btn-unavailable {
   color: var(--fill-tertiary);
+}
+
+/* A faster speed (Codex Fast, Claude Code fast mode) is on: an accent bolt
+ * in front of the effort label. The collapsed button keeps its own icon. */
+.llm-reasoning-btn.llm-reasoning-btn-fast:not(
+    .llm-reasoning-btn-collapsed
+  )::before {
+  content: "";
+  flex: 0 0 auto;
+  width: calc(12px * var(--llm-font-scale, 1));
+  height: calc(12px * var(--llm-font-scale, 1));
+  background-color: var(--color-accent, #3584e4);
+  mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
 }
 
 .llm-reasoning-btn,
@@ -17835,6 +17909,64 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   font-weight: 600;
   color: var(--fill-tertiary);
   user-select: none;
+}
+
+/* Codex's Speed section sits under the effort levels, set off by a line. */
+.llm-reasoning-menu-section-divided {
+  margin-top: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+}
+
+/* One speed tier: its name and Codex's description, then an on/off switch. */
+.llm-reasoning-toggle {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.llm-reasoning-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.llm-reasoning-toggle-description {
+  font-size: var(--llm-fs-10);
+  color: var(--fill-secondary);
+}
+
+/* The tier is on but did not serve the last turn: Claude Code's reason. */
+.llm-reasoning-toggle-description-notice {
+  color: var(--accent-orange, #b25000);
+}
+
+.llm-reasoning-toggle-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 15px;
+  border-radius: 8px;
+  background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
+}
+
+.llm-reasoning-toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.llm-reasoning-toggle-switch-on {
+  background: var(--color-accent, #3584e4);
+}
+
+.llm-reasoning-toggle-switch-on::after {
+  left: 13px;
 }
 
 .llm-model-menu-empty {

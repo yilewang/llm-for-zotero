@@ -51,6 +51,8 @@ pref("claudeCodeLegacyDaemonCheck", true);
 pref("agentClaudeConfigSource", "default");
 pref("agentPermissionMode", "safe");
 pref("claudeCodePermissionMode", "auto");
+// Claude Code fast mode, on models that report supportsFastMode.
+pref("claudeCodeFastMode", false);
 pref("claudeCodePermissionModeMigrationDone", false);
 // Complete permission mode for the in-plugin Original Agent. Claude Code and
 // Codex retain their independent native permission profiles.
@@ -65,6 +67,8 @@ pref("enableCodexAppServerMode", false);
 pref("codexAppServerModel", "");
 pref("codexAppServerCatalogDefaultModel", "");
 pref("codexAppServerReasoning", "auto");
+// Codex speed: "" = Codex's default, "default" = standard, else a tier id.
+pref("codexAppServerServiceTier", "");
 pref("codexAppServerPath", "");
 pref("codexHome", "");
 pref("codexAppServerConversationModeMap", "");

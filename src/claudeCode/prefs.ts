@@ -247,6 +247,15 @@ export function setClaudeReasoningModePref(mode: ClaudeReasoningMode): void {
   writePref("claudeCodeReasoning", mode);
 }
 
+/** Whether Claude Code runs in fast mode on models that support it. */
+export function getClaudeFastModePref(): boolean {
+  return getZoteroPrefs()?.get?.(prefKey("claudeCodeFastMode"), true) === true;
+}
+
+export function setClaudeFastModePref(on: boolean): void {
+  writePref("claudeCodeFastMode", on);
+}
+
 export function isClaudeBlockStreamingEnabled(): boolean {
   const value = getZoteroPrefs()?.get?.(
     prefKey("claudeCodeBlockStreaming"),
