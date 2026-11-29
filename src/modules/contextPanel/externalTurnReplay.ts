@@ -375,9 +375,20 @@ function streamScript(
   let failure: Error | null = null;
   let wake: (() => void) | null = null;
   let waitedConfirmations = 0;
+  // The plugin handles every line of a chunk before it reads again, so a
+  // read marks every chunk it took earlier as handled.
+  let pushed = 0;
+  let taken = 0;
+  let handled = 0;
+  let handledWaiter: (() => void) | null = null;
   const notify = () => {
     const resolve = wake;
     wake = null;
+    resolve?.();
+  };
+  const wakeHandledWaiter = () => {
+    const resolve = handledWaiter;
+    handledWaiter = null;
     resolve?.();
   };
   const onAbort = () => {
@@ -387,6 +398,7 @@ function streamScript(
     failure = aborted;
     for (const wakeWaiter of state.confirmationWaiters.splice(0)) wakeWaiter();
     notify();
+    wakeHandledWaiter();
   };
   signal?.addEventListener("abort", onAbort, { once: true });
   void (async () => {
@@ -395,9 +407,15 @@ function streamScript(
         if (failure) return;
         if ("line" in step) {
           chunks.push(encoder.encode(`${JSON.stringify(step.line)}\n`));
+          const line = ++pushed;
           notify();
-          // Let the plugin read the line before the next step runs.
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          // The next step runs once the plugin has handled the line (its
+          // events stored, its card open), as a user acts on what they see.
+          while (handled < line && !failure) {
+            await new Promise<void>((resolve) => {
+              handledWaiter = resolve;
+            });
+          }
         } else if ("mcpCall" in step) {
           const { token } = scopeTokenFromPayload(state.payload);
           state.mcpCallResults.push(
@@ -439,9 +457,14 @@ function streamScript(
   })();
   const reader = {
     read: async (): Promise<{ done: boolean; value?: Uint8Array }> => {
+      handled = taken;
+      wakeHandledWaiter();
       for (;;) {
         if (failure) throw failure;
-        if (chunks.length) return { done: false, value: chunks.shift() };
+        if (chunks.length) {
+          taken += 1;
+          return { done: false, value: chunks.shift() };
+        }
         if (done) return { done: true };
         await new Promise<void>((resolve) => {
           wake = resolve;
