@@ -7,9 +7,9 @@
 import type { SelectedTextContext } from "../../../shared/types";
 import { t } from "../../../utils/i18n";
 import type {
-  SeedPaperConversationFailure,
-  SeedPaperConversationInput,
-  SeedPaperConversationResult,
+  SeedConversationFailure,
+  SeedConversationInput,
+  SeedConversationResult,
   SeededConversationModel,
 } from "../seededConversation";
 import type {
@@ -20,14 +20,14 @@ import type { InlineAskPopupSnapshot } from "./inlineAskSnapshot";
 
 /** Runs the request in the reader's panel; null when no panel was reached. */
 export type InlineAskPanelReach = (
-  input: SeedPaperConversationInput,
-) => Promise<SeedPaperConversationResult | null>;
+  input: SeedConversationInput,
+) => Promise<SeedConversationResult | null>;
 
 export function buildInlineAskContinueInput(
   snapshot: InlineAskPopupSnapshot,
   model: SeededConversationModel | null,
   turns: InlineAskContinueTurn[],
-): SeedPaperConversationInput {
+): SeedConversationInput {
   const selectedTextContext: SelectedTextContext = {
     text: snapshot.selectedText,
     source: "pdf",
@@ -40,7 +40,9 @@ export function buildInlineAskContinueInput(
   if (snapshot.paperContext) {
     selectedTextContext.paperContext = { ...snapshot.paperContext };
   }
-  const input: SeedPaperConversationInput = {
+  const input: SeedConversationInput = {
+    origin: "inlineask",
+    kind: "paper",
     selectedTextContext,
     turns: turns.map((turn) => ({ role: turn.role, text: turn.text })),
   };
@@ -51,7 +53,7 @@ export function buildInlineAskContinueInput(
 
 /** "unreachable": no panel answered (none mounted, even after revealing). */
 export function inlineAskContinueFailureText(
-  reason: SeedPaperConversationFailure | "unreachable",
+  reason: SeedConversationFailure | "unreachable",
 ): string {
   switch (reason) {
     case "busy":

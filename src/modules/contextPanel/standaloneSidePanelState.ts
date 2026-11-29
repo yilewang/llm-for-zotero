@@ -7,9 +7,6 @@ import { positiveIntOrZero } from "../../core/values";
  * "context switched" notes go.
  */
 
-/** The panel holds at most this many tabs. */
-export const SIDE_PANEL_MAX_TABS = 8;
-
 export type SidePanelTabKind =
   | "readonly"
   | "sidechat"
@@ -54,12 +51,10 @@ export const CLOSED_SIDE_PANEL_TABS: SidePanelTabsState = Object.freeze({
 
 export type SidePanelTabOpenResult = {
   state: SidePanelTabsState;
-  /** The tab now shown, or null when the panel is full. */
+  /** The tab now shown, or null when there was nothing to show. */
   tabId: string | null;
-  /** A new tab was added (false: an open tab was focused, or refused). */
+  /** A new tab was added (false: an open tab was focused). */
   opened: boolean;
-  /** The panel already holds SIDE_PANEL_MAX_TABS tabs. */
-  refused: boolean;
 };
 
 /** Open the panel; a first open shows the new-tab page. */
@@ -72,10 +67,6 @@ export function openSidePanel(state: SidePanelTabsState): SidePanelTabsState {
 /** Closing the panel drops every tab. */
 export function closeSidePanel(): SidePanelTabsState {
   return CLOSED_SIDE_PANEL_TABS;
-}
-
-export function canOpenSidePanelTab(state: SidePanelTabsState): boolean {
-  return state.tabs.length < SIDE_PANEL_MAX_TABS;
 }
 
 function touchSideChat(mru: readonly string[], id: string): readonly string[] {
@@ -125,9 +116,6 @@ function addTab(
   state: SidePanelTabsState,
   tab: SidePanelTab,
 ): SidePanelTabOpenResult {
-  if (!canOpenSidePanelTab(state)) {
-    return { state, tabId: null, opened: false, refused: true };
-  }
   // A tab opened from the New tab tab replaces it, as in a browser.
   const replacesNewTab = state.open && state.activeId === null;
   const next = focusSidePanelTab(
@@ -139,7 +127,7 @@ function addTab(
     },
     tab.id,
   );
-  return { state: next, tabId: tab.id, opened: true, refused: false };
+  return { state: next, tabId: tab.id, opened: true };
 }
 
 /**
@@ -161,7 +149,6 @@ export function openHistorySidePanelTab(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   return addTab(state, { id, kind: "history", conversationKey: 0 });
@@ -192,7 +179,6 @@ export function openReadOnlySidePanelTab(
         ),
         tabId: existing.id,
         opened: false,
-        refused: false,
       };
     }
     const tabs = [...state.tabs];
@@ -205,7 +191,6 @@ export function openReadOnlySidePanelTab(
       state: focusSidePanelTab({ ...state, tabs }, params.id),
       tabId: params.id,
       opened: true,
-      refused: false,
     };
   }
   if (existing) {
@@ -217,7 +202,6 @@ export function openReadOnlySidePanelTab(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   return addTab(state, {
@@ -246,7 +230,6 @@ export function openMiscSidePanelTab(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   return addTab(state, { id, kind: "misc", conversationKey: 0 });
@@ -271,7 +254,6 @@ export function openTaskProgressSidePanelTab(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   return addTab(state, { id, kind: "progress", conversationKey: 0 });
@@ -310,7 +292,6 @@ export function openItemSidePanelTab(
         ),
         tabId: existing.id,
         opened: false,
-        refused: false,
       };
     }
     const tabs = [...state.tabs];
@@ -324,7 +305,6 @@ export function openItemSidePanelTab(
       state: focusSidePanelTab({ ...state, tabs }, params.id),
       tabId: params.id,
       opened: true,
-      refused: false,
     };
   }
   if (existing) {
@@ -336,7 +316,6 @@ export function openItemSidePanelTab(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   return addTab(state, {
@@ -362,7 +341,7 @@ export function returnItemTabToMisc(
     (tab) => tab.id === itemTabId && tab.kind === "item",
   );
   if (index < 0) {
-    return { state, tabId: null, opened: false, refused: false };
+    return { state, tabId: null, opened: false };
   }
   const existing = state.tabs.find((tab) => tab.kind === "misc");
   if (existing) {
@@ -373,7 +352,6 @@ export function returnItemTabToMisc(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   const tabs = [...state.tabs];
@@ -382,7 +360,6 @@ export function returnItemTabToMisc(
     state: focusSidePanelTab({ ...state, tabs }, miscId),
     tabId: miscId,
     opened: true,
-    refused: false,
   };
 }
 
@@ -400,7 +377,7 @@ export function returnReadOnlyTabToHistory(
     (tab) => tab.id === readOnlyTabId && tab.kind === "readonly",
   );
   if (index < 0) {
-    return { state, tabId: null, opened: false, refused: false };
+    return { state, tabId: null, opened: false };
   }
   const existing = state.tabs.find((tab) => tab.kind === "history");
   if (existing) {
@@ -411,7 +388,6 @@ export function returnReadOnlyTabToHistory(
       ),
       tabId: existing.id,
       opened: false,
-      refused: false,
     };
   }
   const tabs = [...state.tabs];
@@ -420,7 +396,6 @@ export function returnReadOnlyTabToHistory(
     state: focusSidePanelTab({ ...state, tabs }, historyId),
     tabId: historyId,
     opened: true,
-    refused: false,
   };
 }
 

@@ -4,7 +4,10 @@ import {
   GLOBAL_CONVERSATION_KEY_BASE,
 } from "./constants";
 import { appLogger } from "../../core/logging";
-import { isConversationKeyForKind } from "../../shared/conversationKeySpace";
+import {
+  classifyConversationKey,
+  isConversationKeyForKind,
+} from "../../shared/conversationKeySpace";
 import {
   activeContextPanels,
   unregisterContextPanel,
@@ -3868,7 +3871,6 @@ function openChatWindowInstance(
                 scope: "global",
                 systems: getStandaloneHistorySystems(),
                 activeSystem: currentConversationSystem,
-                limit: 50,
               })
             ).map(toSidebarConversation);
             if (cancelled || mySeq !== sidebarRenderSeq) return;
@@ -3904,7 +3906,6 @@ function openChatWindowInstance(
                 paperItemID: paperID,
                 systems: getStandaloneHistorySystems(),
                 activeSystem: currentConversationSystem,
-                limit: 50,
               })
             ).map(toSidebarConversation);
             if (cancelled || mySeq !== sidebarRenderSeq) return;
@@ -4009,14 +4010,15 @@ function openChatWindowInstance(
         };
       };
 
-      // Every chat of the listed runtimes in this library: the Search history
-      // popup and the side panel's History tab read it. Empty chats of other
-      // runtimes are left out.
+      // Every chat of the listed runtimes in this library, however many: the
+      // Search history popup, the side panel's History tab and its
+      // Miscellaneous scan read it, so none is cut at a fixed count. Empty
+      // chats of other runtimes are left out.
       const loadAllStandaloneSearchEntries = async (): Promise<
         ConversationHistoryEntry[]
       > => {
         const libraryID = getCurrentLibraryScopeID();
-        const limit = 100;
+        const limit = null;
         const activeSystem = currentConversationSystem;
         const loadSystemEntries = async (
           system: ConversationSystem,
@@ -4091,8 +4093,33 @@ function openChatWindowInstance(
               !pendingDeletionStore.isConversationPendingDeletion(
                 entry.conversationKey,
               ),
-          )
-          .slice(0, limit);
+          );
+      };
+
+      // One chat of this library by its key, as the history list would show
+      // it, however old it is; null for a chat the list would leave out,
+      // such as one with no saved turn.
+      const loadStandaloneHistoryEntry = async (
+        conversationKey: number,
+      ): Promise<ConversationHistoryEntry | null> => {
+        const target = classifyConversationKey(conversationKey);
+        if (!target) return null;
+        const summary = await conversationRepository.getCatalogEntry({
+          system: target.system,
+          kind: target.kind,
+          conversationKey,
+        });
+        if (
+          !summary ||
+          summary.webchatSession === true ||
+          summary.libraryID !== getCurrentLibraryScopeID() ||
+          !getStandaloneHistorySystems().includes(summary.system) ||
+          !(Number(summary.userTurnCount) > 0) ||
+          pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+        ) {
+          return null;
+        }
+        return toStandaloneHistoryEntry(toSidebarConversation(summary));
       };
 
       const loadStandaloneSearchDocument = async (
@@ -4428,6 +4455,7 @@ function openChatWindowInstance(
           conversationSystem: currentConversationSystem,
         }),
         historyList: standaloneHistoryListSources,
+        loadHistoryEntry: loadStandaloneHistoryEntry,
         buildHistoryEntryItem: (entry) => {
           if (entry.kind !== "paper") {
             return buildStandalonePortalItem({

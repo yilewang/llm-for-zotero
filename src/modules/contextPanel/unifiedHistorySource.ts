@@ -71,7 +71,7 @@ export function isUnifiedHistoryRowListed(
  * Merges the catalog rows of several runtimes into one list.
  * Drops web chat session rows, empty rows of other runtimes, rows queued for
  * deletion, and repeats; then sorts newest first (the larger key breaks a
- * tie) and keeps at most `limit` rows.
+ * tie).
  */
 export function mergeUnifiedHistoryCatalogEntries(
   perSystem: ReadonlyArray<{
@@ -80,7 +80,6 @@ export function mergeUnifiedHistoryCatalogEntries(
   }>,
   options: {
     activeSystem: ConversationSystem;
-    limit: number;
     isPendingDeletion?: (conversationKey: number) => boolean;
   },
 ): ConversationCatalogEntry[] {
@@ -108,17 +107,13 @@ export function mergeUnifiedHistoryCatalogEntries(
     if (delta !== 0) return delta;
     return b.conversationKey - a.conversationKey;
   });
-  const limit = Number.isFinite(options.limit)
-    ? Math.max(0, Math.floor(options.limit))
-    : merged.length;
-  return merged.slice(0, limit);
+  return merged;
 }
 
 /**
  * Catalog rows of one history scope (library chats, or one paper's chats)
- * from every runtime in `systems`, merged newest first.
- * Each runtime is read with the same limit; only the panel's own runtime
- * reads its empty drafts. A runtime whose catalog cannot be read adds no
+ * from every runtime in `systems`, merged newest first: every chat of the
+ * scope, however many. Only the panel's own runtime reads its empty drafts. A runtime whose catalog cannot be read adds no
  * rows. Rows keep their `system`.
  */
 export async function listUnifiedHistoryEntries(params: {
@@ -127,7 +122,6 @@ export async function listUnifiedHistoryEntries(params: {
   paperItemID?: number;
   systems: readonly ConversationSystem[];
   activeSystem: ConversationSystem;
-  limit: number;
   isPendingDeletion?: (conversationKey: number) => boolean;
 }): Promise<ConversationCatalogEntry[]> {
   if (!(params.libraryID > 0)) return [];
@@ -145,7 +139,7 @@ export async function listUnifiedHistoryEntries(params: {
             kind: params.scope,
             libraryID: params.libraryID,
             ...(paperItemID ? { paperItemID } : {}),
-            limit: params.limit,
+            limit: null,
             includeEmpty: system === params.activeSystem,
           });
           return paperItemID
@@ -171,7 +165,6 @@ export async function listUnifiedHistoryEntries(params: {
   );
   return mergeUnifiedHistoryCatalogEntries(perSystem, {
     activeSystem: params.activeSystem,
-    limit: params.limit,
     isPendingDeletion: params.isPendingDeletion,
   });
 }

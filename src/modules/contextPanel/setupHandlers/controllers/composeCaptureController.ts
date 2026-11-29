@@ -55,6 +55,9 @@ type ComposeCaptureControllerDeps = {
   slashPdfPageOption: HTMLButtonElement | null;
   slashPdfMultiplePagesOption: HTMLButtonElement | null;
   slashSideChatOption?: HTMLButtonElement | null;
+  /** "/btw": puts the side question chip in the composer. */
+  slashSideQuestionOption?: HTMLButtonElement | null;
+  activateSideQuestion?: () => void;
   modelMenu: HTMLDivElement | null;
   reasoningMenu: HTMLDivElement | null;
   retryModelMenu: HTMLDivElement | null;
@@ -96,6 +99,7 @@ export function attachComposeCaptureController(
     slashPdfPageOption,
     slashPdfMultiplePagesOption,
     slashSideChatOption,
+    slashSideQuestionOption,
     modelMenu,
     reasoningMenu,
     retryModelMenu,
@@ -421,6 +425,16 @@ export function attachComposeCaptureController(
       deps.consumeActiveActionToken();
       deps.closeSlashMenu();
       attachSideChatFromSlashItem(body);
+    });
+  }
+
+  if (slashSideQuestionOption) {
+    slashSideQuestionOption.addEventListener("click", (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      deps.consumeActiveActionToken();
+      deps.closeSlashMenu();
+      deps.activateSideQuestion?.();
     });
   }
 

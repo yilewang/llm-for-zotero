@@ -239,8 +239,6 @@ const zhCN: Record<string, string> = {
   "Side panel tabs": "侧边面板标签页",
   "New tab": "新标签页",
   "Close tab": "关闭标签页",
-  "The side panel holds {count} tabs. Close one to open another.":
-    "侧边面板最多容纳 {count} 个标签页。请先关闭一个再打开新的。",
   "Close the side panel? 1 side chat is not saved, so its messages will be gone.":
     "关闭侧边面板？有 1 个侧边对话未保存，其消息将会消失。",
   "Close the side panel? {count} side chats are not saved, so their messages will be gone.":
@@ -259,6 +257,17 @@ const zhCN: Record<string, string> = {
     "此对话为只读。将其作为主对话打开即可继续。",
   Temporary: "临时",
   "Clear side chat": "清空侧边对话",
+  "Continue as main chat": "作为主对话继续",
+  "The main chat is answering. Try again when it finishes.":
+    "主对话正在回答，请在完成后重试。",
+  "A WebChat main chat cannot take a side chat.":
+    "WebChat 主对话无法接收侧边对话。",
+  "The main chat cannot take this side chat now.":
+    "主对话目前无法接收此侧边对话。",
+  "Could not save the side chat as a main chat.":
+    "无法将侧边对话保存为主对话。",
+  "Ask a side question in a new side chat": "在新的侧边对话中提问",
+  "Side chats are not available here": "此处无法使用侧边对话",
   "Send to main chat": "发送到主对话",
   "Ask in side chat": "在侧边对话中提问",
   "Ask a side question about this paper...": "就这篇文献提一个旁支问题…",
