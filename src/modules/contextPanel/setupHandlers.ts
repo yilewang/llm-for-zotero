@@ -43,6 +43,11 @@ import { createNoteConversationItem } from "../../services/notes/conversationIte
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
 import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
+import {
+  describeClaudeFastModeUnavailable,
+  getClaudeFastModeReport,
+  onClaudeFastModeReport,
+} from "../../claudeCode/fastModeStatus";
 import { observeHistoryActivity } from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
@@ -1276,24 +1281,42 @@ export function setupHandlers(
     );
   };
   /** Claude Code's fast mode, offered when the selected model supports it. */
-  const getClaudeFastModeTiers = () =>
-    getSelectedClaudeCatalogModel()?.supportsFastMode === true
-      ? [
-          {
-            id: CLAUDE_FAST_MODE_TIER.id,
-            name: t(CLAUDE_FAST_MODE_TIER.name),
-            description: t(CLAUDE_FAST_MODE_TIER.description),
-          },
-        ]
-      : [];
+  const getClaudeFastModeTiers = () => {
+    if (getSelectedClaudeCatalogModel()?.supportsFastMode !== true) return [];
+    const unavailable = getClaudeFastModeUnavailableReason();
+    return [
+      {
+        id: CLAUDE_FAST_MODE_TIER.id,
+        name: t(CLAUDE_FAST_MODE_TIER.name),
+        description: t(CLAUDE_FAST_MODE_TIER.description),
+        ...(unavailable
+          ? { notice: `${t("Not used")}: ${t(unavailable)}` }
+          : {}),
+      },
+    ];
+  };
+  /**
+   * Why this chat's last fast-mode turn ran at standard speed, as Claude
+   * Code reported it; undefined when it ran fast or none has run yet.
+   */
+  const getClaudeFastModeUnavailableReason = () =>
+    item
+      ? describeClaudeFastModeUnavailable(
+          getClaudeFastModeReport(getConversationKey(item)),
+        )
+      : undefined;
   /**
    * The name of the faster speed the current runtime runs at, such as
    * "Fast", or "" at standard speed.
    */
   const getActiveFastSpeedName = (): string => {
     if (isClaudeConversationSystem()) {
+      // A Fast that Claude Code reported it could not serve shows no bolt;
+      // the menu's Speed row says why.
       const [tier] = getClaudeFastModeTiers();
-      return tier && panelChoices.getClaudeFastMode() ? tier.name : "";
+      return tier && panelChoices.getClaudeFastMode() && !tier.notice
+        ? tier.name
+        : "";
     }
     if (isCodexConversationSystem()) {
       const activeTier = getActiveCodexServiceTier();
@@ -2331,6 +2354,7 @@ export function setupHandlers(
   // Preferences window (which runs in a separate window context).
   let cleanupPrefObservers: (() => void) | null = null;
   let cleanupMineruPaperSourceObservers: (() => void) | null = null;
+  let cleanupClaudeFastModeReports: (() => void) | null = null;
   let cleanupModelCapabilitySubscription: (() => void) | null = null;
   let cleanupModelProviderSync: (() => void) | null = null;
   let codexDirectController: CodexDirectModelReasoningController | null = null;
@@ -5593,6 +5617,15 @@ export function setupHandlers(
   const updateSelectedTextPreviewPreservingScroll = () => {
     schedulePanelStateRefresh();
   };
+  // A Claude Code turn reported whether it really ran in fast mode.
+  cleanupClaudeFastModeReports = onClaudeFastModeReport(() => {
+    if (setupHandlersCleaned) return;
+    updateReasoningButton();
+    if (reasoningMenu && reasoningBtn && isFloatingMenuOpen(reasoningMenu)) {
+      rebuildReasoningMenu();
+      positionComposerMenu(body, reasoningMenu, reasoningBtn);
+    }
+  });
   cleanupMineruPaperSourceObservers = (() => {
     const unsubscribeProcessing = onProcessingStatusChange(() => {
       syncMineruPaperSourceState();
@@ -7239,7 +7272,13 @@ export function setupHandlers(
   const appendSpeedToggles = (
     menu: HTMLDivElement,
     speeds: {
-      tiers: Array<{ id: string; name: string; description: string }>;
+      tiers: Array<{
+        id: string;
+        name: string;
+        description: string;
+        /** Shown instead of the description while the tier is on. */
+        notice?: string;
+      }>;
       /** The tier the chat runs at; "" for standard. */
       getActive: () => string;
       /** Turns a tier on, or standard speed on for "". */
@@ -7268,25 +7307,31 @@ export function setupHandlers(
           textContent: tier.name,
         }),
       );
-      if (tier.description) {
-        text.appendChild(
-          createElement(doc, "span", "llm-reasoning-toggle-description", {
-            textContent: tier.description,
-          }),
-        );
-      }
+      const description = createElement(
+        doc,
+        "span",
+        "llm-reasoning-toggle-description",
+      );
+      text.appendChild(description);
       const track = createElement(doc, "span", "llm-reasoning-toggle-switch");
       track.setAttribute("aria-hidden", "true");
       row.append(text, track);
       menu.appendChild(row);
-      return { tier, row, track };
+      return { tier, row, track, description };
     });
     const sync = () => {
       const activeTier = speeds.getActive();
-      for (const { tier, row, track } of rows) {
+      for (const { tier, row, track, description } of rows) {
         const on = activeTier === tier.id;
         row.setAttribute("aria-checked", on ? "true" : "false");
         track.classList.toggle("llm-reasoning-toggle-switch-on", on);
+        const notice = on ? tier.notice : undefined;
+        description.textContent = notice || tier.description;
+        description.hidden = !description.textContent;
+        description.classList.toggle(
+          "llm-reasoning-toggle-description-notice",
+          Boolean(notice),
+        );
       }
     };
     for (const { tier, row } of rows) {
@@ -10056,6 +10101,8 @@ export function setupHandlers(
     );
     runtimeMenuDoc.removeEventListener("keydown", onRuntimeMenuEscape, true);
     cleanupMineruPaperSourceObservers?.();
+    cleanupClaudeFastModeReports?.();
+    cleanupClaudeFastModeReports = null;
     cleanupModelCapabilitySubscription?.();
     cleanupModelCapabilitySubscription = null;
     cleanupModelProviderSync?.();

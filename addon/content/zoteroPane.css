@@ -17877,6 +17877,11 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--fill-secondary);
 }
 
+/* The tier is on but did not serve the last turn: Claude Code's reason. */
+.llm-reasoning-toggle-description-notice {
+  color: var(--accent-orange, #b25000);
+}
+
 .llm-reasoning-toggle-switch {
   position: relative;
   flex: 0 0 auto;

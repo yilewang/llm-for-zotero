@@ -67,6 +67,7 @@ import {
 import { exerciseAgentDeliveryReplay } from "./agentDeliveryReplay";
 import { exerciseSteeringReplay } from "./steeringReplay";
 import { exerciseClaudeBridgeTurn } from "./externalTurnReplay";
+import { getClaudeFastModeReport } from "../../claudeCode/fastModeStatus";
 import {
   exerciseAntigravityTurn,
   readWithAntigravityReader,
@@ -12985,6 +12986,8 @@ export function installWorkflowTestHarness(targetAddon: {
       }),
     exerciseClaudeBridgeTurn: (input) =>
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
+    getClaudeFastModeReport: (conversationKey) =>
+      getClaudeFastModeReport(conversationKey),
     exerciseAntigravityTurn: (input) =>
       exerciseAntigravityTurn(getPanel(input.panelId), input.scenario),
     readWithAntigravityReader: (input) => readWithAntigravityReader(input),

@@ -1,4 +1,5 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
+import { recordClaudeFastModeResult } from "../claudeCode/fastModeStatus";
 import { appLogger } from "../core/logging";
 import {
   hasRuntimeHistory,
@@ -1314,6 +1315,18 @@ async function runExternalBridgeTurn(
         },
       });
       return;
+    }
+    if (
+      line.type === "event" &&
+      line.event.type === "provider_event" &&
+      line.event.providerType === "result"
+    ) {
+      // Whether Claude Code really ran this turn in fast mode.
+      recordClaudeFastModeResult(
+        params.request.conversationKey,
+        line.event.payload,
+        params.request.claudeFastMode === true,
+      );
     }
     if (line.type === "event") {
       if (

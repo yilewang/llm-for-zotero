@@ -1578,6 +1578,12 @@ export type WorkflowTestApi = {
   }) => Promise<import("./antigravityTurnReplay").AntigravityTurnResult>;
   /** Stops the fake agy processes the Antigravity turn tests started. */
   resetAntigravityReplay: () => Promise<void>;
+  /** What a chat's last fast-mode Claude Code turn reported about Fast. */
+  getClaudeFastModeReport: (
+    conversationKey: number,
+  ) =>
+    | import("../../claudeCode/fastModeStatus").ClaudeFastModeReport
+    | undefined;
   /** One Claude Code turn through the real panel against a scripted bridge. */
   exerciseClaudeBridgeTurn: (input: {
     panelId: string;

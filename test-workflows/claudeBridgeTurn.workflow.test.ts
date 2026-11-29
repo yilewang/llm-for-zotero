@@ -77,27 +77,70 @@ describe("workflow: Claude Code turn host", function () {
     assert.isFalse(result.runTurnPayload!.hasMcpServers);
   });
 
-  it("asks the bridge for fast mode only while the chat's Fast toggle is on", async function () {
+  describe("fast mode", function () {
     const PREF = "extensions.zotero.llmforzotero.claudeCodeFastMode";
-    const previous = Zotero.Prefs.get(PREF, true);
-    const fastModeSent = async (on: boolean) => {
+    let previous: unknown;
+    beforeEach(function () {
+      previous = Zotero.Prefs.get(PREF, true);
+    });
+    afterEach(function () {
+      if (previous === undefined) Zotero.Prefs.clear(PREF, true);
+      else Zotero.Prefs.set(PREF, previous as boolean, true);
+    });
+
+    /** Claude Code's `result` message, as the bridge forwards it. */
+    const result = (fast: Record<string, string>) => ({
+      line: {
+        type: "event",
+        event: {
+          type: "provider_event",
+          providerType: "result",
+          payload: { type: "result", subtype: "success", ...fast },
+        },
+      },
+    });
+
+    async function turn(on: boolean, fast: Record<string, string>) {
       Zotero.Prefs.set(PREF, on, true);
       panelId = (await api.renderPanelForItem(fixture.parentItemId)).panelId;
       const runId = `claude-fast-${on}-${Date.now()}`;
-      const result = await run({
+      const outcome = await run({
         question: "Say hello.",
-        steps: [start(runId), completed(runId, "Hello.")],
+        steps: [start(runId), result(fast), completed(runId, "Hello.")],
       });
-      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
-      return result.runTurnPayload!.fastMode;
-    };
-    try {
-      assert.isTrue(await fastModeSent(true));
-      assert.isFalse(await fastModeSent(false));
-    } finally {
-      if (previous === undefined) Zotero.Prefs.clear(PREF, true);
-      else Zotero.Prefs.set(PREF, previous as boolean, true);
+      assert.equal(outcome.outcomeKind, "completed", JSON.stringify(outcome));
+      return outcome;
     }
+
+    it("asks the bridge for fast mode only while the chat's Fast toggle is on", async function () {
+      const fastTurn = await turn(true, { fast_mode_state: "on" });
+      assert.isTrue(fastTurn.runTurnPayload!.fastMode);
+      const standardTurn = await turn(false, { fast_mode_state: "off" });
+      assert.isFalse(standardTurn.runTurnPayload!.fastMode);
+    });
+
+    it("keeps what the turn's result says about whether Fast was used", async function () {
+      // As measured on an account without usage credits: the result says
+      // fast mode did not serve the turn, and why.
+      const refused = await turn(true, {
+        fast_mode_state: "off",
+        fast_mode_disabled_reason: "extra_usage_disabled",
+      });
+      assert.deepEqual(api.getClaudeFastModeReport(refused.conversationKey), {
+        state: "off",
+        reason: "extra_usage_disabled",
+      });
+
+      const served = await turn(true, { fast_mode_state: "on" });
+      assert.deepEqual(api.getClaudeFastModeReport(served.conversationKey), {
+        state: "on",
+      });
+
+      // A turn that did not ask for Fast says nothing about whether it can
+      // serve, so it forgets the earlier report.
+      const standard = await turn(false, { fast_mode_state: "off" });
+      assert.isUndefined(api.getClaudeFastModeReport(standard.conversationKey));
+    });
   });
 
   it("steers the running turn through the bridge and records what Claude took", async function () {
