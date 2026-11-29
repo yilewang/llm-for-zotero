@@ -4,8 +4,10 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 /**
  * The chat composer's More ("⋯") button and its Text size menu, in the real
  * item-pane sidebar: the menu steps the panel font scale that Settings and
- * Cmd/Ctrl + - 0 also change, shows the default (120%) and resets to it;
- * the button is the first control the action row hides when it runs short.
+ * Cmd/Ctrl + - 0 also change, marks the default (120%) and resets to it;
+ * the button shows only while the pointer is over it and Send, or while its
+ * menu is open, and is the first control the action row hides when it runs
+ * short.
  */
 
 declare const Zotero: any;
@@ -153,15 +155,23 @@ describe("workflow: composer text size menu", function () {
       "More has the other icons' color",
     );
 
+    // At rest it is invisible but keeps its place; open, it shows.
+    assert.equal(win.getComputedStyle(more).opacity, "0", "More rests hidden");
+
     // Start at the default.
     more.click();
     await until(() => menu(panel), "the Text size menu");
     if (menuValue(panel) !== "120%") step(panel, "reset");
     await until(() => menuValue(panel) === "120%", "the default size");
-    const defaultNote = menu(panel)!.querySelector(
-      '[data-llm-composer-text-size-default="true"]',
-    ) as HTMLElement;
-    assert.equal(defaultNote.style.visibility, "", "120% is marked default");
+    await until(
+      () => win.getComputedStyle(more).opacity === "1",
+      "More to show while its menu is open",
+    );
+    assert.notInclude(
+      menu(panel)!.textContent ?? "",
+      "default size",
+      "the default is marked by its dot only, with no caption",
+    );
     const reset = menu(panel)!.querySelector(
       '[data-llm-composer-text-size-step="reset"]',
     ) as HTMLButtonElement;
@@ -180,7 +190,6 @@ describe("workflow: composer text size menu", function () {
       () => Zotero.Prefs.get(FONT_PREF, true) === 130,
       "the size to be saved",
     );
-    assert.equal(defaultNote.style.visibility, "hidden");
     assert.isFalse(reset.disabled);
     assert.equal(
       win.getComputedStyle(menu(panel)!).fontSize,

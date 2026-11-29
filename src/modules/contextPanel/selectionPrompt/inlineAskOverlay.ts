@@ -1972,7 +1972,6 @@ export function openInlineAskOverlay(
       labels: {
         textSize: labels.textSize,
         resetTextSize: labels.resetTextSize,
-        defaultSize: "",
       },
       sizes: INLINE_ASK_TEXT_SIZES,
       defaultSize: 100,
