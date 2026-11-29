@@ -48,8 +48,10 @@ import {
   setConversationSystemPref,
 } from "../../shared/conversationSystemPrefs";
 import {
+  getClaudeFastModePref,
   getClaudeReasoningModePref,
   getClaudeRuntimeModelPref,
+  setClaudeFastModePref,
   setClaudeReasoningModePref,
   setClaudeRuntimeModelPref,
 } from "../../claudeCode/prefs";
@@ -439,6 +441,14 @@ const claudeReasoningMode = surfaceChoice<ClaudeReasoningMode>({
   normalize: (mode) => (CLAUDE_REASONING_OPTIONS.includes(mode) ? mode : null),
 });
 
+/** Whether a surface runs Claude Code in fast mode (prefs.ts). */
+const claudeFastMode = surfaceChoice<boolean>({
+  name: "claudeFastMode",
+  getPref: getClaudeFastModePref,
+  setPref: setClaudeFastModePref,
+  normalize: (on) => on === true,
+});
+
 /** The Codex model a surface runs: its pick, else Codex's catalog default. */
 const codexRuntimeModel = surfaceChoice<string>({
   name: "codexRuntimeModel",
@@ -552,6 +562,7 @@ export const surfaceChoices = {
   conversationSystem,
   claudeRuntimeModel,
   claudeReasoningMode,
+  claudeFastMode,
   codexRuntimeModel,
   codexReasoningMode,
   codexServiceTier,
@@ -680,6 +691,9 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
     getClaudeReasoningMode: () => claudeReasoningMode.get(resolveSurface()),
     setClaudeReasoningMode: (mode: ClaudeReasoningMode) =>
       claudeReasoningMode.set(mode, resolveSurface()),
+    getClaudeFastMode: () => claudeFastMode.get(resolveSurface()),
+    setClaudeFastMode: (on: boolean) =>
+      claudeFastMode.set(on, resolveSurface()),
     getCodexRuntimeModel: () => codexRuntimeModel.get(resolveSurface()),
     setCodexRuntimeModel: (model: string) =>
       codexRuntimeModel.set(model, resolveSurface()),

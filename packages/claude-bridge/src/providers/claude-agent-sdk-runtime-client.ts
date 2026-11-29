@@ -330,6 +330,8 @@ const DEFAULT_BLOCKED_METADATA_KEYS = new Set<string>([
   "model",
   "mcpServers",
   "effort",
+  // Read into `settings.fastMode`; not an SDK option of its own.
+  "fastMode",
   // Retired: an older plugin may still send it; it must not reach the SDK.
   "paperReaderTools",
 ]);
@@ -1120,6 +1122,16 @@ function withSignaturePermissionMode(
   }
 }
 
+/** Whether the query options turn fast mode on (`settings.fastMode`). */
+function readFastModeSetting(queryOptions: Record<string, unknown>): boolean {
+  const settings = queryOptions.settings;
+  return (
+    Boolean(settings) &&
+    typeof settings === "object" &&
+    (settings as Record<string, unknown>).fastMode === true
+  );
+}
+
 function buildHotRuntimeSignature(
   queryOptions: Record<string, unknown>,
   metadata: Record<string, unknown>,
@@ -1141,6 +1153,7 @@ function buildHotRuntimeSignature(
     executable: executableIdentity,
     model: requestedModel,
     effort: requestedEffort,
+    fastMode: readFastModeSetting(queryOptions),
     cwd:
       typeof queryOptions.cwd === "string" && queryOptions.cwd.trim()
         ? queryOptions.cwd
@@ -3021,6 +3034,10 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     const requestedEffort = isRuntimeEffortLevel(requestedEffortRaw)
       ? requestedEffortRaw
       : undefined;
+    // Fast mode needs the Agent SDK's opt-in: `fastMode` in the flag
+    // settings. Without it the CLI reports `sdk_opt_in_required` and runs
+    // at standard speed, whatever the user's settings files say.
+    const fastMode = rawRequestMetadata.fastMode === true;
     const settingSourcesOverride = parseSettingSourcesOverride(metadata);
     const permissionModeOverride = parsePermissionModeOverride(metadata);
     const customInstruction = parseCustomInstruction(metadata);
@@ -3156,6 +3173,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         effortSuccessKey,
         effortFallbackNotice,
         effort: resolvedEffort,
+        settings: fastMode ? { fastMode: true } : undefined,
         cwd: effectiveCwd,
         additionalDirectories: additionalDirectories.length
           ? additionalDirectories

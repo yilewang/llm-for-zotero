@@ -246,7 +246,18 @@ export function createActionLayoutController(
       const paddingWidth =
         getComputedSizePx(style, "padding-left") +
         getComputedSizePx(style, "padding-right");
-      return Math.ceil(textWidth + paddingWidth + borderWidth);
+      // An icon drawn before the label (the effort button's speed bolt).
+      // Measured on the full-label baseline; a collapsed button's own icon
+      // is not part of the label.
+      const before = button.classList.contains("llm-reasoning-btn-collapsed")
+        ? null
+        : view?.getComputedStyle(button, "::before");
+      const beforeWidth =
+        before && before.content !== "none" && before.display !== "none"
+          ? getComputedSizePx(before, "width") +
+            getComputedSizePx(before, "margin-right")
+          : 0;
+      return Math.ceil(textWidth + paddingWidth + borderWidth + beforeWidth);
     };
 
     const getSlotWidthBounds = (slot: HTMLElement | null) => {

@@ -77,6 +77,29 @@ describe("workflow: Claude Code turn host", function () {
     assert.isFalse(result.runTurnPayload!.hasMcpServers);
   });
 
+  it("asks the bridge for fast mode only while the chat's Fast toggle is on", async function () {
+    const PREF = "extensions.zotero.llmforzotero.claudeCodeFastMode";
+    const previous = Zotero.Prefs.get(PREF, true);
+    const fastModeSent = async (on: boolean) => {
+      Zotero.Prefs.set(PREF, on, true);
+      panelId = (await api.renderPanelForItem(fixture.parentItemId)).panelId;
+      const runId = `claude-fast-${on}-${Date.now()}`;
+      const result = await run({
+        question: "Say hello.",
+        steps: [start(runId), completed(runId, "Hello.")],
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      return result.runTurnPayload!.fastMode;
+    };
+    try {
+      assert.isTrue(await fastModeSent(true));
+      assert.isFalse(await fastModeSent(false));
+    } finally {
+      if (previous === undefined) Zotero.Prefs.clear(PREF, true);
+      else Zotero.Prefs.set(PREF, previous as boolean, true);
+    }
+  });
+
   it("steers the running turn through the bridge and records what Claude took", async function () {
     const runId = `claude-steer-${Date.now()}`;
     const result = await run({

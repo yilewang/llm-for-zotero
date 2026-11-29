@@ -82,3 +82,14 @@ export function buildDefaultClaudePaperConversationKey(
 export function isClaudeConversationKey(conversationKey: number): boolean {
   return isConversationKeyFor("claude_code", conversationKey);
 }
+
+/**
+ * Claude Code's fast mode as a speed choice in the effort menu. The Agent SDK
+ * runs a turn in fast mode when its settings carry `fastMode`; models report
+ * whether they support it (`supportsFastMode`).
+ */
+export const CLAUDE_FAST_MODE_TIER = {
+  id: "fast",
+  name: "Fast",
+  description: "Faster output, billed as extra usage",
+} as const;

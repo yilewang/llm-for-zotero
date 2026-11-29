@@ -125,6 +125,20 @@ describe("workflow: Codex speed (service tier)", function () {
         "#llm-reasoning-menu .llm-reasoning-toggle",
       ),
     ) as HTMLButtonElement[];
+  /** The effort button: its label, and the bolt and hint while Fast is on. */
+  function assertShowsFast(root: HTMLElement, on: boolean): void {
+    const button = effortButton(root);
+    assert.equal(button.dataset.reasoningLabel, "High");
+    assert.equal(button.classList.contains("llm-reasoning-btn-fast"), on);
+    const view = root.ownerDocument.defaultView!;
+    const bolt = view.getComputedStyle(button, "::before")!;
+    if (on) {
+      assert.notEqual(bolt.content, "none", "the bolt is drawn");
+      assert.include(button.dataset.reasoningHint || "", "Speed: Fast");
+    } else {
+      assert.notInclude(button.dataset.reasoningHint || "", "Speed");
+    }
+  }
   const savedTier = () =>
     Zotero.Prefs.get(PREFIX + "codexAppServerServiceTier", true);
 
@@ -156,18 +170,18 @@ describe("workflow: Codex speed (service tier)", function () {
     assert.include(fast.textContent || "", "2x speed, increased usage");
     assert.equal(fast.getAttribute("role"), "switch");
     assert.equal(fast.getAttribute("aria-checked"), "false");
-    assert.equal(effortButton(root).dataset.reasoningLabel, "High");
+    assertShowsFast(root, false);
 
     fast.click();
     assert.equal(savedTier(), "priority");
     assert.equal(fast.getAttribute("aria-checked"), "true");
     assert.isTrue(fast.isConnected, "the row updates in place");
-    assert.equal(effortButton(root).dataset.reasoningLabel, "High · Fast");
+    assertShowsFast(root, true);
 
     fast.click();
     assert.equal(savedTier(), "default", "off is an explicit standard speed");
     assert.equal(fast.getAttribute("aria-checked"), "false");
-    assert.equal(effortButton(root).dataset.reasoningLabel, "High");
+    assertShowsFast(root, false);
   });
 
   it("marks Fast on for a model whose catalog default is Fast", async function () {
@@ -176,7 +190,7 @@ describe("workflow: Codex speed (service tier)", function () {
     await openEffortMenu(root);
     const [fast] = speedRows(root);
     assert.equal(fast!.getAttribute("aria-checked"), "true");
-    assert.equal(effortButton(root).dataset.reasoningLabel, "High · Fast");
+    assertShowsFast(root, true);
     assert.equal(savedTier(), "", "Codex's default is not saved as a pick");
   });
 
@@ -191,7 +205,7 @@ describe("workflow: Codex speed (service tier)", function () {
     await openEffortMenu(root);
     const [fast] = speedRows(root);
     assert.equal(fast!.getAttribute("aria-checked"), "true");
-    assert.equal(effortButton(root).dataset.reasoningLabel, "High · Fast");
+    assertShowsFast(root, true);
     fast!.click();
     assert.equal(savedTier(), "default", "turning it off overrides the config");
     assert.equal(fast!.getAttribute("aria-checked"), "false");

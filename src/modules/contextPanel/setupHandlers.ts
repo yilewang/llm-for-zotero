@@ -42,6 +42,7 @@ import { createNoteConversationItem } from "../../services/notes/conversationIte
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
+import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
 import { observeHistoryActivity } from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
@@ -1266,6 +1267,43 @@ export function setupHandlers(
       models: codexModelCatalogModels,
       selectedModel: panelChoices.getCodexRuntimeModel(),
     });
+  /** The selected Claude model's catalog entry, once the catalog loaded. */
+  const getSelectedClaudeCatalogModel = () => {
+    const selected = panelChoices.getClaudeRuntimeModel();
+    return (
+      claudeModelCatalogModels.find((model) => model.value === selected) ||
+      claudeModelCatalogModels.find((model) => model.resolvedModel === selected)
+    );
+  };
+  /** Claude Code's fast mode, offered when the selected model supports it. */
+  const getClaudeFastModeTiers = () =>
+    getSelectedClaudeCatalogModel()?.supportsFastMode === true
+      ? [
+          {
+            id: CLAUDE_FAST_MODE_TIER.id,
+            name: t(CLAUDE_FAST_MODE_TIER.name),
+            description: t(CLAUDE_FAST_MODE_TIER.description),
+          },
+        ]
+      : [];
+  /**
+   * The name of the faster speed the current runtime runs at, such as
+   * "Fast", or "" at standard speed.
+   */
+  const getActiveFastSpeedName = (): string => {
+    if (isClaudeConversationSystem()) {
+      const [tier] = getClaudeFastModeTiers();
+      return tier && panelChoices.getClaudeFastMode() ? tier.name : "";
+    }
+    if (isCodexConversationSystem()) {
+      const activeTier = getActiveCodexServiceTier();
+      return (
+        getCodexServiceTiers().find((tier) => tier.id === activeTier)?.name ||
+        ""
+      );
+    }
+    return "";
+  };
   /** The tier the surface's speed choice runs at; "" for standard. */
   const getActiveCodexServiceTier = () => {
     const selectedModel = panelChoices
@@ -7082,15 +7120,11 @@ export function setupHandlers(
       : isCodexConversationSystem()
         ? (() => {
             const mode = panelChoices.getCodexReasoningMode();
-            const effortLabel =
+            return (
               getCodexReasoningChoices().find(
                 (choice) => choice.value.toLowerCase() === mode.toLowerCase(),
-              )?.label || "Auto";
-            const activeTier = getActiveCodexServiceTier();
-            const tierName = getCodexServiceTiers().find(
-              (tier) => tier.id === activeTier,
-            )?.name;
-            return tierName ? `${effortLabel} · ${tierName}` : effortLabel;
+              )?.label || "Auto"
+            );
           })()
         : isAntigravityConversationSystem()
           ? (() => {
@@ -7117,9 +7151,14 @@ export function setupHandlers(
               : "Not supported";
     const active = Boolean(available && activeThinking);
     const reasoningLabel = resolvedReasoningLabel;
-    const reasoningHint =
+    // The speed beyond standard this chat runs at, shown as a bolt.
+    const fastSpeedName = getActiveFastSpeedName();
+    const adjustHint =
       reasoningBtn.dataset.reasoningAdjustment ||
       "Click to adjust reasoning level";
+    const reasoningHint = fastSpeedName
+      ? `${t("Speed")}: ${fastSpeedName}\n${adjustHint}`
+      : adjustHint;
     if (
       onlyIfChanged &&
       reasoningBtn.style.display === "" &&
@@ -7127,6 +7166,8 @@ export function setupHandlers(
       reasoningBtn.classList.contains("llm-reasoning-btn-unavailable") ===
         !available &&
       reasoningBtn.classList.contains("llm-reasoning-btn-active") === active &&
+      reasoningBtn.classList.contains("llm-reasoning-btn-fast") ===
+        Boolean(fastSpeedName) &&
       reasoningBtn.dataset.reasoningLabel === reasoningLabel &&
       reasoningBtn.dataset.reasoningHint === reasoningHint
     )
@@ -7139,6 +7180,10 @@ export function setupHandlers(
         !available,
       );
       reasoningBtn.classList.toggle("llm-reasoning-btn-active", active);
+      reasoningBtn.classList.toggle(
+        "llm-reasoning-btn-fast",
+        Boolean(fastSpeedName),
+      );
       reasoningBtn.style.background = "";
       reasoningBtn.style.borderColor = "";
       reasoningBtn.style.color = "";
@@ -7187,12 +7232,21 @@ export function setupHandlers(
   };
 
   /**
-   * The Speed section of a Codex effort menu: one on/off row per tier the
-   * selected model offers, with Codex's description of it. Off is standard
-   * speed. A model that offers no tier shows no section.
+   * The Speed section of an effort menu: one on/off row per speed beyond
+   * standard the selected model offers, with its description. Off is
+   * standard speed. A model that offers none shows no section.
    */
-  const appendCodexServiceTierToggles = (menu: HTMLDivElement) => {
-    const tiers = getCodexServiceTiers();
+  const appendSpeedToggles = (
+    menu: HTMLDivElement,
+    speeds: {
+      tiers: Array<{ id: string; name: string; description: string }>;
+      /** The tier the chat runs at; "" for standard. */
+      getActive: () => string;
+      /** Turns a tier on, or standard speed on for "". */
+      setActive: (id: string) => void;
+    },
+  ) => {
+    const { tiers } = speeds;
     if (!tiers.length) return;
     const doc = body.ownerDocument as Document;
     appendDropdownInstruction(
@@ -7228,7 +7282,7 @@ export function setupHandlers(
       return { tier, row, track };
     });
     const sync = () => {
-      const activeTier = getActiveCodexServiceTier();
+      const activeTier = speeds.getActive();
       for (const { tier, row, track } of rows) {
         const on = activeTier === tier.id;
         row.setAttribute("aria-checked", on ? "true" : "false");
@@ -7242,11 +7296,7 @@ export function setupHandlers(
         if (!isPrimaryPointerEvent(event)) return;
         event.preventDefault();
         event.stopPropagation();
-        panelChoices.setCodexServiceTier(
-          getActiveCodexServiceTier() === tier.id
-            ? CODEX_STANDARD_SERVICE_TIER
-            : tier.id,
-        );
+        speeds.setActive(speeds.getActive() === tier.id ? "" : tier.id);
         sync();
         updateReasoningButton();
       });
@@ -7352,6 +7402,12 @@ export function setupHandlers(
         option.addEventListener("click", applyClaudeSelection);
         reasoningMenu.appendChild(option);
       }
+      appendSpeedToggles(reasoningMenu, {
+        tiers: getClaudeFastModeTiers(),
+        getActive: () =>
+          panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
+        setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
+      });
       return;
     }
     if (isCodexConversationSystem()) {
@@ -7367,7 +7423,12 @@ export function setupHandlers(
           updateReasoningButton();
         },
       });
-      appendCodexServiceTierToggles(reasoningMenu);
+      appendSpeedToggles(reasoningMenu, {
+        tiers: getCodexServiceTiers(),
+        getActive: getActiveCodexServiceTier,
+        setActive: (id) =>
+          panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
+      });
       return;
     }
     if (isAntigravityConversationSystem()) {

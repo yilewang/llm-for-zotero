@@ -60,6 +60,7 @@ declare namespace _ZoteroTypes {
       "agentClaudeConfigSource": string;
       "agentPermissionMode": string;
       "claudeCodePermissionMode": string;
+      "claudeCodeFastMode": boolean;
       "claudeCodePermissionModeMigrationDone": boolean;
       "originalAgentPermissionMode": string;
       "originalAgentPermissionModeMigrationDone": boolean;

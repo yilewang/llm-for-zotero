@@ -171,6 +171,8 @@ export type ExternalTurnResult = {
     userText: string;
     /** The turn context the bridge places before the user's words. */
     turnContext: string;
+    /** Whether the turn asked the bridge for fast mode (`metadata.fastMode`). */
+    fastMode: boolean;
   } | null;
   /** Answers the plugin sent to `/resolve-confirmation`. */
   confirmationAnswers: Array<{
@@ -1009,6 +1011,9 @@ export async function exerciseClaudeBridgeTurn(
               (state.payload.runtimeRequest as { turnContext?: unknown })
                 ?.turnContext ?? "",
             ),
+            fastMode:
+              (state.payload.metadata as { fastMode?: unknown } | undefined)
+                ?.fastMode === true,
           }
         : null,
       confirmationAnswers: state.confirmationAnswers,

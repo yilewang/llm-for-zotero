@@ -17752,6 +17752,21 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--fill-tertiary);
 }
 
+/* A faster speed (Codex Fast, Claude Code fast mode) is on: an accent bolt
+ * in front of the effort label. The collapsed button keeps its own icon. */
+.llm-reasoning-btn.llm-reasoning-btn-fast:not(
+    .llm-reasoning-btn-collapsed
+  )::before {
+  content: "";
+  flex: 0 0 auto;
+  width: calc(12px * var(--llm-font-scale, 1));
+  height: calc(12px * var(--llm-font-scale, 1));
+  margin-inline-end: 4px;
+  background-color: var(--color-accent, #3584e4);
+  mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
+}
+
 .llm-reasoning-btn,
 .llm-reasoning-btn-active {
   border-color: transparent;

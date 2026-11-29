@@ -51,6 +51,8 @@ pref("claudeCodeLegacyDaemonCheck", true);
 pref("agentClaudeConfigSource", "default");
 pref("agentPermissionMode", "safe");
 pref("claudeCodePermissionMode", "auto");
+// Claude Code fast mode, on models that report supportsFastMode.
+pref("claudeCodeFastMode", false);
 pref("claudeCodePermissionModeMigrationDone", false);
 // Complete permission mode for the in-plugin Original Agent. Claude Code and
 // Codex retain their independent native permission profiles.

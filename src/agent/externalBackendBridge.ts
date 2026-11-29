@@ -1239,6 +1239,7 @@ async function runExternalBridgeTurn(
       providerIdentityStack,
       model: resolveClaudeBridgeModelForMetadata(params.request.model),
       effort,
+      ...(params.request.claudeFastMode ? { fastMode: true } : {}),
       activeItemId: params.request.activeItemId,
       libraryID: params.request.libraryID,
       contextEnvelope: params.contextEnvelope,

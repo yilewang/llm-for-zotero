@@ -8446,6 +8446,10 @@ async function buildAgentRuntimeRequest(
             | "xhigh"
             | "max")
         : undefined,
+    claudeFastMode:
+      surfaceChoices.claudeFastMode.get(
+        params.surface || resolveSurfaceForMountedItem(params.item),
+      ) || undefined,
     advanced: params.effectiveRequestConfig.advanced,
     // The reader model picked for this runtime in the composer's model menu.
     readerSelection:
