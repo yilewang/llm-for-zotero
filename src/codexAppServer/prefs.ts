@@ -95,6 +95,18 @@ export function setCodexReasoningModePref(mode: CodexReasoningMode): void {
   );
 }
 
+/**
+ * The Codex speed the user picked: "" for Codex's default, "default" for
+ * standard speed, or a service tier id such as "priority" (Fast).
+ */
+export function getCodexServiceTierPref(): string {
+  return readStringPref("codexAppServerServiceTier").trim();
+}
+
+export function setCodexServiceTierPref(tier: string): void {
+  writePref("codexAppServerServiceTier", tier.trim());
+}
+
 export function getCodexBinaryPathPref(): string {
   return readStringPref("codexAppServerPath").trim();
 }

@@ -60,9 +60,11 @@ import {
 import {
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
+  getCodexServiceTierPref,
   resolveCodexRuntimeModel,
   setCodexReasoningModePref,
   setCodexRuntimeModelPref,
+  setCodexServiceTierPref,
 } from "../../codexAppServer/prefs";
 import {
   getAntigravityRuntimeModelPref,
@@ -457,6 +459,14 @@ const codexReasoningMode = surfaceChoice<string>({
   },
 });
 
+/** The Codex speed a surface runs: "" for Codex's default (prefs.ts). */
+const codexServiceTier = surfaceChoice<string>({
+  name: "codexServiceTier",
+  getPref: getCodexServiceTierPref,
+  setPref: setCodexServiceTierPref,
+  normalize: (tier) => tier.trim(),
+});
+
 /** The base model agy runs; "" for agy's own default. */
 const antigravityRuntimeModel = surfaceChoice<string>({
   name: "antigravityRuntimeModel",
@@ -544,6 +554,7 @@ export const surfaceChoices = {
   claudeReasoningMode,
   codexRuntimeModel,
   codexReasoningMode,
+  codexServiceTier,
   antigravityRuntimeModel,
   antigravityThoughtLevel,
   lastUsedReasoningLevel,
@@ -675,6 +686,9 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
     getCodexReasoningMode: () => codexReasoningMode.get(resolveSurface()),
     setCodexReasoningMode: (mode: string) =>
       codexReasoningMode.set(mode, resolveSurface()),
+    getCodexServiceTier: () => codexServiceTier.get(resolveSurface()),
+    setCodexServiceTier: (tier: string) =>
+      codexServiceTier.set(tier, resolveSurface()),
     getAntigravityRuntimeModel: () =>
       antigravityRuntimeModel.get(resolveSurface()),
     setAntigravityRuntimeModel: (model: string) =>

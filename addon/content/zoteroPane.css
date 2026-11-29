@@ -17837,6 +17837,59 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   user-select: none;
 }
 
+/* Codex's Speed section sits under the effort levels, set off by a line. */
+.llm-reasoning-menu-section-divided {
+  margin-top: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+}
+
+/* One speed tier: its name and Codex's description, then an on/off switch. */
+.llm-reasoning-toggle {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.llm-reasoning-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.llm-reasoning-toggle-description {
+  font-size: var(--llm-fs-10);
+  color: var(--fill-secondary);
+}
+
+.llm-reasoning-toggle-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 15px;
+  border-radius: 8px;
+  background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
+}
+
+.llm-reasoning-toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.llm-reasoning-toggle-switch-on {
+  background: var(--color-accent, #3584e4);
+}
+
+.llm-reasoning-toggle-switch-on::after {
+  left: 13px;
+}
+
 .llm-model-menu-empty {
   padding: 4px 10px;
   font-size: var(--llm-fs-11);

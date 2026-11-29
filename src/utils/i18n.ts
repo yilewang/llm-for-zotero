@@ -14,6 +14,8 @@
 
 const zhCN: Record<string, string> = {
   // Note editor inline writing popup
+  // Codex effort menu
+  Speed: "速度",
   Rewrite: "改写",
   Expand: "扩写",
   Proofread: "校对",

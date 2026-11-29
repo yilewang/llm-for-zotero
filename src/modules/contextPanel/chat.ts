@@ -4423,6 +4423,7 @@ export function resolveEffectiveRequestConfig(params: {
       modelProviderLabel: "Codex",
       reasoning,
       advanced: params.advanced,
+      codexServiceTier: surfaceChoices.codexServiceTier.get(resolveSurface()),
     };
   }
 
@@ -7347,6 +7348,7 @@ export async function retryLatestAssistantResponse(
             messages: finalPrepared.messages,
             attachedPastChatText: codexPastChatText || undefined,
             reasoning: effectiveRequestConfig.reasoning,
+            serviceTier: effectiveRequestConfig.codexServiceTier,
             signal: getAbortController(conversationKey)?.signal,
             codexPath: getEffectiveCodexAppServerBinaryPath(
               effectiveRequestConfig.apiBase,
@@ -10185,6 +10187,7 @@ export async function sendQuestion(
             messages: finalPrepared.messages,
             attachedPastChatText: codexPastChatText || undefined,
             reasoning: effectiveRequestConfig.reasoning,
+            serviceTier: effectiveRequestConfig.codexServiceTier,
             signal: getAbortController(conversationKey)?.signal,
             codexPath: getEffectiveCodexAppServerBinaryPath(
               effectiveRequestConfig.apiBase,

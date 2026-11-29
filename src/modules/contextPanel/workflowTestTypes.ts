@@ -13,6 +13,8 @@ import type { ProviderProtocol } from "../../utils/providerProtocol";
 
 export type WorkflowTestCodexModelCatalogResponse = {
   models?: CodexAppServerModelCatalogEntry[];
+  /** The `service_tier` the scripted Codex config sets. */
+  configServiceTier?: string;
   error?: string;
   delayed?: boolean;
 };

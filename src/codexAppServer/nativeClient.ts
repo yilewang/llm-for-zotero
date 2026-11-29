@@ -2888,6 +2888,33 @@ export async function listCodexAppServerModels(
 }
 
 /**
+ * The `service_tier` the user's Codex config sets (config/read), which Codex
+ * runs a turn at when the turn names no tier. Undefined when unset.
+ */
+export async function readCodexAppServerConfigServiceTier(
+  params: { codexPath?: string; processKey?: string } = {},
+): Promise<string | undefined> {
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
+  const proc = await getOrCreateCodexAppServerProcess(
+    params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
+    { codexPath },
+  );
+  // UI-driven side read: a timeout must not kill a process a turn is using.
+  const result = await proc.sendRequest("config/read", {}, undefined, {
+    failProcessOnTimeout: false,
+  });
+  const config =
+    result && typeof result === "object"
+      ? (result as Record<string, unknown>).config
+      : undefined;
+  const tier =
+    config && typeof config === "object"
+      ? (config as Record<string, unknown>).service_tier
+      : undefined;
+  return typeof tier === "string" && tier.trim() ? tier.trim() : undefined;
+}
+
+/**
  * Builds the MCP thread config a forked conversation must be created with.
  *
  * `thread/fork` creates the target conversation from the source thread, so
@@ -3203,6 +3230,11 @@ type CodexAppServerNativeTurnInput = {
    */
   attachedPastChatText?: string;
   reasoning?: ReasoningConfig;
+  /**
+   * The service tier this turn runs at ("default" for standard speed), sent
+   * as turn/start `serviceTierForTurn`. Omitted: the thread's own tier.
+   */
+  serviceTierForTurn?: string;
   signal?: AbortSignal;
   codexPath?: string;
   processKey?: string;
@@ -3682,6 +3714,9 @@ async function runRegisteredCodexAppServerNativeTurn(
                     : {}),
                   ...permissionExecution.turn,
                   ...reasoningParams,
+                  ...(params.serviceTierForTurn
+                    ? { serviceTierForTurn: params.serviceTierForTurn }
+                    : {}),
                   collaborationMode: {
                     mode: "default",
                     settings: {

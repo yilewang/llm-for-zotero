@@ -65,6 +65,8 @@ pref("enableCodexAppServerMode", false);
 pref("codexAppServerModel", "");
 pref("codexAppServerCatalogDefaultModel", "");
 pref("codexAppServerReasoning", "auto");
+// Codex speed: "" = Codex's default, "default" = standard, else a tier id.
+pref("codexAppServerServiceTier", "");
 pref("codexAppServerPath", "");
 pref("codexHome", "");
 pref("codexAppServerConversationModeMap", "");

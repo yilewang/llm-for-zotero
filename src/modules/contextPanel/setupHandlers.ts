@@ -573,9 +573,12 @@ import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/bina
 import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
 import {
   buildCodexRuntimeModelEntries,
+  CODEX_STANDARD_SERVICE_TIER,
   getCodexAppServerReasoningChoices,
+  getCodexServiceTierChoices,
   loadCodexAppServerModelCatalog,
   resolveCodexAppServerReasoningSelection,
+  resolveCodexServiceTier,
   type CodexAppServerModelCatalogEntry,
 } from "../../codexAppServer/modelCatalog";
 import { loadAntigravityPickerModelCatalog } from "../../antigravity/runtime";
@@ -1094,6 +1097,8 @@ export function setupHandlers(
   let codexModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
   let codexModelCatalogError = "";
   let codexModelCatalogModels: CodexAppServerModelCatalogEntry[] = [];
+  /** The `service_tier` the user's Codex config sets, read with the catalog. */
+  let codexConfigServiceTier: string | undefined;
   let codexModelCatalogInFlight: Promise<void> | null = null;
   let codexModelCatalogPath = "";
   let codexModelCatalogRequestId = 0;
@@ -1255,6 +1260,26 @@ export function setupHandlers(
     });
   const getCodexReasoningChoices = () =>
     resolveCurrentCodexReasoningSelection().choices;
+  /** The speeds beyond standard the selected Codex model offers. */
+  const getCodexServiceTiers = () =>
+    getCodexServiceTierChoices({
+      models: codexModelCatalogModels,
+      selectedModel: panelChoices.getCodexRuntimeModel(),
+    });
+  /** The tier the surface's speed choice runs at; "" for standard. */
+  const getActiveCodexServiceTier = () => {
+    const selectedModel = panelChoices
+      .getCodexRuntimeModel()
+      .trim()
+      .toLowerCase();
+    return resolveCodexServiceTier({
+      choice: panelChoices.getCodexServiceTier(),
+      model: codexModelCatalogModels.find(
+        (entry) => entry.model.toLowerCase() === selectedModel,
+      ),
+      configServiceTier: codexConfigServiceTier,
+    });
+  };
   const reconcileSelectedCodexReasoningMode = () => {
     const currentMode = panelChoices.getCodexReasoningMode();
     const reconciledMode = resolveCurrentCodexReasoningSelection().mode;
@@ -1289,6 +1314,7 @@ export function setupHandlers(
       return codexModelCatalogInFlight;
     if (pathChanged) {
       codexModelCatalogModels = [];
+      codexConfigServiceTier = undefined;
     }
     const requestId = ++codexModelCatalogRequestId;
     const isCurrentRequest = () =>
@@ -1303,6 +1329,7 @@ export function setupHandlers(
       .then((catalog) => {
         if (!isCurrentRequest()) return;
         codexModelCatalogModels = catalog.models;
+        codexConfigServiceTier = catalog.configServiceTier;
         codexModelCatalogStatus = "ready";
         codexModelCatalogError = "";
         reconcileSelectedCodexReasoningMode();
@@ -7055,11 +7082,15 @@ export function setupHandlers(
       : isCodexConversationSystem()
         ? (() => {
             const mode = panelChoices.getCodexReasoningMode();
-            return (
+            const effortLabel =
               getCodexReasoningChoices().find(
                 (choice) => choice.value.toLowerCase() === mode.toLowerCase(),
-              )?.label || "Auto"
-            );
+              )?.label || "Auto";
+            const activeTier = getActiveCodexServiceTier();
+            const tierName = getCodexServiceTiers().find(
+              (tier) => tier.id === activeTier,
+            )?.name;
+            return tierName ? `${effortLabel} · ${tierName}` : effortLabel;
           })()
         : isAntigravityConversationSystem()
           ? (() => {
@@ -7153,6 +7184,74 @@ export function setupHandlers(
       }
       params.menu.appendChild(option);
     }
+  };
+
+  /**
+   * The Speed section of a Codex effort menu: one on/off row per tier the
+   * selected model offers, with Codex's description of it. Off is standard
+   * speed. A model that offers no tier shows no section.
+   */
+  const appendCodexServiceTierToggles = (menu: HTMLDivElement) => {
+    const tiers = getCodexServiceTiers();
+    if (!tiers.length) return;
+    const doc = body.ownerDocument as Document;
+    appendDropdownInstruction(
+      menu,
+      t("Speed"),
+      "llm-reasoning-menu-section llm-reasoning-menu-section-divided",
+    );
+    const rows = tiers.map((tier) => {
+      const row = createElement(
+        doc,
+        "button",
+        "llm-response-menu-item llm-reasoning-option llm-reasoning-toggle",
+        { type: "button" },
+      );
+      row.setAttribute("role", "switch");
+      const text = createElement(doc, "span", "llm-reasoning-toggle-text");
+      text.appendChild(
+        createElement(doc, "span", "llm-reasoning-toggle-name", {
+          textContent: tier.name,
+        }),
+      );
+      if (tier.description) {
+        text.appendChild(
+          createElement(doc, "span", "llm-reasoning-toggle-description", {
+            textContent: tier.description,
+          }),
+        );
+      }
+      const track = createElement(doc, "span", "llm-reasoning-toggle-switch");
+      track.setAttribute("aria-hidden", "true");
+      row.append(text, track);
+      menu.appendChild(row);
+      return { tier, row, track };
+    });
+    const sync = () => {
+      const activeTier = getActiveCodexServiceTier();
+      for (const { tier, row, track } of rows) {
+        const on = activeTier === tier.id;
+        row.setAttribute("aria-checked", on ? "true" : "false");
+        track.classList.toggle("llm-reasoning-toggle-switch-on", on);
+      }
+    };
+    for (const { tier, row } of rows) {
+      // Click only: a toggle that also ran on pointerdown would flip twice.
+      // The menu stays open and the rows update in place, keeping focus.
+      row.addEventListener("click", (event: Event) => {
+        if (!isPrimaryPointerEvent(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        panelChoices.setCodexServiceTier(
+          getActiveCodexServiceTier() === tier.id
+            ? CODEX_STANDARD_SERVICE_TIER
+            : tier.id,
+        );
+        sync();
+        updateReasoningButton();
+      });
+    }
+    sync();
   };
 
   const rebuildReasoningMenu = () => {
@@ -7268,6 +7367,7 @@ export function setupHandlers(
           updateReasoningButton();
         },
       });
+      appendCodexServiceTierToggles(reasoningMenu);
       return;
     }
     if (isAntigravityConversationSystem()) {

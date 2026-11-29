@@ -499,7 +499,12 @@ function configureCodexModelCatalogs(
       });
     }
     if (response?.error) throw new Error(response.error);
-    return { models: response?.models || [] };
+    return {
+      models: response?.models || [],
+      ...(response?.configServiceTier
+        ? { configServiceTier: response.configServiceTier }
+        : {}),
+    };
   });
 }
 
