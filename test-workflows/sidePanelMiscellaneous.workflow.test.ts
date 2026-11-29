@@ -934,4 +934,83 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     );
     await shoot(win, "misc-list-no-trace.png");
   });
+
+  it("lists an old chat behind more than a hundred newer chats in History and Miscellaneous", async function () {
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Miscellaneous old chat paper",
+      pdfTitle: "Miscellaneous old chat paper PDF",
+    });
+    fixtures.push(fixture);
+    await api.openStandaloneForItem(fixture.parentItemId);
+    win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const old = await api.seedStandaloneConversation([
+      { role: "user", text: "misc-old-question" },
+      { role: "assistant", text: `The old figure.\n\n${SVG_FENCE}` },
+    ]);
+    const oldKey = Number(old.conversationKey);
+    const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+    await Zotero.DB.queryAsync(
+      `UPDATE llm_for_zotero_paper_conversations
+          SET user_turn_count = 1, title = ?, last_activity_at = ?
+        WHERE conversation_key = ?`,
+      ["Miscellaneous old chat", Date.now() - YEAR_MS, oldKey],
+    );
+    await api.startNewStandaloneConversation();
+    // More newer chats than one page of a fixed-size list would hold.
+    const newer = [];
+    try {
+      for (let index = 0; index < 150; index++) {
+        newer.push(
+          await api.seedHistoryConversation({
+            system: "upstream",
+            kind: "global",
+            userText: `misc-old-newer-${index}`,
+            assistantText: `misc-old-newer-answer-${index}`,
+          }),
+        );
+      }
+
+      await api.clickStandaloneSidePanelControl("toggle");
+      await api.clickStandaloneSidePanelControl("new-tab");
+      const historyStartedAt = Date.now();
+      await api.clickStandaloneSidePanelControl("new-history");
+      const historyRows = () =>
+        qa(".llm-standalone-side-panel-history .llm-standalone-search-item");
+      await until(
+        () => historyRows().length > 100,
+        () => `history rows: ${historyRows().length}`,
+      );
+      Zotero.debug(
+        `[sidePanelMiscellaneous] ${historyRows().length} history rows in ${Date.now() - historyStartedAt} ms`,
+      );
+      assert.isOk(
+        historyRows().find(
+          (row) => row.dataset.conversationKey === String(oldKey),
+        ),
+        `History lists the old chat among ${historyRows().length} rows`,
+      );
+
+      await api.clickStandaloneSidePanelControl("new-tab");
+      const misc = qa("[data-side-launch]").find(
+        (row) => row.getAttribute("data-side-launch") === "misc",
+      );
+      assert.isOk(misc, "the Miscellaneous launch row");
+      misc!.click();
+      await until(
+        () =>
+          qa("[data-made-kind]").some(
+            (row) => row.dataset.madeConversationKey === String(oldKey),
+          ),
+        () =>
+          `misc rows: ${qa("[data-made-kind]")
+            .map((row) => row.dataset.madeConversationKey)
+            .join(",")}`,
+        30_000,
+      );
+    } finally {
+      for (const chat of newer) {
+        await api.deleteSeededHistoryConversation(chat);
+      }
+    }
+  });
 });

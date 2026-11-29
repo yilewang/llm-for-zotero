@@ -4012,14 +4012,15 @@ function openChatWindowInstance(
         };
       };
 
-      // Every chat of the listed runtimes in this library: the Search history
-      // popup and the side panel's History tab read it. Empty chats of other
-      // runtimes are left out.
+      // Every chat of the listed runtimes in this library, however many: the
+      // Search history popup, the side panel's History tab and its
+      // Miscellaneous scan read it, so none is cut at a fixed count. Empty
+      // chats of other runtimes are left out.
       const loadAllStandaloneSearchEntries = async (): Promise<
         ConversationHistoryEntry[]
       > => {
         const libraryID = getCurrentLibraryScopeID();
-        const limit = 100;
+        const limit = null;
         const activeSystem = currentConversationSystem;
         const loadSystemEntries = async (
           system: ConversationSystem,
@@ -4094,8 +4095,7 @@ function openChatWindowInstance(
               !pendingDeletionStore.isConversationPendingDeletion(
                 entry.conversationKey,
               ),
-          )
-          .slice(0, limit);
+          );
       };
 
       // One chat of this library by its key, as the history list would show
