@@ -2621,6 +2621,8 @@ export type WorkflowTestApi = {
   ) => Promise<WorkflowTestPanelChatMessages>;
   /** Total rows in the conversation catalogs, message, registry and usage tables. */
   getConversationStoreRowTotals: () => Promise<WorkflowTestConversationStoreRowTotals>;
+  /** Creates a paper's default upstream chat as a blank draft; returns its key. */
+  provisionPaperDraftConversation: (paperItemId: number) => Promise<number>;
   exerciseHighlightAwareContextRetrieval: (input: {
     panelId: string;
     attachmentItemId: number;

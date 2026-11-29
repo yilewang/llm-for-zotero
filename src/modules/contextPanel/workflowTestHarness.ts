@@ -1,5 +1,6 @@
 import { getSelectedTextWithinBubble } from "./textUtils";
 import { clearStandaloneSelection } from "./conversationSelection";
+import { provisionDefaultPaperConversation } from "./conversationProvisioning";
 import { setStandaloneSidePanelSlideDurationForTest } from "./standaloneSidePanel";
 import {
   clearStandaloneSurfaceChoices,
@@ -9492,6 +9493,28 @@ async function readPanelChatMessages(
   };
 }
 
+/**
+ * Creates a paper's default chat as a blank draft, the way a panel showing
+ * the paper does, and returns its key. A panel creates that draft whenever it
+ * first shows the paper, so a test counting stored rows calls this first to
+ * keep the panel's own write out of what it measures.
+ */
+async function provisionPaperDraftConversation(
+  paperItemId: number,
+): Promise<number> {
+  assertWorkflowTestEnabled();
+  const paper = Zotero.Items.get(paperItemId);
+  if (!paper?.isRegularItem?.())
+    throw new Error(`Item ${paperItemId} is not a regular item`);
+  const entry = await provisionDefaultPaperConversation({
+    system: "upstream",
+    libraryID: Number(paper.libraryID),
+    paperItemID: paperItemId,
+  });
+  if (!entry) throw new Error(`Paper ${paperItemId} got no draft chat`);
+  return entry.conversationKey;
+}
+
 async function getConversationStoreRowTotals(): Promise<WorkflowTestConversationStoreRowTotals> {
   assertWorkflowTestEnabled();
   const countAll = async (tables: string[]) => {
@@ -13329,6 +13352,7 @@ export function installWorkflowTestHarness(targetAddon: {
     pickReaderInlineAskMenuOption,
     readPanelChatMessages,
     getConversationStoreRowTotals,
+    provisionPaperDraftConversation,
     exerciseHighlightAwareContextRetrieval,
     exerciseContextChipCardVisibility,
     exerciseAssistantSelectionInlinePrompt,
