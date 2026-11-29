@@ -154,7 +154,8 @@ export type ConversationCatalogScope = {
 };
 
 type ConversationCatalogListParams = ConversationCatalogScope & {
-  limit?: number;
+  /** Rows to read, newest first; null reads every row. */
+  limit?: number | null;
   includeEmpty?: boolean;
 };
 
@@ -581,7 +582,11 @@ type ConversationStoreAdapter = {
   };
   listCatalogEntries(
     params: ConversationCatalogListParams,
-    normalized: { libraryID: number; paperItemID: number; limit: number },
+    normalized: {
+      libraryID: number;
+      paperItemID: number;
+      limit: number | null;
+    },
   ): Promise<ConversationCatalogEntry[]>;
   listAllCatalogEntries(
     libraryID: number,
@@ -1537,7 +1542,7 @@ export const conversationRepository = {
   ): Promise<ConversationCatalogEntry[]> {
     const libraryID = positiveIntOrZero(params.libraryID);
     const paperItemID = positiveIntOrZero(params.paperItemID);
-    const limit = normalizeLimit(params.limit);
+    const limit = params.limit === null ? null : normalizeLimit(params.limit);
     if (!libraryID) return [];
     return storeFor(params.system).listCatalogEntries(params, {
       libraryID,
