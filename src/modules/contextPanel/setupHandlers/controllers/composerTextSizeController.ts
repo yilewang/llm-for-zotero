@@ -64,7 +64,6 @@ export function attachComposerTextSizeController(deps: {
       labels: {
         textSize: t("Text size"),
         resetTextSize: t(`Reset to ${FONT_SCALE_DEFAULT_PERCENT}%`),
-        defaultSize: t("default size"),
       },
       sizes: PANEL_FONT_SCALE_SIZES,
       defaultSize: FONT_SCALE_DEFAULT_PERCENT,

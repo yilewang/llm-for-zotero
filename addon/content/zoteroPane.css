@@ -16734,6 +16734,17 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   letter-spacing: 1px;
   line-height: 1;
   cursor: pointer;
+  /* Shown only while the pointer is over More and Send, while it has
+     keyboard focus, or while its menu is open. It keeps its space, so
+     nothing shifts when it appears. */
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.llm-actions-right:hover .llm-text-size-btn,
+.llm-actions .llm-text-size-btn:focus-visible,
+.llm-actions .llm-text-size-btn[aria-expanded="true"] {
+  opacity: 1;
 }
 
 .llm-actions .llm-text-size-btn:hover:not(:disabled),

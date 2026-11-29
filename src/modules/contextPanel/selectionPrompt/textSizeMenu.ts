@@ -22,14 +22,14 @@ export const MORE_BUTTON_GLYPH = "⋯";
 export type TextSizeMenuInput = {
   doc: Document;
   palette: InlineAskPalette;
-  labels: { textSize: string; resetTextSize: string; defaultSize: string };
+  labels: { textSize: string; resetTextSize: string };
   /** The sizes in percent, smallest first. */
   sizes: readonly number[];
   /** The size Reset returns to; one of `sizes`. */
   defaultSize: number;
   /**
-   * Marks the default's dot and names it under the value. Wanted where the
-   * default is not 100%, so 100% does not read as the default.
+   * Marks the default's dot with a short bar. Wanted where the default is
+   * not 100%, so 100% does not read as the default.
    */
   markDefault?: boolean;
   /** Read on every refresh. */
@@ -137,28 +137,13 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
   };
   const smaller = stepButton("smaller", 12, -1);
   const larger = stepButton("larger", 18, 1);
-  const valueBox = el("span", [
-    "display:inline-flex",
-    "flex-direction:column",
-    "align-items:center",
-    "gap:1px",
-  ]);
   const value = el("span", [
     "font-size:11px",
     `color:${palette.fill2}`,
     "font-variant-numeric:tabular-nums",
   ]);
   value.setAttribute(`data-llm-${dataPrefix}-text-size-value`, "true");
-  const defaultNote = el("span", [
-    "font-size:9px",
-    "line-height:1",
-    `color:${palette.fill2}`,
-  ]);
-  defaultNote.textContent = labels.defaultSize;
-  defaultNote.setAttribute(`data-llm-${dataPrefix}-text-size-default`, "true");
-  valueBox.append(value);
-  if (input.markDefault) valueBox.append(defaultNote);
-  row.append(smaller, valueBox, larger);
+  row.append(smaller, value, larger);
   const dotRow = el("div", [
     "display:flex",
     "justify-content:center",
@@ -202,7 +187,6 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
   const refresh = () => {
     const size = input.current();
     value.textContent = `${size}%`;
-    defaultNote.style.visibility = size === defaultSize ? "" : "hidden";
     const index = sizes.indexOf(size);
     const atEnd = [size <= sizes[0], size >= sizes[sizes.length - 1]];
     [smaller, larger].forEach((button, i) => {

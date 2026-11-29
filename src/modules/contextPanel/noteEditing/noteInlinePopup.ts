@@ -822,7 +822,6 @@ export function openNoteInlinePopup(
       labels: {
         textSize: input.labels.textSize,
         resetTextSize: input.labels.resetTextSize,
-        defaultSize: "",
       },
       sizes: INLINE_ASK_TEXT_SIZES,
       defaultSize: 100,
