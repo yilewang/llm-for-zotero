@@ -2001,6 +2001,11 @@
   -webkit-mask-image: url("icons/action-clear.svg");
 }
 
+.llm-standalone-side-panel-icon-continue-main::before {
+  mask-image: url("icons/action-continue-main.svg");
+  -webkit-mask-image: url("icons/action-continue-main.svg");
+}
+
 .llm-standalone-icon-task-progress::before {
   mask-image: url("icons/action-task-progress.svg");
   -webkit-mask-image: url("icons/action-task-progress.svg");

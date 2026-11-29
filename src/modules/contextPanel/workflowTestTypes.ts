@@ -86,7 +86,9 @@ export type WorkflowTestStandaloneSidePanelControl =
   | "panel-confirm-keep"
   | "panel-confirm-discard"
   | "readonly-add-paper"
-  | "readonly-open-main";
+  | "readonly-open-main"
+  /** The shown side chat's "Continue as main chat" button. */
+  | "sidechat-continue-main";
 
 export type WorkflowTestTextMetrics = {
   fontSize: string;
@@ -357,6 +359,7 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     confirmVisible: boolean;
     confirmText: string;
     clearDisabled: boolean;
+    continueDisabled: boolean;
     composer: WorkflowTestComposerMetrics | null;
   } | null;
   main: {
@@ -366,8 +369,21 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     selectedContextSources: string[];
     selectedContextTexts: string[];
     askSideButtons: number;
+    /** The command row's chip ("/btw", a skill, a command), or "". */
+    commandChip: string;
+    inputValue: string;
+    /** Whether the main chat shows a "Forked from" marker. */
+    forkMarkers: number;
     composer: WorkflowTestComposerMetrics | null;
   };
+};
+
+export type WorkflowTestStandaloneSlashMenuState = {
+  open: boolean;
+  /** The id of the selected item (what Enter picks), or "". */
+  activeItemId: string;
+  /** The ids of the items that show. */
+  visibleItemIds: string[];
 };
 
 export type WorkflowTestBox = {
@@ -2214,6 +2230,18 @@ export type WorkflowTestApi = {
   }>;
   /** Clicks the main chat's "Add side chat" item (menu already open). */
   clickStandaloneSlashSideChatItem: () => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
+  /** Types into the main chat's composer and reads its "/" menu. */
+  typeStandaloneMainComposer: (
+    text: string,
+  ) => Promise<WorkflowTestStandaloneSlashMenuState>;
+  /** Presses a key in the main chat's composer. */
+  pressStandaloneMainComposerKey: (
+    key: string,
+  ) => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
+  /** Clicks the main chat's send button. */
+  clickStandaloneMainSend: () => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
+  /** Adds a selected-text chip to the main chat's composer. */
+  addStandaloneMainTextContext: (text: string) => Promise<boolean>;
   getLastSend: () => SendQuestionOptions | null;
   getDiagnostics: (panelId?: string) => Promise<WorkflowTestDiagnostics>;
   configurePermissionCatalogs: (input?: { delayFirstCodex?: boolean }) => void;

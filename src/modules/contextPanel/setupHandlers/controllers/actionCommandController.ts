@@ -52,7 +52,11 @@ import {
   renderSkillsInSlashMenu as renderSkillsSlashSection,
   type ActionCommandSlashMenuContext,
 } from "./actionCommandSlashMenu";
-import { syncSideChatSlashItem } from "../../sideChatSlashItem";
+import {
+  SIDE_QUESTION_COMMAND,
+  SIDE_QUESTION_SLASH_ITEM_ID,
+  syncSideChatSlashItem,
+} from "../../sideChatSlashItem";
 
 type StatusLevel = "ready" | "warning" | "error";
 type ActionPickerItem = {
@@ -144,6 +148,8 @@ export function createActionCommandController(
   clearCommandChip: () => void;
   clearCommandRowSelection: () => boolean;
   getActiveCommandAction: () => { name: string } | null;
+  activateSideQuestion: () => void;
+  isSideQuestionActive: () => boolean;
   consumeForcedSkillIds: () => string[] | undefined;
   handleInlineCommand: (actionName: string, params: string) => Promise<void>;
   consumeActiveActionToken: () => boolean;
@@ -164,6 +170,8 @@ export function createActionCommandController(
   let actionPickerActiveIndex = 0;
   let forcedSkillId: string | null = null;
   let activeCommandAction: ActionPickerItem | null = null;
+  // The "/btw" chip: the next send asks its question in a new side chat.
+  let sideQuestionActive = false;
 
   const setStatus = (message: string, level: StatusLevel) => {
     deps.setStatusMessage?.(message, level);
@@ -415,8 +423,27 @@ export function createActionCommandController(
       openSlashMenuWithSelection();
     } else {
       slashMenuActiveIndex = 0;
-      updateSlashMenuSelection();
     }
+    preferSideQuestionItemForQuery(token.query, token.trigger);
+    updateSlashMenuSelection();
+  };
+
+  /**
+   * The base items are not filtered by the typed query, so "/bt" or "/btw"
+   * selects the "/btw" item when it shows: Enter then picks it. A lone "/b"
+   * may start another command and keeps the first item.
+   */
+  const preferSideQuestionItemForQuery = (
+    query: string,
+    trigger: ActionMenuTrigger,
+  ) => {
+    const typed = query.toLowerCase().trim();
+    if (trigger !== "/" || typed.length < 2) return;
+    if (!SIDE_QUESTION_COMMAND.slice(1).startsWith(typed)) return;
+    const index = getVisibleSlashItems().findIndex(
+      (element) => element.id === SIDE_QUESTION_SLASH_ITEM_ID,
+    );
+    if (index >= 0) slashMenuActiveIndex = index;
   };
 
   const syncHasActionCardAttr = () => {
@@ -752,14 +779,31 @@ export function createActionCommandController(
     });
   };
 
+  // The command row holds one chip (a skill, a command, or "/btw"), so
+  // clearing the row clears whichever it holds.
   const clearForcedSkill = (): void => {
     forcedSkillId = null;
+    sideQuestionActive = false;
     clearCommandRowState({ body, inputBox });
   };
 
   const clearCommandChip = (): void => {
     activeCommandAction = null;
+    sideQuestionActive = false;
     clearCommandRowState({ body, inputBox });
+  };
+
+  const activateSideQuestion = (): void => {
+    clearForcedSkill();
+    clearCommandChip();
+    sideQuestionActive = true;
+    activateCommandRowState({
+      body,
+      inputBox,
+      label: SIDE_QUESTION_COMMAND,
+      kind: "command",
+      dispatchInput: dispatchComposerInput,
+    });
   };
 
   const dispatchComposerInput = (): void => {
@@ -993,6 +1037,10 @@ export function createActionCommandController(
     clearForcedSkill,
     clearCommandChip,
     clearCommandRowSelection: () => {
+      if (sideQuestionActive) {
+        clearCommandChip();
+        return true;
+      }
       if (forcedSkillId) {
         clearForcedSkill();
         return true;
@@ -1004,6 +1052,8 @@ export function createActionCommandController(
       return false;
     },
     getActiveCommandAction: () => activeCommandAction,
+    activateSideQuestion,
+    isSideQuestionActive: () => sideQuestionActive,
     consumeForcedSkillIds: () => {
       if (!forcedSkillId) return undefined;
       const ids = [forcedSkillId];

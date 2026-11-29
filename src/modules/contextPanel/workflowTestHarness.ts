@@ -189,6 +189,7 @@ import type {
   WorkflowTestStandaloneSidePanelControl,
   WorkflowTestStandaloneSidePanelSlideFrame,
   WorkflowTestStandaloneSidePanelDiagnostics,
+  WorkflowTestStandaloneSlashMenuState,
   WorkflowTestStandalonePinnedPapers,
   WorkflowTestComposerMetrics,
   WorkflowTestSegmentedTabMetrics,
@@ -5285,6 +5286,12 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
                 ".llm-standalone-side-panel-icon-clear",
               )?.disabled,
             ),
+            continueDisabled: Boolean(
+              query<HTMLButtonElement>(
+                sideRoot,
+                "[data-side-chat-action='continue-main']",
+              )?.disabled,
+            ),
             composer: readComposerMetrics(win, sideBody),
           }
         : null,
@@ -5295,6 +5302,13 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
       selectedContextSources: mainSelected.map((entry) => String(entry.source)),
       selectedContextTexts: mainSelected.map((entry) => entry.text),
       askSideButtons: countIn(contentArea, ".llm-message-action-ask-side"),
+      commandChip: query(contentArea, "#llm-command-row")?.hasAttribute(
+        "data-active",
+      )
+        ? textOf(query(contentArea, "#llm-command-row-badge"))
+        : "",
+      inputValue: mainInput?.value || "",
+      forkMarkers: countIn(contentArea, ".llm-fork-source-marker"),
       composer: readComposerMetrics(win, contentArea),
     },
   };
@@ -5337,6 +5351,8 @@ const STANDALONE_SIDE_PANEL_CONTROL_SELECTORS: Record<
     ".llm-standalone-side-panel-readonly:not([hidden]) [data-side-read-only-action='add-paper']",
   "readonly-open-main":
     ".llm-standalone-side-panel-readonly:not([hidden]) [data-side-read-only-action='open-main']",
+  "sidechat-continue-main":
+    ".llm-standalone-side-panel-chat:not([hidden]) [data-side-chat-action='continue-main']",
 };
 
 async function clickStandaloneSidePanelControl(
@@ -5622,6 +5638,86 @@ async function openStandaloneSlashSideChatItem(): Promise<{
       option.querySelector(".llm-action-picker-hint")?.textContent || ""
     ).trim(),
   };
+}
+
+function readStandaloneSlashMenuState(
+  contentArea: HTMLElement,
+): WorkflowTestStandaloneSlashMenuState {
+  const menu = contentArea.querySelector(
+    "#llm-slash-menu",
+  ) as HTMLElement | null;
+  const win = contentArea.ownerDocument.defaultView;
+  const visible = Array.from(
+    menu?.querySelectorAll(".llm-action-picker-item") || [],
+  ).filter(
+    (element) =>
+      !(element as HTMLButtonElement).disabled &&
+      win?.getComputedStyle(element as Element)?.display !== "none",
+  ) as HTMLElement[];
+  return {
+    open: Boolean(
+      menu && win?.getComputedStyle(menu)?.display !== "none" && visible.length,
+    ),
+    activeItemId:
+      visible.find(
+        (element) => element.getAttribute("aria-selected") === "true",
+      )?.id || "",
+    visibleItemIds: visible.map((element) => element.id),
+  };
+}
+
+async function typeStandaloneMainComposer(
+  text: string,
+): Promise<WorkflowTestStandaloneSlashMenuState> {
+  assertWorkflowTestEnabled();
+  const { contentArea } = await ensureStandaloneWorkflowPanelReady();
+  const input = contentArea.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!input) throw new Error("The main chat composer was not rendered");
+  input.focus();
+  input.value = text;
+  input.setSelectionRange(text.length, text.length);
+  const EventCtor = contentArea.ownerDocument.defaultView?.Event ?? Event;
+  input.dispatchEvent(new EventCtor("input", { bubbles: true }));
+  await Zotero.Promise.delay(250);
+  return readStandaloneSlashMenuState(contentArea);
+}
+
+async function pressStandaloneMainComposerKey(
+  key: string,
+): Promise<WorkflowTestStandaloneSidePanelDiagnostics> {
+  assertWorkflowTestEnabled();
+  const { contentArea } = await ensureStandaloneWorkflowPanelReady();
+  const input = contentArea.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!input) throw new Error("The main chat composer was not rendered");
+  const KeyboardEventCtor =
+    (contentArea.ownerDocument.defaultView as any)?.KeyboardEvent ??
+    KeyboardEvent;
+  input.dispatchEvent(
+    new KeyboardEventCtor("keydown", { key, bubbles: true, cancelable: true }),
+  );
+  await Zotero.Promise.delay(250);
+  return readStandaloneSidePanelDiagnostics();
+}
+
+async function clickStandaloneMainSend(): Promise<WorkflowTestStandaloneSidePanelDiagnostics> {
+  assertWorkflowTestEnabled();
+  const { contentArea } = await ensureStandaloneWorkflowPanelReady();
+  dispatchWorkflowClick(contentArea, "#llm-send", "Main chat send button");
+  await Zotero.Promise.delay(250);
+  return readStandaloneSidePanelDiagnostics();
+}
+
+async function addStandaloneMainTextContext(text: string): Promise<boolean> {
+  assertWorkflowTestEnabled();
+  const { contentArea } = await ensureStandaloneWorkflowPanelReady();
+  return (
+    getPanelHandle(contentArea)?.addTextContext(text, { source: "model" }) ===
+    true
+  );
 }
 
 async function clickStandaloneSlashSideChatItem(): Promise<WorkflowTestStandaloneSidePanelDiagnostics> {
@@ -13105,6 +13201,10 @@ export function installWorkflowTestHarness(targetAddon: {
     sendStandaloneSideChat,
     openStandaloneSlashSideChatItem,
     clickStandaloneSlashSideChatItem,
+    typeStandaloneMainComposer,
+    pressStandaloneMainComposerKey,
+    clickStandaloneMainSend,
+    addStandaloneMainTextContext,
     getLastSend: () => lastSend,
     getDiagnostics,
     configurePermissionCatalogs,

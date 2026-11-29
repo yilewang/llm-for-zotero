@@ -43,7 +43,10 @@ import {
   setForkSourceNavigationRunner,
   isRequestPending,
 } from "../../state";
-import type { ConversationForkLink } from "../../../../shared/conversationForkLinks";
+import {
+  recordConversationForkLink,
+  type ConversationForkLink,
+} from "../../../../shared/conversationForkLinks";
 import { setStatus } from "../../textUtils";
 import {
   positionMenuBelowButton,
@@ -3722,17 +3725,21 @@ export function createHistoryLifecycleController(
   };
 
   /**
-   * A fresh paper chat that starts with `messages` (Inline Ask's Continue
-   * in sidebar): the draft the panel's own new-chat action would pick (an
-   * empty draft of the paper, or a new one) gets the messages and a title
-   * before the panel opens it, so it is never an empty draft. Like a fork,
-   * the rows are written first and the switch loads them.
+   * A fresh chat that starts with `messages` (Inline Ask's Continue in
+   * sidebar, a side chat's Continue as main chat): the draft the panel's own
+   * new-chat action would pick (an empty draft of the paper or library, or a
+   * new one) gets the messages and a title before the panel opens it, so it
+   * is never an empty draft. Like a fork, the rows are written first and the
+   * switch loads them. With `forkSourceConversationKey`, the chat records a
+   * fork link to that chat, anchored after the last seeded answer.
    */
-  const createSeededPaperConversation = async (params: {
+  const createSeededConversation = async (params: {
+    kind: "paper" | "global";
     /** The paper the messages are about; another paper is refused. */
     paperItemID?: number;
     messages: StoredChatMessage[];
     titleSeed: string;
+    forkSourceConversationKey?: number;
   }): Promise<
     | { ok: true; conversationKey: number; system: ConversationSystem }
     | { ok: false; reason: "unavailable" | "failed" }
@@ -3741,36 +3748,48 @@ export function createHistoryLifecycleController(
     if (!item || !params.messages.length || isNoteSession()) {
       return { ok: false, reason: "unavailable" };
     }
-    const ownership = captureOwnedPanelOperation("seeded-paper-conversation");
+    const ownership = captureOwnedPanelOperation("seeded-conversation");
     if (!ownership) return { ok: false, reason: "unavailable" };
-    const paperItem = resolveCurrentPaperBaseItem();
     const libraryID = getCurrentLibraryID();
-    const paperItemID = Number(paperItem?.id || 0);
-    const requestedPaperItemID = normalizeHistoryPaperItemID(
-      params.paperItemID,
-    );
-    if (
-      !paperItem ||
-      !libraryID ||
-      !Number.isFinite(paperItemID) ||
-      paperItemID <= 0 ||
-      (requestedPaperItemID && requestedPaperItemID !== paperItemID)
-    ) {
-      return { ok: false, reason: "unavailable" };
-    }
+    if (!libraryID) return { ok: false, reason: "unavailable" };
     const system = getConversationSystem();
+    const mountedKey = Math.floor(Number(getConversationKey(item) || 0));
+    let paperItem: Zotero.Item | null = null;
+    let paperItemID = 0;
+    if (params.kind === "paper") {
+      paperItem = resolveCurrentPaperBaseItem();
+      paperItemID = Number(paperItem?.id || 0);
+      const requestedPaperItemID = normalizeHistoryPaperItemID(
+        params.paperItemID,
+      );
+      if (
+        !paperItem ||
+        !Number.isFinite(paperItemID) ||
+        paperItemID <= 0 ||
+        (requestedPaperItemID && requestedPaperItemID !== paperItemID)
+      ) {
+        return { ok: false, reason: "unavailable" };
+      }
+    }
     const freshDraft = await resolveFreshConversationDraft({
       system,
-      kind: "paper",
+      kind: params.kind,
       libraryID,
-      paperItemID,
-      currentConversationKey: Number(getConversationKey(item) || 0),
+      paperItemID: params.kind === "paper" ? paperItemID : undefined,
+      // Only a key of this runtime's own key space may be reused as its draft.
+      currentConversationKey: isConversationKeyForKind(
+        system,
+        params.kind,
+        mountedKey,
+      )
+        ? mountedKey
+        : 0,
     });
     const conversationKey = Math.floor(Number(freshDraft.conversationKey));
     if (!conversationKey || conversationKey <= 0) {
       return { ok: false, reason: "failed" };
     }
-    if (!isOwnedPanelOperationCurrent(ownership, "seeded-paper-load")) {
+    if (!isOwnedPanelOperationCurrent(ownership, "seeded-conversation-load")) {
       return { ok: false, reason: "unavailable" };
     }
     // All or nothing for the messages: a failed write removes the rows it
@@ -3798,7 +3817,7 @@ export function createHistoryLifecycleController(
         setTitle: (title) =>
           conversationRepository.touchCatalogTitle({
             system,
-            kind: "paper",
+            kind: params.kind,
             conversationKey,
             title,
           }),
@@ -3810,22 +3829,112 @@ export function createHistoryLifecycleController(
     );
     if (!stored.ok) return { ok: false, reason: "failed" };
     // The messages are stored; from here the chat is in history even when
-    // the panel cannot open it now. The composer's chips, images and files
-    // stay: they are the user's, as the new-chat action keeps them unless
-    // it forces a fresh chat.
+    // the panel cannot open it now. A missing fork link only hides the
+    // "Forked from" marker, so its failure is logged, not returned.
+    if (params.forkSourceConversationKey) {
+      await recordSeededConversationForkLink({
+        system,
+        kind: params.kind,
+        sourceConversationKey: params.forkSourceConversationKey,
+        targetConversationKey: conversationKey,
+        targetAnchorAssistantTimestamp: lastAssistantTimestamp(params.messages),
+      }).catch((err) => {
+        appLogger.warn("LLM: seeded chat fork link not recorded", {
+          conversationKey,
+          error: err,
+        });
+      });
+    }
+    // The composer's chips, images and files stay: they are the user's, as
+    // the new-chat action keeps them unless it forces a fresh chat.
     chatHistory.delete(conversationKey);
     loadedConversationKeys.delete(conversationKey);
     invalidateHistorySearchDocument(conversationKey);
-    const switched = Boolean(
-      await switchPaperConversation(conversationKey, { paperItem }),
-    );
+    const switched =
+      params.kind === "global"
+        ? await switchGlobalConversation(conversationKey)
+        : Boolean(
+            await switchPaperConversation(conversationKey, {
+              paperItem: paperItem as Zotero.Item,
+            }),
+          );
     if (!switched) {
-      appLogger.warn("LLM: seeded paper chat stored but not opened", {
+      appLogger.warn("LLM: seeded chat stored but not opened", {
         conversationKey,
       });
     }
     void refreshGlobalHistoryHeader();
     return { ok: true, conversationKey, system };
+  };
+
+  const lastAssistantTimestamp = (
+    messages: readonly Pick<StoredChatMessage, "role" | "timestamp">[],
+  ): number => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message?.role === "assistant") {
+        return Math.floor(Number(message.timestamp) || 0);
+      }
+    }
+    return 0;
+  };
+
+  /**
+   * Links a seeded chat to the chat it branched from, as a fork does. Skipped
+   * when the source has no answer to anchor on, or is the seeded chat itself
+   * (an empty main chat reused as the draft).
+   */
+  const recordSeededConversationForkLink = async (params: {
+    system: ConversationSystem;
+    kind: "paper" | "global";
+    sourceConversationKey: number;
+    targetConversationKey: number;
+    targetAnchorAssistantTimestamp: number;
+  }): Promise<void> => {
+    const sourceKey = Math.floor(Number(params.sourceConversationKey) || 0);
+    if (
+      sourceKey <= 0 ||
+      sourceKey === params.targetConversationKey ||
+      params.targetAnchorAssistantTimestamp <= 0
+    ) {
+      return;
+    }
+    const [sourceEntry, targetEntry, sourceMessages] = await Promise.all([
+      conversationRepository.getCatalogEntry({
+        system: params.system,
+        kind: params.kind,
+        conversationKey: sourceKey,
+      }),
+      conversationRepository.getCatalogEntry({
+        system: params.system,
+        kind: params.kind,
+        conversationKey: params.targetConversationKey,
+      }),
+      conversationRepository.loadMessages({
+        system: params.system,
+        conversationKey: sourceKey,
+        limit: 10_000,
+      }),
+    ]);
+    const sourceAssistantTimestamp = lastAssistantTimestamp(sourceMessages);
+    if (!sourceEntry || !targetEntry || sourceAssistantTimestamp <= 0) return;
+    await recordConversationForkLink({
+      targetConversationKey: targetEntry.conversationKey,
+      targetInstanceID: targetEntry.instanceID,
+      targetConversationID: targetEntry.conversationID,
+      targetSystem: params.system,
+      targetKind: targetEntry.kind,
+      sourceConversationKey: sourceKey,
+      sourceInstanceID: sourceEntry.instanceID,
+      sourceConversationID: sourceEntry.conversationID,
+      sourceSystem: params.system,
+      sourceKind: sourceEntry.kind,
+      sourceLibraryID: sourceEntry.libraryID,
+      sourcePaperItemID: sourceEntry.paperItemID,
+      sourceAssistantTimestamp,
+      targetAnchorAssistantTimestamp: params.targetAnchorAssistantTimestamp,
+      createdAt: Date.now(),
+    });
   };
 
   // [webchat] Entering webchat mode anchors the panel on a dedicated,
@@ -4660,7 +4769,7 @@ export function createHistoryLifecycleController(
       syncStateFromDeps();
       return createAndSwitchPaperConversation(forceFresh);
     },
-    createSeededPaperConversation,
+    createSeededConversation,
     ensureWebChatSessionPaperConversation: async () => {
       syncStateFromDeps();
       return ensureWebChatSessionPaperConversation();

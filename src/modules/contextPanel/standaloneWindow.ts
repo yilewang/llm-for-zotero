@@ -4,7 +4,10 @@ import {
   GLOBAL_CONVERSATION_KEY_BASE,
 } from "./constants";
 import { appLogger } from "../../core/logging";
-import { isConversationKeyForKind } from "../../shared/conversationKeySpace";
+import {
+  classifyConversationKey,
+  isConversationKeyForKind,
+} from "../../shared/conversationKeySpace";
 import {
   activeContextPanels,
   unregisterContextPanel,
@@ -4095,6 +4098,32 @@ function openChatWindowInstance(
           .slice(0, limit);
       };
 
+      // One chat of this library by its key, as the history list would show
+      // it, however old it is; null for a chat the list would leave out,
+      // such as one with no saved turn.
+      const loadStandaloneHistoryEntry = async (
+        conversationKey: number,
+      ): Promise<ConversationHistoryEntry | null> => {
+        const target = classifyConversationKey(conversationKey);
+        if (!target) return null;
+        const summary = await conversationRepository.getCatalogEntry({
+          system: target.system,
+          kind: target.kind,
+          conversationKey,
+        });
+        if (
+          !summary ||
+          summary.webchatSession === true ||
+          summary.libraryID !== getCurrentLibraryScopeID() ||
+          !getStandaloneHistorySystems().includes(summary.system) ||
+          !(Number(summary.userTurnCount) > 0) ||
+          pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+        ) {
+          return null;
+        }
+        return toStandaloneHistoryEntry(toSidebarConversation(summary));
+      };
+
       const loadStandaloneSearchDocument = async (
         entry: ConversationHistoryEntry,
       ): Promise<HistorySearchDocument> => {
@@ -4428,6 +4457,7 @@ function openChatWindowInstance(
           conversationSystem: currentConversationSystem,
         }),
         historyList: standaloneHistoryListSources,
+        loadHistoryEntry: loadStandaloneHistoryEntry,
         buildHistoryEntryItem: (entry) => {
           if (entry.kind !== "paper") {
             return buildStandalonePortalItem({
