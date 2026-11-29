@@ -203,9 +203,9 @@ describe("live: answer figures in every runtime", function () {
             const stored = String(rows?.[0]?.text || "");
             const runId = String(rows?.[0]?.runId || "");
             const events = await figureEvents(runId);
-            const placed = [...stored.matchAll(/\[\[figure:([^\]\s]+)\]\]/g)].map(
-              (match) => match[1],
-            );
+            const placed = [
+              ...stored.matchAll(/\[\[figure:([^\]\s]+)\]\]/g),
+            ].map((match) => match[1]);
             report.storedAnswer = stored;
             report.displayedAnswerHead = turn.answerText.slice(0, 300);
             report.tools = events.toolNames;
@@ -219,7 +219,8 @@ describe("live: answer figures in every runtime", function () {
 
             const root = panelElement(panel.panelId);
             await waitFor(
-              async () => root.querySelectorAll(".llm-answer-figure img").length,
+              async () =>
+                root.querySelectorAll(".llm-answer-figure img").length,
               (count) => count > 0 || !placed.length,
               10_000,
             );
