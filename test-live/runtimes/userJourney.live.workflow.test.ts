@@ -358,8 +358,12 @@ describe("live: a user's session on each runtime", function () {
               (await api.getDiagnostics(panelId)).conversationKey,
             );
             const memory = (await api.getConversationHistoryTexts(key)).memory;
-            const queued = Array.from(
-              panelElement(panelId).querySelectorAll(".llm-queued-input-item"),
+            const queued = (
+              Array.from(
+                panelElement(panelId).querySelectorAll(
+                  ".llm-queued-input-item",
+                ),
+              ) as HTMLElement[]
             ).map((node) => String(node.textContent || "").trim());
             const status = String(
               panelElement(panelId).querySelector("#llm-status")?.textContent ||
