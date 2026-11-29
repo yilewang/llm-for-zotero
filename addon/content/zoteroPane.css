@@ -17699,6 +17699,14 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   padding-left: 6px;
 }
 
+/* With the speed bolt, the effort reads as its own group: "model  ⚡ High",
+ * not a bolt trailing the model name. */
+.llm-actions
+  .llm-reasoning-btn.llm-reasoning-btn-fast:not(.llm-reasoning-btn-collapsed) {
+  padding-left: 12px;
+  column-gap: 3px;
+}
+
 .llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
   width: var(--llm-action-dropdown-icon-width);
   min-width: var(--llm-action-dropdown-icon-width);
@@ -17761,7 +17769,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   flex: 0 0 auto;
   width: calc(12px * var(--llm-font-scale, 1));
   height: calc(12px * var(--llm-font-scale, 1));
-  margin-inline-end: 4px;
   background-color: var(--color-accent, #3584e4);
   mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
   -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;

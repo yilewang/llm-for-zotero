@@ -134,6 +134,14 @@ describe("workflow: Codex speed (service tier)", function () {
     const bolt = view.getComputedStyle(button, "::before")!;
     if (on) {
       assert.notEqual(bolt.content, "none", "the bolt is drawn");
+      assert.isAbove(parseFloat(bolt.width), 0, "the bolt has a size");
+      // The bolt belongs to the effort label ("⚡ High"): it sits well clear
+      // of the model name and close to the label. A live pass once showed it
+      // 6px from a clipped model name, reading as part of the model.
+      const padding = parseFloat(view.getComputedStyle(button)!.paddingLeft);
+      const gap = parseFloat(view.getComputedStyle(button)!.columnGap);
+      assert.isAtLeast(padding, 12, "space between model name and bolt");
+      assert.isAtMost(gap, 4, "the bolt is close to its label");
       assert.include(button.dataset.reasoningHint || "", "Speed: Fast");
     } else {
       assert.notInclude(button.dataset.reasoningHint || "", "Speed");
