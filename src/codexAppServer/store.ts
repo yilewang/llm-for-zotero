@@ -553,6 +553,12 @@ export async function listAllCodexPaperConversationsByLibrary(
   return store.listAllPaperConversationsByLibrary(...args);
 }
 
+export async function countCodexConversations(
+  ...args: Parameters<typeof store.countConversations>
+) {
+  return store.countConversations(...args);
+}
+
 export async function ensureCodexGlobalConversation(
   ...args: Parameters<typeof store.ensureGlobalConversation>
 ) {

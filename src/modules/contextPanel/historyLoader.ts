@@ -38,6 +38,21 @@ function isDraftSummary(summary: {
   return userTurnCount <= 0 && !title;
 }
 
+/** How many chats loadAllConversationHistory lists with no limit. */
+export async function countAllConversationHistory(params: {
+  libraryID: number;
+}): Promise<number> {
+  const libraryID =
+    Number.isFinite(params.libraryID) && params.libraryID > 0
+      ? Math.floor(params.libraryID)
+      : 0;
+  if (libraryID <= 0) return 0;
+  return await conversationRepository.countAllCatalogEntries({
+    system: "upstream",
+    libraryID,
+  });
+}
+
 /**
  * Load all conversations (both paper and global) for a library,
  * sorted by lastActivityAt descending. Used by standalone search.

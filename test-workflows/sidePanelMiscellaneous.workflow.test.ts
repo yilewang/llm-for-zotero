@@ -976,17 +976,28 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
       await api.clickStandaloneSidePanelControl("new-history");
       const historyRows = () =>
         qa(".llm-standalone-side-panel-history .llm-standalone-search-item");
+      const listsOld = () =>
+        Boolean(
+          historyRows().find(
+            (row) => row.dataset.conversationKey === String(oldKey),
+          ),
+        );
+      // History shows a page of chats; "Show older chats" adds the next.
       await until(
-        () => historyRows().length > 100,
+        () => historyRows().length >= 50,
         () => `history rows: ${historyRows().length}`,
       );
       Zotero.debug(
         `[sidePanelMiscellaneous] ${historyRows().length} history rows in ${Date.now() - historyStartedAt} ms`,
       );
-      assert.isOk(
-        historyRows().find(
-          (row) => row.dataset.conversationKey === String(oldKey),
-        ),
+      assert.isFalse(listsOld(), "the old chat is past the first page");
+      for (let page = 0; page < 5 && !listsOld(); page++) {
+        if (!(await api.clickHistoryShowMore({ list: "side-panel-history" }))) {
+          break;
+        }
+      }
+      assert.isTrue(
+        listsOld(),
         `History lists the old chat among ${historyRows().length} rows`,
       );
 

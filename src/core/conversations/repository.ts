@@ -12,6 +12,7 @@ import {
   loadClaudeConversation,
   loadClaudeConversationTexts,
   listAllClaudePaperConversationsByLibrary,
+  countClaudeConversations,
   listClaudeGlobalConversations,
   listClaudePaperConversations,
   preflightDeleteClaudeConversationLocalRows,
@@ -33,6 +34,7 @@ import {
   loadCodexConversation,
   loadCodexConversationTexts,
   listAllCodexPaperConversationsByLibrary,
+  countCodexConversations,
   listCodexGlobalConversations,
   listCodexPaperConversations,
   preflightDeleteCodexConversationLocalRows,
@@ -51,6 +53,7 @@ import {
 import type {
   ClaudeConversationSummary,
   CodexConversationSummary,
+  ConversationCatalogOrder,
   ConversationSystem,
   GlobalConversationSummary,
   PaperConversationSummary,
@@ -73,6 +76,9 @@ import {
   loadConversationTexts as loadUpstreamConversationTexts,
   listAllPaperConversationsByLibrary,
   listGlobalConversations,
+  countAllPaperConversationsByLibrary,
+  countGlobalConversations,
+  countPaperConversations,
   listPaperConversations,
   preflightDeleteUpstreamConversationLocalRows,
   setGlobalConversationTitle,
@@ -156,6 +162,21 @@ export type ConversationCatalogScope = {
 type ConversationCatalogListParams = ConversationCatalogScope & {
   /** Rows to read, newest first; null reads every row. */
   limit?: number | null;
+  includeEmpty?: boolean;
+  /** Newest by latest activity (the default), or by when each was made. */
+  order?: ConversationCatalogOrder;
+};
+
+type ConversationCatalogCountParams = ConversationCatalogScope & {
+  includeEmpty?: boolean;
+};
+
+/**
+ * A library-wide read of one runtime (both kinds). `includeEmpty` keeps a
+ * runtime's empty library chats (drafts); the built-in runtime's
+ * library-wide read never lists drafts.
+ */
+type ConversationCatalogLibraryReadOptions = {
   includeEmpty?: boolean;
 };
 
@@ -591,7 +612,18 @@ type ConversationStoreAdapter = {
   listAllCatalogEntries(
     libraryID: number,
     limit: number | null,
+    options: ConversationCatalogLibraryReadOptions,
   ): Promise<ConversationCatalogEntry[]>;
+  /** How many rows listCatalogEntries reads with no limit. */
+  countCatalogEntries(
+    params: ConversationCatalogCountParams,
+    normalized: { libraryID: number; paperItemID: number },
+  ): Promise<number>;
+  /** How many rows listAllCatalogEntries reads with no limit. */
+  countAllCatalogEntries(
+    libraryID: number,
+    options: ConversationCatalogLibraryReadOptions,
+  ): Promise<number>;
   setCatalogTitle(
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
@@ -742,11 +774,13 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
             paperItemID,
             limit,
             Boolean(params.includeEmpty),
+            params.order,
           )
         : await listGlobalConversations(
             libraryID,
             limit,
             Boolean(params.includeEmpty),
+            params.order,
           );
     return rows
       .map((row) =>
@@ -755,6 +789,24 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
           : fromUpstreamGlobalSummary(row as GlobalConversationSummary),
       )
       .filter((row): row is ConversationCatalogEntry => Boolean(row));
+  },
+
+  async countCatalogEntries(params, { libraryID, paperItemID }) {
+    return params.kind === "paper"
+      ? await countPaperConversations(
+          libraryID,
+          paperItemID,
+          Boolean(params.includeEmpty),
+        )
+      : await countGlobalConversations(libraryID, Boolean(params.includeEmpty));
+  },
+
+  async countAllCatalogEntries(libraryID) {
+    const [paperCount, globalCount] = await Promise.all([
+      countAllPaperConversationsByLibrary(libraryID),
+      countGlobalConversations(libraryID, false),
+    ]);
+    return paperCount + globalCount;
   },
 
   async listAllCatalogEntries(libraryID, limit) {
@@ -864,6 +916,7 @@ type RuntimeStoreFunctions = {
   listGlobalConversations: typeof listClaudeGlobalConversations;
   listPaperConversations: typeof listClaudePaperConversations;
   listAllPaperConversationsByLibrary: typeof listAllClaudePaperConversationsByLibrary;
+  countConversations: typeof countClaudeConversations;
   setConversationTitle: typeof setClaudeConversationTitle;
   touchConversationTitle: typeof touchClaudeConversationTitle;
   upsertSummary: typeof upsertClaudeConversationSummary;
@@ -957,17 +1010,52 @@ function createRuntimeStoreAdapter(
     async listCatalogEntries(params, { libraryID, paperItemID, limit }) {
       const rows =
         params.kind === "paper"
-          ? await store.listPaperConversations(libraryID, paperItemID, limit)
-          : await store.listGlobalConversations(libraryID, limit);
+          ? await store.listPaperConversations(libraryID, paperItemID, limit, {
+              includeEmpty: params.includeEmpty,
+              order: params.order,
+            })
+          : await store.listGlobalConversations(libraryID, limit, {
+              includeEmpty: params.includeEmpty,
+              order: params.order,
+            });
       return rows
         .map((row) => store.fromSummary(row))
         .filter((row): row is ConversationCatalogEntry => Boolean(row));
     },
 
-    async listAllCatalogEntries(libraryID, limit) {
+    async countCatalogEntries(params, { libraryID, paperItemID }) {
+      return params.kind === "paper"
+        ? await store.countConversations(
+            { libraryID, kind: "paper", paperItemID },
+            { includeEmpty: params.includeEmpty },
+          )
+        : await store.countConversations(
+            { libraryID, kind: "global" },
+            { includeEmpty: params.includeEmpty },
+          );
+    },
+
+    async countAllCatalogEntries(libraryID, options) {
+      const [paperCount, globalCount] = await Promise.all([
+        store.countConversations({
+          libraryID,
+          kind: "paper",
+          allPapers: true,
+        }),
+        store.countConversations(
+          { libraryID, kind: "global" },
+          { includeEmpty: options.includeEmpty },
+        ),
+      ]);
+      return paperCount + globalCount;
+    },
+
+    async listAllCatalogEntries(libraryID, limit, options) {
       const [paperRows, globalRows] = await Promise.all([
         store.listAllPaperConversationsByLibrary(libraryID, limit),
-        store.listGlobalConversations(libraryID, limit),
+        store.listGlobalConversations(libraryID, limit, {
+          includeEmpty: options.includeEmpty,
+        }),
       ]);
       return sortCatalogEntries(
         [...paperRows, ...globalRows]
@@ -1051,6 +1139,7 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     listPaperConversations: listClaudePaperConversations,
     listAllPaperConversationsByLibrary:
       listAllClaudePaperConversationsByLibrary,
+    countConversations: countClaudeConversations,
     setConversationTitle: setClaudeConversationTitle,
     touchConversationTitle: touchClaudeConversationTitle,
     upsertSummary: upsertClaudeConversationSummary,
@@ -1083,6 +1172,7 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     listGlobalConversations: listCodexGlobalConversations,
     listPaperConversations: listCodexPaperConversations,
     listAllPaperConversationsByLibrary: listAllCodexPaperConversationsByLibrary,
+    countConversations: countCodexConversations,
     setConversationTitle: setCodexConversationTitle,
     touchConversationTitle: touchCodexConversationTitle,
     upsertSummary: upsertCodexConversationSummary,
@@ -1137,6 +1227,7 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
     listPaperConversations: antigravityConversationStore.listPaperConversations,
     listAllPaperConversationsByLibrary:
       antigravityConversationStore.listAllPaperConversationsByLibrary,
+    countConversations: antigravityConversationStore.countConversations,
     setConversationTitle: antigravityConversationStore.setConversationTitle,
     touchConversationTitle: antigravityConversationStore.touchConversationTitle,
     upsertSummary: antigravityConversationStore.upsertSummary,
@@ -1551,16 +1642,50 @@ export const conversationRepository = {
     });
   },
 
+  /** How many rows listCatalogEntries reads for this scope with no limit. */
+  async countCatalogEntries(
+    params: ConversationCatalogCountParams,
+  ): Promise<number> {
+    const libraryID = positiveIntOrZero(params.libraryID);
+    const paperItemID = positiveIntOrZero(params.paperItemID);
+    if (!libraryID) return 0;
+    return storeFor(params.system).countCatalogEntries(params, {
+      libraryID,
+      paperItemID,
+    });
+  },
+
+  /**
+   * One runtime's chats of a library, both kinds, newest first.
+   * `includeEmpty` (default true) keeps a runtime's empty library chats; the
+   * built-in runtime never lists them here.
+   */
   async listAllCatalogEntries(params: {
     system: ConversationSystem;
     libraryID: number;
     limit?: number | null;
+    includeEmpty?: boolean;
   }): Promise<ConversationCatalogEntry[]> {
     const libraryID = positiveIntOrZero(params.libraryID);
     const limit =
       params.limit === null ? null : normalizeLimit(params.limit, 100);
     if (!libraryID) return [];
-    return storeFor(params.system).listAllCatalogEntries(libraryID, limit);
+    return storeFor(params.system).listAllCatalogEntries(libraryID, limit, {
+      includeEmpty: params.includeEmpty !== false,
+    });
+  },
+
+  /** How many rows listAllCatalogEntries reads with no limit. */
+  async countAllCatalogEntries(params: {
+    system: ConversationSystem;
+    libraryID: number;
+    includeEmpty?: boolean;
+  }): Promise<number> {
+    const libraryID = positiveIntOrZero(params.libraryID);
+    if (!libraryID) return 0;
+    return storeFor(params.system).countAllCatalogEntries(libraryID, {
+      includeEmpty: params.includeEmpty !== false,
+    });
   },
 
   async setCatalogTitle(

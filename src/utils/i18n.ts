@@ -1056,6 +1056,10 @@ const zhCN: Record<string, string> = {
   "Index is off": "索引已关闭",
   "Indexed {indexed} of {eligible} papers":
     "已索引 {indexed}/{eligible} 篇论文",
+  "Show {count} older chats": "显示更早的 {count} 个对话",
+  "Show 1 older chat": "显示更早的 1 个对话",
+  "{count} more": "还有 {count} 个",
+  "Loading older chats…": "正在加载更早的对话…",
   "{count} queued": "{count} 篇待处理",
   "{count} could not be indexed": "{count} 篇无法索引",
   "{used} of {budget}": "{used} / {budget}",

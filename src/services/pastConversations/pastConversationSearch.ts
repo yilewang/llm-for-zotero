@@ -14,6 +14,7 @@
  */
 import type { ConversationSystem } from "../../shared/types";
 import { CONVERSATION_SYSTEMS } from "../../core/conversations/conversationSystems";
+import { classifyConversationKey } from "../../shared/conversationKeySpace";
 
 /** Every conversation system's chats can be found and attached. */
 export const PAST_CONVERSATION_SYSTEMS: readonly ConversationSystem[] =
@@ -136,6 +137,8 @@ export async function listPastConversationCatalog(params: {
   libraryID: number;
   limit: number;
   systems?: readonly ConversationSystem[];
+  /** Keep runtimes' empty library chats (the default); the picker does not. */
+  includeEmpty?: boolean;
 }) {
   const { conversationRepository } =
     await import("../../core/conversations/repository");
@@ -146,6 +149,7 @@ export async function listPastConversationCatalog(params: {
           system,
           libraryID: params.libraryID,
           limit: params.limit,
+          includeEmpty: params.includeEmpty,
         });
       } catch {
         return [];
@@ -153,6 +157,32 @@ export async function listPastConversationCatalog(params: {
     }),
   );
   return perSystem.flat();
+}
+
+/**
+ * How many chats with a user turn every system has in one library: what
+ * listPastConversationCatalog reads with no limit and no empty chats.
+ */
+export async function countPastConversationCatalog(params: {
+  libraryID: number;
+  systems?: readonly ConversationSystem[];
+}): Promise<number> {
+  const { conversationRepository } =
+    await import("../../core/conversations/repository");
+  const counts = await Promise.all(
+    (params.systems || PAST_CONVERSATION_SYSTEMS).map(async (system) => {
+      try {
+        return await conversationRepository.countAllCatalogEntries({
+          system,
+          libraryID: params.libraryID,
+          includeEmpty: false,
+        });
+      } catch {
+        return 0;
+      }
+    }),
+  );
+  return counts.reduce((sum, count) => sum + count, 0);
 }
 
 type IndexMatch = Awaited<
@@ -223,4 +253,29 @@ export function matchesPastConversationFilters(
     return false;
   }
   return true;
+}
+
+/**
+ * Whether countPastConversationCatalog counts this chat: a chat of this
+ * library with a user turn.
+ */
+export async function isCountedPastConversation(params: {
+  libraryID: number;
+  conversationKey: number;
+}): Promise<boolean> {
+  const target = classifyConversationKey(params.conversationKey);
+  if (!target) return false;
+  const { conversationRepository } =
+    await import("../../core/conversations/repository");
+  const entry = await conversationRepository.getCatalogEntry({
+    system: target.system,
+    kind: target.kind,
+    conversationKey: params.conversationKey,
+  });
+  return Boolean(
+    entry &&
+    entry.webchatSession !== true &&
+    entry.libraryID === params.libraryID &&
+    Number(entry.userTurnCount) > 0,
+  );
 }
