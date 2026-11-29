@@ -124,12 +124,21 @@ import {
   webChatIsolatedConversationKeys,
   webChatSessionConversationKeys,
 } from "./state";
-import { loadAllConversationHistory } from "./historyLoader";
 import {
+  countAllConversationHistory,
+  loadAllConversationHistory,
+} from "./historyLoader";
+import {
+  HISTORY_PAGE_SIZE,
+  historyPageReadLimit,
   isUnifiedHistoryRowListed,
   listUnifiedHistoryEntries,
   resolveUnifiedHistorySystems,
+  takeHistoryPage,
+  withActiveHistoryRow,
+  type HistoryPage,
 } from "./unifiedHistorySource";
+import { createHistoryShowMoreRow } from "./historyShowMoreRow";
 import {
   formatGlobalHistoryTimestamp,
   isOrphanHistoryEntry,
@@ -195,7 +204,10 @@ import {
   createRuntimeGlobalPortalItem,
   createRuntimePaperPortalItem,
 } from "../../services/context/runtimePortalItems";
-import { loadAllRuntimeConversationHistory } from "../../core/conversations/runtimeHistory";
+import {
+  countAllRuntimeConversationHistory,
+  loadAllRuntimeConversationHistory,
+} from "../../core/conversations/runtimeHistory";
 import { isAntigravityModeEnabled } from "../../antigravity/prefs";
 import { buildDefaultCodexGlobalConversationKey } from "../../codexAppServer/constants";
 import { isCodexAppServerModeEnabled } from "../../codexAppServer/prefs";
@@ -3431,6 +3443,18 @@ function openChatWindowInstance(
       );
       const sidebarSectionOptions = getStandaloneSidebarSectionOptionsPref();
       let lastSidebarConversations: SidebarConv[] | null = null;
+      // Each section reads (and each reload re-reads) only the chats it
+      // shows: one page, then one more per "Show older chats". The limits
+      // start again at one page on the other tab or another paper;
+      // `sidebarSectionRemaining` is how many each section leaves out.
+      const sidebarSectionLimits = new Map<StandaloneSidebarGroupKey, number>();
+      let sidebarSectionRemaining = new Map<
+        StandaloneSidebarGroupKey,
+        number
+      >();
+      let sidebarPageScope = "";
+      const sidebarSectionLimit = (key: StandaloneSidebarGroupKey) =>
+        sidebarSectionLimits.get(key) ?? HISTORY_PAGE_SIZE;
       // The section whose sort button opened the shared sort menu.
       let sidebarSortMenuKey: StandaloneSidebarGroupKey | null = null;
       const sidebarSortButtonFor = (key: StandaloneSidebarGroupKey | null) =>
@@ -3518,8 +3542,9 @@ function openChatWindowInstance(
         sidebarSectionOptions.set(key, options);
         setStandaloneSidebarSectionOptionsPref(sidebarSectionOptions);
         if (item.dataset.sortOrder) {
-          redrawSidebarSections();
-          sidebarSortButtonFor(key)?.focus();
+          // Another order is another page of chats: read it.
+          setSidebarSortMenuOpen(false);
+          void renderSidebar().then(() => sidebarSortButtonFor(key)?.focus());
         } else {
           // Keep the menu open on its toggle, over the redrawn list.
           redrawSidebarSections();
@@ -3588,6 +3613,7 @@ function openChatWindowInstance(
         const header = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
         header.className = "llm-standalone-conv-group";
         header.dataset.groupKey = key;
+        header.dataset.historySection = key;
         header.tabIndex = 0;
         header.setAttribute("role", "button");
         const collapsed = sidebarCollapsedGroups.has(key);
@@ -3671,6 +3697,13 @@ function openChatWindowInstance(
       });
 
       const renderSidebarItems = (conversations: SidebarConv[]) => {
+        // A redraw (a reload, a fold, "Show older chats") keeps the
+        // reader's place in the list.
+        const scrollTop = sidebarList.scrollTop;
+        renderSidebarItemRows(conversations);
+        sidebarList.scrollTop = scrollTop;
+      };
+      const renderSidebarItemRows = (conversations: SidebarConv[]) => {
         setSidebarSortMenuOpen(false);
         lastSidebarConversations = conversations;
         clearSidebarList();
@@ -3706,9 +3739,28 @@ function openChatWindowInstance(
           currentConversationSystem,
         );
         for (const section of sections) {
+          const sectionOptions = getStandaloneSidebarSectionOptions(
+            sidebarSectionOptions,
+            section.key,
+          );
+          // A "Title (A-Z)" section read every chat (the database cannot
+          // sort titles the way the list does) and draws a page of them;
+          // another section read only its page.
+          const sorted = sortStandaloneSidebarEntries(
+            section.items,
+            sectionOptions.sort,
+          );
+          const drawn =
+            sectionOptions.sort === "title"
+              ? sorted.slice(0, sidebarSectionLimit(section.key))
+              : sorted;
+          const remaining =
+            sectionOptions.sort === "title"
+              ? sorted.length - drawn.length
+              : sidebarSectionRemaining.get(section.key) || 0;
           if (section.key) {
             sidebarList.appendChild(
-              createSidebarGroupHeader(section.key, section.items.length),
+              createSidebarGroupHeader(section.key, drawn.length + remaining),
             );
             if (sidebarCollapsedGroups.has(section.key)) continue;
           }
@@ -3719,15 +3771,9 @@ function openChatWindowInstance(
             "div",
           ) as HTMLDivElement;
           sectionRowsBox.className = "llm-standalone-conv-section-rows";
+          sectionRowsBox.dataset.historySection = section.key;
           sidebarList.appendChild(sectionRowsBox);
-          const sectionOptions = getStandaloneSidebarSectionOptions(
-            sidebarSectionOptions,
-            section.key,
-          );
-          for (const conv of sortStandaloneSidebarEntries(
-            section.items,
-            sectionOptions.sort,
-          )) {
+          for (const conv of drawn) {
             const btn = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
             btn.className = "llm-standalone-conv-item";
             if (conv.conversationKey === activeConversationKey) {
@@ -3806,6 +3852,27 @@ function openChatWindowInstance(
             }
             sectionRowsBox.appendChild(btn);
           }
+          if (remaining > 0) {
+            const key = section.key;
+            sectionRowsBox.appendChild(
+              createHistoryShowMoreRow(doc, {
+                remaining,
+                section: key,
+                translate: t,
+                onShowMore: async () => {
+                  sidebarSectionLimits.set(
+                    key,
+                    sidebarSectionLimit(key) + HISTORY_PAGE_SIZE,
+                  );
+                  if (sectionOptions.sort === "title") {
+                    redrawSidebarSections();
+                    return;
+                  }
+                  await renderSidebar();
+                },
+              }),
+            );
+          }
         }
       };
 
@@ -3834,6 +3901,62 @@ function openChatWindowInstance(
         } catch (err) {
           appLogger.warn("LLM: follower catalog seed failed", err);
         }
+      };
+
+      // Each runtime section's page of one scope (the library's chats, or a
+      // paper's), in the section's own order, and how many each leaves out.
+      const readSidebarSections = async (scope: {
+        libraryID: number;
+        scope: "global" | "paper";
+        paperItemID?: number;
+      }): Promise<{
+        conversations: SidebarConv[];
+        remaining: Map<StandaloneSidebarGroupKey, number>;
+      }> => {
+        const pageScope = [
+          scope.scope,
+          scope.libraryID,
+          scope.paperItemID || 0,
+        ].join(":");
+        if (pageScope !== sidebarPageScope) {
+          sidebarPageScope = pageScope;
+          sidebarSectionLimits.clear();
+        }
+        const remaining = new Map<StandaloneSidebarGroupKey, number>();
+        const reads = await Promise.all(
+          getStandaloneHistorySystems().map(async (system) => {
+            const key = system as StandaloneSidebarGroupKey;
+            const sort = getStandaloneSidebarSectionOptions(
+              sidebarSectionOptions,
+              key,
+            ).sort;
+            const page = await listUnifiedHistoryEntries({
+              ...scope,
+              systems: [system],
+              activeSystem: currentConversationSystem,
+              limit: sort === "title" ? null : sidebarSectionLimit(key),
+              order: sort === "created" ? "created" : "recent",
+            });
+            const rows =
+              system === currentConversationSystem
+                ? await withActiveHistoryRow(page, {
+                    system,
+                    kind: scope.scope,
+                    conversationKey: activeConversationKey,
+                  })
+                : page.entries;
+            // The open chat, added past the page, is shown: not "more".
+            remaining.set(
+              key,
+              Math.max(0, page.remaining - (rows.length - page.entries.length)),
+            );
+            return rows;
+          }),
+        );
+        return {
+          conversations: reads.flat().map(toSidebarConversation),
+          remaining,
+        };
       };
 
       // The newest render owns the list: one whose rows finish loading after a
@@ -3865,16 +3988,13 @@ function openChatWindowInstance(
                 kind: "global",
               });
             }
-            const conversations = (
-              await listUnifiedHistoryEntries({
-                libraryID: currentLibraryID,
-                scope: "global",
-                systems: getStandaloneHistorySystems(),
-                activeSystem: currentConversationSystem,
-              })
-            ).map(toSidebarConversation);
+            const read = await readSidebarSections({
+              libraryID: currentLibraryID,
+              scope: "global",
+            });
             if (cancelled || mySeq !== sidebarRenderSeq) return;
-            renderSidebarItems(conversations);
+            sidebarSectionRemaining = read.remaining;
+            renderSidebarItems(read.conversations);
           } else {
             if (!currentBasePaperItem) {
               appLogger.debug(
@@ -3899,17 +4019,14 @@ function openChatWindowInstance(
               kind: "paper",
               paperItemID: paperID,
             });
-            const conversations = (
-              await listUnifiedHistoryEntries({
-                libraryID: paperLibID,
-                scope: "paper",
-                paperItemID: paperID,
-                systems: getStandaloneHistorySystems(),
-                activeSystem: currentConversationSystem,
-              })
-            ).map(toSidebarConversation);
+            const read = await readSidebarSections({
+              libraryID: paperLibID,
+              scope: "paper",
+              paperItemID: paperID,
+            });
             if (cancelled || mySeq !== sidebarRenderSeq) return;
-            renderSidebarItems(conversations);
+            sidebarSectionRemaining = read.remaining;
+            renderSidebarItems(read.conversations);
           }
         } catch (err) {
           appLogger.warn("LLM: standalone sidebar render failed", err);
@@ -4010,23 +4127,34 @@ function openChatWindowInstance(
         };
       };
 
-      // Every chat of the listed runtimes in this library, however many: the
-      // Search history popup, the side panel's History tab and its
-      // Miscellaneous scan read it, so none is cut at a fixed count. Empty
-      // chats of other runtimes are left out.
-      const loadAllStandaloneSearchEntries = async (): Promise<
-        ConversationHistoryEntry[]
-      > => {
+      // The chats of the listed runtimes in this library, newest first: the
+      // first `limit` (null: every chat) and how many are left. The Search
+      // history popup and the side panel's History tab read a page; the
+      // Miscellaneous scan reads every chat. Empty chats of other runtimes
+      // are left out.
+      const loadStandaloneSearchPage = async (
+        limit: number | null,
+      ): Promise<HistoryPage<ConversationHistoryEntry>> => {
         const libraryID = getCurrentLibraryScopeID();
-        const limit = null;
         const activeSystem = currentConversationSystem;
+        const readLimit = historyPageReadLimit(limit);
+        const countSystemEntries = (system: ConversationSystem) =>
+          limit === null
+            ? Promise.resolve(0)
+            : isRuntimeSystem(system)
+              ? countAllRuntimeConversationHistory(system, {
+                  libraryID,
+                  includeEmpty: system === activeSystem,
+                })
+              : countAllConversationHistory({ libraryID });
         const loadSystemEntries = async (
           system: ConversationSystem,
         ): Promise<SidebarConv[]> => {
           if (isRuntimeSystem(system)) {
             const summaries = await loadAllRuntimeConversationHistory(system, {
               libraryID,
-              limit,
+              limit: readLimit,
+              includeEmpty: system === activeSystem,
             });
             return summaries.map((entry) => ({
               conversationKey: entry.conversationKey,
@@ -4042,36 +4170,40 @@ function openChatWindowInstance(
               mode: entry.kind === "paper" ? "paper" : "open",
             }));
           }
-          return (await loadAllConversationHistory({ libraryID, limit })).map(
-            (entry) => ({
-              conversationKey: entry.conversationKey,
-              conversationID: entry.conversationID,
-              conversationSystem: "upstream" as const,
-              libraryID,
-              lastActivityAt: entry.lastActivityAt,
-              title: entry.title,
-              userTurnCount: entry.userTurnCount,
-              sessionVersion: entry.sessionVersion,
-              paperItemID: entry.paperItemID,
-              mode: entry.mode,
-            }),
-          );
+          return (
+            await loadAllConversationHistory({ libraryID, limit: readLimit })
+          ).map((entry) => ({
+            conversationKey: entry.conversationKey,
+            conversationID: entry.conversationID,
+            conversationSystem: "upstream" as const,
+            libraryID,
+            lastActivityAt: entry.lastActivityAt,
+            title: entry.title,
+            userTurnCount: entry.userTurnCount,
+            sessionVersion: entry.sessionVersion,
+            paperItemID: entry.paperItemID,
+            mode: entry.mode,
+          }));
         };
         const perSystem = await Promise.all(
           getStandaloneHistorySystems().map(async (system) => {
             try {
-              return await loadSystemEntries(system);
+              const [entries, total] = await Promise.all([
+                loadSystemEntries(system),
+                countSystemEntries(system),
+              ]);
+              return { entries, total };
             } catch (err) {
               appLogger.warn("LLM: standalone history rows failed", {
                 system,
                 error: err,
               });
-              return [] as SidebarConv[];
+              return { entries: [] as SidebarConv[], total: 0 };
             }
           }),
         );
-        return perSystem
-          .flat()
+        const sorted = perSystem
+          .flatMap((read) => read.entries)
           .filter((entry) =>
             isUnifiedHistoryRowListed(
               {
@@ -4087,14 +4219,27 @@ function openChatWindowInstance(
             }
             return b.conversationKey - a.conversationKey;
           })
-          .map(toStandaloneHistoryEntry)
-          .filter(
+          .map(toStandaloneHistoryEntry);
+        const page = takeHistoryPage(
+          sorted,
+          limit,
+          perSystem.reduce((sum, read) => sum + read.total, 0),
+        );
+        return {
+          entries: page.entries.filter(
             (entry) =>
               !pendingDeletionStore.isConversationPendingDeletion(
                 entry.conversationKey,
               ),
-          );
+          ),
+          remaining: page.remaining,
+        };
       };
+
+      // Every chat of the listed runtimes in this library, however many.
+      const loadAllStandaloneSearchEntries = async (): Promise<
+        ConversationHistoryEntry[]
+      > => (await loadStandaloneSearchPage(null)).entries;
 
       // One chat of this library by its key, as the history list would show
       // it, however old it is; null for a chat the list would leave out,
@@ -4388,6 +4533,7 @@ function openChatWindowInstance(
       const standaloneHistoryListSources = {
         showRuntimeLabel: true,
         loadEntries: loadAllStandaloneSearchEntries,
+        loadPage: (limit: number) => loadStandaloneSearchPage(limit),
         loadDocument: loadStandaloneSearchDocument,
         translate: t,
         log: (...args: unknown[]) =>

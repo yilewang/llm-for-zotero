@@ -8,6 +8,7 @@ import type {
   TagContextRef,
   AttachedConversationRef,
   GeneratedChatImage,
+  ConversationCatalogOrder,
   GlobalConversationSummary,
   PaperConversationSummary,
 } from "../shared/types";
@@ -3631,6 +3632,7 @@ export async function listPaperConversations(
   paperItemID: number,
   limit: number | null,
   includeEmpty = true,
+  order: ConversationCatalogOrder = "recent",
 ): Promise<PaperConversationSummary[]> {
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   const normalizedPaperItemID = normalizePaperItemID(paperItemID);
@@ -3655,7 +3657,7 @@ export async function listPaperConversations(
        AND pc.paper_item_id = ?
        AND COALESCE(pc.webchat_session, 0) = 0
        ${includeEmpty ? "" : "AND COALESCE(pc.user_turn_count, 0) > 0"}
-     ORDER BY lastActivityAt DESC, pc.conversation_key DESC
+     ORDER BY ${order === "created" ? "COALESCE(pc.created_at, pc.last_activity_at)" : "lastActivityAt"} DESC, pc.conversation_key DESC
      ${normalizedLimit ? "LIMIT ?" : ""}`,
     params,
   )) as PaperConversationSummaryRow[] | undefined;
@@ -3668,6 +3670,47 @@ export async function listPaperConversations(
     out.push(normalized);
   }
   return out;
+}
+
+/** How many chats listPaperConversations would list with no limit. */
+export async function countPaperConversations(
+  libraryID: number,
+  paperItemID: number,
+  includeEmpty = true,
+): Promise<number> {
+  const normalizedLibraryID = normalizeLibraryID(libraryID);
+  const normalizedPaperItemID = normalizePaperItemID(paperItemID);
+  if (!normalizedLibraryID || !normalizedPaperItemID) return 0;
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT COUNT(*) AS total
+     FROM ${PAPER_CONVERSATIONS_TABLE} pc
+     WHERE pc.library_id = ?
+       AND pc.paper_item_id = ?
+       AND COALESCE(pc.webchat_session, 0) = 0
+       ${includeEmpty ? "" : "AND COALESCE(pc.user_turn_count, 0) > 0"}`,
+    [normalizedLibraryID, normalizedPaperItemID],
+  )) as Array<{ total?: unknown }> | undefined;
+  return Math.max(0, Math.floor(Number(rows?.[0]?.total) || 0));
+}
+
+/**
+ * How many chats listAllPaperConversationsByLibrary would list with no
+ * limit.
+ */
+export async function countAllPaperConversationsByLibrary(
+  libraryID: number,
+): Promise<number> {
+  const normalizedLibraryID = normalizeLibraryID(libraryID);
+  if (!normalizedLibraryID) return 0;
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT COUNT(*) AS total
+     FROM ${PAPER_CONVERSATIONS_TABLE} pc
+     WHERE pc.library_id = ?
+       AND COALESCE(pc.webchat_session, 0) = 0
+       AND COALESCE(pc.user_turn_count, 0) > 0`,
+    [normalizedLibraryID],
+  )) as Array<{ total?: unknown }> | undefined;
+  return Math.max(0, Math.floor(Number(rows?.[0]?.total) || 0));
 }
 
 /**
@@ -3966,6 +4009,7 @@ export async function listGlobalConversations(
   libraryID: number,
   limit: number | null,
   includeEmpty = false,
+  order: ConversationCatalogOrder = "recent",
 ): Promise<GlobalConversationSummary[]> {
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   if (!normalizedLibraryID) return [];
@@ -3992,7 +4036,7 @@ export async function listGlobalConversations(
        AND gc.conversation_key < ?
        AND COALESCE(gc.webchat_session, 0) = 0
        ${includeEmpty ? "" : "AND COALESCE(gc.user_turn_count, 0) > 0"}
-     ORDER BY lastActivityAt DESC, gc.conversation_key DESC
+     ORDER BY ${order === "created" ? "COALESCE(gc.created_at, gc.last_activity_at)" : "lastActivityAt"} DESC, gc.conversation_key DESC
      ${normalizedLimit ? "LIMIT ?" : ""}`,
     params,
   )) as GlobalConversationSummaryRow[] | undefined;
@@ -4005,6 +4049,30 @@ export async function listGlobalConversations(
     out.push(normalized);
   }
   return out;
+}
+
+/** How many chats listGlobalConversations would list with no limit. */
+export async function countGlobalConversations(
+  libraryID: number,
+  includeEmpty = false,
+): Promise<number> {
+  const normalizedLibraryID = normalizeLibraryID(libraryID);
+  if (!normalizedLibraryID) return 0;
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT COUNT(*) AS total
+     FROM ${GLOBAL_CONVERSATIONS_TABLE} gc
+     WHERE gc.library_id = ?
+       AND gc.conversation_key >= ?
+       AND gc.conversation_key < ?
+       AND COALESCE(gc.webchat_session, 0) = 0
+       ${includeEmpty ? "" : "AND COALESCE(gc.user_turn_count, 0) > 0"}`,
+    [
+      normalizedLibraryID,
+      GLOBAL_CONVERSATION_KEY_BASE,
+      UPSTREAM_RUNTIME_CONVERSATION_KEY_END,
+    ],
+  )) as Array<{ total?: unknown }> | undefined;
+  return Math.max(0, Math.floor(Number(rows?.[0]?.total) || 0));
 }
 
 export async function touchEmptyGlobalConversation(

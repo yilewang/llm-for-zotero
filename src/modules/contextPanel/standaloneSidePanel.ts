@@ -263,6 +263,7 @@ export type StandaloneSidePanelDeps = {
   historyList: Pick<
     EmbeddedHistorySearchListDeps,
     | "loadEntries"
+    | "loadPage"
     | "loadDocument"
     | "searchEntries"
     | "translate"

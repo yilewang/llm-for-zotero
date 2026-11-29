@@ -162,6 +162,8 @@ import type {
   WorkflowTestPermissionSurfaceDiagnostics,
   WorkflowTestConfirmationDialogDiagnostics,
   WorkflowTestHistoryRow,
+  WorkflowTestHistoryList,
+  WorkflowTestHistoryShowMore,
   WorkflowTestHistorySearchOpen,
   WorkflowTestHistorySearchResult,
   WorkflowTestRapidHistoryClicks,
@@ -10660,12 +10662,16 @@ async function listPanelHistorySearchPopup(
   panelId: string,
 ): Promise<WorkflowTestHistoryRow[]> {
   assertWorkflowTestEnabled();
-  const body = await openPanelHistoryMenu(panelId);
-  dispatchWorkflowClick(
-    body,
-    ".llm-history-menu-search-trigger",
-    "History search trigger",
-  );
+  // An open popup is read as it is (its "Show older chats" pages kept).
+  let body = getPanel(panelId).body as HTMLElement;
+  if (!findShownSearchOverlay(body)) {
+    body = await openPanelHistoryMenu(panelId);
+    dispatchWorkflowClick(
+      body,
+      ".llm-history-menu-search-trigger",
+      "History search trigger",
+    );
+  }
   const readRows = () =>
     Array.from(
       body.querySelectorAll(
@@ -11101,6 +11107,187 @@ async function listStandaloneSidebarHistory(): Promise<
     ) as HTMLElement[]
   ).map((row) =>
     readWorkflowHistoryRow(row, Number(row.dataset.conversationKey || 0)),
+  );
+}
+
+/**
+ * Opens the window's Search history popup, leaves it open, and reads the
+ * rows it lists before anything is typed.
+ */
+async function listStandaloneSearchPopup(): Promise<WorkflowTestHistoryRow[]> {
+  assertWorkflowTestEnabled();
+  const doc = await waitForStandaloneReady();
+  const opener = doc
+    .querySelector(".llm-standalone-sidebar .llm-standalone-nav-icon-search")
+    ?.closest(
+      "button, [role='button'], .llm-standalone-nav-row",
+    ) as HTMLElement | null;
+  if (!opener) throw new Error("The Search history nav row was not rendered");
+  if (!findShownSearchOverlay(doc)) opener.click();
+  const readRows = () =>
+    Array.from(
+      findShownSearchOverlay(doc)?.querySelectorAll(
+        ".llm-standalone-search-item[data-conversation-key]",
+      ) || [],
+    ) as HTMLElement[];
+  const deadline = Date.now() + 8000;
+  let count = -1;
+  while (Date.now() < deadline) {
+    const rows = readRows();
+    const settled =
+      rows.length > 0 ||
+      findShownSearchOverlay(doc)?.querySelector(
+        ".llm-standalone-search-empty",
+      );
+    if (settled && rows.length === count) break;
+    count = settled ? rows.length : -1;
+    await Zotero.Promise.delay(100);
+  }
+  return readRows().map((row) =>
+    readWorkflowHistoryRow(row, Number(row.dataset.conversationKey || 0)),
+  );
+}
+
+function findShownSearchOverlay(root: ParentNode): HTMLElement | null {
+  return (
+    (Array.from(root.querySelectorAll(".llm-standalone-search-overlay")).find(
+      (overlay) => (overlay as HTMLElement).style.display !== "none",
+    ) as HTMLElement | undefined) || null
+  );
+}
+
+/** Where one history list's rows and "Show older chats" row are. */
+async function resolveWorkflowHistoryList(
+  target: WorkflowTestHistoryList,
+): Promise<{
+  root: HTMLElement | null;
+  rowSelector: string;
+  header: HTMLElement | null;
+}> {
+  switch (target.list) {
+    case "panel-menu":
+      return {
+        root: getPanel(target.panelId).body.querySelector(
+          "#llm-history-menu",
+        ) as HTMLElement | null,
+        rowSelector: ".llm-history-item[data-conversation-key]",
+        header: null,
+      };
+    case "panel-popup":
+      return {
+        root: findShownSearchOverlay(getPanel(target.panelId).body),
+        rowSelector: ".llm-standalone-search-item",
+        header: null,
+      };
+    case "window-popup":
+      return {
+        root: findShownSearchOverlay(await waitForStandaloneReady()),
+        rowSelector: ".llm-standalone-search-item",
+        header: null,
+      };
+    case "side-panel-history":
+      return {
+        root: (await waitForStandaloneReady()).querySelector(
+          ".llm-standalone-side-panel-history:not([hidden])",
+        ) as HTMLElement | null,
+        rowSelector: ".llm-standalone-search-item",
+        header: null,
+      };
+    case "window-sidebar": {
+      const doc = await waitForStandaloneReady();
+      const section = target.section
+        ? `[data-history-section="${target.section}"]`
+        : "";
+      return {
+        root: doc.querySelector(
+          `.llm-standalone-conv-section-rows${section}`,
+        ) as HTMLElement | null,
+        rowSelector: ".llm-standalone-conv-item[data-conversation-key]",
+        header: doc.querySelector(
+          `.llm-standalone-conv-group${section}`,
+        ) as HTMLElement | null,
+      };
+    }
+    default:
+      throw new Error(`Unknown history list ${JSON.stringify(target)}`);
+  }
+}
+
+function readWorkflowHistoryShowMoreNow(resolved: {
+  root: HTMLElement | null;
+  rowSelector: string;
+  header: HTMLElement | null;
+}): WorkflowTestHistoryShowMore | null {
+  const row = resolved.root?.querySelector(
+    ".llm-history-show-more",
+  ) as HTMLElement | null;
+  if (!row || !resolved.root) return null;
+  const count = resolved.header?.querySelector(
+    ".llm-standalone-conv-group-count",
+  )?.textContent;
+  return {
+    label: (
+      row.querySelector(".llm-history-show-more-label")?.textContent || ""
+    ).trim(),
+    remaining: Number(row.dataset.remaining || 0),
+    rowCount: resolved.root.querySelectorAll(resolved.rowSelector).length,
+    ...(count !== undefined && count !== null
+      ? { sectionTotal: Number(count.replace(/[^0-9]/g, "")) }
+      : {}),
+  };
+}
+
+async function readHistoryShowMore(
+  target: WorkflowTestHistoryList,
+): Promise<WorkflowTestHistoryShowMore | null> {
+  assertWorkflowTestEnabled();
+  // The row is drawn with the list, after its load: give it a moment.
+  const deadline = Date.now() + 2000;
+  let state = readWorkflowHistoryShowMoreNow(
+    await resolveWorkflowHistoryList(target),
+  );
+  while (!state && Date.now() < deadline) {
+    await Zotero.Promise.delay(100);
+    state = readWorkflowHistoryShowMoreNow(
+      await resolveWorkflowHistoryList(target),
+    );
+  }
+  return state;
+}
+
+async function readHistoryRowCount(
+  target: WorkflowTestHistoryList,
+): Promise<number | null> {
+  assertWorkflowTestEnabled();
+  const resolved = await resolveWorkflowHistoryList(target);
+  return resolved.root
+    ? resolved.root.querySelectorAll(resolved.rowSelector).length
+    : null;
+}
+
+async function clickHistoryShowMore(
+  target: WorkflowTestHistoryList,
+): Promise<WorkflowTestHistoryShowMore | null> {
+  assertWorkflowTestEnabled();
+  const before = await readHistoryShowMore(target);
+  if (!before) {
+    throw new Error(`No Show older chats row in ${JSON.stringify(target)}`);
+  }
+  const resolved = await resolveWorkflowHistoryList(target);
+  const row = resolved.root?.querySelector(
+    ".llm-history-show-more",
+  ) as HTMLElement | null;
+  row?.click();
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const now = await resolveWorkflowHistoryList(target);
+    const count = now.root?.querySelectorAll(now.rowSelector).length ?? 0;
+    if (count > before.rowCount) break;
+    await Zotero.Promise.delay(50);
+  }
+  await Zotero.Promise.delay(150);
+  return readWorkflowHistoryShowMoreNow(
+    await resolveWorkflowHistoryList(target),
   );
 }
 
@@ -13372,6 +13559,10 @@ export function installWorkflowTestHarness(targetAddon: {
     searchAndOpenPanelHistory,
     renamePanelHistoryConversation,
     listStandaloneSidebarHistory,
+    listStandaloneSearchPopup,
+    readHistoryShowMore,
+    clickHistoryShowMore,
+    readHistoryRowCount,
     clickStandaloneSidebarHistoryRow,
     listStandalonePinnedPapers,
     clickStandalonePinButton,

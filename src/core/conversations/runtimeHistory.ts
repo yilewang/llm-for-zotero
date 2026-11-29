@@ -76,7 +76,12 @@ export function toRuntimeConversationHistoryEntry(
  */
 export async function loadAllRuntimeConversationHistory(
   system: RuntimeConversationSystem,
-  params: { libraryID: number; limit?: number | null },
+  params: {
+    libraryID: number;
+    limit?: number | null;
+    /** Keep empty library chats (drafts); the default. */
+    includeEmpty?: boolean;
+  },
 ): Promise<RuntimeConversationHistoryEntry[]> {
   const normalizedLimit =
     params.limit === null
@@ -89,6 +94,19 @@ export async function loadAllRuntimeConversationHistory(
       system,
       libraryID: params.libraryID,
       limit: normalizedLimit,
+      includeEmpty: params.includeEmpty,
     })
   ).map((summary) => toRuntimeConversationHistoryEntry(system, summary));
+}
+
+/** How many chats loadAllRuntimeConversationHistory lists with no limit. */
+export async function countAllRuntimeConversationHistory(
+  system: RuntimeConversationSystem,
+  params: { libraryID: number; includeEmpty?: boolean },
+): Promise<number> {
+  return await conversationRepository.countAllCatalogEntries({
+    system,
+    libraryID: params.libraryID,
+    includeEmpty: params.includeEmpty,
+  });
 }

@@ -62,17 +62,25 @@ import {
 import type { StoredChatMessage } from "../../../../utils/chatStore";
 import { storeSeededConversation } from "../../seededConversation";
 import {
+  countAllConversationHistory,
   loadAllConversationHistory,
   toUpstreamHistoryRowShape,
 } from "../../historyLoader";
 import {
+  countAllRuntimeConversationHistory,
   loadAllRuntimeConversationHistory,
   toRuntimeConversationHistoryEntry,
 } from "../../../../core/conversations/runtimeHistory";
 import {
   isUnifiedHistoryRowListed,
+  HISTORY_PAGE_SIZE,
   listUnifiedHistoryEntries,
+  historyPageReadLimit,
+  takeHistoryPage,
+  withActiveHistoryRow,
+  type HistoryPage,
 } from "../../unifiedHistorySource";
+import { createHistoryShowMoreRow } from "../../historyShowMoreRow";
 import { touchClaudeConversation } from "../../../../claudeCode/runtime";
 import {
   createRuntimeGlobalPortalItem,
@@ -631,6 +639,14 @@ export function createHistoryLifecycleController(
     });
   };
   let latestConversationHistory: ConversationHistoryEntry[] = [];
+  // The History menu reads (and each reload re-reads) only the chats it
+  // shows: one page when it opens, one more per "Show older chats".
+  // `historyPageRemaining` is how many it leaves out; `historyPageScope`
+  // names the list the limit belongs to, so another paper or the other tab
+  // starts again at one page.
+  let historyPageLimit = HISTORY_PAGE_SIZE;
+  let historyPageRemaining = 0;
+  let historyPageScope = "";
   let explicitNewChatInFlight = false;
 
   let historySearchQuery = "";
@@ -839,19 +855,34 @@ export function createHistoryLifecycleController(
     };
   };
 
-  // Every chat of the listed runtimes in this library, however many, newest
-  // first; the search popup's list and the search fallbacks read it. Empty
+  // The chats of the listed runtimes in this library, newest first: the
+  // first `limit` (null: every chat) and how many are left. The search
+  // popup's list reads a page; the search fallbacks read every chat. Empty
   // chats of other runtimes are left out (only the panel's own runtime shows
   // drafts).
-  const loadSearchableConversationHistory = async (
+  const loadSearchableConversationHistoryPage = async (
     libraryID: number,
-    options: { systems?: readonly ConversationSystem[] } = {},
-  ): Promise<ConversationHistoryEntry[]> => {
+    options: {
+      systems?: readonly ConversationSystem[];
+      limit: number | null;
+    },
+  ): Promise<HistoryPage<ConversationHistoryEntry>> => {
     const normalizedLibraryID =
       Number.isFinite(libraryID) && libraryID > 0 ? Math.floor(libraryID) : 0;
-    if (!normalizedLibraryID) return [];
+    if (!normalizedLibraryID) return { entries: [], remaining: 0 };
     const activeSystem = getConversationSystem();
     const systems = options.systems || deps.getHistorySystems();
+    const limit = options.limit;
+    const readLimit = historyPageReadLimit(limit);
+    const countSystemEntries = (system: ConversationSystem) =>
+      limit === null
+        ? Promise.resolve(0)
+        : isRuntimeSystem(system)
+          ? countAllRuntimeConversationHistory(system, {
+              libraryID: normalizedLibraryID,
+              includeEmpty: system === activeSystem,
+            })
+          : countAllConversationHistory({ libraryID: normalizedLibraryID });
     const loadSystemEntries = async (
       system: ConversationSystem,
     ): Promise<ConversationHistoryEntry[]> => {
@@ -859,7 +890,8 @@ export function createHistoryLifecycleController(
       if (isRuntimeSystem(system)) {
         const summaries = await loadAllRuntimeConversationHistory(system, {
           libraryID: normalizedLibraryID,
-          limit: null,
+          limit: readLimit,
+          includeEmpty: system === activeSystem,
         });
         for (const summary of summaries) {
           const entry = createHistorySearchEntry({
@@ -880,7 +912,7 @@ export function createHistoryLifecycleController(
       }
       const summaries = await loadAllConversationHistory({
         libraryID: normalizedLibraryID,
-        limit: null,
+        limit: readLimit,
       });
       for (const summary of summaries) {
         const entry = createHistorySearchEntry({
@@ -903,18 +935,22 @@ export function createHistoryLifecycleController(
     const perSystem = await Promise.all(
       systems.map(async (system) => {
         try {
-          return await loadSystemEntries(system);
+          const [entries, total] = await Promise.all([
+            loadSystemEntries(system),
+            countSystemEntries(system),
+          ]);
+          return { entries, total };
         } catch (err) {
           appLogger.warn("LLM: Failed to load searchable history rows", {
             system,
             error: err,
           });
-          return [] as ConversationHistoryEntry[];
+          return { entries: [] as ConversationHistoryEntry[], total: 0 };
         }
       }),
     );
     const entries = perSystem
-      .flat()
+      .flatMap((read) => read.entries)
       .filter((entry) => isUnifiedHistoryRowListed(entry, activeSystem));
 
     entries.sort((a, b) => {
@@ -923,8 +959,24 @@ export function createHistoryLifecycleController(
       }
       return b.conversationKey - a.conversationKey;
     });
-    return entries;
+    return takeHistoryPage(
+      entries,
+      limit,
+      perSystem.reduce((sum, read) => sum + read.total, 0),
+    );
   };
+
+  // Every chat of the listed runtimes in this library, however many.
+  const loadSearchableConversationHistory = async (
+    libraryID: number,
+    options: { systems?: readonly ConversationSystem[] } = {},
+  ): Promise<ConversationHistoryEntry[]> =>
+    (
+      await loadSearchableConversationHistoryPage(libraryID, {
+        ...options,
+        limit: null,
+      })
+    ).entries;
 
   const runHistorySearchDocumentLoads = async (
     entries: ConversationHistoryEntry[],
@@ -1277,6 +1329,14 @@ export function createHistoryLifecycleController(
 
   const renderGlobalHistoryMenu = () => {
     if (!historyMenu) return;
+    // A redraw (a reload, or "Show older chats") keeps the reader's place.
+    const scrollTop = historyMenu.scrollTop;
+    renderGlobalHistoryMenuRows();
+    historyMenu.scrollTop = scrollTop;
+  };
+
+  const renderGlobalHistoryMenuRows = () => {
+    if (!historyMenu) return;
     historyMenu.innerHTML = "";
     const searchQuery = historySearchQuery;
     const normalizedSearchQuery = normalizeHistorySearchQuery(searchQuery);
@@ -1582,6 +1642,20 @@ export function createHistoryLifecycleController(
       }
     }
 
+    if (!searchActive && historyPageRemaining > 0) {
+      itemsList.appendChild(
+        createHistoryShowMoreRow(body.ownerDocument as Document, {
+          remaining: historyPageRemaining,
+          translate: t,
+          onShowMore: async () => {
+            historyPageLimit += HISTORY_PAGE_SIZE;
+            // The same list, longer: the window's list is not told.
+            await refreshGlobalHistoryHeader({ quiet: true });
+          },
+        }),
+      );
+    }
+
     historyMenu.appendChild(itemsList);
   };
 
@@ -1861,6 +1935,18 @@ export function createHistoryLifecycleController(
     const activeHistorySection = isGlobalMode() ? "open" : "paper";
     const isPendingDeletion = (conversationKey: number) =>
       pendingDeletionStore.isConversationPendingDeletion(conversationKey);
+    const pageScope = [
+      libraryID,
+      activeHistorySection,
+      activeHistorySection === "paper" ? Number(paperItem?.id || 0) : 0,
+      historySystems.join(","),
+    ].join(":");
+    if (pageScope !== historyPageScope) {
+      historyPageScope = pageScope;
+      historyPageLimit = HISTORY_PAGE_SIZE;
+    }
+    const pageLimit = historyPageLimit;
+    let pageRemaining = 0;
 
     if (libraryID && paperItem) {
       const paperItemID = Number(paperItem.id || 0);
@@ -1884,13 +1970,22 @@ export function createHistoryLifecycleController(
             }
           }
           if (activeHistorySection === "paper") {
-            const rows = await listUnifiedHistoryEntries({
+            const page = await listUnifiedHistoryEntries({
               libraryID,
               scope: "paper",
               paperItemID,
               systems: historySystems,
               activeSystem,
+              limit: pageLimit,
               isPendingDeletion,
+            });
+            if (requestId !== globalHistoryLoadSeq) return;
+            pageRemaining = page.remaining;
+            const rows = await withActiveHistoryRow(page, {
+              system: activeSystem,
+              kind: "paper",
+              conversationKey:
+                !isGlobalMode() && item ? getConversationKey(item) : 0,
             });
             if (requestId !== globalHistoryLoadSeq) return;
             for (const row of rows) {
@@ -1969,12 +2064,19 @@ export function createHistoryLifecycleController(
       if (activeHistorySection === "open") {
         let rows: ConversationCatalogEntry[] = [];
         try {
-          rows = await listUnifiedHistoryEntries({
+          const page = await listUnifiedHistoryEntries({
             libraryID,
             scope: "global",
             systems: historySystems,
             activeSystem,
+            limit: pageLimit,
             isPendingDeletion,
+          });
+          pageRemaining = page.remaining;
+          rows = await withActiveHistoryRow(page, {
+            system: activeSystem,
+            kind: "global",
+            conversationKey: activeGlobalKey,
           });
         } catch (err) {
           appLogger.warn("LLM: Failed to load global history entries", err);
@@ -2029,6 +2131,7 @@ export function createHistoryLifecycleController(
       }
       return b.conversationKey - a.conversationKey;
     });
+    historyPageRemaining = pageRemaining;
     pruneHistorySearchDocumentCache();
 
     titleStatic.style.display = "none";
@@ -2982,6 +3085,22 @@ export function createHistoryLifecycleController(
             entry.conversationKey,
           ),
       );
+    },
+    loadPage: async (limit) => {
+      const libraryID = getCurrentLibraryID();
+      if (!libraryID) return { entries: [], remaining: 0 };
+      const page = await loadSearchableConversationHistoryPage(libraryID, {
+        limit,
+      });
+      return {
+        entries: page.entries.filter(
+          (entry) =>
+            !pendingDeletionStore.isConversationPendingDeletion(
+              entry.conversationKey,
+            ),
+        ),
+        remaining: page.remaining,
+      };
     },
     loadDocument: (entry) => ensureHistorySearchDocument(entry),
     searchEntries: async (query) => {
@@ -4500,6 +4619,9 @@ export function createHistoryLifecycleController(
           return;
         }
 
+        // The menu opens on one page of chats, however many it showed when
+        // it was last closed.
+        if (!isHistoryMenuOpen()) historyPageLimit = HISTORY_PAGE_SIZE;
         await refreshGlobalHistoryHeader();
         if (isHistoryMenuOpen()) {
           closeHistoryMenu();

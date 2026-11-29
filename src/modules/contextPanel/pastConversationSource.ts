@@ -21,9 +21,12 @@ import type {
 import { normalizeAttachedConversationRefs } from "../../services/context/normalizers";
 import { findPastConversationCatalogEntry } from "../../services/pastConversations/pastConversationLoader";
 import {
+  countPastConversationCatalog,
+  isCountedPastConversation,
   listPastConversationCatalog,
   searchPastConversationIndex,
 } from "../../services/pastConversations/pastConversationSearch";
+import type { HistoryPage } from "./unifiedHistorySource";
 import { t } from "../../utils/i18n";
 import {
   formatGlobalHistoryTimestamp,
@@ -252,6 +255,56 @@ export async function listPastConversationEntries(params: {
       isPendingDeletion,
     }),
   ).slice(0, limit);
+}
+
+/**
+ * The picker's list before anything is typed: the newest `limit` attachable
+ * past chats of all systems, and how many are left.
+ */
+export async function listPastConversationPage(params: {
+  libraryID: number;
+  excludeConversationKey?: number | null;
+  limit: number;
+}): Promise<HistoryPage<PastConversationEntry>> {
+  const excludedKey = Math.floor(Number(params.excludeConversationKey));
+  const [catalog, total, excluded] = await Promise.all([
+    // Two rows past the page: one tells whether a chat is left, and the
+    // open chat, left out below, may be the other.
+    listPastConversationCatalog({
+      libraryID: params.libraryID,
+      limit: params.limit + 2,
+      includeEmpty: false,
+    }),
+    countPastConversationCatalog({ libraryID: params.libraryID }),
+    excludedKey > 0
+      ? isCountedPastConversation({
+          libraryID: params.libraryID,
+          conversationKey: excludedKey,
+        }).catch(() => false)
+      : Promise.resolve(false),
+  ]);
+  const listed = sortPastConversationEntries(
+    filterPastConversationEntries(
+      catalog
+        .filter((entry) => entry.webchatSession !== true)
+        .map(catalogEntryToPastEntry),
+      {
+        excludeConversationKey: params.excludeConversationKey,
+        isPendingDeletion,
+      },
+    ),
+  );
+  const entries = listed.slice(0, params.limit);
+  // The count holds the open chat when it has a turn; the list never shows
+  // it. Whether a chat is left comes from the rows read past the page.
+  const excludedCounted = excluded ? 1 : 0;
+  return {
+    entries,
+    remaining:
+      listed.length > params.limit
+        ? Math.max(1, total - excludedCounted - entries.length)
+        : 0,
+  };
 }
 
 /** Searches the chat index of all systems; an empty query lists instead. */

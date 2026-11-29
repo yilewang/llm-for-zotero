@@ -3,6 +3,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestDiagnostics,
   WorkflowTestFixture,
+  WorkflowTestHistoryList,
   WorkflowTestSeededHistoryConversation,
 } from "../src/modules/contextPanel/workflowTestTypes";
 import type { ConversationSystem } from "../src/shared/types";
@@ -734,7 +735,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
     });
   });
 
-  it("9: the panel and the window list an old chat behind more newer chats than one fixed-size list holds", async function () {
+  it("9: the panel and the window reach an old chat behind more newer chats than one page holds", async function () {
     const paper = await createPaper("Unified History Old Chats");
     const YEAR_AGO = Date.now() - 365 * 24 * 60 * 60 * 1000;
     const oldPaperChat = await seed({
@@ -777,52 +778,85 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
     }
     const keysOf = (rows: Array<{ conversationKey: number }>) =>
       rows.map((row) => row.conversationKey);
+    // A list shows one page; "Show older chats" adds the next until the
+    // chats are listed or the list has no more.
+    const reach = async (
+      target: WorkflowTestHistoryList,
+      read: () => Promise<Array<{ conversationKey: number }>>,
+      wanted: number[],
+    ) => {
+      let rows = await read();
+      for (
+        let page = 0;
+        page < 10 && !wanted.every((key) => keysOf(rows).includes(key));
+        page++
+      ) {
+        const more = await api.clickHistoryShowMore(target);
+        rows = await read();
+        if (!more) break;
+      }
+      return rows;
+    };
 
     // The panel's History menu: the paper's chats, then the library's.
     const panel = await api.renderPanelForItem(paper.parentItemId);
+    const panelMenu: WorkflowTestHistoryList = {
+      list: "panel-menu",
+      panelId: panel.panelId,
+    };
     let state = await api.getDiagnostics(panel.panelId);
     assert.equal(state.conversationKind, "paper", message(state));
-    const paperRows = await api.listPanelHistory(panel.panelId);
-    assert.isAbove(paperRows.length, 60, `paper rows: ${paperRows.length}`);
+    const paperRows = await reach(
+      panelMenu,
+      () => api.listPanelHistory(panel.panelId),
+      [oldPaperChat.conversationKey],
+    );
     assert.include(
       keysOf(paperRows),
       oldPaperChat.conversationKey,
-      `the panel's paper history has the old chat among ${paperRows.length}`,
+      `the panel's paper history reaches the old chat: ${paperRows.length} rows`,
     );
     state = await api.togglePanelConversationMode(panel.panelId);
     assert.equal(state.conversationKind, "global", message(state));
-    const libraryRows = await api.listPanelHistory(panel.panelId, {
-      reopen: true,
-    });
-    assert.isAbove(
-      libraryRows.length,
-      110,
-      `library rows: ${libraryRows.length}`,
+    await api.listPanelHistory(panel.panelId, { reopen: true });
+    const libraryRows = await reach(
+      panelMenu,
+      () => api.listPanelHistory(panel.panelId),
+      [oldLibraryChat.conversationKey],
     );
     assert.include(
       keysOf(libraryRows),
       oldLibraryChat.conversationKey,
-      `the panel's library history has the old chat among ${libraryRows.length}`,
+      `the panel's library history reaches the old chat: ${libraryRows.length} rows`,
     );
 
     // The panel's Search history popup, before anything is typed.
-    const popupRows = await api.listPanelHistorySearchPopup(panel.panelId);
+    const popupRows = await reach(
+      { list: "panel-popup", panelId: panel.panelId },
+      () => api.listPanelHistorySearchPopup(panel.panelId),
+      [oldPaperChat.conversationKey, oldLibraryChat.conversationKey],
+    );
     assert.includeMembers(
       keysOf(popupRows),
       [oldPaperChat.conversationKey, oldLibraryChat.conversationKey],
-      `the panel's search popup lists both old chats among ${popupRows.length}`,
+      `the panel's search popup reaches both old chats: ${popupRows.length} rows`,
     );
 
     // The window's sidebar list, on its paper tab and its library tab. A tab
-    // switch redraws the list after a load, so read until it settles.
+    // switch redraws the list after a load, so read until it settles, then
+    // page the Agent section.
     const windowRowsWith = async (key: number) => {
       let rows = await api.listStandaloneSidebarHistory();
       const deadline = Date.now() + 8000;
-      while (!keysOf(rows).includes(key) && Date.now() < deadline) {
+      while (rows.length < 50 && Date.now() < deadline) {
         await Zotero.Promise.delay(100);
         rows = await api.listStandaloneSidebarHistory();
       }
-      return rows;
+      return await reach(
+        { list: "window-sidebar", section: "upstream" },
+        () => api.listStandaloneSidebarHistory(),
+        [key],
+      );
     };
     await api.openStandaloneForItem(paper.parentItemId);
     await api.clickStandaloneTab("paper");

@@ -18,6 +18,12 @@ import {
   type HistorySearchResult,
 } from "./historySearchController";
 
+import { createHistoryShowMoreRow } from "../../historyShowMoreRow";
+import {
+  HISTORY_PAGE_SIZE,
+  type HistoryPage,
+} from "../../unifiedHistorySource";
+
 type TranslateFn = (label: string) => string;
 
 export const HISTORY_SEARCH_POPUP_ITEM_TAG = "div";
@@ -47,6 +53,8 @@ export type HistorySearchPopupController = {
 export type HistorySearchPopupControllerDeps = {
   parent: HTMLElement;
   loadEntries: () => Promise<ConversationHistoryEntry[]>;
+  /** The list before anything is typed, a page at a time (see the view). */
+  loadPage?: HistorySearchListViewDeps["loadPage"];
   loadDocument: (
     entry: ConversationHistoryEntry,
   ) => Promise<HistorySearchDocument>;
@@ -252,25 +260,6 @@ export function mergeHistorySearchHiddenKeys(
   ]);
 }
 
-/**
- * Caps the rendered rows (for a short "Recent" list). A missing, zero,
- * negative, or non-finite limit leaves the entries unchanged.
- */
-export function limitHistorySearchListEntries<T>(
-  entries: readonly T[],
-  limit?: number,
-): T[] {
-  if (
-    typeof limit !== "number" ||
-    !Number.isFinite(limit) ||
-    limit <= 0 ||
-    entries.length <= limit
-  ) {
-    return [...entries];
-  }
-  return entries.slice(0, Math.floor(limit));
-}
-
 export type HistorySearchListView = {
   /** Root element the rows render into (the container that was passed in). */
   element: HTMLElement;
@@ -295,7 +284,18 @@ export type HistorySearchListViewDeps = {
   container: HTMLElement;
   /** Optional search box; omit it for a list without search (e.g. Recent). */
   input?: HTMLInputElement | null;
+  /**
+   * Every listed chat: what a typed query searches when there is no
+   * `searchEntries`, and the list itself when there is no `loadPage`.
+   */
   loadEntries: () => Promise<ConversationHistoryEntry[]>;
+  /**
+   * The list before anything is typed: the newest `limit` chats and how
+   * many are left. The list starts at one page and its "Show older chats"
+   * row adds a page; it starts again at one page when the view is cleared
+   * (a popup's open).
+   */
+  loadPage?: (limit: number) => Promise<HistoryPage<ConversationHistoryEntry>>;
   loadDocument: (
     entry: ConversationHistoryEntry,
   ) => Promise<HistorySearchDocument>;
@@ -307,8 +307,6 @@ export type HistorySearchListViewDeps = {
   onDelete?: (entry: ConversationHistoryEntry) => void | Promise<void>;
   /** Conversation keys to hide (merged with optimistic deletes). */
   getExcludedConversationKeys?: () => ReadonlySet<number>;
-  /** Maximum number of rows to render. */
-  limit?: number;
   translate?: TranslateFn;
   log?: (...args: unknown[]) => void;
   resolveLabel?: (entry: ConversationHistoryEntry) => string;
@@ -340,6 +338,7 @@ export function createHistorySearchListView(
   let searchSeq = 0;
   let renderedEntriesByKey = new Map<number, ConversationHistoryEntry>();
   const hiddenConversationKeys = new Set<number>();
+  let pageLimit = HISTORY_PAGE_SIZE;
 
   const resolveHiddenKeys = (): ReadonlySet<number> => {
     let excluded: ReadonlySet<number> | null = null;
@@ -383,12 +382,48 @@ export function createHistorySearchListView(
       : translate("Library chat");
   };
 
+  // The list's scroll box: the results themselves or, in a side panel, the
+  // box around them. A redraw keeps the reader's place in it.
+  const findScrollBox = (): HTMLElement => {
+    for (
+      let element: HTMLElement | null = results;
+      element;
+      element = element.parentElement
+    ) {
+      if (element.scrollHeight > element.clientHeight + 1) return element;
+    }
+    return results;
+  };
+
   const renderEntries = (
-    unlimitedEntries: ConversationHistoryEntry[],
+    entries: ConversationHistoryEntry[],
     query: string,
     searchResultsByKey = new Map<number, HistorySearchResult>(),
+    remaining = 0,
   ) => {
-    const entries = limitHistorySearchListEntries(unlimitedEntries, deps.limit);
+    const scrollBox = findScrollBox();
+    const scrollTop = scrollBox.scrollTop;
+    renderEntryRows(entries, query, searchResultsByKey);
+    if (!query && remaining > 0) {
+      results.appendChild(
+        createHistoryShowMoreRow(doc, {
+          remaining,
+          translate,
+          onShowMore: async () => {
+            pageLimit += HISTORY_PAGE_SIZE;
+            await runSearch(currentQuery());
+          },
+        }),
+      );
+    }
+    scrollBox.scrollTop = scrollTop;
+  };
+
+  const renderEntryRows = (
+    entries: ConversationHistoryEntry[],
+    query: string,
+    searchResultsByKey: Map<number, HistorySearchResult>,
+  ) => {
     clearResults();
     renderedEntriesByKey = new Map(
       entries.map((entry) => [entry.conversationKey, entry]),
@@ -520,16 +555,32 @@ export function createHistorySearchListView(
     }
   };
 
+  const loadVisibleEntries = async () =>
+    filterHistorySearchPopupVisibleEntries(
+      sortHistorySearchPopupEntries(await deps.loadEntries()),
+      resolveHiddenKeys(),
+    );
+
   const runSearch = async (query: string) => {
     const thisSeq = ++searchSeq;
     try {
-      const allEntries = filterHistorySearchPopupVisibleEntries(
-        sortHistorySearchPopupEntries(await deps.loadEntries()),
-        resolveHiddenKeys(),
-      );
-      if (thisSeq !== searchSeq || !active) return;
-
       if (!query.trim()) {
+        if (deps.loadPage) {
+          const page = await deps.loadPage(pageLimit);
+          if (thisSeq !== searchSeq || !active) return;
+          renderEntries(
+            filterHistorySearchPopupVisibleEntries(
+              sortHistorySearchPopupEntries(page.entries),
+              resolveHiddenKeys(),
+            ),
+            "",
+            undefined,
+            page.remaining,
+          );
+          return;
+        }
+        const allEntries = await loadVisibleEntries();
+        if (thisSeq !== searchSeq || !active) return;
         renderEntries(allEntries, "");
         return;
       }
@@ -553,6 +604,8 @@ export function createHistorySearchListView(
         renderEntries(visibleIndexedEntries, query, visibleResultsByKey);
         return;
       }
+      const allEntries = await loadVisibleEntries();
+      if (thisSeq !== searchSeq || !active) return;
       const documents = new Map<number, HistorySearchDocument>();
       await Promise.all(
         allEntries.map(async (entry) => {
@@ -696,6 +749,7 @@ export function createHistorySearchListView(
     clear: () => {
       searchSeq += 1;
       active = false;
+      pageLimit = HISTORY_PAGE_SIZE;
       cancelDebounce();
       if (input) input.value = "";
       clearResults();
@@ -889,6 +943,7 @@ export function createHistorySearchPopupController(
     container: results,
     input,
     loadEntries: deps.loadEntries,
+    loadPage: deps.loadPage,
     loadDocument: deps.loadDocument,
     searchEntries: deps.searchEntries,
     onDelete: deps.onDelete,
