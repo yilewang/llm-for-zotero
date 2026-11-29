@@ -1,0 +1,117 @@
+name: Workflow Tests (macOS)
+
+# The workflow tests drive a real Zotero. This run is for information only:
+# no pull request, push or release waits on it, and it must not become a
+# required check while the suite still fails now and then.
+on:
+  workflow_dispatch:
+  schedule:
+    # Every night at 09:23 UTC. A scheduled run uses the default branch.
+    - cron: "23 9 * * *"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Naming bash turns on pipefail, so `tee` cannot hide a failed test run.
+    shell: bash
+
+jobs:
+  workflow:
+    name: Workflow tests (${{ matrix.shard }}/3)
+    runs-on: macos-latest
+    timeout-minutes: 75
+    strategy:
+      # Every shard reports, so one failure does not hide the others.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      # Use the release channel and keep the download in the cache, so a new
+      # Zotero does not arrive in the middle of unrelated work; bump
+      # ZOTERO_CACHE_VERSION to move to a newer Zotero on purpose.
+      ZOTERO_CHANNEL: release
+      ZOTERO_CACHE_VERSION: "1"
+      SHARD_LOG: workflow-tests-shard-${{ matrix.shard }}.log
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Restore Zotero
+        id: zotero-cache
+        uses: actions/cache@v4
+        with:
+          path: .scaffold/zotero-ci
+          key: zotero-macos-${{ env.ZOTERO_CHANNEL }}-v${{ env.ZOTERO_CACHE_VERSION }}
+      - name: Download Zotero
+        if: steps.zotero-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .scaffold/zotero-ci "$RUNNER_TEMP/zotero-dmg"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zotero.dmg" "https://www.zotero.org/download/client/dl?platform=mac&channel=${ZOTERO_CHANNEL}"
+          hdiutil attach "$RUNNER_TEMP/zotero.dmg" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/zotero-dmg"
+          ditto "$RUNNER_TEMP/zotero-dmg/Zotero.app" .scaffold/zotero-ci/Zotero.app
+          hdiutil detach "$RUNNER_TEMP/zotero-dmg"
+          rm "$RUNNER_TEMP/zotero.dmg"
+      - name: Use the cached Zotero
+        run: |
+          echo "ZOTERO_PLUGIN_ZOTERO_BIN_PATH=$PWD/.scaffold/zotero-ci/Zotero.app/Contents/MacOS/zotero" >> "$GITHUB_ENV"
+          echo "Zotero $(grep -m1 '^Version=' .scaffold/zotero-ci/Zotero.app/Contents/Resources/app/application.ini)"
+          echo "macOS $(sw_vers -productVersion), $(sysctl -n hw.ncpu) cores, $(($(sysctl -n hw.memsize) / 1073741824)) GB"
+          system_profiler SPDisplaysDataType | grep -i resolution || echo "No display reported"
+      - name: Run workflow tests
+        id: tests
+        # Its own limit, below the job's: after a hang the steps that
+        # summarize and upload the log still run.
+        timeout-minutes: 60
+        run: |
+          # In any CI the scaffold switches to its headless Linux setup: it
+          # reads /etc/os-release and starts Xvfb, and both fail on macOS. A
+          # macOS runner has a display, so the tests run as on a desktop.
+          status=0
+          env -u CI -u GITHUB_ACTIONS \
+            npm run test:workflow -- --shard ${{ matrix.shard }}/3 2>&1 |
+            tee "$SHARD_LOG" || status=$?
+          echo "wall-seconds=$SECONDS" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Summarize the run
+        if: always()
+        env:
+          WALL_SECONDS: ${{ steps.tests.outputs.wall-seconds }}
+        run: |
+          {
+            echo "### Workflow tests ${{ matrix.shard }}/3"
+            echo
+            if [ -n "$WALL_SECONDS" ]; then
+              echo "Test step wall time: ${WALL_SECONDS} s"
+            else
+              echo "Test step wall time: unknown (the step did not finish)"
+            fi
+            echo
+            if [ -s "$SHARD_LOG" ]; then
+              # The scaffold colors its output; read the words, not the codes.
+              plain=$(sed $'s/\x1b\\[[0-9;]*m//g' "$SHARD_LOG")
+              echo '```text'
+              # Each Zotero session's result, and every stop or restart.
+              grep -E 'Test run completed|Zotero looks wedged|Zotero printed nothing|Zotero did not quit|Restarting Zotero|Workflow tests (terminated|ended)' <<<"$plain" || true
+              # The runner's closing report: file counts, then each failed
+              # test with its error.
+              awk '/^Workflow files:/ { seen = 1 } seen' <<<"$plain"
+              echo '```'
+            else
+              echo "The test step wrote no log."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workflow-tests-shard-${{ matrix.shard }}-log
+          path: ${{ env.SHARD_LOG }}
+          if-no-files-found: warn
