@@ -43,6 +43,7 @@ import { createNoteConversationItem } from "../../services/notes/conversationIte
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
 import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
+import { effortGaugeLevel } from "./effortGauge";
 import {
   describeClaudeFastModeUnavailable,
   getClaudeFastModeReport,
@@ -7184,6 +7185,18 @@ export function setupHandlers(
               : "Not supported";
     const active = Boolean(available && activeThinking);
     const reasoningLabel = resolvedReasoningLabel;
+    // The collapsed button's gauge shows this level (effortGauge.ts).
+    const effortLevel = effortGaugeLevel(
+      isClaudeConversationSystem()
+        ? getClaudeReasoningDisplayMode()
+        : isCodexConversationSystem()
+          ? panelChoices.getCodexReasoningMode()
+          : isAntigravityConversationSystem()
+            ? panelChoices.getAntigravityThoughtLevel()
+            : directSelection.choices.length
+              ? directSelection.mode
+              : selectedLevel,
+    );
     // The speed beyond standard this chat runs at, shown as a bolt.
     const fastSpeedName = getActiveFastSpeedName();
     const adjustHint =
@@ -7201,6 +7214,7 @@ export function setupHandlers(
       reasoningBtn.classList.contains("llm-reasoning-btn-active") === active &&
       reasoningBtn.classList.contains("llm-reasoning-btn-fast") ===
         Boolean(fastSpeedName) &&
+      reasoningBtn.dataset.effortLevel === effortLevel &&
       reasoningBtn.dataset.reasoningLabel === reasoningLabel &&
       reasoningBtn.dataset.reasoningHint === reasoningHint
     )
@@ -7217,6 +7231,7 @@ export function setupHandlers(
         "llm-reasoning-btn-fast",
         Boolean(fastSpeedName),
       );
+      reasoningBtn.dataset.effortLevel = effortLevel;
       reasoningBtn.style.background = "";
       reasoningBtn.style.borderColor = "";
       reasoningBtn.style.color = "";

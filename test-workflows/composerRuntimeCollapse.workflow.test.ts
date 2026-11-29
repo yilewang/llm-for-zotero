@@ -181,6 +181,24 @@ describe("workflow: composer model and effort collapse together", function () {
         }
       } else {
         sawIcons = true;
+        // The collapsed effort is a gauge at the chat's level, with the
+        // speed badge while Fast is on.
+        const view = panel.ownerDocument.defaultView!;
+        const icon = view.getComputedStyle(effort, "::before")!;
+        const badge = view.getComputedStyle(effort, "::after")!;
+        if (effort.dataset.effortLevel !== "xhigh") {
+          problems.push(
+            `${width}px: gauge level ${effort.dataset.effortLevel}`,
+          );
+        }
+        if (!String(icon.maskImage).includes("action-effort-gauge-xhigh")) {
+          problems.push(`${width}px: collapsed icon ${icon.maskImage}`);
+        }
+        const badgeShown =
+          badge.content !== "none" && parseFloat(badge.width) > 0;
+        if (badgeShown !== fast) {
+          problems.push(`${width}px: Fast badge shown ${badgeShown}`);
+        }
       }
     }
     assert.isTrue(sawFull, "a wide panel shows the labels as text");
