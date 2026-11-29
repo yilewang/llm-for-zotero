@@ -7420,17 +7420,31 @@ export function renderAgentTrace({
       }
 
       if (itemEntry.type === "image_grid") {
-        // Extracted figures are an outcome, not a step: the strip below the
-        // activity disclosure shows them, so the folded stage keeps only the
-        // action row that prepared them. Other images stay in the stage.
-        if (itemEntry.figures) continue;
+        // Extracted figures belong to the step that extracted them while the
+        // run works, so they scroll with the activity rows. Once it finishes,
+        // the answer shows the figures it places and the strip below the
+        // disclosure the rest, so the folded stage keeps only the action row.
+        // Other images always stay in the stage.
+        if (itemEntry.figures && !message.streaming) continue;
         const container = doc.createElement("div") as HTMLDivElement;
-        container.className = "llm-agent-image-artifacts";
+        container.className = itemEntry.figures
+          ? "llm-agent-image-artifacts llm-agent-trace-figure"
+          : "llm-agent-image-artifacts";
         const rendered = renderAssistantGeneratedImagesInto(
           container,
           itemEntry.images,
           doc,
           {
+            ...(itemEntry.figures
+              ? {
+                  // The look the figure keeps in the answer, with its caption.
+                  flatChrome: true,
+                  onImageActionStatus: figureActionStatusReporter(
+                    doc,
+                    container,
+                  ),
+                }
+              : {}),
             wrapClassName: "llm-agent-image-artifacts-grid",
             frameClassName: "llm-agent-image-artifact-frame",
           },
@@ -7707,21 +7721,20 @@ export function renderAgentTrace({
         : renderSavedNoteCard(doc, card),
     );
 
-  // The figures the run extracted, shown once between the activity and the
-  // answer. A crop the answer already shows is left to the answer. The node
-  // is kept while its images are unchanged, so a streaming frame does not
-  // reload the pictures.
-  // A finished answer shows the figures it places; while it streams its
-  // tokens are hidden, so the strip keeps every crop until it finishes.
-  const stripImages = selectFigureStripImages(
-    collectDisplayItemFigureImages(processItems),
-    message.streaming
-      ? new Set<string>()
-      : placedAnswerFigurePaths(
+  // The figures a finished run extracted and its answer does not place,
+  // shown once between the activity and the answer. While the run works
+  // they sit in the trace under the step that extracted them. The node is
+  // kept while its images are unchanged, so a refresh does not reload the
+  // pictures.
+  const stripImages = message.streaming
+    ? []
+    : selectFigureStripImages(
+        collectDisplayItemFigureImages(processItems),
+        placedAnswerFigurePaths(
           [message.text || "", ...collectDisplayItemTexts(processItems)],
           answerFigures,
         ),
-  );
+      );
   if (!stripImages.length) {
     view.figures?.node.remove();
     view.figures = undefined;

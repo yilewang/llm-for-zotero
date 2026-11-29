@@ -189,6 +189,13 @@ describe("workflow: Answer figures", function () {
           answerFigures: answerFigures.length,
           stripImages: root.querySelectorAll(".llm-agent-figure-strip img")
             .length,
+          traceImages: root.querySelectorAll(".llm-agent-trace-figure img")
+            .length,
+          traceFigureInsideActivity: Boolean(
+            root
+              .querySelector(".llm-agent-trace-figure")
+              ?.closest(".llm-agent-activity-list"),
+          ),
           unavailable: root.querySelector(".llm-answer-figure-unavailable")
             ?.textContent,
           figureFollowsIntro: Boolean(
@@ -211,6 +218,7 @@ describe("workflow: Answer figures", function () {
       );
       assert.equal(shown.answerFigures, 1, "the figure is in the answer");
       assert.equal(shown.stripImages, 0, "the strip does not repeat it");
+      assert.equal(shown.traceImages, 0, "the folded trace does not either");
       assert.isTrue(shown.figureFollowsIntro, "it stands where the token was");
       assert.notInclude(shown.text, "[[figure:");
       assert.include(shown.text, "The dashed line is the control.");
@@ -229,13 +237,18 @@ describe("workflow: Answer figures", function () {
       );
     });
 
-    it("keeps the crop in the strip while the answer streams", async function () {
+    it("shows the crop inside the trace while the answer streams", async function () {
       const shown = await renderAnswer("Intro.\n\n[[figure:F_fig2]]\n\nMore", {
         streaming: true,
       });
-      assert.equal(shown.answerFigures, 0, "no figure while streaming");
+      assert.equal(shown.answerFigures, 0, "no figure in the answer yet");
       assert.notInclude(shown.text, "[[figure:", "the token is hidden");
-      assert.equal(shown.stripImages, 1);
+      assert.equal(shown.traceImages, 1, "the trace step shows the crop");
+      assert.isTrue(
+        shown.traceFigureInsideActivity,
+        "it scrolls with the activity rows",
+      );
+      assert.equal(shown.stripImages, 0, "no separate block below the trace");
     });
 
     it("keeps the caption when the crop file is gone", async function () {
