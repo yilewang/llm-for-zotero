@@ -2,7 +2,8 @@ import { createElement } from "../../../utils/domHelpers";
 import { t } from "../../../utils/i18n";
 import type { ReferenceSelectorMode, ReferenceSelectorSection } from "./model";
 
-export type ReferenceSelectorPanelKey = "folders" | "tags" | "references";
+/** Every foldable section is a panel: Open tabs, Folders, Items, Tags. */
+export type ReferenceSelectorPanelKey = ReferenceSelectorSection;
 
 export const REFERENCE_SELECTOR_VIEWPORT_MARGIN = 12;
 export const REFERENCE_SELECTOR_ANCHOR_GAP = 8;
@@ -10,8 +11,13 @@ export const REFERENCE_SELECTOR_MIN_USEFUL_HEIGHT = 120;
 export const REFERENCE_SELECTOR_MAX_HEIGHT = 720;
 export const REFERENCE_SELECTOR_VIEWPORT_FRACTION = 0.82;
 
-const REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT: Record<
+// Open tabs is sized from its rows, so its default and minimum are computed.
+type ReferenceSelectorFixedPanelKey = Exclude<
   ReferenceSelectorPanelKey,
+  "openTabs"
+>;
+const REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT: Record<
+  ReferenceSelectorFixedPanelKey,
   number
 > = {
   folders: 190,
@@ -19,7 +25,7 @@ const REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT: Record<
   references: 360,
 };
 const REFERENCE_SELECTOR_PANEL_MIN_HEIGHT: Record<
-  ReferenceSelectorPanelKey,
+  ReferenceSelectorFixedPanelKey,
   number
 > = {
   folders: 165,
@@ -30,11 +36,14 @@ const REFERENCE_SELECTOR_PANEL_MAX_HEIGHT: Record<
   ReferenceSelectorPanelKey,
   number
 > = {
+  openTabs: 420,
   folders: 420,
   tags: 300,
   references: 520,
 };
+// Top to bottom; a panel's resize edge trades height with the one above it.
 const REFERENCE_SELECTOR_PANEL_KEYS: ReferenceSelectorPanelKey[] = [
+  "openTabs",
   "folders",
   "references",
   "tags",
@@ -42,13 +51,17 @@ const REFERENCE_SELECTOR_PANEL_KEYS: ReferenceSelectorPanelKey[] = [
 const REFERENCE_SELECTOR_AUTO_COLLAPSE_ORDER: ReferenceSelectorPanelKey[] = [
   "references",
   "folders",
+  "openTabs",
   "tags",
 ];
 export const REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT = 28;
 const REFERENCE_SELECTOR_LIST_VERTICAL_PADDING = 12;
-// The Open tabs section is sized to its rows, inside 6px of bottom padding;
-// past four rows it scrolls. A row's height (with its 2px gap) depends on the
-// font size, so it is measured once drawn; this is only the first estimate.
+// An unfolded panel starts with its 9px resize edge.
+const REFERENCE_SELECTOR_PANEL_SEPARATOR_HEIGHT = 9;
+// Open tabs starts sized to its rows, inside 6px of bottom padding; past four
+// rows it scrolls, and it can be dragged taller like the other panels. A
+// row's height (with its 2px gap) depends on the font size, so it is
+// measured once drawn; this is only the first estimate.
 const REFERENCE_SELECTOR_OPEN_TAB_ROW_ESTIMATE = 44;
 const REFERENCE_SELECTOR_OPEN_TAB_ROW_GAP = 2;
 const REFERENCE_SELECTOR_OPEN_TABS_PADDING = 6;
@@ -57,6 +70,7 @@ const REFERENCE_SELECTOR_PANEL_CLASS: Record<
   ReferenceSelectorPanelKey,
   string
 > = {
+  openTabs: "llm-paper-picker-open-tabs-panel",
   folders: "llm-paper-picker-folder-panel",
   references: "llm-paper-picker-main",
   tags: "llm-paper-picker-tag-panel",
@@ -66,7 +80,7 @@ type ReferenceSelectorPanelLayoutDeps = {
   paperPicker: HTMLDivElement | null;
   paperPickerList: HTMLDivElement | null;
   getMode: () => ReferenceSelectorMode;
-  /** The Open tabs section's row count (0 when it is not drawn). */
+  /** Open tabs' row count; with none, the section is not drawn. */
   getOpenTabCount: () => number;
   /** The folded sections; the picker's state model owns them. */
   getCollapsedSections: () => ReadonlySet<ReferenceSelectorSection>;
@@ -104,8 +118,12 @@ export type ReferenceSelectorPanelLayout = {
     shell: HTMLElement,
     previousHeights: Map<ReferenceSelectorPanelKey, number>,
   ) => void;
-  /** Sets the Open tabs section's height, reserved before the panels. */
-  applyOpenTabsHeight: (section: HTMLElement) => void;
+  /**
+   * A drag handle on the picker's top edge, for when the top section is
+   * folded: it resizes the first unfolded panel, so the picker's top edge
+   * can always be dragged. Null when the top section has its own edge.
+   */
+  createTopEdgeHandle: (ownerDoc: Document) => HTMLElement | null;
   /**
    * Measures the drawn open-tab rows. Returns true when the row height
    * differs from the one the section was sized with, so the picker redraws.
@@ -123,18 +141,32 @@ export function createReferenceSelectorPanelLayout(
     panelHeights = new Map<ReferenceSelectorPanelKey, number>();
   };
 
-  const getOpenTabsHeight = (): number => {
-    const count = deps.getOpenTabCount();
-    if (count <= 0) return 0;
-    if (deps.getCollapsedSections().has("openTabs"))
-      return REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT;
-    return (
-      REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT +
-      REFERENCE_SELECTOR_OPEN_TABS_PADDING +
-      Math.min(count, REFERENCE_SELECTOR_OPEN_TABS_MAX_VISIBLE_ROWS) *
-        openTabRowHeight
-    );
-  };
+  /** Open tabs is drawn only with rows; the others only while browsing. */
+  const isPanelPresent = (key: ReferenceSelectorPanelKey): boolean =>
+    key === "openTabs"
+      ? deps.getOpenTabCount() > 0
+      : deps.getMode() === "browse";
+
+  const getOpenTabsHeightForRows = (rows: number): number =>
+    REFERENCE_SELECTOR_PANEL_SEPARATOR_HEIGHT +
+    REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT +
+    REFERENCE_SELECTOR_OPEN_TABS_PADDING +
+    rows * openTabRowHeight;
+
+  const getPanelDefaultHeight = (key: ReferenceSelectorPanelKey): number =>
+    key === "openTabs"
+      ? getOpenTabsHeightForRows(
+          Math.min(
+            deps.getOpenTabCount(),
+            REFERENCE_SELECTOR_OPEN_TABS_MAX_VISIBLE_ROWS,
+          ),
+        )
+      : REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT[key];
+
+  const getPanelMinHeight = (key: ReferenceSelectorPanelKey): number =>
+    key === "openTabs"
+      ? getOpenTabsHeightForRows(1)
+      : REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key];
 
   const measureOpenTabRows = (section: HTMLElement): boolean => {
     const row = section.querySelector(
@@ -154,10 +186,6 @@ export function createReferenceSelectorPanelLayout(
     return true;
   };
 
-  const applyOpenTabsHeight = (section: HTMLElement): void => {
-    section.style.height = `${getOpenTabsHeight()}px`;
-  };
-
   const getPanelStackBudget = (): number => {
     const rawMaxHeight =
       deps.paperPicker?.style.getPropertyValue(
@@ -170,9 +198,7 @@ export function createReferenceSelectorPanelLayout(
         : REFERENCE_SELECTOR_MAX_HEIGHT;
     return Math.max(
       0,
-      safeMaxHeight -
-        REFERENCE_SELECTOR_LIST_VERTICAL_PADDING -
-        getOpenTabsHeight(),
+      safeMaxHeight - REFERENCE_SELECTOR_LIST_VERTICAL_PADDING,
     );
   };
 
@@ -180,11 +206,11 @@ export function createReferenceSelectorPanelLayout(
     key: ReferenceSelectorPanelKey,
     panels: ReadonlySet<ReferenceSelectorSection> = deps.getCollapsedSections(),
   ): number => {
+    if (!isPanelPresent(key)) return 0;
     if (panels.has(key)) return REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT;
-    const height =
-      panelHeights.get(key) ?? REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT[key];
+    const height = panelHeights.get(key) ?? getPanelDefaultHeight(key);
     return Math.max(
-      REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key],
+      getPanelMinHeight(key),
       Math.min(REFERENCE_SELECTOR_PANEL_MAX_HEIGHT[key], Math.floor(height)),
     );
   };
@@ -194,7 +220,7 @@ export function createReferenceSelectorPanelLayout(
     height: number,
   ): number =>
     Math.max(
-      REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key],
+      getPanelMinHeight(key),
       Math.min(REFERENCE_SELECTOR_PANEL_MAX_HEIGHT[key], Math.floor(height)),
     );
 
@@ -206,7 +232,7 @@ export function createReferenceSelectorPanelLayout(
     ).reduce((total, panelKey) => total + getPanelBudgetHeight(panelKey), 0);
     const availableHeight = getPanelStackBudget() - reservedHeight;
     return Math.max(
-      REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key],
+      getPanelMinHeight(key),
       Math.min(REFERENCE_SELECTOR_PANEL_MAX_HEIGHT[key], availableHeight),
     );
   };
@@ -216,7 +242,7 @@ export function createReferenceSelectorPanelLayout(
     height: number,
   ): number =>
     Math.max(
-      REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key],
+      getPanelMinHeight(key),
       Math.min(getPanelAvailableMaxHeight(key), Math.floor(height)),
     );
 
@@ -224,8 +250,11 @@ export function createReferenceSelectorPanelLayout(
     key: ReferenceSelectorPanelKey,
   ): ReferenceSelectorPanelKey | null => {
     const index = REFERENCE_SELECTOR_PANEL_KEYS.indexOf(key);
-    if (index <= 0) return null;
-    return REFERENCE_SELECTOR_PANEL_KEYS[index - 1];
+    for (let previous = index - 1; previous >= 0; previous -= 1) {
+      const previousKey = REFERENCE_SELECTOR_PANEL_KEYS[previous];
+      if (isPanelPresent(previousKey)) return previousKey;
+    }
+    return null;
   };
 
   const getMinimumPanelStackHeight = (
@@ -234,9 +263,11 @@ export function createReferenceSelectorPanelLayout(
     REFERENCE_SELECTOR_PANEL_KEYS.reduce(
       (total, key) =>
         total +
-        (panels.has(key)
-          ? REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT
-          : REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key]),
+        (!isPanelPresent(key)
+          ? 0
+          : panels.has(key)
+            ? REFERENCE_SELECTOR_PANEL_COLLAPSED_HEIGHT
+            : getPanelMinHeight(key)),
       0,
     );
 
@@ -272,13 +303,13 @@ export function createReferenceSelectorPanelLayout(
   const getRenderedPanels = (): Array<
     [ReferenceSelectorPanelKey, HTMLElement | undefined]
   > => {
-    if (!deps.paperPickerList || deps.getMode() !== "browse") return [];
+    if (!deps.paperPickerList) return [];
     const shell = deps.paperPickerList.children[0] as HTMLElement | undefined;
     if (!shell) return [];
-    return REFERENCE_SELECTOR_PANEL_KEYS.map((key) => [
-      key,
-      findShellPanel(shell, key),
-    ]);
+    // While searching, only Open tabs is a panel; the result list is not.
+    return REFERENCE_SELECTOR_PANEL_KEYS.filter(
+      (key) => deps.getMode() === "browse" || key === "openTabs",
+    ).map((key) => [key, findShellPanel(shell, key)]);
   };
 
   const getRenderedPanel = (
@@ -293,6 +324,9 @@ export function createReferenceSelectorPanelLayout(
   const capturePanelHeights = (): void => {
     for (const [key, panel] of getRenderedPanels()) {
       if (!panel) continue;
+      // Open tabs follows its row count until dragged; a drag stores its
+      // height directly (see beginPanelResize).
+      if (key === "openTabs") continue;
       if (panel.classList.contains("llm-paper-picker-panel-collapsed"))
         continue;
       const rect =
@@ -330,7 +364,7 @@ export function createReferenceSelectorPanelLayout(
       panel.style.getPropertyValue("height") || "",
     );
     if (Number.isFinite(cssHeight) && cssHeight > 0) return cssHeight;
-    return REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT[key];
+    return getPanelDefaultHeight(key);
   };
 
   const captureRenderedPanelHeights = (): Map<
@@ -350,8 +384,7 @@ export function createReferenceSelectorPanelLayout(
     key: ReferenceSelectorPanelKey,
   ): void => {
     if (deps.getCollapsedSections().has(key)) return;
-    const height =
-      panelHeights.get(key) ?? REFERENCE_SELECTOR_PANEL_DEFAULT_HEIGHT[key];
+    const height = panelHeights.get(key) ?? getPanelDefaultHeight(key);
     panel.style.height = `${clampPanelHeight(key, height)}px`;
   };
 
@@ -383,14 +416,13 @@ export function createReferenceSelectorPanelLayout(
           0,
           Math.min(
             REFERENCE_SELECTOR_PANEL_MAX_HEIGHT[key] - startHeight,
-            startNeighborHeight -
-              REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[neighborKey],
+            startNeighborHeight - getPanelMinHeight(neighborKey),
           ),
         );
         const maxShrink = Math.max(
           0,
           Math.min(
-            startHeight - REFERENCE_SELECTOR_PANEL_MIN_HEIGHT[key],
+            startHeight - getPanelMinHeight(key),
             REFERENCE_SELECTOR_PANEL_MAX_HEIGHT[neighborKey] -
               startNeighborHeight,
           ),
@@ -454,6 +486,39 @@ export function createReferenceSelectorPanelLayout(
       event.stopPropagation();
     });
     return separator;
+  };
+
+  const createTopEdgeHandle = (ownerDoc: Document): HTMLElement | null => {
+    if (deps.getMode() !== "browse") return null;
+    const collapsed = deps.getCollapsedSections();
+    const presentKeys = REFERENCE_SELECTOR_PANEL_KEYS.filter(isPanelPresent);
+    // An unfolded top section already starts with its own resize edge.
+    if (!presentKeys.length || !collapsed.has(presentKeys[0])) return null;
+    const targetKey = presentKeys.find((key) => !collapsed.has(key));
+    if (!targetKey) return null;
+    const handle = createElement(
+      ownerDoc,
+      "div",
+      "llm-paper-picker-top-resize",
+      { title: t("Resize panel") },
+    );
+    handle.setAttribute("role", "separator");
+    handle.setAttribute("aria-orientation", "horizontal");
+    handle.setAttribute("aria-label", t("Resize panel"));
+    handle.addEventListener("mousedown", (event: Event) => {
+      const mouse = event as MouseEvent;
+      if (typeof mouse.button === "number" && mouse.button !== 0) return;
+      const panel = getRenderedPanel(targetKey);
+      if (!panel) return;
+      event.preventDefault();
+      event.stopPropagation();
+      beginPanelResize(targetKey, panel, mouse);
+    });
+    handle.addEventListener("click", (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    return handle;
   };
 
   const animatePanelHeight = (
@@ -571,7 +636,7 @@ export function createReferenceSelectorPanelLayout(
     createPanelToggle,
     attachPanelHeaderToggle,
     animatePanelHeights,
-    applyOpenTabsHeight,
+    createTopEdgeHandle,
     measureOpenTabRows,
   };
 }

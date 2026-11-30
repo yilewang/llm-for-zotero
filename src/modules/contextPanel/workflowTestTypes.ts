@@ -153,6 +153,9 @@ export type WorkflowTestComposerMetrics = {
 /** The @ picker as drawn: its Open tabs section and the active row. */
 export type WorkflowTestAtPickerSnapshot = {
   open: boolean;
+  pickerHeight: number;
+  /** The picker's top edge can be grabbed to resize it. */
+  topEdgeHandle: boolean;
   /** Folded library panels, of "folders", "items" and "tags". */
   foldedSections: string[];
   /** Null when the picker draws no Open tabs section. */
@@ -2053,10 +2056,14 @@ export type WorkflowTestApi = {
       toggleOpenTabsSection?: boolean;
       /** ArrowDown key presses in the composer, after the picker opens. */
       arrowDownPresses?: number;
+      /** Drags the picker's top edge by this many pixels: up if positive. */
+      dragTopEdgeBy?: number;
     },
   ) => Promise<{
     before: WorkflowTestAtPickerSnapshot;
     after: WorkflowTestAtPickerSnapshot;
+    /** Panels a top-edge drag resized: openTabs, folders, items, tags. */
+    draggedPanels: string[];
   }>;
   /** Clears the composer so the @ picker closes. */
   closeAtPickerInPanel: (panelId: string) => Promise<void>;

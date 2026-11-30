@@ -5889,12 +5889,17 @@ function readAtPickerSnapshot(body: HTMLElement): WorkflowTestAtPickerSnapshot {
         ?.classList.contains("llm-paper-picker-panel-collapsed"),
     )
     .map(([name]) => name);
+  const firstPanel = Array.from(root?.children || []).find(
+    (child) => !child.classList.contains("llm-paper-picker-top-resize"),
+  );
   return {
     open,
+    pickerHeight: picker?.getBoundingClientRect().height || 0,
+    topEdgeHandle: findAtPickerTopEdgeHandle(body) ? true : false,
     foldedSections,
     openTabs: section
       ? {
-          isFirstPanel: root?.firstElementChild === section,
+          isFirstPanel: firstPanel === section,
           collapsed: section.classList.contains(
             "llm-paper-picker-panel-collapsed",
           ),
@@ -5924,6 +5929,25 @@ function readAtPickerSnapshot(body: HTMLElement): WorkflowTestAtPickerSnapshot {
 }
 
 /**
+ * The element a user grabs at the picker's top edge: the top-edge handle
+ * while the top section is folded, else the top panel's own resize edge.
+ */
+function findAtPickerTopEdgeHandle(body: HTMLElement): HTMLElement | null {
+  const root = body.querySelector("#llm-paper-picker-list")
+    ?.firstElementChild as HTMLElement | null;
+  if (!root) return null;
+  const children = Array.from(root.children) as HTMLElement[];
+  const handle = children.find((child) =>
+    child.classList.contains("llm-paper-picker-top-resize"),
+  );
+  if (handle) return handle;
+  const edge = children[0]?.firstElementChild as HTMLElement | null;
+  return edge?.classList.contains("llm-paper-picker-panel-separator")
+    ? edge
+    : null;
+}
+
+/**
  * Types "@" (plus an optional query) into the panel's composer, waits for the
  * picker, then optionally presses Add all or one open-tab row the way a mouse
  * does (the picker acts on mousedown). Returns the picker before and after.
@@ -5936,10 +5960,13 @@ async function openAtPickerInPanel(
     pressOpenTabTitle?: string;
     toggleOpenTabsSection?: boolean;
     arrowDownPresses?: number;
+    /** Drags the picker's top edge by this many pixels: up if positive. */
+    dragTopEdgeBy?: number;
   } = {},
 ): Promise<{
   before: WorkflowTestAtPickerSnapshot;
   after: WorkflowTestAtPickerSnapshot;
+  draggedPanels: string[];
 }> {
   assertWorkflowTestEnabled();
   const body = getPanel(panelId).body as HTMLElement;
@@ -6003,15 +6030,58 @@ async function openAtPickerInPanel(
       }),
     );
   }
+  // Panels the top-edge drag resized, read while the button is held.
+  let draggedPanels: string[] = [];
+  if (input.dragTopEdgeBy) {
+    const handle = findAtPickerTopEdgeHandle(body);
+    if (!handle) throw new Error("The picker's top edge has no drag handle");
+    const MouseCtor = win?.MouseEvent ?? MouseEvent;
+    const startY = handle.getBoundingClientRect().top + 2;
+    handle.dispatchEvent(
+      new MouseCtor("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientY: startY,
+      }),
+    );
+    for (const step of [0.5, 1]) {
+      win?.dispatchEvent(
+        new MouseCtor("mousemove", {
+          bubbles: true,
+          cancelable: true,
+          clientY: startY - input.dragTopEdgeBy * step,
+        }),
+      );
+    }
+    draggedPanels = (
+      [
+        ["openTabs", ".llm-paper-picker-open-tabs-panel"],
+        ["folders", ".llm-paper-picker-folder-panel"],
+        ["items", ".llm-paper-picker-main"],
+        ["tags", ".llm-paper-picker-tag-panel"],
+      ] as const
+    )
+      .filter(([, selector]) =>
+        body
+          .querySelector(`#llm-paper-picker-list ${selector}`)
+          ?.classList.contains("llm-paper-picker-panel-resizing"),
+      )
+      .map(([name]) => name);
+    win?.dispatchEvent(
+      new MouseCtor("mouseup", { bubbles: true, cancelable: true }),
+    );
+  }
   if (
     input.addAllOpenTabs ||
     input.pressOpenTabTitle ||
     input.toggleOpenTabsSection ||
-    input.arrowDownPresses
+    input.arrowDownPresses ||
+    input.dragTopEdgeBy
   ) {
     await Zotero.Promise.delay(250);
   }
-  return { before, after: readAtPickerSnapshot(body) };
+  return { before, after: readAtPickerSnapshot(body), draggedPanels };
 }
 
 /** Clears the composer so the @ picker closes. */
