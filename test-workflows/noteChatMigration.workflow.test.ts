@@ -7,6 +7,8 @@ import {
   UPSTREAM_PAPER_CONVERSATION_KEY_BASE,
 } from "../src/shared/conversationKeySpace";
 import {
+  CONVERSATION_KEY_COLUMNS_NOT_REKEYED,
+  CONVERSATION_OWNED_KEY_COLUMNS,
   CONVERSATION_SCHEMA_MIGRATIONS_TABLE,
   runConversationSchemaMigrationOnce,
 } from "../src/shared/conversationSchemaMigrations";
@@ -892,5 +894,30 @@ describe("workflow: note chat migration", function () {
     );
     assert.lengthOf(moved, 1, "it is a library chat now");
     createdKeys.upstream.push(Number(moved[0].conversation_key));
+  });
+
+  it("moves every table that holds a chat's key when the key changes", async function () {
+    const owned = new Set(
+      CONVERSATION_OWNED_KEY_COLUMNS.map(([table, column]) =>
+        [table, column].join("."),
+      ),
+    );
+    const skipped = new Set(CONVERSATION_KEY_COLUMNS_NOT_REKEYED);
+    const tables = await rows(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ?`,
+      ["llm_for_zotero_%"],
+    );
+    const missing: string[] = [];
+    for (const { name } of tables) {
+      if (skipped.has(name)) continue;
+      const columns = await rows(`SELECT name FROM pragma_table_info(?)`, [
+        name,
+      ]);
+      for (const { name: column } of columns) {
+        if (!/conversation_key$/.test(String(column))) continue;
+        if (!owned.has(`${name}.${column}`)) missing.push(`${name}.${column}`);
+      }
+    }
+    assert.deepEqual(missing, [], "every key column is rekeyed or listed");
   });
 });
