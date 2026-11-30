@@ -493,7 +493,7 @@ describe("workflow: an open note joins the chats beside it", function () {
     );
   });
 
-  it("the window opened for a standalone note shows Library chat", async function () {
+  it("the window opened for a standalone note shows Library chat with the note", async function () {
     const standalone = await api.createStandaloneNoteFixture({
       noteHtml: "<p>Standalone note window.</p>",
     });
@@ -503,12 +503,17 @@ describe("workflow: an open note joins the chats beside it", function () {
       assert.equal(opened.paperTabText, "Paper chat");
       assert.equal(opened.conversationKind, "global");
       assertKey("upstream", "global", opened.conversationKey);
+      assert.include(
+        opened.selectedContextLabels,
+        `Note ${standalone.noteItemId}`,
+        "the window carries the note it was opened from",
+      );
     } finally {
       await api.closeStandalone();
     }
   });
 
-  it("the window opened for a child note shows its paper chat in every runtime", async function () {
+  it("the window opened for a child note shows its paper chat and the note in every runtime", async function () {
     const itemNote = await api.createItemNoteFixture({
       title: "Workflow Standalone Runtime Parent",
       pdfTitle: "Workflow Standalone Runtime PDF",
@@ -528,6 +533,11 @@ describe("workflow: an open note joins the chats beside it", function () {
           assert.equal(initial.conversationSystem, "upstream");
           assert.equal(initial.paperTabText, "Paper chat");
           assertKey("upstream", "paper", initial.conversationKey);
+          assert.include(
+            initial.selectedContextLabels,
+            `Note ${itemNote.noteItemId}`,
+            "the window carries the note it was opened from",
+          );
           assertDualRuntimeControls(initial);
 
           const codex = await api.toggleStandaloneRuntime("codex");

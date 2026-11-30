@@ -24,6 +24,7 @@ import type {
 import { readNoteSnapshot } from "../../../services/notes/noteSnapshot";
 import { resolveNoteEditingParentItem } from "../../../services/notes/scope";
 import { positiveIntOrNull } from "../../../core/values";
+import { activeContextPanelStateSync } from "../state";
 import {
   appendOpenNoteContextForItem,
   getSelectedTextContextEntries,
@@ -62,6 +63,46 @@ export function isOpenNoteContext(
 ): boolean {
   const attached = attachedNotes.get(conversationKey);
   return attached?.open === true && isOpenNoteEntry(context, attached.noteId);
+}
+
+/**
+ * The note a chat window was opened from. The window is a chat of its own,
+ * apart from the note's tab, so the note tracker cannot read the note from
+ * the window; the window names it here and carries it as the sidebar does.
+ */
+const notesBesideChats = new WeakMap<Element, number>();
+
+export function setNoteBesideChat(
+  body: Element,
+  noteItem: Zotero.Item | null | undefined,
+): void {
+  const noteId = (noteItem as any)?.isNote?.()
+    ? positiveIntOrNull(noteItem!.id)
+    : null;
+  if (noteId) notesBesideChats.set(body, noteId);
+  else notesBesideChats.delete(body);
+}
+
+export function getNoteBesideChat(body: Element): Zotero.Item | null {
+  const noteId = notesBesideChats.get(body);
+  const note = noteId ? Zotero.Items.get(noteId) || null : null;
+  return (note as any)?.isNote?.() ? note : null;
+}
+
+/**
+ * Attaches (or keeps current) the note a chat window was opened from, and
+ * refreshes the window's chat when its chips changed.
+ */
+export function syncNoteBesideChat(body: Element): void {
+  const noteItem = getNoteBesideChat(body);
+  const root = body.querySelector("#llm-main") as HTMLElement | null;
+  const conversationKey = Number(root?.dataset.itemId || 0);
+  if (!noteItem || !root || !(conversationKey > 0)) return;
+  const changed = syncOpenNoteContext({
+    noteItem,
+    panels: [{ conversationKey, root }],
+  });
+  if (changed.length) activeContextPanelStateSync.get(body)?.();
 }
 
 /**

@@ -3,7 +3,10 @@ import {
   closeNoteInlineWritingPopup,
   syncNoteInlineWritingPopup,
 } from "./noteEditing/noteInlineWriting";
-import { syncOpenNoteContext } from "./noteEditing/openNoteContext";
+import {
+  syncNoteBesideChat,
+  syncOpenNoteContext,
+} from "./noteEditing/openNoteContext";
 import { getSidebarLayout } from "./sidebarLayout";
 /**
  * Context Panel Module
@@ -1770,6 +1773,14 @@ function refreshTrackedNoteEditingSelection(
   // (the inline popup's Ask in sidebar), as a PDF selection does.
   for (const key of syncOpenNoteContext({ noteItem, panels: mountedChats }))
     refreshPanelsForConversationKey(key);
+  // A chat window opened from a note carries that note (openNoteContext.ts).
+  for (const [body] of activeContextPanelStateSync) {
+    if (
+      body.isConnected &&
+      (body.ownerDocument?.defaultView as unknown) !== win
+    )
+      syncNoteBesideChat(body);
+  }
   tracker.lastNoteId = noteId;
 }
 

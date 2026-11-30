@@ -17,6 +17,10 @@ import {
   selectedRuntimeModeCache,
 } from "./state";
 import {
+  setNoteBesideChat,
+  syncNoteBesideChat,
+} from "./noteEditing/openNoteContext";
+import {
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
   resolveInitialPanelItemState,
@@ -1233,6 +1237,11 @@ function openChatWindowInstance(
   let currentPaperItem: Zotero.Item | null = initialPaperItem;
   let currentBasePaperItem: Zotero.Item | null = initialBasePaperItem;
   let currentRawContextItem: Zotero.Item | null = params.rawContextItem;
+  // Opened from a note: the window's chats carry that note, as the sidebar
+  // beside the note does.
+  const sourceNote = (params.rawContextItem as any)?.isNote?.()
+    ? params.rawContextItem
+    : null;
   let isInWebChatMode = false;
   let currentChatHooks: SetupHandlersHooks | null = null;
   let standaloneSidebarRenderQueued = false;
@@ -3196,6 +3205,8 @@ function openChatWindowInstance(
           currentChatHooks = chatHooks;
 
           refreshChat(contentArea, mountedItem);
+          setNoteBesideChat(contentArea, sourceNote);
+          syncNoteBesideChat(contentArea);
           applyPanelFontScale(llmMain);
           applyPanelFontScale(root);
           const shortcutMode = standaloneMode === "open" ? "library" : "paper";
