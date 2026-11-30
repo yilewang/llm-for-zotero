@@ -310,7 +310,7 @@ describe("workflow: note chat migration", function () {
     return key;
   }
 
-  function runClaudeMigration(): Promise<void> {
+  function runClaudeMigration(): Promise<unknown> {
     return migrateRuntimeNoteChatsInTransaction({
       system: "claude_code",
       storeLabel: "Claude",
@@ -335,13 +335,13 @@ describe("workflow: note chat migration", function () {
   /** The store's startup call, inside a transaction as the startup pass is. */
   function runMigrationOnce(
     id: string,
-    body: () => Promise<void>,
+    body: () => Promise<unknown>,
   ): Promise<boolean> {
     return Zotero.DB.executeTransaction(() =>
       runConversationSchemaMigrationOnce(
         id,
         NOTE_CHAT_MIGRATION_DESCRIPTION,
-        body,
+        body as () => Promise<void>,
       ),
     );
   }
@@ -834,5 +834,63 @@ describe("workflow: note chat migration", function () {
       await runClaudeMigration();
     });
     assert.equal(await storeSnapshot(), before);
+  });
+
+  it("waits for a queued turn deletion, then migrates the chat on a later start", async function () {
+    const noteID = await makeItem("note", (item) =>
+      item.setNote("<p>standalone note with a turn being deleted</p>"),
+    );
+    const title = `deferred ${suffix}`;
+    const key = await seedUpstreamPaperChat(noteID, title);
+    const pendingID = `note-chat-migration-test-${suffix}`;
+    await Zotero.DB.queryAsync(
+      `INSERT INTO llm_for_zotero_pending_deletions
+         (id, kind, conversation_key, system, payload, queued_at, expires_at)
+       VALUES (?, 'turn', ?, 'upstream', '{}', ?, ?)`,
+      [pendingID, key, Date.now(), Date.now() + 60_000],
+    );
+    const recorded = async () =>
+      (
+        await rows(
+          `SELECT id FROM ${CONVERSATION_SCHEMA_MIGRATIONS_TABLE} WHERE id = ?`,
+          [UPSTREAM_ID],
+        )
+      ).length > 0;
+    try {
+      await forgetMigration(UPSTREAM_ID);
+      assert.isFalse(
+        await runMigrationOnce(
+          UPSTREAM_ID,
+          migrateUpstreamNoteChatsInTransaction,
+        ),
+        "a chat with a queued deletion defers the migration",
+      );
+      assert.isFalse(await recorded(), "the migration is not recorded");
+      assert.exists(
+        await catalogRow(UPSTREAM.catalogTables.paper, key),
+        "the chat waits under its note",
+      );
+    } finally {
+      await Zotero.DB.queryAsync(
+        `DELETE FROM llm_for_zotero_pending_deletions WHERE id = ?`,
+        [pendingID],
+      );
+    }
+
+    // The startup sweep has handled the deletion: the next start migrates.
+    assert.isTrue(
+      await runMigrationOnce(
+        UPSTREAM_ID,
+        migrateUpstreamNoteChatsInTransaction,
+      ),
+    );
+    assert.isTrue(await recorded());
+    assert.notExists(await catalogRow(UPSTREAM.catalogTables.paper, key));
+    const moved = await rows(
+      `SELECT conversation_key FROM ${UPSTREAM.catalogTables.global} WHERE title = ?`,
+      [title],
+    );
+    assert.lengthOf(moved, 1, "it is a library chat now");
+    createdKeys.upstream.push(Number(moved[0].conversation_key));
   });
 });

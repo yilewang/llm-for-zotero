@@ -25,7 +25,7 @@ import { readNoteSnapshot } from "../../../services/notes/noteSnapshot";
 import { resolveNoteEditingParentItem } from "../../../services/notes/scope";
 import { positiveIntOrNull } from "../../../core/values";
 import {
-  appendSelectedTextContextForItem,
+  appendOpenNoteContextForItem,
   getSelectedTextContextEntries,
   setSelectedTextContextEntries,
 } from "../contextResolution";
@@ -163,13 +163,11 @@ export function syncOpenNoteContext(params: {
     };
     const hasText = Boolean(snapshot.text.trim());
     const attach = () =>
-      appendSelectedTextContextForItem(
+      appendOpenNoteContextForItem(
         conversationKey,
         snapshot.text,
-        "note",
-        undefined,
-        { contextItemId: snapshot.noteId },
         noteContext,
+        snapshot.noteId,
       );
     const entries = getSelectedTextContextEntries(conversationKey);
     if (attached?.noteId !== noteItem.id) {

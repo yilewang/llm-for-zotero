@@ -258,17 +258,27 @@ export async function markConversationSchemaMigrationApplied(
   return true;
 }
 
+/**
+ * What a migration reports when it left work for a later start: it is not
+ * recorded as applied, so the next start runs it again.
+ */
+export const CONVERSATION_SCHEMA_MIGRATION_DEFERRED = "deferred";
+
 export async function runConversationSchemaMigrationOnce(
   migrationID: string,
   description: string,
-  migrate: () => Promise<void> | void,
+  migrate: () =>
+    | Promise<void | typeof CONVERSATION_SCHEMA_MIGRATION_DEFERRED>
+    | void
+    | typeof CONVERSATION_SCHEMA_MIGRATION_DEFERRED,
 ): Promise<boolean> {
   const id = normalizeMigrationID(migrationID);
   if (!id) return false;
   const initialized = await initConversationSchemaMigrationLedger();
   if (!initialized) return false;
   if (await hasConversationSchemaMigration(id)) return false;
-  await migrate();
+  if ((await migrate()) === CONVERSATION_SCHEMA_MIGRATION_DEFERRED)
+    return false;
   await markConversationSchemaMigrationApplied(id, description);
   return true;
 }

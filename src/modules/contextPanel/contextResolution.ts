@@ -903,6 +903,40 @@ export function appendSelectedTextContextForItemDetailed(
   return "added";
 }
 
+/**
+ * The whole-note chip of the note open beside a chat. It is the chat's own
+ * context, not a selection the user added, so the selected-text limit does
+ * not keep it out. Returns false when the note's chip is already there.
+ */
+export function appendOpenNoteContextForItem(
+  itemId: number,
+  text: string,
+  noteContext: NoteContextRef,
+  noteItemId: number,
+): boolean {
+  const normalizedText = normalizeSelectedText(text || "", "note");
+  if (!normalizedText) return false;
+  const incomingEntry = buildSelectedTextContext(
+    normalizedText,
+    "note",
+    undefined,
+    { contextItemId: noteItemId },
+    noteContext,
+  );
+  const incomingNoteKey = getSelectedNoteContextIdentityKey(incomingEntry);
+  const existingContexts = getSelectedTextContextEntries(itemId);
+  if (
+    existingContexts.some(
+      (entry) => getSelectedNoteContextIdentityKey(entry) === incomingNoteKey,
+    )
+  ) {
+    return false;
+  }
+  setSelectedTextContextEntries(itemId, [...existingContexts, incomingEntry]);
+  composeContextStore.selectedTextExpandedIndex.delete(itemId);
+  return true;
+}
+
 /** Boolean form for callers that only need to know whether a chip was added. */
 export function appendSelectedTextContextForItem(
   itemId: number,

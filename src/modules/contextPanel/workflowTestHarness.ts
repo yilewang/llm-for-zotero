@@ -2521,6 +2521,19 @@ async function selectNoteEditorText(
   applySelectedTextPreview(panel.body, conversationKey);
 }
 
+async function seedPanelTextContexts(
+  panelId: string,
+  texts: string[],
+): Promise<void> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  const mounted = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(mounted);
+  for (const text of texts)
+    appendSelectedTextContextForItem(conversationKey, text, "pdf");
+  applySelectedTextPreview(panel.body, conversationKey);
+}
+
 /**
  * Picks `system` in the panel's runtime menu, or the built-in runtime when
  * the panel already runs `system`, and waits until the switch has settled.
@@ -13543,6 +13556,7 @@ export function installWorkflowTestHarness(targetAddon: {
     pickPanelRuntime,
     measurePanelFooterLayout,
     selectNoteEditorText,
+    seedPanelTextContexts,
     ask,
     renderAssistantForPanel,
     clickStandaloneReasoningOption: async (label) => {

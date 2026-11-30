@@ -2119,6 +2119,8 @@ export type WorkflowTestApi = {
     input: { width: number; statusText: string },
   ) => Promise<WorkflowTestFooterLayout>;
   selectNoteEditorText: (panelId: string, text: string) => Promise<void>;
+  /** Adds reader text chips to the panel's composer, as Add Text does. */
+  seedPanelTextContexts: (panelId: string, texts: string[]) => Promise<void>;
   ask: (panelId: string, text: string) => Promise<SendQuestionOptions>;
   renderAssistantForPanel: (
     panelId: string,

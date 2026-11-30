@@ -57,7 +57,10 @@ import {
   normalizePaperItemID,
 } from "./keyNormalization";
 import { findLowestMissingUpstreamPaperSessionVersion } from "./paperSessionVersion";
-import { rekeyConversationOwnedRowsInTransaction } from "../conversationSchemaMigrations";
+import {
+  CONVERSATION_SCHEMA_MIGRATION_DEFERRED,
+  rekeyConversationOwnedRowsInTransaction,
+} from "../conversationSchemaMigrations";
 import {
   deleteConversationSearchIndexRowInTransaction,
   refreshConversationSearchIndexForConversation,
@@ -419,11 +422,14 @@ type NoteChatCandidate = {
 /**
  * The note-owned rows of a catalog that may be migrated: the row's paper item
  * is a note, its key is live and owned by its own instance, and no deletion
- * of it is queued.
+ * of it, or of one of its turns, is queued. A chat with a queued deletion
+ * waits for the startup sweep and is counted in `deferred`, so the migration
+ * runs again on a later start.
  */
 async function* noteChatCandidates(
   system: ConversationSystem,
   catalogRows: CatalogRow[],
+  deferred: { count: number },
 ): AsyncGenerator<NoteChatCandidate> {
   for (const row of catalogRows) {
     const conversationKey = normalizeConversationKey(
@@ -444,8 +450,9 @@ async function* noteChatCandidates(
     if (!ok) continue;
     if (await hasPendingDeletion(conversationKey)) {
       logNoteChatMigration(
-        `${system} conversation ${conversationKey} has a pending deletion; leaving it alone`,
+        `${system} conversation ${conversationKey} has a pending deletion; retrying on a later start`,
       );
+      deferred.count += 1;
       continue;
     }
     yield { row, from, paperItemID, owner, ledger };
@@ -466,7 +473,9 @@ function timestampOr(value: unknown, fallback: number): number {
  * Runs inside the startup pass's transaction, after the key ledger and its
  * counters are ready, so a standalone note's chat can be issued a library key.
  */
-export async function migrateUpstreamNoteChatsInTransaction(): Promise<void> {
+export async function migrateUpstreamNoteChatsInTransaction(): Promise<
+  void | typeof CONVERSATION_SCHEMA_MIGRATION_DEFERRED
+> {
   const db = getZoteroDb();
   if (!db?.queryAsync) return;
   const paperTable = UPSTREAM_TABLES.catalogTables.paper;
@@ -486,7 +495,12 @@ export async function migrateUpstreamNoteChatsInTransaction(): Promise<void> {
      FROM ${paperTable}
      ORDER BY conversation_key ASC`,
   )) || []) as CatalogRow[];
-  for await (const candidate of noteChatCandidates("upstream", catalogRows)) {
+  const deferred = { count: 0 };
+  for await (const candidate of noteChatCandidates(
+    "upstream",
+    catalogRows,
+    deferred,
+  )) {
     const { row, from, paperItemID, owner, ledger } = candidate;
     const { conversationKey, conversationID, instanceID } = from;
     const createdAt = timestampOr(row.createdAt, Date.now());
@@ -605,6 +619,7 @@ export async function migrateUpstreamNoteChatsInTransaction(): Promise<void> {
       `upstream conversation ${conversationKey} of standalone note ${paperItemID} became library conversation ${to.conversationKey}`,
     );
   }
+  return deferred.count ? CONVERSATION_SCHEMA_MIGRATION_DEFERRED : undefined;
 }
 
 /**
@@ -671,7 +686,7 @@ export async function migrateRuntimeNoteChatsInTransaction(params: {
   globalKeyRange: { start: number; endExclusive: number };
   /** The profile signature the store records on every key it issues. */
   profileSignature: string;
-}): Promise<void> {
+}): Promise<void | typeof CONVERSATION_SCHEMA_MIGRATION_DEFERRED> {
   const db = getZoteroDb();
   if (!db?.queryAsync) return;
   const { system, storeLabel, tables, profileSignature } = params;
@@ -691,7 +706,12 @@ export async function migrateRuntimeNoteChatsInTransaction(params: {
        AND c.paper_item_id IS NOT NULL
      ORDER BY c.conversation_key ASC`,
   )) || []) as CatalogRow[];
-  for await (const candidate of noteChatCandidates(system, catalogRows)) {
+  const deferred = { count: 0 };
+  for await (const candidate of noteChatCandidates(
+    system,
+    catalogRows,
+    deferred,
+  )) {
     const { row, from, paperItemID, owner, ledger } = candidate;
     const { conversationKey, conversationID, instanceID } = from;
     const createdAt = timestampOr(row.createdAt, Date.now());
@@ -841,6 +861,7 @@ export async function migrateRuntimeNoteChatsInTransaction(params: {
       `${storeLabel} conversation ${conversationKey} of standalone note ${paperItemID} became library conversation ${to.conversationKey}`,
     );
   }
+  return deferred.count ? CONVERSATION_SCHEMA_MIGRATION_DEFERRED : undefined;
 }
 
 /** Point a store's message rows at the migrated identity. */

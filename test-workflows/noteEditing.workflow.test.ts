@@ -329,6 +329,33 @@ describe("workflow: an open note joins the chats beside it", function () {
     assert.notOk(send.contextSource?.paperContext);
   });
 
+  it("attaches the open note even when the composer holds the most text chips", async function () {
+    const itemNote = await api.createItemNoteFixture({
+      title: "Workflow Full Composer Parent",
+      pdfTitle: "Workflow Full Composer PDF",
+      noteHtml: "<p>The note still rides along.</p>",
+    });
+    fixture = itemNote;
+
+    const paperPanel = await api.renderPanelForItem(itemNote.parentItemId);
+    await api.seedPanelTextContexts(
+      paperPanel.panelId,
+      ["one", "two", "three", "four", "five"].map(
+        (word) => `Reader passage ${word}.`,
+      ),
+    );
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
+    const opened = await api.getDiagnostics(panel.panelId);
+    assert.equal(
+      opened.openNoteId,
+      itemNote.noteItemId,
+      await diagnosticsMessage(api, panel.panelId),
+    );
+    const send = await api.ask(panel.panelId, "What does my note say?");
+    assertCarriesNote(send, itemNote.noteItemId, "The note still rides along.");
+    assert.lengthOf(textsFrom(send, "pdf"), 5);
+  });
+
   for (const kind of ["standalone", "item"] as const) {
     it(`new and deleted chats beside an open ${kind} note keep carrying it`, async function () {
       const created =
