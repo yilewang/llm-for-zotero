@@ -15662,6 +15662,14 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--stroke-secondary, rgba(120, 120, 120, 0.4));
 }
 
+/* On the picker's top edge the picker's own border is the edge: the top
+   panel's resize strip stays draggable but draws no divider. */
+.llm-paper-picker-shell
+  > :first-child
+  > .llm-paper-picker-panel-separator::before {
+  content: none;
+}
+
 .llm-paper-picker-open-tabs-title,
 .llm-paper-picker-folder-title,
 .llm-paper-picker-tag-title,
