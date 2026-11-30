@@ -7,7 +7,6 @@ import type {
 import {
   estimateAvailableContextBudget,
   callEmbeddings,
-  getResolvedEmbeddingConfig,
   resolveSemanticSearchState,
 } from "../../utils/llmClient";
 import { estimateTextTokens } from "../../utils/modelInputCap";
@@ -63,8 +62,10 @@ import {
   resolveLibraryChatReadStrategy,
   type LibraryChatReadStrategyDiagnostics,
 } from "../../shared/libraryChatReadStrategy";
-import { compareEvidenceCandidatesForSections } from "../../shared/libraryChatEvidencePolicy";
-import { createSectionIntent } from "../../services/retrieval/sectionIntent";
+import {
+  compareEvidenceCandidatesForSections,
+  wantedSectionKinds,
+} from "../../shared/libraryChatEvidencePolicy";
 import {
   readDocumentsExhaustively,
   type ExhaustiveBatchAnalyzer,
@@ -76,21 +77,6 @@ import { renderSelectedTextPageFallbackContext } from "../../services/context/se
 import { createZoteroMetadataResolver } from "../../services/zoteroMetadata/resolver";
 import { libraryIndexService } from "../../services/libraryIndexService";
 import { resolvePaperScope } from "../../services/libraryIndex/paperScope";
-
-/**
- * Which part of papers a plain-chat question asks about, in any language:
- * its English cue words, else its retrieval embedding compared with section
- * examples, which are embedded once per embedding model.
- */
-const sectionIntent = createSectionIntent((texts) => callEmbeddings(texts));
-
-function embeddingModelKey(): string {
-  try {
-    return getResolvedEmbeddingConfig().cacheKey;
-  } catch {
-    return "";
-  }
-}
 
 // ── Cross-turn retrieval cache ──────────────────────────────────────────────
 // Caches chunk candidates returned by buildPaperRetrievalCandidates so that
@@ -1160,10 +1146,12 @@ export async function assembleRetrievedMultiPaperContext(params: {
     list.push(candidate);
     candidatesByPaper.set(candidate.paperKey, list);
   }
-  const wantedSections = await sectionIntent.wantedSections({
+  // The planner names the section for a question in any language; English
+  // cue words cover a plan made without the planner.
+  const wantedSections = wantedSectionKinds({
     question,
-    questionEmbedding: precomputedQueryEmbedding,
-    modelKey: precomputedQueryEmbedding ? embeddingModelKey() : "",
+    queryVariants: queryPlan.variants,
+    sections: queryPlan.sections,
   });
   for (const list of candidatesByPaper.values()) {
     list.sort(

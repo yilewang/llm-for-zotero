@@ -33,15 +33,7 @@ import {
   writeMineruSourceProvenanceForAttachment,
 } from "../../src/services/mineru/mineruCache";
 import type { WorkflowTestApi } from "../../src/modules/contextPanel/workflowTestTypes";
-import {
-  callEmbeddings,
-  getResolvedEmbeddingConfig,
-} from "../../src/utils/llmClient";
-import { cosineSimilarity } from "../../src/services/paperContent/pdfContext";
-import {
-  SECTION_INTENT_EXAMPLES,
-  SECTION_INTENT_MARGIN,
-} from "../../src/services/retrieval/sectionIntent";
+import { generateRetrievalQueryPlanWithModel } from "../../src/services/retrieval/retrievalQueryPlan";
 import {
   isInSectionKinds,
   sectionLabelParts,
@@ -84,25 +76,10 @@ const NOTE_JOB_STOP_AT = 20;
 const OTHER_UNFILED_LIMIT = 50;
 
 /**
- * The live profile's embedding configuration. Only the calibration case
- * copies it, and it restores the prefs after: semantic search would change
- * every other scenario. A provider reused from the model providers needs
- * modelProviderGroups too.
- */
-const EMBEDDING_PREF_KEYS = [
-  "enableSemanticSearch",
-  "embeddingProvider",
-  "embeddingApiBase",
-  "embeddingApiKey",
-  "embeddingModel",
-  "modelProviderGroups",
-];
-
-/**
- * Labelled questions for calibrating plain chat's section intent: methods,
- * results, limitations and general, in English (without a cue word),
- * Chinese, Japanese, German and Spanish, plus two unrelated requests and
- * two that ask for two sections.
+ * Labelled questions for checking the section the retrieval planner names:
+ * methods, results, limitations and general, in English (without a cue
+ * word), Chinese, Japanese, German and Spanish, plus two unrelated requests
+ * and two that ask for two sections.
  */
 const SECTION_CALIBRATION_QUESTIONS: Array<{
   label: string;
@@ -206,54 +183,6 @@ const SECTION_CALIBRATION_QUESTIONS: Array<{
     text: "这些论文的方法和结果分别是什么？",
   },
 ];
-
-/** One string or boolean pref read out of a profile prefs.js. */
-function prefFromContents(
-  contents: string,
-  key: string,
-): string | boolean | undefined {
-  const escaped = `${PREF_PREFIX}.${key}`.replace(/\./g, "\\.");
-  const match = contents.match(
-    new RegExp(
-      `user_pref\\("${escaped}",\\s*("(?:\\\\.|[^"\\\\])*"|true|false)\\);`,
-    ),
-  );
-  if (!match) return undefined;
-  if (match[1] === "true") return true;
-  if (match[1] === "false") return false;
-  try {
-    return String(JSON.parse(match[1]));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * A provider error with the configured keys and common key shapes removed,
- * since some providers quote the key they rejected.
- */
-function redactKeys(message: string): string {
-  const keys = [
-    String(Zotero.Prefs.get(`${PREF_PREFIX}.embeddingApiKey`, true) || ""),
-  ];
-  try {
-    const groups = JSON.parse(
-      String(
-        Zotero.Prefs.get(`${PREF_PREFIX}.modelProviderGroups`, true) || "[]",
-      ),
-    );
-    for (const group of Array.isArray(groups) ? groups : [])
-      keys.push(String(group?.apiKey || ""));
-  } catch {
-    // No groups to redact.
-  }
-  let redacted = message;
-  for (const key of keys.filter((entry) => entry.length >= 8))
-    redacted = redacted.split(key).join("[key]");
-  return redacted
-    .replace(/\bsk-[\w*-]{6,}/g, "[key]")
-    .replace(/\bAIza[\w-]{10,}/g, "[key]");
-}
 
 /** A library_retrieve call of one turn: what the model asked for, and the
  * sections its snippets came from. */
@@ -2777,110 +2706,58 @@ describe("adaptive loop scenarios, live", function () {
     });
   });
 
-  it("plain chat: section intent calibration against the live embedding model", async function () {
+  it("plain chat: the retrieval planner names the section a question asks about", async function () {
     await scenario("plain_chat.section_intent_calibration", async () => {
-      const profilePath = env("LLM_FOR_ZOTERO_LIVE_PROFILE_PATH");
-      assert.isOk(profilePath, "the live profile owns the embedding settings");
-      const contents = String(await Zotero.File.getContentsAsync(profilePath));
-      const previous = EMBEDDING_PREF_KEYS.map(
-        (key) =>
-          [key, Zotero.Prefs.get(`${PREF_PREFIX}.${key}`, true)] as const,
-      );
+      assert.isOk(creds, "live model credentials");
+      const live = creds!;
       const globalScope = globalThis as any;
       const previousToolkit = globalScope.ztoolkit;
       try {
-        for (const key of EMBEDDING_PREF_KEYS) {
-          const value = prefFromContents(contents, key);
-          if (value !== undefined)
-            Zotero.Prefs.set(`${PREF_PREFIX}.${key}`, value, true);
-        }
         // The bundled llmClient reaches the network through the plugin's
         // toolkit.
         globalScope.ztoolkit = Zotero.LLMForZotero.data.ztoolkit;
-        const groups = Object.keys(SECTION_INTENT_EXAMPLES) as Array<
-          keyof typeof SECTION_INTENT_EXAMPLES
-        >;
-        const examples = groups.flatMap((group) =>
-          SECTION_INTENT_EXAMPLES[group].map((text) => ({ group, text })),
-        );
         const started = Date.now();
-        let vectors: number[][];
-        try {
-          vectors = await callEmbeddings([
-            ...examples.map((example) => example.text),
-            ...SECTION_CALIBRATION_QUESTIONS.map((question) => question.text),
-          ]);
-        } catch (caught) {
-          throw new Error(
-            `Embedding request failed: ${redactKeys(String((caught as Error)?.message || caught))}`,
-          );
+        const questions = [];
+        for (const question of SECTION_CALIBRATION_QUESTIONS) {
+          const plan = await generateRetrievalQueryPlanWithModel({
+            query: question.text,
+            hasRetrievalContext: true,
+            model: live.model,
+            apiBase: live.apiBase,
+            apiKey: live.apiKey,
+            authMode: live.authMode,
+            providerProtocol: live.providerProtocol as any,
+          });
+          const expected = question.label.split("+");
+          const named = plan.sections;
+          questions.push({
+            ...question,
+            planned: !plan.notes.some((note) => /planning failed/i.test(note)),
+            sections: named,
+            variants: plan.variants,
+            // One section from a single-section question; none from a
+            // general or unrelated one; one of the two from a two-section one.
+            correct:
+              question.label === "general" || question.label === "unrelated"
+                ? named.length === 0
+                : named.length === 1 && expected.includes(named[0]),
+          });
         }
-        const elapsedMs = Date.now() - started;
-        assert.lengthOf(
-          vectors,
-          examples.length + SECTION_CALIBRATION_QUESTIONS.length,
-          "one embedding per text",
-        );
-        const dimensions = vectors[0]?.length || 0;
-        assert.isAbove(dimensions, 0, "the embeddings are not empty");
-        assert.isTrue(
-          vectors.every((vector) => vector.length === dimensions),
-          "every embedding has the same dimension",
-        );
-        const round = (value: number) => Math.round(value * 10_000) / 10_000;
-        const questions = SECTION_CALIBRATION_QUESTIONS.map(
-          (question, index) => {
-            const vector = vectors[examples.length + index];
-            const closest = Object.fromEntries(
-              groups.map((group) => [
-                group,
-                round(
-                  Math.max(
-                    ...examples.flatMap((example, at) =>
-                      example.group === group
-                        ? [cosineSimilarity(vector, vectors[at])]
-                        : [],
-                    ),
-                  ),
-                ),
-              ]),
-            ) as Record<string, number>;
-            const marginOverGeneral = Object.fromEntries(
-              groups
-                .filter((group) => group !== "general")
-                .map((group) => [
-                  group,
-                  round(closest[group] - closest.general),
-                ]),
-            ) as Record<string, number>;
-            return {
-              ...question,
-              closest,
-              marginOverGeneral,
-              wantedAtCurrentMargin: Object.keys(marginOverGeneral).filter(
-                (kind) => marginOverGeneral[kind] >= SECTION_INTENT_MARGIN,
-              ),
-            };
-          },
-        );
-        // The provider and model name the calibration; the key never leaves.
-        const config = getResolvedEmbeddingConfig();
+        const correct = questions.filter((entry) => entry.correct).length;
         await write(`${variant}-plain_chat.section_intent_calibration.json`, {
           variant,
           scenario: "plain_chat.section_intent_calibration",
-          embedding: { provider: config.providerKey, model: config.model },
-          dimensions,
-          elapsedMs,
-          currentMargin: SECTION_INTENT_MARGIN,
-          examples: SECTION_INTENT_EXAMPLES,
+          model: live.model,
+          elapsedMs: Date.now() - started,
+          correct,
+          total: questions.length,
           questions,
         });
+        assert.isTrue(
+          questions.every((entry) => entry.planned),
+          "every question got a planner reply",
+        );
       } finally {
-        for (const [key, value] of previous) {
-          if (value === undefined)
-            Zotero.Prefs.clear(`${PREF_PREFIX}.${key}`, true);
-          else Zotero.Prefs.set(`${PREF_PREFIX}.${key}`, value, true);
-        }
         if (previousToolkit === undefined) delete globalScope.ztoolkit;
         else globalScope.ztoolkit = previousToolkit;
       }

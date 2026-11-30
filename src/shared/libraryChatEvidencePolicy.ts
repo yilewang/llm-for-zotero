@@ -81,9 +81,19 @@ const SECTION_LABEL_PATTERNS: Record<
   abstract: /^abstract$/,
 };
 
+/**
+ * The sections a question can ask for: those its English cue words name, and
+ * those the retrieval planner may name for a question in any language.
+ */
+export const QUESTION_SECTION_KINDS = [
+  "methods",
+  "results",
+  "limitations",
+] as const satisfies readonly EvidenceSectionKind[];
+
 /** English question words that ask for a section. */
 const SECTION_CUE_PATTERNS: ReadonlyArray<
-  readonly [EvidenceSectionKind, RegExp]
+  readonly [(typeof QUESTION_SECTION_KINDS)[number], RegExp]
 > = [
   [
     "methods",
