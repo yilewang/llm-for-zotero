@@ -287,10 +287,6 @@ type RuntimeRequestShape = {
    * selected passages), rendered as the original agent's prompt states them.
    */
   turnContext?: unknown;
-  selectedPaperContexts?: unknown;
-  paperContexts?: unknown;
-  fullTextPaperContexts?: unknown;
-  pinnedPaperContexts?: unknown;
   attachments?: unknown;
   screenshots?: unknown;
   history?: unknown;
@@ -554,62 +550,6 @@ function collectAttachmentPaths(
   }
   return paths;
 }
-type RuntimePaperPathEntry = {
-  title: string;
-  contextItemId?: number;
-  canonicalTextPath?: string;
-  contextFilePath?: string;
-  mineruFullMdPath?: string;
-};
-function asPath(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim();
-  if (!normalized || !normalized.startsWith("/")) return undefined;
-  return normalized;
-}
-function collectPaperPathEntries(
-  entries: unknown,
-  limit: number,
-): RuntimePaperPathEntry[] {
-  if (!Array.isArray(entries) || limit <= 0) return [];
-  const collected: RuntimePaperPathEntry[] = [];
-  for (const raw of entries) {
-    if (collected.length >= limit) break;
-    const record = asRecord(raw);
-    if (!record) continue;
-    const title = trimInline(record.title, 140) || "paper";
-    const contextItemId =
-      typeof record.contextItemId === "number" &&
-      Number.isFinite(record.contextItemId)
-        ? Math.floor(record.contextItemId)
-        : undefined;
-    const contextFilePath = asPath(record.contextFilePath);
-    const mineruFullMdPath = asPath(record.mineruFullMdPath);
-    const canonicalTextPath = mineruFullMdPath || contextFilePath;
-    if (!canonicalTextPath && !contextItemId) continue;
-    collected.push({
-      title,
-      contextItemId,
-      canonicalTextPath,
-      contextFilePath,
-      mineruFullMdPath,
-    });
-  }
-  return collected;
-}
-function formatPaperPathLines(entries: RuntimePaperPathEntry[]): string[] {
-  return entries.map((entry) => {
-    const pathHints = [
-      entry.canonicalTextPath
-        ? `canonical text source: ${entry.canonicalTextPath}`
-        : "",
-      typeof entry.contextItemId === "number"
-        ? `contextItemId=${entry.contextItemId}`
-        : "",
-    ].filter(Boolean);
-    return `- ${entry.title}${pathHints.length ? ` [${pathHints.join(" | ")}]` : ""}`;
-  });
-}
 /**
  * The plugin's history for a session that cannot be resumed. The plugin
  * chooses what fits the model (agent/context/runtimeHistory.ts) and counts
@@ -690,40 +630,7 @@ function buildPromptText(
   if (includeFallbackHistory) {
     lines.push(...formatFallbackHistory(runtimeRequest));
   }
-  const selectedPaperPathEntries = collectPaperPathEntries(
-    runtimeRequest.selectedPaperContexts ?? runtimeRequest.paperContexts,
-    8,
-  );
-  const fullTextPaperPathEntries = collectPaperPathEntries(
-    runtimeRequest.fullTextPaperContexts,
-    6,
-  );
-  const pinnedPaperPathEntries = collectPaperPathEntries(
-    runtimeRequest.pinnedPaperContexts,
-    4,
-  );
   const attachmentPaths = collectAttachmentPaths(runtimeRequest);
-  if (selectedPaperPathEntries.length) {
-    lines.push(
-      "Selected papers for this turn:",
-      ...formatPaperPathLines(selectedPaperPathEntries),
-      "Use them as available paper context for this answer.",
-    );
-  }
-  if (fullTextPaperPathEntries.length) {
-    lines.push(
-      "Papers marked for full-text reading on this turn:",
-      ...formatPaperPathLines(fullTextPaperPathEntries),
-      "Treat these as the highest-priority paper reading targets before answering.",
-    );
-  }
-  if (pinnedPaperPathEntries.length) {
-    lines.push(
-      "Pinned papers:",
-      ...formatPaperPathLines(pinnedPaperPathEntries),
-      "Keep them available as persistent context, but do not treat them as mandatory full-text reads unless they also appear in the full-text group above.",
-    );
-  }
   if (attachmentPaths.length) {
     lines.push("Attachments:", ...attachmentPaths.map((path) => `- ${path}`));
   }

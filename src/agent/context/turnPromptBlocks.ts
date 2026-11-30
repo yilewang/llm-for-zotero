@@ -41,6 +41,7 @@ import { renderToolGuidanceLines } from "../tools/guidance";
 import { buildNotesDirectoryConfigSection } from "../../utils/notesDirectoryConfig";
 import { RAW_PDF_TRANSPORT_POLICY_BLOCK } from "./rawPdfTransportPolicy";
 import { buildVisibleTurnContextBlock } from "./turnContextEnvelope";
+import { renderTurnPaperFilesBlock } from "./turnPaperFiles";
 import { renderTurnMaterialForModel } from "./turnMaterial";
 import { isSinglePaperConversation } from "./requestTurnPaperScope";
 import { COLLECTION_SCOPE_RULES, TAG_SCOPE_RULES } from "./resourceContextPlan";
@@ -72,6 +73,7 @@ export const TEXT_PROMPT_BLOCK_IDS = [
   // Per-turn context.
   "libraryOverview",
   "visibleTurnContext",
+  "paperFiles",
   "executionCheckpoint",
   "turnMaterial",
   "scopeRules",
@@ -171,6 +173,7 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
   },
   libraryOverview: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   visibleTurnContext: turn,
+  paperFiles: turn,
   executionCheckpoint: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   turnMaterial: turn,
   scopeRules: turn,
@@ -254,6 +257,7 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
   },
   libraryOverview: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   visibleTurnContext: turn,
+  paperFiles: turn,
   executionCheckpoint: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   turnMaterial: turn,
   scopeRules: turn,
@@ -350,6 +354,7 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
   },
   libraryOverview: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   visibleTurnContext: turn,
+  paperFiles: turn,
   executionCheckpoint: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   turnMaterial: turn,
   scopeRules: turn,
@@ -642,6 +647,9 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
     libraryOverview: unrendered,
     visibleTurnContext: (_system, { request }) =>
       buildVisibleTurnContextBlock(request),
+    // A raw-PDF turn reads only the given PDFs.
+    paperFiles: (_system, { request, rawPdfMode }) =>
+      rawPdfMode ? "" : renderTurnPaperFilesBlock(request.turnPaperScope),
     executionCheckpoint: unrendered,
     turnMaterial: (_system, { request, rawPdfMode }) =>
       renderTurnMaterialForModel(request, {
