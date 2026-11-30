@@ -308,6 +308,7 @@ import {
 } from "../../codexAppServer/store";
 import { setCodexAppServerModelCatalogLoaderForTests } from "../../codexAppServer/modelCatalog";
 import {
+  loadCodexDirectCatalog,
   resetCodexDirectCatalogForTests,
   setCodexDirectCatalogDependenciesForTests,
 } from "../../codexAuth/modelCatalog";
@@ -459,21 +460,40 @@ function configureCodexDirectCatalog(input: {
       const version =
         new URL(String(url)).searchParams.get("client_version") || "";
       const [major, minor] = version.split(".").map(Number);
-      const models = [
+      // Speeds as the backend lists them: Fast for each model, and a
+      // model that runs Fast by default.
+      const fast = (description: string) => [
+        { id: "priority", name: "Fast", description },
+      ];
+      const models: Array<Record<string, unknown>> = [
         {
           slug: "gpt-6-astra",
           display_name: "GPT-6-Astra",
           visibility: "list",
           priority: 1,
+          service_tiers: fast("2x speed, increased usage"),
+          default_service_tier: null,
         },
       ];
       if (major > 0 || minor >= 153) {
-        models.push({
-          slug: "gpt-6.1-sol",
-          display_name: "GPT-6.1-Sol",
-          visibility: "list",
-          priority: 2,
-        });
+        models.push(
+          {
+            slug: "gpt-6.1-sol",
+            display_name: "GPT-6.1-Sol",
+            visibility: "list",
+            priority: 2,
+            service_tiers: fast("2x speed, increased usage"),
+            default_service_tier: null,
+          },
+          {
+            slug: "gpt-6.1-terra",
+            display_name: "GPT-6.1-Terra",
+            visibility: "list",
+            priority: 0,
+            service_tiers: fast("1.5x speed"),
+            default_service_tier: "priority",
+          },
+        );
       }
       return new Response(JSON.stringify({ models }), {
         status: 200,
@@ -12368,6 +12388,7 @@ export function installWorkflowTestHarness(targetAddon: {
       const stream = await callLLMStream(params, () => undefined);
       const request = resolveAgentRuntimeRequest({
         ...input,
+        codexServiceTier: input.serviceTier,
         mode: "agent",
         userText: "Say OK",
         libraryID: Zotero.Libraries.userLibraryID,
@@ -13473,6 +13494,10 @@ export function installWorkflowTestHarness(targetAddon: {
     getModelCatalogRequestHeaders: () =>
       modelCatalogRequestHeaders.map((headers) => ({ ...headers })),
     getCodexDirectCatalogRequests: () => [...codexDirectCatalogRequests],
+    loadCodexDirectCatalog: async () => {
+      assertWorkflowTestEnabled();
+      await loadCodexDirectCatalog({ force: true });
+    },
     configureCodexModelCatalogs,
     useCodexAppServerChildForTests: async (launch) => {
       assertWorkflowTestEnabled();

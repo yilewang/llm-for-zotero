@@ -1051,6 +1051,11 @@ export type AgentRuntimeRequestInput = AgentRequest & {
   claudeEffortLevel?: "low" | "medium" | "high" | "xhigh" | "max";
   /** Claude Code turns: run in fast mode (the Agent SDK's `fastMode`). */
   claudeFastMode?: boolean;
+  /**
+   * Codex Direct turns: the speed choice (codexAuth/reasoningPrefs); the
+   * request names the tier it resolves to for the model.
+   */
+  codexServiceTier?: string;
   systemPrompt?: string;
   /** Optional user-defined instructions injected between persona and tool guidance */
   customInstructions?: string;

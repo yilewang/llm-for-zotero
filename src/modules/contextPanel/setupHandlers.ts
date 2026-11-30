@@ -580,14 +580,17 @@ import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/bina
 import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
 import {
   buildCodexRuntimeModelEntries,
-  CODEX_STANDARD_SERVICE_TIER,
   getCodexAppServerReasoningChoices,
   getCodexServiceTierChoices,
   loadCodexAppServerModelCatalog,
   resolveCodexAppServerReasoningSelection,
-  resolveCodexServiceTier,
   type CodexAppServerModelCatalogEntry,
 } from "../../codexAppServer/modelCatalog";
+import {
+  CODEX_STANDARD_SERVICE_TIER,
+  resolveCodexServiceTier,
+  type CodexReasoningChoice,
+} from "../../codex/catalogSelection";
 import { loadAntigravityPickerModelCatalog } from "../../antigravity/runtime";
 import type { AntigravityModelCatalog } from "../../antigravity/modelCatalog";
 import { DEFAULT_TEMPERATURE } from "../../utils/llmDefaults";
@@ -600,7 +603,6 @@ import { antigravityConversationStore } from "../../antigravity/store";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
 import { touchCodexConversationTitle } from "../../codexAppServer/store";
 import { installChatShellResizeBehavior } from "./chatShellResize";
-import type { CodexReasoningChoice } from "../../codex/catalogSelection";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
@@ -1324,6 +1326,14 @@ export function setupHandlers(
       return (
         getCodexServiceTiers().find((tier) => tier.id === activeTier)?.name ||
         ""
+      );
+    }
+    if (codexDirectController?.getSelectedEntry()) {
+      const activeTier = codexDirectController.getActiveServiceTier();
+      return (
+        codexDirectController
+          .getServiceTiers()
+          .find((tier) => tier.id === activeTier)?.name || ""
       );
     }
     return "";
@@ -7513,6 +7523,12 @@ export function setupHandlers(
         },
       })
     ) {
+      const direct = codexDirectController;
+      appendSpeedToggles(reasoningMenu, {
+        tiers: direct.getServiceTiers(),
+        getActive: direct.getActiveServiceTier,
+        setActive: direct.setServiceTier,
+      });
       return;
     }
     if (!enabledLevels.length) {
@@ -7614,6 +7630,8 @@ export function setupHandlers(
     onStateChange: syncModelFromPrefs,
     getReasoningSelection: panelChoices.getCodexDirectReasoningSelection,
     setReasoningSelection: panelChoices.setCodexDirectReasoningSelection,
+    getServiceTierChoice: panelChoices.getCodexDirectServiceTier,
+    setServiceTierChoice: panelChoices.setCodexDirectServiceTier,
   });
 
   let setupHandlersCleaned = false;
