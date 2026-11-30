@@ -272,6 +272,21 @@ export function openNoteInlinePopup(
   composer.setAttribute("rows", "1");
   composer.setAttribute("data-llm-note-inline-composer", "true");
   composer.setAttribute("placeholder", input.labels.composerPlaceholder);
+  /**
+   * The field is as tall as its text, or as its placeholder while empty: the
+   * popup is only as wide as its shortcuts and model line, so the
+   * placeholder can wrap, and a one-row field would let its second line
+   * spill over the model line.
+   */
+  const fitComposer = () => {
+    if (!composer.isConnected || menu.style.display === "none") return;
+    composer.style.height = "auto";
+    const empty = !composer.value;
+    if (empty) composer.value = composer.placeholder;
+    const height = composer.scrollHeight;
+    if (empty) composer.value = "";
+    composer.style.height = `${Math.min(height, 96)}px`;
+  };
   const sendBtn = el("button", [
     "flex:none",
     "width:26px",
@@ -757,6 +772,8 @@ export function openNoteInlinePopup(
 
   const reposition = () => {
     if (closed) return;
+    // The shortcuts and the text size set the width the placeholder wraps in.
+    fitComposer();
     const anchor = input.readAnchor();
     const view = doc.defaultView;
     if (!anchor || !view) return;
@@ -955,8 +972,7 @@ export function openNoteInlinePopup(
   });
   composer.addEventListener("input", () => {
     syncSend();
-    composer.style.height = "auto";
-    composer.style.height = `${Math.min(composer.scrollHeight, 96)}px`;
+    fitComposer();
   });
   if (sidebarBtn && askInSidebar)
     sidebarBtn.addEventListener("click", () =>

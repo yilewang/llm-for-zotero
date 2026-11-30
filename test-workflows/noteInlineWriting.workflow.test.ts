@@ -395,6 +395,59 @@ describe("workflow: inline writing popup in the note editor", function () {
     await until(() => !editor.card(), "the popup to close");
   });
 
+  it("keeps the empty field's placeholder clear of the model line in the narrow library-pane popup", async function () {
+    const editor = await openEditor(fixture.noteItemId);
+    editor.select(SOURCE);
+    const card = (await until(() => editor.card(), "the popup"))!;
+    const composer = card.querySelector(
+      "[data-llm-note-inline-composer]",
+    ) as HTMLTextAreaElement;
+    const model = card.querySelector(
+      "[data-llm-inline-ask-model]",
+    ) as HTMLElement;
+    assert.equal(composer.value, "");
+    // The placeholder laid out as the field lays out its text: same width,
+    // font and padding.
+    const doc = composer.ownerDocument;
+    const style = doc.defaultView!.getComputedStyle(composer);
+    const probe = doc.createElement("div");
+    for (const property of [
+      "width",
+      "font-family",
+      "font-size",
+      "font-weight",
+      "line-height",
+      "padding-left",
+      "padding-right",
+      "letter-spacing",
+    ])
+      probe.style.setProperty(property, style.getPropertyValue(property));
+    probe.style.boxSizing = style.boxSizing;
+    probe.style.overflowWrap = "break-word";
+    probe.style.position = "fixed";
+    probe.style.visibility = "hidden";
+    probe.textContent = composer.placeholder;
+    card.appendChild(probe);
+    const placeholderHeight = probe.getBoundingClientRect().height;
+    probe.remove();
+    const field = composer.getBoundingClientRect();
+    const report = JSON.stringify({
+      cardWidth: card.getBoundingClientRect().width,
+      fieldHeight: field.height,
+      placeholderHeight,
+      fieldBottom: field.bottom,
+      modelTop: model.getBoundingClientRect().top,
+    });
+    assert.isAtLeast(composer.clientHeight + 1, placeholderHeight, report);
+    assert.isAtMost(
+      field.bottom,
+      model.getBoundingClientRect().top + 1,
+      report,
+    );
+    editor.collapse();
+    await until(() => !editor.card(), "the popup to close");
+  });
+
   it("sets its text size from the More menu, keeps the selection, and shares the size with Inline Ask", async function () {
     Zotero.Prefs.set(PREF_PREFIX + "inlineAskTextSize", 100, true);
     const editor = await openEditor(fixture.noteItemId);
