@@ -3453,6 +3453,7 @@ async function runRegisteredCodexAppServerNativeTurn(
       });
       scopedMcpScope.requestInteraction = params.onHostInteraction;
       scopedMcpScope.publishHostEvent = publishHost;
+      scopedMcpScope.signal = params.signal;
       // Raw-PDF turns always run on a fresh ephemeral thread, so they keep a
       // single-turn token. Persistent threads are resumed with the scope header
       // Codex captured when the thread was created, so they need a token that
