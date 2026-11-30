@@ -350,7 +350,7 @@ export function createLibraryRetrieveTool(
       buildLibraryRetrieveModelView({
         input,
         result,
-        roomTokens: modelViewRoomTokens(context.request),
+        roomTokens: modelViewRoomTokens(context),
       }),
     presentation: {
       label: "Retrieve Library",

@@ -8,6 +8,8 @@ import {
 import { loadPlanDocument } from "../src/agent/documents/store";
 import { normalizeExecutionOutput } from "../src/agent/tools/execution/results";
 import { resolvedAgentRequest } from "../test/helpers/resolvedAgentRequest";
+import { estimateTextTokens } from "../src/utils/modelInputCap";
+import { getRuntimeConversationSystemDescriptor } from "../src/core/conversations/conversationSystems";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
@@ -66,9 +68,9 @@ type McpPayload = {
  * What an MCP client's model reads. A client of a conversation reads a
  * library_retrieve result as the plugin Agent does: a sized view whose
  * handle context_read pages to every row. A client that cannot page reads
- * the whole result. A targeted paper_read shows its passages once. Every
- * row keeps its citation ids and evidence refs, and a short evidence ref is
- * citable. Real items with multi-page PDFs, called through the installed
+ * the whole result. A targeted paper_read (a query or a page read) shows its
+ * passages once. Every row keeps its citation ids and evidence refs, and a
+ * short evidence ref is citable. Real items with multi-page PDFs, called through the installed
  * plugin's MCP endpoint.
  */
 describe("workflow: MCP tool result size", function () {
@@ -101,7 +103,7 @@ describe("workflow: MCP tool result size", function () {
     args: Record<string, unknown>,
     scopeToken?: string,
     expectOk = true,
-  ): Promise<{ payload: McpPayload; bytes: number }> {
+  ): Promise<{ payload: McpPayload; bytes: number; text: string }> {
     const response = await rpc(
       "tools/call",
       { name, arguments: args },
@@ -110,7 +112,7 @@ describe("workflow: MCP tool result size", function () {
     const text = response.content[0].text as string;
     const payload = JSON.parse(text) as McpPayload;
     assert.equal(payload.ok, expectOk, text.slice(0, 500));
-    return { payload, bytes: text.length };
+    return { payload, bytes: text.length, text };
   }
 
   /** The tool names a client of `scopeToken` is offered. */
@@ -145,7 +147,7 @@ describe("workflow: MCP tool result size", function () {
   }
 
   /** A scope token of a runtime's turn in a conversation. */
-  function registerScope(runtimeAuthority: "claude" | "antigravity") {
+  function registerScope(runtimeAuthority: "claude" | "codex" | "antigravity") {
     const paper = Zotero.Items.get(fixtures[0].parentItemId);
     return api.registerScopedMcpScope({
       conversationKey: paper.id,
@@ -270,6 +272,44 @@ describe("workflow: MCP tool result size", function () {
     }
   });
 
+  it("asks a client to load paper_read up front and keep a sized result in context", async function () {
+    const claudeChars =
+      (getRuntimeConversationSystemDescriptor("claude_code")
+        .toolResultTokens as number) * 4;
+    // A sized view under Claude Code's token limit can pass the 50,000
+    // characters it keeps of a tool that names no size.
+    assert.isAbove(claudeChars, 50_000);
+    const scope = registerScope("claude");
+    try {
+      const listing = await listedTools(scope.token);
+      const meta = Object.fromEntries(
+        listing.map((entry) => [entry.name, entry._meta]),
+      );
+      assert.deepEqual(meta.paper_read, {
+        "anthropic/alwaysLoad": true,
+        "anthropic/maxResultSizeChars": claudeChars,
+      });
+      for (const name of ["library_retrieve", "library_search", "context_read"])
+        assert.deepEqual(
+          meta[name],
+          { "anthropic/maxResultSizeChars": claudeChars },
+          name,
+        );
+      for (const [name, value] of Object.entries(meta))
+        if (
+          ![
+            "paper_read",
+            "library_retrieve",
+            "library_search",
+            "context_read",
+          ].includes(name)
+        )
+          assert.isUndefined(value, name);
+    } finally {
+      api.clearScopedMcpScope(scope.token);
+    }
+  });
+
   it("sends a client of a conversation a sized view it pages to every row", async function () {
     const scope = registerScope("claude");
     try {
@@ -346,6 +386,32 @@ describe("workflow: MCP tool result size", function () {
       assert.include(refused.content[0].text, "not available over MCP");
     } finally {
       api.clearScopedMcpScope(scope.token);
+    }
+  });
+
+  it("sends Claude Code and Codex a sized view under the runtime's tool-result limit", async function () {
+    for (const [authority, system] of [
+      ["claude", "claude_code"],
+      ["codex", "codex"],
+    ] as const) {
+      const limit = getRuntimeConversationSystemDescriptor(system)
+        .toolResultTokens as number;
+      const scope = registerScope(authority);
+      try {
+        const { payload, text } = await call(
+          "library_retrieve",
+          {
+            query: "manifold learning dimensionality reduction",
+            queryVariants: ["manifold learning", "dimensionality reduction"],
+            intent: "summarize",
+          },
+          scope.token,
+        );
+        assert.match(payload.result.toolResultHandle, /^trh_/, authority);
+        assert.isAtMost(estimateTextTokens(text), limit, authority);
+      } finally {
+        api.clearScopedMcpScope(scope.token);
+      }
     }
   });
 
@@ -435,6 +501,24 @@ describe("workflow: MCP tool result size", function () {
       (payload.documentEvidenceRefs || []).map((ref) => ref.itemKey),
       itemKey(fixtures[0].parentItemId),
     );
+  });
+  it("shows a page paper_read's passages once, with their quote ids", async function () {
+    const { payload } = await call("paper_read", {
+      mode: "targeted",
+      target: { itemId: fixtures[0].parentItemId },
+      pages: [1, 2, 3],
+    });
+    const result = payload.result;
+    assert.equal(result.read, "pages");
+    assert.notProperty(result, "results", "the grouped rows are not repeated");
+    const passages = (
+      result.papers as Array<{ passages: Array<Record<string, unknown>> }>
+    ).flatMap((paper) => paper.passages);
+    assert.lengthOf(passages, 3, "one passage per page");
+    for (const passage of passages) {
+      assert.isString(passage.text);
+      assert.isString(passage.quoteCitationId);
+    }
   });
   it("cites a short evidence ref an MCP read returned in a submitted document", async function () {
     const paper = Zotero.Items.get(fixtures[0].parentItemId);

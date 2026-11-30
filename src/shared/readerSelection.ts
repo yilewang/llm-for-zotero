@@ -88,3 +88,29 @@ export function sameReaderSelection(
 ): boolean {
   return encodeReaderSelection(a) === encodeReaderSelection(b);
 }
+
+/**
+ * How hard the reader thinks, picked on the subagent page next to its model:
+ * one level per runtime, kept across chats. Low is each reader model's
+ * lowest level it is safe to send (none for a model whose levels are not
+ * known), so a reader is fast unless the user asks for more; Medium and High
+ * are that level, or the nearest lower one the model has.
+ */
+export type ReaderLevel = "low" | "medium" | "high";
+
+export const READER_LEVELS: readonly ReaderLevel[] = ["low", "medium", "high"];
+
+export const DEFAULT_READER_LEVEL: ReaderLevel = "low";
+
+export function isReaderLevel(value: unknown): value is ReaderLevel {
+  return (
+    typeof value === "string" &&
+    (READER_LEVELS as readonly string[]).includes(value)
+  );
+}
+
+/** A stored level in its canonical form; Low for anything unknown. */
+export function normalizeReaderLevel(raw: unknown): ReaderLevel {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return isReaderLevel(value) ? value : DEFAULT_READER_LEVEL;
+}

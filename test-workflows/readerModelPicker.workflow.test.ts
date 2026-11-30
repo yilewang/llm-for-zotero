@@ -13,7 +13,9 @@ import type {
  * models. A back row returns to the chat page. Picking a subagent keeps the
  * menu open and returns to the chat page. One subagent is kept per runtime.
  * The button keeps showing the main model only; its tooltip names the
- * subagent.
+ * subagent. The subagent page also sets the subagent's thinking level (Low,
+ * Medium, High; Low by default), kept per runtime and shown beside the
+ * subagent on the first page; it is greyed out for a model without levels.
  *
  * Runs in the real sidebar panel and the real standalone window. Claude Code
  * has no catalog hook in the workflow API, so its list is covered by unit
@@ -96,6 +98,9 @@ const settings: Record<string, string | boolean | number> = {
   readerChoiceAgent: "",
   readerChoiceCodex: "",
   readerChoiceClaude: "",
+  readerLevelAgent: "low",
+  readerLevelCodex: "low",
+  readerLevelClaude: "low",
 };
 
 describe("workflow: subagent model picker in the model menu", function () {
@@ -453,4 +458,57 @@ describe("workflow: subagent model picker in the model menu", function () {
       }
     });
   }
+
+  it("sets the subagent's thinking level on the subagent page: Low by default, kept per runtime, greyed out for a model without levels", async function () {
+    Zotero.Prefs.set(PREFIX + "conversationSystem", "codex", true);
+    const root = await renderPanel();
+    const ready = `[data-entry-id="codex_app_server::${CODEX_READER.model}"]`;
+    await openChatPage(root, ready);
+    assert.include(subagentCard(root).textContent, "· Low", "Low by default");
+
+    showSubagentPage(root);
+    const levels = () =>
+      all<HTMLButtonElement>(menu(root), "[data-reader-level]");
+    const pressed = () =>
+      levels().map((button) => button.getAttribute("aria-pressed"));
+    assert.deepEqual(
+      levels().map((button) => button.dataset.readerLevel),
+      ["low", "medium", "high"],
+    );
+    assert.deepEqual(pressed(), ["true", "false", "false"]);
+    assert.isTrue(levels().every((button) => !button.disabled));
+
+    // Picking a level stays on the subagent page and keeps it for Codex only.
+    levels()[2].click();
+    assert.isTrue(isOpen(root), "picking a level keeps the menu open");
+    assertSubagentPage(root);
+    assert.deepEqual(pressed(), ["false", "false", "true"]);
+    assert.equal(pref("readerLevelCodex"), "high");
+    assert.equal(
+      pref("readerLevelAgent"),
+      "low",
+      "the Agent's level is its own",
+    );
+    backRow(root).click();
+    assertChatPage(root);
+    assert.include(subagentCard(root).textContent, "· High");
+
+    // The Agent's main model here has no known levels: the switch is greyed
+    // out with a note, and the card shows a dash.
+    Zotero.Prefs.set(PREFIX + "conversationSystem", "upstream", true);
+    const agentRoot = await renderPanel();
+    await openChatPage(agentRoot, `[data-entry-id="${ALPHA.id}"]`);
+    assert.include(subagentCard(agentRoot).textContent, "· —");
+    showSubagentPage(agentRoot);
+    const agentLevels = all<HTMLButtonElement>(
+      menu(agentRoot),
+      "[data-reader-level]",
+    );
+    assert.lengthOf(agentLevels, 3);
+    assert.isTrue(agentLevels.every((button) => button.disabled));
+    assert.include(
+      menu(agentRoot).textContent,
+      "This model has no thinking levels.",
+    );
+  });
 });

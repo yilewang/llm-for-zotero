@@ -774,7 +774,7 @@ export function createLibrarySearchTool(
         ? buildLibraryListModelView({
             input,
             result: result as never,
-            roomTokens: modelViewRoomTokens(context.request),
+            roomTokens: modelViewRoomTokens(context),
           })
         : null,
     execute: async (input, context) => {

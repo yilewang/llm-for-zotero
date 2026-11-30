@@ -1776,6 +1776,7 @@ function buildCodexNativeScopedMcpScope(params: {
     contentInputs: resolveRequestContentInputs(resolvedRequest),
     // The reader model the user picked for Codex, by entry ID or model name.
     readerSelection: resolvedRequest.readerSelection,
+    readerLevel: resolvedRequest.readerLevel,
     attachedConversationScope: resolvedRequest.attachedConversationScope,
     turnPaperScope: resolvedRequest.turnPaperScope,
     turnPaperScopeWarnings: resolvedRequest.turnPaperScopeWarnings,

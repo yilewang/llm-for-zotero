@@ -449,6 +449,7 @@ import {
   formatReaderTooltipLine,
 } from "./setupHandlers/controllers/readerMenuController";
 import { readerRuntimeKeyForSystem } from "../../shared/readerSelection";
+import { modelHasReaderLevels } from "../../utils/utilityLLM";
 import {
   MENUS_CLOSED_BY_MODEL_MENU,
   MENUS_CLOSED_BY_REASONING_MENU,
@@ -6295,24 +6296,64 @@ export function setupHandlers(
         ? getModelOptionTitle(entry)
         : `${entry.providerLabel} · ${entry.model}`,
     isPrimaryPointerEvent,
-    onPageChange: () => {
-      if (!modelMenu || !modelBtn) return;
-      // The menu fits its names, and the two pages list different names.
-      // Keep the wider of the two widths while the menu is open, so turning
-      // the page never makes it jump narrower.
-      const widthBefore = modelMenu.getBoundingClientRect().width;
-      modelMenu.style.width = "";
-      rebuildModelMenu();
-      positionComposerMenu(body, modelMenu, modelBtn);
-      if (widthBefore > modelMenu.getBoundingClientRect().width) {
-        modelMenu.style.width = `${widthBefore}px`;
-        positionComposerMenu(body, modelMenu, modelBtn);
-      }
-    },
+    onPageChange: () => refreshOpenModelMenu(),
     onPick: () => {
       updateModelButton();
     },
+    getLevel: (runtime) => panelChoices.getReaderLevel(runtime),
+    setLevel: (runtime, level) => panelChoices.setReaderLevel(runtime, level),
+    hasLevels: (runtime, selection) => {
+      // A picked API model, or the plugin Agent's own model: what the model
+      // registry knows of its levels.
+      const entry =
+        selection?.kind === "entry"
+          ? getModelEntryById(selection.entryId)
+          : runtime === "agent"
+            ? getSelectedModelInfo().selectedEntry
+            : null;
+      if (entry)
+        return modelHasReaderLevels({
+          model: entry.model,
+          apiBase: entry.apiBase,
+          authMode: entry.authMode,
+          providerProtocol: entry.providerProtocol,
+          profileOverride: entry.advanced?.profileOverride,
+        });
+      // Antigravity: the levels agy lists for the model; Codex and Claude
+      // Code models all have levels.
+      if (runtime === "antigravity" && antigravityModelCatalog) {
+        const model =
+          (selection?.kind === "model" ? selection.model : "") ||
+          getSelectedModelInfo().selectedEntry?.model ||
+          antigravityModelCatalog.defaultModel;
+        const known = antigravityModelCatalog.models.find(
+          (candidate) => candidate.id === model,
+        );
+        return !known || known.thoughtLevels.length > 0;
+      }
+      return true;
+    },
+    onLevelChange: () => {
+      refreshOpenModelMenu();
+      updateModelButton();
+    },
   });
+
+  /** Rebuilds the open model menu in place, as wide as it was or wider. */
+  const refreshOpenModelMenu = () => {
+    if (!modelMenu || !modelBtn) return;
+    // The menu fits its names, and the two pages list different names.
+    // Keep the wider of the two widths while the menu is open, so turning
+    // the page never makes it jump narrower.
+    const widthBefore = modelMenu.getBoundingClientRect().width;
+    modelMenu.style.width = "";
+    rebuildModelMenu();
+    positionComposerMenu(body, modelMenu, modelBtn);
+    if (widthBefore > modelMenu.getBoundingClientRect().width) {
+      modelMenu.style.width = `${widthBefore}px`;
+      positionComposerMenu(body, modelMenu, modelBtn);
+    }
+  };
 
   const rebuildModelMenu = () => {
     if (!item || !modelMenu) return;

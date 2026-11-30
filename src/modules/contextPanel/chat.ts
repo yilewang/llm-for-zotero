@@ -230,6 +230,7 @@ import {
 } from "./conversationSelection";
 import {
   getReaderSelectionForSurface,
+  getReaderLevelForSurface,
   getSelectedModelEntryForSurface,
   surfaceChoices,
 } from "./surfaceChoices";
@@ -8330,6 +8331,17 @@ async function buildAgentRuntimeRequest(
     enrichPaperContextsWithMineruCache(params.fullTextPaperContexts),
   ]);
   const requestLibraryID = Math.floor(Number(params.item.libraryID)) || 0;
+  const readerRuntime = readerRuntimeKeyForSystem(
+    params.conversationSystem ||
+      resolveEffectiveConversationSystem({
+        item: params.item,
+        authMode: params.effectiveRequestConfig.authMode,
+        providerProtocol: params.effectiveRequestConfig.providerProtocol,
+        modelProviderLabel: params.effectiveRequestConfig.modelProviderLabel,
+      }),
+  );
+  const readerSurface =
+    params.surface || resolveSurfaceForMountedItem(params.item);
   const baseItem = resolveConversationBaseItem(params.item);
   const activeNoteSession = resolveActiveNoteSession(params.item);
   const conversationKind =
@@ -8459,21 +8471,11 @@ async function buildAgentRuntimeRequest(
         params.surface || resolveSurfaceForMountedItem(params.item),
       ) || undefined,
     advanced: params.effectiveRequestConfig.advanced,
-    // The reader model picked for this runtime in the composer's model menu.
+    // The reader model and its thinking level, picked for this runtime in
+    // the composer's model menu.
     readerSelection:
-      getReaderSelectionForSurface(
-        readerRuntimeKeyForSystem(
-          params.conversationSystem ||
-            resolveEffectiveConversationSystem({
-              item: params.item,
-              authMode: params.effectiveRequestConfig.authMode,
-              providerProtocol: params.effectiveRequestConfig.providerProtocol,
-              modelProviderLabel:
-                params.effectiveRequestConfig.modelProviderLabel,
-            }),
-        ),
-        params.surface || resolveSurfaceForMountedItem(params.item),
-      ) || undefined,
+      getReaderSelectionForSurface(readerRuntime, readerSurface) || undefined,
+    readerLevel: getReaderLevelForSurface(readerRuntime, readerSurface),
     history: params.history,
     item: params.item,
     systemPrompt: getStringPref("systemPrompt") || undefined,

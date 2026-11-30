@@ -1601,6 +1601,7 @@ export function buildExternalRuntimeZoteroMcpScope(
     contentInputs: identity.contentInputs,
     // The reader model the user picked for this runtime, by entry ID or name.
     readerSelection: request.readerSelection,
+    readerLevel: request.readerLevel,
     attachedConversationScope: request.attachedConversationScope,
     turnPaperScope: request.turnPaperScope,
     turnPaperScopeWarnings: request.turnPaperScopeWarnings,
