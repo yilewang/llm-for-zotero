@@ -48,11 +48,16 @@ export function listTurnPaperFiles(
   return files;
 }
 
-export function renderTurnPaperFilesBlock(scope: TurnPaperScope): string {
+export function renderTurnPaperFilesBlock(
+  scope: TurnPaperScope,
+  options: { zoteroTools: boolean },
+): string {
   const files = listTurnPaperFiles(scope);
   if (!files.length) return "";
   return [
-    "Local files of the turn's papers (paper_read reads the same papers; when it is not available, read these files with your own file tools):",
+    options.zoteroTools
+      ? "Local files of the turn's papers (paper_read reads the same papers; read a file directly only when paper_read cannot serve the request):"
+      : "Local files of the turn's papers (read them with your own file tools):",
     ...files.map(
       ({ paper, kind, path }) =>
         `- ${JSON.stringify(paper.title || "Untitled paper")} (itemId=${paper.itemId}, contextItemId=${paper.contextItemId}): ${

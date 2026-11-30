@@ -368,6 +368,56 @@ describe("workflow: runtime prompt parity", function () {
     assertDeclaredBlocksSent(result);
   });
 
+  it("with Zotero MCP off, every runtime is told so and no block names a Zotero tool", async function () {
+    // The persona's shared contracts name a tool only "when available".
+    const ZOTERO_TOOL =
+      /\b(paper_read|library_search|library_retrieve|library_read|load_skill|note_write|file_io|submit_document|zotero_script|literature_search|literature_read|past_chat_read|context_read)\b/;
+    const turns = [
+      await render("mcpOffPaper", {
+        userText: "What is the main claim?",
+        conversationKind: "paper",
+        activeItemId: paperA.parentItemId,
+        selectedPaperContexts: [paperRef(paperA, "Parity Paper Alpha")],
+        selectedCollectionContexts: [
+          {
+            collectionId: 987654,
+            name: "Parity folder",
+            libraryID: Zotero.Libraries.userLibraryID,
+          },
+        ],
+        zoteroToolsOff: true,
+      }),
+      await render("mcpOffLibrary", {
+        userText: "Which papers in my library discuss lanterns?",
+        conversationKind: "global",
+        zoteroToolsOff: true,
+      }),
+    ];
+    for (const result of turns) {
+      for (const system of RUNTIMES) {
+        const runtime = result.runtimes[system];
+        assert.include(
+          runtime.blocks.zoteroAccess,
+          "turn on Zotero MCP",
+          `${system} says the Zotero tools are off`,
+        );
+        for (const [id, text] of Object.entries(runtime.blocks)) {
+          if (id === "persona") continue;
+          assert.notMatch(text, ZOTERO_TOOL, `${system} ${id} names a tool`);
+        }
+      }
+      assertDeclaredBlocksSent(result);
+    }
+    // The paper's local file is the way to its text.
+    for (const system of RUNTIMES) {
+      assert.include(
+        turns[0].runtimes[system].blocks.paperFiles,
+        "read them with your own file tools",
+        system,
+      );
+    }
+  });
+
   it("no block a runtime sends renders empty in every turn above", function () {
     // Blocks whose text depends on the user's own setup or on Zotero's tool
     // registry, which a turn here cannot force.

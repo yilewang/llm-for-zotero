@@ -1667,10 +1667,11 @@ function formatPaperContextLine(
 export function buildCodexTurnUserText(
   request: AgentRuntimeRequest,
   rawPdfMode: boolean,
+  zoteroTools: boolean,
 ): string {
   const { turn } = renderRuntimePromptBlocks(
     "codex",
-    buildCodexRuntimePromptInput(request, rawPdfMode),
+    buildCodexRuntimePromptInput(request, rawPdfMode, zoteroTools),
   );
   const userRequest = `User request:\n${resolveTurnUserRequestText(request)}`;
   return [
@@ -1687,13 +1688,18 @@ export function buildCodexTurnUserText(
 export function buildCodexRuntimePromptInput(
   request: AgentRuntimeRequest,
   rawPdfMode: boolean,
+  /** The turn's Zotero MCP switch (isCodexZoteroMcpToolsEnabled). */
+  zoteroTools: boolean,
 ): RuntimePromptInput {
   return {
     request,
     rawPdfMode,
     // Codex's manifest carries the standing blocks (CODEX_DELIVERY).
     agentFilesInstruction: "",
-    toolGuidance: collectZoteroMcpTurnToolGuidance(request, { rawPdfMode }),
+    zoteroTools,
+    toolGuidance: zoteroTools
+      ? collectZoteroMcpTurnToolGuidance(request, { rawPdfMode })
+      : [],
   };
 }
 
@@ -1793,6 +1799,10 @@ function buildCodexNativeScopedMcpScope(params: {
 export const CODEX_SEARCH_TOOL_ROUTES =
   "Search tools: the Zotero MCP tools, when listed, read the turn's papers (paper_read), search the library (library_retrieve, library_search) search scholarly sources (literature_search) and read a found paper's abstract and open-access text (literature_read); your built-in web search searches and reads the web when it is in your tool list; otherwise web search is unavailable. Write web search queries in the user's language by default.";
 
+/** Codex's web search, for a turn whose Zotero tools are off. */
+const CODEX_WEB_SEARCH_ROUTES =
+  "Search tools: your built-in web search searches and reads the web when it is in your tool list; otherwise web search is unavailable. Write web search queries in the user's language by default.";
+
 export function buildZoteroEnvironmentManifest(params: {
   scope: CodexNativeConversationScope;
   mcpEnabled: boolean;
@@ -1871,13 +1881,12 @@ export function buildZoteroEnvironmentManifest(params: {
     AGENT_ACTION_CONTRACT,
     RUNTIME_CAPABILITY_CONTEXT,
     SEARCH_ROUTING_CONTRACT,
-    CODEX_SEARCH_TOOL_ROUTES,
+    params.mcpEnabled ? CODEX_SEARCH_TOOL_ROUTES : CODEX_WEB_SEARCH_ROUTES,
   );
 
+  // With the tools off, the turn's zoteroAccess block says so
+  // (ZOTERO_TOOLS_OFF_NOTICE, turnPromptBlocks.ts).
   if (!params.mcpEnabled) {
-    lines.push(
-      "- Zotero MCP tools: disabled for this turn. Do not claim access to Zotero library or PDF tools unless another tool source is available.",
-    );
     return [
       lines.join("\n"),
       notesDirectoryConfig,
@@ -3963,7 +3972,11 @@ async function runRegisteredCodexAppServerNativeTurn(
         const optimisticMcpReady = mcpEnabled;
         const turnMessages = replaceLatestUserText(
           params.messages,
-          buildCodexTurnUserText(params.executionRequest, rawPdfMode),
+          buildCodexTurnUserText(
+            params.executionRequest,
+            rawPdfMode,
+            mcpEnabled,
+          ),
         );
         const messagesForNativeTurn = rawPdfMode
           ? ensureLatestUserNativeSkillMentions(

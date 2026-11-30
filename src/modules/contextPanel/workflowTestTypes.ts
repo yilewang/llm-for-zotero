@@ -3094,6 +3094,8 @@ export type RuntimePromptParityInput = {
     title: string;
     path: string;
   };
+  /** Renders the turn with the Zotero MCP switch off. */
+  zoteroToolsOff?: boolean;
 };
 
 /** A runtime's decision about one block (turnPromptBlocks.ts). */
