@@ -23,6 +23,7 @@ pref("readerLevelCodex", "low");
 pref("readerLevelClaude", "low");
 pref("readerLevelAntigravity", "low");
 pref("systemPrompt", "");
+pref("memoryEnabled", true);
 pref("showPopupAddText", true);
 pref("showPopupInlineAsk", true);
 pref("noteIncludeUserPrompt", true);

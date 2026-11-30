@@ -32,6 +32,7 @@ declare namespace _ZoteroTypes {
       "readerLevelClaude": string;
       "readerLevelAntigravity": string;
       "systemPrompt": string;
+      "memoryEnabled": boolean;
       "showPopupAddText": boolean;
       "showPopupInlineAsk": boolean;
       "noteIncludeUserPrompt": boolean;

@@ -2021,6 +2021,9 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       preset: "claude_code",
       append:
         "Use evidence-first reading style.\n\nCite passages as [[cite:ID]].",
+      // The per-chat parts of Claude Code's prompt move out of the system
+      // prompt, so it is the same for every chat and the cache reuses it.
+      excludeDynamicSections: true,
     });
     // The SDK reads no top-level appendSystemPrompt option.
     expect(seenOptions).not.toHaveProperty("appendSystemPrompt");

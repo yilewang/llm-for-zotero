@@ -385,7 +385,113 @@
     hidden; text-overflow: ellipsis; white-space: nowrap; } .llm-pref-panel
     .llm-agent-files-row-sub { font-size: 11px; opacity: 0.7; } .llm-pref-panel
     .llm-agent-files-row[data-status="gone"] .llm-agent-files-row-sub { color:
-    #c77c1e; opacity: 1; }
+    #c77c1e; opacity: 1; } /* ── Memory card (memoryPanel.ts) ── Approved design
+    B: underlined tabs, one surface, quiet links, neutral grey for library data,
+    and the map's collections drawn like Zotero's collection pane. */
+    #__addonRef__-prefs { --llm-memory-data: #8a8a8a; --llm-memory-subtle:
+    color-mix(in srgb, currentColor 7%, Field); --llm-memory-badge-ink: #ffffff;
+    } @media (prefers-color-scheme: dark) { #__addonRef__-prefs {
+    --llm-memory-data: #a8a8a8; --llm-memory-badge-ink: #1f1f1f; } }
+    .llm-memory-card { border: 1px solid var(--llm-pref-stroke); border-radius:
+    10px; background: var(--llm-pref-head); overflow: hidden; } .llm-memory-head
+    { display: flex; align-items: center; gap: 10px; padding: 9px 12px 6px; }
+    .llm-memory-head > div { flex: 1; min-width: 0; } .llm-memory-name {
+    font-size: 12.5px; font-weight: 600; } .llm-memory-sub, .llm-memory-who,
+    .llm-memory-hint { font-size: 11px; color: var(--fill-secondary, #888); }
+    .llm-memory-error { color: #c77c1e; } .llm-memory-switch { appearance: none;
+    -moz-appearance: none; position: relative; flex: none; width: 32px; height:
+    18px; margin: 0; border: none; border-radius: 999px; background:
+    var(--fill-secondary, #9aa1a9); cursor: pointer; transition: background
+    0.15s ease; } .llm-memory-switch::before { content: ""; position: absolute;
+    top: 2px; inset-inline-start: 2px; width: 14px; height: 14px; border-radius:
+    50%; background: #fff; transition: transform 0.15s ease; }
+    .llm-memory-switch:checked { background: var(--accent-green, #3aa76d); }
+    .llm-memory-switch:checked::before { transform: translateX(14px); }
+    .llm-memory-tabs { display: flex; gap: 18px; padding: 0 14px; border-bottom:
+    1px solid var(--llm-pref-stroke); } .llm-memory-tab { appearance: none;
+    -moz-appearance: none; max-height: none; min-height: 0; height: auto;
+    margin: 0 0 -1px; padding: 6px 0 7px; border: none; border-bottom: 2px solid
+    transparent; border-radius: 0; background: none; color:
+    var(--fill-secondary, #888); font: inherit; font-size: 12px; cursor:
+    pointer; } .llm-memory-tab[aria-selected="true"] { color: FieldText;
+    font-weight: 600; border-bottom-color: FieldText; } .llm-memory-body {
+    display: flex; flex-direction: column; gap: 10px; min-width: 0; padding:
+    12px 14px 10px; } .llm-memory-foot { display: flex; flex-wrap: wrap;
+    align-items: center; gap: 6px 14px; margin: 0 14px; padding: 8px 0 10px;
+    border-top: 1px solid var(--llm-pref-stroke); } .llm-memory-spacer { flex:
+    1; } .llm-memory-link { appearance: none; -moz-appearance: none; max-height:
+    none; min-height: 0; height: auto; margin: 0; padding: 0; border: none;
+    background: none; color: var(--fill-secondary, #888); font: inherit;
+    font-size: 11.5px; cursor: pointer; } .llm-memory-link:hover { color:
+    FieldText; text-decoration: underline; } .llm-memory-link[disabled] {
+    opacity: 0.6; cursor: default; text-decoration: none; } .llm-memory-btn {
+    appearance: none; -moz-appearance: none; padding: 3px 9px; font-size:
+    11.5px; font-weight: 500; white-space: nowrap; border: 1px solid
+    var(--llm-pref-stroke); border-radius: 6px; background:
+    var(--llm-pref-field); color: FieldText; cursor: pointer; }
+    .llm-memory-btn:hover { background: var(--llm-memory-subtle); }
+    .llm-memory-btn-strong { background: FieldText; color: Field; border-color:
+    FieldText; } .llm-memory-editor { width: 100%; min-height: 220px;
+    box-sizing: border-box; padding: 6px 8px; font-family: monospace; font-size:
+    11.5px; line-height: 1.5; border-radius: 6px; resize: vertical; }
+    .llm-memory-rendered { font-size: 12.5px; line-height: 1.5; }
+    .llm-memory-rendered :is(h1, h2, h3, h4) { font-size: 12px; margin: 10px 0
+    4px; } .llm-memory-rendered :is(p, ul, ol) { margin: 0 0 6px; }
+    .llm-memory-rendered :is(ul, ol) { padding-inline-start: 18px; }
+    .llm-memory-summary { margin: 0; font-size: 12.5px; line-height: 1.5; }
+    .llm-memory-numbers { display: flex; flex-wrap: wrap; gap: 4px 14px;
+    font-size: 11px; color: var(--fill-secondary, #888); } .llm-memory-numbers b
+    { color: FieldText; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .llm-memory-subhead { display: flex; align-items: center; font-size: 11px;
+    font-weight: 700; } .llm-memory-seg { display: inline-flex; border: 1px
+    solid var(--llm-pref-stroke); border-radius: 6px; overflow: hidden; }
+    .llm-memory-seg .llm-memory-btn { border: none; border-radius: 0; padding:
+    2px 9px; font-size: 11px; color: var(--fill-secondary, #888); }
+    .llm-memory-seg .llm-memory-btn + .llm-memory-btn { border-inline-start: 1px
+    solid var(--llm-pref-stroke); } .llm-memory-seg
+    .llm-memory-btn[aria-pressed="true"] { background: var(--llm-memory-subtle);
+    color: FieldText; font-weight: 600; } .llm-memory-areas { display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+    .llm-memory-area { display: flex; flex-direction: column; gap: 4px; padding:
+    9px 11px; border: 1px solid var(--llm-pref-stroke); border-radius: 8px; }
+    .llm-memory-area-head { display: flex; align-items: baseline; gap: 8px; }
+    .llm-memory-area-name { font-size: 12.5px; font-weight: 600; }
+    .llm-memory-area-count { margin-inline-start: auto; font-size: 12px;
+    font-weight: 600; font-variant-numeric: tabular-nums; } .llm-memory-share {
+    height: 4px; border-radius: 2px; background: var(--llm-memory-subtle);
+    overflow: hidden; } .llm-memory-share i { display: block; height: 100%;
+    background: var(--llm-memory-data); } .llm-memory-area-desc { font-size:
+    11.5px; color: var(--fill-secondary, #888); } .llm-memory-activity {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color:
+    var(--fill-secondary, #888); } .llm-memory-activity i { flex: none; width:
+    6px; height: 6px; border-radius: 50%; background: var(--llm-pref-stroke); }
+    .llm-memory-activity-on { color: FieldText; } .llm-memory-activity-on i {
+    background: var(--accent-green, #3aa76d); } .llm-memory-fold summary {
+    font-size: 11px; font-weight: 700; cursor: pointer; } .llm-memory-rules {
+    margin: 6px 0 0; padding-inline-start: 16px; font-size: 12px; }
+    .llm-memory-history { display: flex; flex-direction: column; gap: 6px; }
+    .llm-memory-history-row { display: flex; flex-wrap: wrap; align-items:
+    center; gap: 6px 12px; } .llm-memory-history-diff { margin-top: 4px; }
+    .llm-memory-map { display: block; width: 100%; height: auto; }
+    .llm-memory-map text { font-size: 11px; fill: FieldText; } .llm-memory-map
+    .llm-memory-map-head { font-size: 9.5px; font-weight: 700; letter-spacing:
+    0.06em; fill: var(--fill-secondary, #888); } .llm-memory-map
+    .llm-memory-map-area { font-weight: 600; } .llm-memory-map-dot { fill:
+    var(--llm-memory-data); } .llm-memory-map-link { fill: none; stroke:
+    var(--llm-memory-data); opacity: 0.6; } .llm-memory-map-guide { fill: none;
+    stroke: var(--llm-pref-stroke); stroke-width: 1; } .llm-memory-map-hit {
+    fill: transparent; } .llm-memory-map-opener { cursor: pointer; }
+    .llm-memory-map-opener:hover .llm-memory-map-hit { fill:
+    var(--llm-memory-subtle); } .llm-memory-map-twisty, .llm-memory-map-folder {
+    fill: none; stroke: var(--fill-secondary, #888); stroke-width: 1.2; }
+    .llm-memory-map .llm-memory-map-sub { font-size: 10.5px; fill:
+    var(--fill-secondary, #888); } .llm-memory-map .llm-memory-map-count {
+    font-size: 10.5px; fill: var(--fill-secondary, #888); }
+    .llm-memory-map-badge circle { fill: var(--llm-memory-data); }
+    .llm-memory-map .llm-memory-map-badge-text { font-size: 9.5px; font-weight:
+    700; fill: var(--llm-memory-badge-ink); } .llm-memory-map
+    .llm-memory-map-rest { font-style: italic; fill: var(--fill-secondary,
+    #888); }
   </html:style>
   <groupbox>
     <html:div style="display: flex; flex-direction: column; padding: 10px">
@@ -547,75 +653,8 @@
           >
         </html:div>
 
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            for="__addonRef__-system-prompt"
-            style="
-              display: block;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-              margin-bottom: 4px;
-            "
-          >
-            Custom System Prompt (Optional)
-          </html:label>
-          <html:textarea
-            id="__addonRef__-system-prompt"
-            rows="4"
-            placeholder="Custom instructions for the AI assistant..."
-            style="
-              width: 100%;
-              padding: 6px 10px;
-              font-size: 13px;
-              border-radius: 6px;
-              box-sizing: border-box;
-              resize: vertical;
-            "
-          ></html:textarea>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 3px;
-              display: block;
-            "
-          >
-            Add custom instructions to the default system prompt (leave empty to
-            use default only)
-          </html:span>
-          <html:details style="margin-top: 6px">
-            <html:summary
-              style="
-                font-size: 11px;
-                color: var(--fill-secondary, #888);
-                cursor: pointer;
-                user-select: none;
-              "
-            >
-              View default system prompt
-            </html:summary>
-            <html:pre
-              id="__addonRef__-default-system-prompt"
-              style="
-                margin-top: 6px;
-                padding: 8px 10px;
-                font-size: 11px;
-                line-height: 1.5;
-                color: var(--fill-secondary, #666);
-                background: var(--material-background, #f5f5f5);
-                border: 1px solid var(--stroke-secondary, #ddd);
-                border-radius: 6px;
-                white-space: pre-wrap;
-                word-break: break-word;
-                user-select: text;
-                cursor: text;
-                max-height: 200px;
-                overflow-y: auto;
-              "
-            ></html:pre>
-          </html:details>
-        </html:div>
+        <!-- Memory card: User, AGENTS.md and Library (memoryPanel.ts). -->
+        <html:div id="__addonRef__-memory-root"></html:div>
 
         <html:div style="display: flex; flex-direction: column; gap: 4px">
           <html:label

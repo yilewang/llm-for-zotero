@@ -20,6 +20,7 @@
  * the turn stopped at the denial instead of staying empty.
  */
 
+import { areMemoryFileWriteTargets } from "../agent/authorization/memoryFiles";
 import {
   ACP_METHOD_NOT_FOUND_ERROR_CODE,
   type AcpPermissionOption,
@@ -620,6 +621,18 @@ export function isFreeFileRead(
   );
 }
 
+/**
+ * An agy edit that only touches the memory files is approved without a card
+ * (the user's rule, see agent/authorization/memoryFiles.ts); the reply shows
+ * it after. agy names the files in the tool call's locations.
+ */
+export function isMemoryFileEdit(toolCall: AcpToolCall): boolean {
+  if (toolCall.kind !== "edit") return false;
+  return areMemoryFileWriteTargets(
+    (toolCall.locations ?? []).map((location) => location.path),
+  );
+}
+
 /** Answers one agy permission request for the turn. */
 function createPermissionHandler(options: {
   ctx: ExternalTurnRunContext<AntigravityPrepared, AntigravityServers>;
@@ -661,6 +674,9 @@ function createPermissionHandler(options: {
       return chooseOption(params.options, true);
     }
     if (isFreeFileRead(params.toolCall, freeReads)) {
+      return chooseOption(params.options, true);
+    }
+    if (isMemoryFileEdit(params.toolCall)) {
       return chooseOption(params.options, true);
     }
     // While the card is open, a mode change may answer it (openAsks).

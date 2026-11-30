@@ -1562,6 +1562,15 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./codexLiveModeReplay").exerciseCodexLivePermissionMode
   >;
+  /**
+   * How Codex and Antigravity answer an edit of `paths` (the memory-file
+   * rule): Codex's automatic decision for a file-change approval, or null
+   * when it would show a card; whether agy's edit request is approved.
+   */
+  memoryEditApprovals: (paths: string[]) => Promise<{
+    codex: { approved: boolean; reason: string } | null;
+    antigravity: boolean;
+  }>;
   exerciseCodexApprovalFailClosed: (input: {
     panelId: string;
     itemId: number;
@@ -3081,8 +3090,10 @@ export type RuntimePromptParityInput = {
   selectedCollectionContexts?: import("../../shared/types").CollectionContextRef[];
   activeNoteContext?: import("../../shared/types").ActiveNoteContext;
   clarificationHistory?: Array<{ question: string; answer: string }>;
-  /** The user's custom instructions (the systemPrompt pref). */
+  /** The user's instructions (the memory file AGENTS.md). */
   systemPrompt?: string;
+  /** The user's and library memory text (user.md, library.md). */
+  userMemory?: string;
   /** Sets the notes directory for this render; restored after. */
   notesDirectoryPath?: string;
   /** Renders the turn in a temporary side chat. */

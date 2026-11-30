@@ -1027,15 +1027,27 @@ function withSignaturePermissionMode(
  * The system prompt of a plugin turn: Claude Code's own prompt with the
  * plugin's standing instructions appended. The SDK reads instructions only
  * from `systemPrompt`; without one it starts Claude with an empty prompt.
+ *
+ * `excludeDynamicSections` moves the per-chat parts of Claude Code's prompt
+ * (working folder, git status, memory path) into the first user message.
+ * Each plugin chat has its own working folder, so without it the system
+ * prompt differs between chats and the prompt cache cannot reuse it; with it
+ * the prompt is the same for every chat and only the appended text varies.
  */
 function buildClaudeCodeSystemPrompt(append: string | undefined): {
   type: "preset";
   preset: "claude_code";
   append?: string;
+  excludeDynamicSections: true;
 } {
   return append
-    ? { type: "preset", preset: "claude_code", append }
-    : { type: "preset", preset: "claude_code" };
+    ? {
+        type: "preset",
+        preset: "claude_code",
+        append,
+        excludeDynamicSections: true,
+      }
+    : { type: "preset", preset: "claude_code", excludeDynamicSections: true };
 }
 
 /** The standing instructions appended to the Claude Code system prompt. */

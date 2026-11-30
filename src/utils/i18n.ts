@@ -569,11 +569,58 @@ const zhCN: Record<string, string> = {
   Customization: "自定义",
   Agent: "Agent",
   MinerU: "MinerU",
-  "Custom System Prompt (Optional)": "自定义系统提示词（可选）",
-  "Custom instructions for the AI assistant...": "为 AI 助手设置自定义指令...",
-  "Add custom instructions to the default system prompt (leave empty to use default only)":
-    "在默认系统提示词基础上添加自定义指令（留空则仅使用默认）",
-  "View default system prompt": "查看默认系统提示词",
+  // Memory card (memoryPanel.ts) and the chat note (memoryChangeNote.ts)
+  Memory: "记忆",
+  "Read by the agent at the start of every chat": "每次对话开始时由 Agent 读取",
+  "When off, the agent no longer reads or updates User and Library. AGENTS.md is always followed.":
+    "关闭后，Agent 不再读取或更新“用户”和“文献库”。AGENTS.md 始终生效。",
+  Library: "文献库",
+  "Nothing here yet. Click Edit to describe yourself, or tell the agent about you in a chat.":
+    "这里还没有内容。点击“编辑”介绍你自己，或在对话中告诉 Agent。",
+  "Nothing here yet. Click Edit to say how you want the agent to work: language, citation style, length.":
+    "这里还没有内容。点击“编辑”说明你希望 Agent 如何工作：语言、引用格式、篇幅。",
+  "Last edited by the agent": "最近由 Agent 编辑",
+  "Last edited by you": "最近由你编辑",
+  Restored: "已恢复",
+  Map: "关系图",
+  "No changes yet.": "还没有更改。",
+  "View changes": "查看更改",
+  "Hide changes": "隐藏更改",
+  "Restore the text before this": "恢复到此更改之前",
+  items: "条目",
+  collections: "分类",
+  "research areas": "研究方向",
+  "not in a collection": "未归入分类",
+  "Research areas": "研究方向",
+  "How it's organised": "组织方式",
+  rules: "条规则",
+  "RESEARCH AREAS": "研究方向",
+  COLLECTIONS: "分类",
+  "Research areas linked to the collections they live in":
+    "研究方向与其所在分类的对应关系",
+  "Updated by the agent": "由 Agent 更新",
+  today: "今天",
+  yesterday: "昨天",
+  "days ago": "天前",
+  "1 week ago": "1 周前",
+  "weeks ago": "周前",
+  "Refreshing…": "正在刷新…",
+  "Rebuild the briefing from your library, using the model loaded in the chat panel":
+    "使用聊天面板中加载的模型，根据文献库重新生成简介",
+  "No briefing yet. Click Refresh to have the agent draft one from your collections, tags and titles.":
+    "还没有简介。点击“刷新”，让 Agent 根据你的分类、标签和标题起草一份。",
+  "of the library": "占文献库",
+  "added this month": "本月新增",
+  last: "最近",
+  "Nothing new since": "此后无新增：",
+  "No items yet": "尚无条目",
+  Cards: "卡片",
+  Holds: "包含",
+  "in no area": "未归入研究方向",
+  "Memory updated": "记忆已更新",
+  Undone: "已撤销",
+  "Changed again since; restore it from Settings › Customization › Memory › History.":
+    "此后又有更改；请在 设置 › 自定义 › 记忆 › 历史记录 中恢复。",
   'Show "Add Text" in reader selection popup':
     '在阅读器选区弹出菜单中显示"添加文本"',
   "Disable this if you prefer not to show the Add Text option in Zotero's text selection popup menu.":

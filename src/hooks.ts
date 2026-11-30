@@ -27,6 +27,10 @@ import { composePanelSurfaces } from "./modules/contextPanel/panelSurfaces";
 import { installDedicatedChatPane } from "./modules/contextPanel/dedicatedChatPane";
 import { resolveActiveLibraryID } from "./utils/zoteroLibraryScope";
 import { zoteroChangeDispatcher } from "./services/zoteroChangeDispatcher";
+import { startLibraryBriefingWatcher } from "./services/memory/libraryBriefingUpdater";
+
+/** Stops the library briefing watcher (see libraryBriefingUpdater.ts). */
+let stopLibraryBriefingWatcher: (() => void) | null = null;
 import { registerZoteroItemContextMenu } from "./modules/contextPanel/zoteroItemContextMenu";
 import { initChatStore } from "./utils/chatStore";
 import { initUsageStore } from "./utils/usageStore";
@@ -557,6 +561,7 @@ async function runStartupSequence(): Promise<void> {
   if (startupLifecycle.isStopped()) return;
 
   zoteroChangeDispatcher.registerNativeObserver();
+  stopLibraryBriefingWatcher = startLibraryBriefingWatcher();
 
   try {
     await measureStartupPhase("startup preference migrations", () => {
@@ -813,6 +818,8 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
     dedicatedChatPaneDisposers.clear();
   });
   await runShutdownStep("Zotero change dispatcher", async () => {
+    stopLibraryBriefingWatcher?.();
+    stopLibraryBriefingWatcher = null;
     zoteroChangeDispatcher.unregisterNativeObserver();
     await zoteroChangeDispatcher.flush();
   });

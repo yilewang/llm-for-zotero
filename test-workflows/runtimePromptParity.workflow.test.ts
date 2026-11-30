@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { AGENT_PERSONA_INSTRUCTIONS } from "../src/agent/model/agentPersona";
 import type {
   RuntimePromptParityInput,
   RuntimePromptParityResult,
@@ -77,7 +78,9 @@ describe("workflow: runtime prompt parity", function () {
         const text = result.runtimes[system].blocks[id];
         if (!text) continue;
         const native =
-          id === "customInstructions" || id === "skillInventory"
+          id === "customInstructions" ||
+          id === "userMemory" ||
+          id === "skillInventory"
             ? result.native.system
             : result.native.turn;
         assert.include(
@@ -236,10 +239,10 @@ describe("workflow: runtime prompt parity", function () {
     });
     assert.include(result.native.system, custom);
     assert.include(result.runtimes.claude_code.standing, custom);
-    // agy keeps standing text from session start only: custom instructions
-    // can change between turns, so they go with each turn.
-    assert.include(result.runtimes.antigravity.turn, custom);
-    assert.notInclude(result.runtimes.antigravity.standing, custom);
+    // AGENTS.md is fixed for the conversation, so agy gets it once, in the
+    // session's system prompt, not as a copy piled into every turn.
+    assert.include(result.runtimes.antigravity.standing, custom);
+    assert.notInclude(result.runtimes.antigravity.turn, custom);
     // Claude Code re-sends its standing text every turn; agy keeps the one
     // its session started with, so a skill added later goes with the turn.
     assert.include(
@@ -256,6 +259,43 @@ describe("workflow: runtime prompt parity", function () {
     );
     assertDeclaredBlocksSent(result);
     assertSharedWithNative(result, ["customInstructions", "skillInventory"]);
+  });
+
+  it("the user's memory reaches every runtime once, in the cached part, after the shared instructions", async function () {
+    const memory =
+      "## Memory\n\n### About the user (user.md)\n- Plant biologist who studies drought.";
+    const custom = "Always answer in exactly three sentences.";
+    const result = await render("userMemory", {
+      userText: "Find drought papers.",
+      conversationKind: "global",
+      userMemory: memory,
+      systemPrompt: custom,
+    });
+    // Every runtime keeps memory in the text its prompt cache reuses, never
+    // as a copy added to each turn.
+    assert.include(result.native.system, memory);
+    assert.include(result.runtimes.claude_code.standing, memory);
+    assert.include(result.runtimes.antigravity.standing, memory);
+    assert.notInclude(result.runtimes.antigravity.turn, memory);
+    assert.notInclude(result.runtimes.claude_code.turn, memory);
+    // The user's files come after the shared instructions, so editing them
+    // leaves the longest prefix, which every chat repeats, unchanged.
+    // The persona's first contract opens the shared instructions everywhere.
+    const persona = AGENT_PERSONA_INSTRUCTIONS[0].slice(0, 80);
+    for (const text of [
+      result.native.system,
+      result.runtimes.claude_code.standing,
+      result.runtimes.antigravity.standing,
+    ]) {
+      assert.isAtLeast(text.indexOf(persona), 0, "the persona is sent");
+      assert.isBelow(text.indexOf(persona), text.indexOf(custom));
+      assert.isBelow(text.indexOf(custom), text.indexOf(memory));
+    }
+    // Codex gets memory in the panel's system message (getApiConfig), not
+    // through the turn blocks.
+    assert.equal(result.runtimes.codex.deliveries.userMemory.kind, "replaced");
+    assertDeclaredBlocksSent(result);
+    assertSharedWithNative(result, ["userMemory"]);
   });
 
   it("a selected collection's rules reach every runtime", async function () {

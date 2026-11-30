@@ -3,6 +3,10 @@
  *
  * Provides streaming and non-streaming API calls to OpenAI-compatible endpoints.
  */
+import {
+  getCachedMemoryPromptText,
+  type MemoryPromptText,
+} from "./memoryFiles";
 import { providerHttpError } from "./retryAfter";
 
 import { appLogger } from "../core/logging";
@@ -164,6 +168,12 @@ export type ChatFileAttachment = {
 
 export type ChatParams = {
   prompt: string;
+  /**
+   * The conversation's memory snapshot (memoryForConversation). Sent in the
+   * system message, so it must stay identical across the chat's turns for
+   * the prompt cache to hit; without it, the files as last read are used.
+   */
+  memory?: MemoryPromptText;
   context?: string;
   /**
    * Where the context goes in the conversation. Missing means the same
@@ -433,6 +443,7 @@ function getApiConfig(overrides?: {
   authMode?: ModelProviderAuthMode;
   model?: string;
   providerProtocol?: ProviderProtocol;
+  memory?: MemoryPromptText;
 }) {
   const defaultEntry = getDefaultModelEntry();
   const defaultProviderGroup = getDefaultProviderGroup();
@@ -472,7 +483,18 @@ function getApiConfig(overrides?: {
     DEFAULT_MODEL;
   const model = (overrides?.model || modelPrimary).trim();
   const embeddingModel = getPref("embeddingModel") || DEFAULT_EMBEDDING_MODEL;
-  const customSystemPrompt = getPref("systemPrompt") || "";
+  // The user's instructions (AGENTS.md) and memory: plain chat, inline ask,
+  // and Codex's panel system message all start from this config.
+  // Only Codex (its own file tools) can edit the memory files from here;
+  // plain chat and inline ask get the memory without the editing rules.
+  const memoryText =
+    overrides?.memory ??
+    getCachedMemoryPromptText({
+      canEditFiles: authMode === "codex_app_server",
+    });
+  const customSystemPrompt = [memoryText.instructions, memoryText.memory]
+    .filter(Boolean)
+    .join("\n\n");
   const providerProtocol: ProviderProtocol = (() => {
     if (authMode === "codex_auth") return "codex_responses";
     if (overrides?.providerProtocol) return overrides.providerProtocol;
@@ -1379,6 +1401,7 @@ export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
       authMode: params.authMode,
       model: params.model,
       providerProtocol: params.providerProtocol,
+      memory: params.memory,
     });
   const rawMessages = stripUnsupportedImageContent(
     buildMessages(params, systemPrompt),
