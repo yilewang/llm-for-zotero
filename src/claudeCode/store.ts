@@ -80,14 +80,6 @@ const store = createRuntimeConversationStore({
   },
 });
 
-export async function repairClaudeConversationIdentityRegistry(
-  ...args: Parameters<typeof store.repairConversationIdentityRegistry>
-) {
-  return store.repairConversationIdentityRegistry(...args);
-}
-
-export const CLAUDE_STORE_STARTUP_MIGRATION_IDS = store.startupMigrationIDs;
-
 export async function initClaudeCodeStore(
   ...args: Parameters<typeof store.initStore>
 ) {
@@ -106,10 +98,10 @@ export async function loadClaudeConversation(
   return store.loadConversation(...args);
 }
 
-export async function clearClaudeConversation(
-  ...args: Parameters<typeof store.clearConversation>
+export async function loadClaudeConversationTexts(
+  ...args: Parameters<typeof store.loadConversationTexts>
 ) {
-  return store.clearConversation(...args);
+  return store.loadConversationTexts(...args);
 }
 
 export async function deleteClaudeTurnMessages(
@@ -170,6 +162,12 @@ export async function listAllClaudePaperConversationsByLibrary(
   ...args: Parameters<typeof store.listAllPaperConversationsByLibrary>
 ) {
   return store.listAllPaperConversationsByLibrary(...args);
+}
+
+export async function countClaudeConversations(
+  ...args: Parameters<typeof store.countConversations>
+) {
+  return store.countConversations(...args);
 }
 
 export async function ensureClaudeGlobalConversation(

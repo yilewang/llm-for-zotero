@@ -1,4 +1,9 @@
+import { forgetCodexThread } from "../../codexAppServer/store";
 import type { ConversationSystem } from "../../shared/types";
+import {
+  isRuntimeConversationSystem,
+  type RuntimeConversationSystem,
+} from "../../core/conversations/conversationSystems";
 import {
   chatHistory,
   getAbortController,
@@ -70,8 +75,22 @@ import {
   unfreezeConversationWrites,
   withConversationWriteLock,
 } from "../../shared/conversationWriteFence";
+import { positiveIntOrZero, trimmedString } from "../../core/values";
 
 type ConversationDeletionKind = "global" | "paper";
+
+// The provider cleanup job each runtime persists for a deleted conversation;
+// null when the runtime has no provider-side cleanup.
+const RUNTIME_PROVIDER_CLEANUP_OPERATIONS: Record<
+  RuntimeConversationSystem,
+  ConversationCleanupJob["operation"] | null
+> = {
+  claude_code: "claude_invalidate",
+  codex: "codex_archive",
+  // ACP has no call that deletes a session; it stays in the user's agy
+  // history (see pendingDeletionStore), so there is no job to persist.
+  antigravity: null,
+};
 
 export type ConversationDeletionTarget = {
   instanceID?: string;
@@ -86,7 +105,7 @@ export type ConversationDeletionTarget = {
   /** Provider sessions captured by pending turn intents folded into this delete. */
   additionalProviderCleanup?: Array<{
     operation: "codex_archive" | "claude_invalidate";
-    system: "codex" | "claude_code";
+    system: RuntimeConversationSystem;
     providerSessionId: string;
     providerScope?: ConversationCleanupProviderScope;
   }>;
@@ -156,20 +175,6 @@ export type ConversationDeletionDeps = {
   operations?: Partial<ConversationDeletionOperations>;
 };
 
-function normalizePositiveInt(value: unknown): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.floor(parsed);
-}
-
-function normalizeProviderSessionId(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function normalizeConversationID(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function getClaudeProviderScope(
   target: Pick<
     ConversationDeletionTarget,
@@ -220,24 +225,6 @@ function createResult(): ConversationDeletionResult {
   };
 }
 
-export function getConversationDeletionFailureMessage(
-  result: Pick<ConversationDeletionResult, "blocked" | "errors">,
-): string {
-  if (result.errors.some((issue) => issue.code === "catalog_row")) {
-    return "Failed to delete conversation because its saved identity is inconsistent. Check logs.";
-  }
-  if (
-    result.blocked &&
-    result.errors.some(
-      (issue) =>
-        issue.code === "codex_thread_archive" || issue.code === "message_rows",
-    )
-  ) {
-    return "Failed to delete conversation. Codex thread was not archived.";
-  }
-  return "Failed to fully delete conversation. Check logs.";
-}
-
 function defaultCancelPendingRequest(conversationKey: number): void {
   const pendingRequestId = getPendingRequestId(conversationKey);
   if (pendingRequestId <= 0) return;
@@ -252,7 +239,7 @@ function clearSharedRuntimeCaches(
   target: ConversationDeletionTarget,
   deps: ConversationDeletionDeps,
 ): void {
-  const conversationKey = normalizePositiveInt(target.conversationKey);
+  const conversationKey = positiveIntOrZero(target.conversationKey);
   if (!conversationKey) return;
   if (target.conversationSystem === "codex") {
     clearCodexNativeReadLedgerForConversation({
@@ -270,7 +257,7 @@ function clearSharedRuntimeCaches(
     // was deleted.
     deps.clearTransientComposeStateForItem(
       target.kind === "paper"
-        ? normalizePositiveInt(target.paperItemID)
+        ? positiveIntOrZero(target.paperItemID)
         : conversationKey,
     );
   } else {
@@ -490,10 +477,7 @@ async function clearRememberedSelection(
       },
       { expectedKey: conversationKey },
     );
-    if (
-      target.conversationSystem === "claude_code" ||
-      target.conversationSystem === "codex"
-    ) {
+    if (isRuntimeConversationSystem(target.conversationSystem)) {
       return;
     }
     // The library lock is an upstream-only pointer.
@@ -508,7 +492,7 @@ async function clearRememberedSelection(
     return;
   }
 
-  const paperItemID = normalizePositiveInt(target.paperItemID);
+  const paperItemID = positiveIntOrZero(target.paperItemID);
   if (!paperItemID) return;
   forget(
     {
@@ -526,8 +510,8 @@ export async function finalizeConversationDeletion(
   deps: ConversationDeletionDeps = {},
 ): Promise<ConversationDeletionResult> {
   const result = createResult();
-  const conversationKey = normalizePositiveInt(target.conversationKey);
-  const libraryID = normalizePositiveInt(target.libraryID);
+  const conversationKey = positiveIntOrZero(target.conversationKey);
+  const libraryID = positiveIntOrZero(target.libraryID);
   const log = deps.warn || deps.log;
   if (!conversationKey || !libraryID) {
     recordIssue(
@@ -542,7 +526,7 @@ export async function finalizeConversationDeletion(
     return result;
   }
 
-  const targetConversationID = normalizeConversationID(target.conversationID);
+  const targetConversationID = trimmedString(target.conversationID);
   const resolvedRef = targetConversationID
     ? null
     : await resolveConversationRefForKey(conversationKey);
@@ -553,7 +537,7 @@ export async function finalizeConversationDeletion(
     conversationID: conversationID || undefined,
     conversationKey,
     libraryID,
-    paperItemID: normalizePositiveInt(target.paperItemID) || undefined,
+    paperItemID: positiveIntOrZero(target.paperItemID) || undefined,
   };
   normalizedTarget = {
     ...normalizedTarget,
@@ -615,10 +599,10 @@ export async function finalizeConversationDeletion(
       (
         turn,
       ): turn is PendingTurnDeletionEntry & {
-        system: "codex" | "claude_code";
+        system: RuntimeConversationSystem;
         providerSessionId: string;
       } =>
-        (turn.system === "codex" || turn.system === "claude_code") &&
+        isRuntimeConversationSystem(turn.system) &&
         (Boolean(turn.providerSessionId?.trim()) ||
           (turn.system === "claude_code" &&
             Boolean(turn.libraryID && turn.conversationKind) &&
@@ -627,11 +611,13 @@ export async function finalizeConversationDeletion(
           !normalizedTarget.instanceID ||
           turn.instanceID === normalizedTarget.instanceID),
     )
-    .map((turn) => ({
-      operation:
-        turn.system === "codex"
-          ? ("codex_archive" as const)
-          : ("claude_invalidate" as const),
+    // A runtime without provider cleanup (Antigravity) contributes no job.
+    .flatMap((turn) => {
+      const operation = RUNTIME_PROVIDER_CLEANUP_OPERATIONS[turn.system];
+      return operation ? [{ turn, operation }] : [];
+    })
+    .map(({ turn, operation }) => ({
+      operation,
       system: turn.system,
       providerSessionId: String(turn.providerSessionId || "").trim(),
       providerScope:
@@ -665,7 +651,7 @@ export async function finalizeConversationDeletion(
 
   const codexThreadId =
     normalizedTarget.conversationSystem === "codex"
-      ? normalizeProviderSessionId(normalizedTarget.providerSessionId)
+      ? trimmedString(normalizedTarget.providerSessionId)
       : "";
   await runStep(
     result,
@@ -819,9 +805,7 @@ export async function finalizeConversationDeletion(
   }
 
   if (normalizedTarget.conversationSystem === "claude_code") {
-    const providerSessionId = normalizeProviderSessionId(
-      normalizedTarget.providerSessionId,
-    );
+    const providerSessionId = trimmedString(normalizedTarget.providerSessionId);
     let job: ConversationCleanupJob | null = null;
     try {
       job = await enqueueConversationCleanupJob({
@@ -891,11 +875,19 @@ export async function finalizeConversationDeletion(
 export async function processPendingConversationCleanupJobs(
   deps: ConversationDeletionDeps & {
     includeAttentionRequired?: boolean;
+    /** Only this conversation's jobs (a workflow test's own chat). */
+    onlyConversationKey?: number;
   } = {},
 ): Promise<void> {
-  const jobs = await listDueConversationCleanupJobs(Date.now(), {
-    includeAttentionRequired: deps.includeAttentionRequired,
-  });
+  const jobs = (
+    await listDueConversationCleanupJobs(Date.now(), {
+      includeAttentionRequired: deps.includeAttentionRequired,
+    })
+  ).filter(
+    (job) =>
+      deps.onlyConversationKey === undefined ||
+      job.conversationKey === deps.onlyConversationKey,
+  );
   if (!jobs.length) return;
   const operations = buildOperations(deps);
   const invalidateClaudeWithinWriteLock =
@@ -915,6 +907,17 @@ export async function processPendingConversationCleanupJobs(
               await operations.archiveCodexThread(job.providerSessionId);
             } catch (error) {
               if (!isProviderNotFoundError(error)) throw error;
+            }
+            // A Retry or Edit reset: the chat must not resume the archived
+            // thread. Another archive (Codex's own resume recovery) is of a
+            // thread whose replacement may not be saved yet; the chat's
+            // record is the recovery's to change.
+            if (job.purpose === "resend_reset") {
+              await forgetCodexThread({
+                conversationKey: job.conversationKey,
+                threadId: job.providerSessionId,
+                instanceID: job.instanceID || undefined,
+              });
             }
             return;
           }
@@ -1014,7 +1017,7 @@ async function classifyQueuedConversationDeletionStaleness(
     );
     return "stale";
   }
-  const catalogConversationID = normalizeConversationID(summary.conversationID);
+  const catalogConversationID = trimmedString(summary.conversationID);
   if (
     entry.conversationID &&
     catalogConversationID &&
@@ -1067,13 +1070,14 @@ async function ensureQueuedProviderCleanupJob(
   entry: PendingConversationDeletionEntry,
 ): Promise<boolean> {
   if (entry.providerCleanupState === "complete") return true;
-  const providerSessionId = normalizeProviderSessionId(entry.providerSessionId);
-  if (entry.system !== "codex" && entry.system !== "claude_code") return true;
+  const providerSessionId = trimmedString(entry.providerSessionId);
+  if (!isRuntimeConversationSystem(entry.system)) return true;
+  const operation = RUNTIME_PROVIDER_CLEANUP_OPERATIONS[entry.system];
+  if (!operation) return true;
   if (!providerSessionId && entry.system !== "claude_code") return true;
   try {
     const job = await enqueueConversationCleanupJob({
-      operation:
-        entry.system === "codex" ? "codex_archive" : "claude_invalidate",
+      operation,
       system: entry.system,
       conversationKey: entry.conversationKey,
       providerScope: getClaudeProviderScope({

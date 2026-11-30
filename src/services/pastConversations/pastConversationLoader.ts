@@ -36,9 +36,8 @@ import {
   type PastConversationCandidate,
   type PastConversationSearchFilters,
 } from "./pastConversationSearch";
-
-/** Most stored messages read from one past chat (the newest ones). */
-export const PAST_CHAT_LOAD_MESSAGE_LIMIT = 400;
+import { collapseWhitespace } from "../../core/values";
+import type { StoredMessageText } from "../../shared/conversationMessageSql";
 
 /** The catalog facts a past chat is checked against. */
 export type PastConversationCatalogEntry = {
@@ -65,6 +64,18 @@ export type PastConversationSource = {
     conversationKey: number;
     limit?: number;
   }): Promise<ReadonlyArray<Record<string, unknown>>>;
+  /**
+   * Every message of a chat as text, oldest first, before `beforeTimestamp`
+   * when given. A past chat is read whole (past_chat_read pages through it,
+   * and the attached-chat block has its own token budget), so a long chat's
+   * oldest messages stay reachable; as text only, a read does not carry the
+   * chat's screenshots, attachments or context data.
+   */
+  loadMessageTexts(target: {
+    system: ConversationSystem;
+    conversationKey: number;
+    beforeTimestamp?: number;
+  }): Promise<ReadonlyArray<StoredMessageText>>;
   isPendingDeletion(conversationKey: number): boolean | Promise<boolean>;
   resolvePaperTitle?(paperItemID: number): string | undefined;
   /**
@@ -117,6 +128,11 @@ export const defaultPastConversationSource: PastConversationSource = {
       Record<string, unknown>
     >;
   },
+  async loadMessageTexts(target) {
+    const { conversationRepository } =
+      await import("../../core/conversations/repository");
+    return conversationRepository.loadMessageTexts(target);
+  },
   async isPendingDeletion(conversationKey) {
     const { pendingDeletionStore } =
       await import("../../core/conversations/pendingDeletionStore");
@@ -134,10 +150,6 @@ export const defaultPastConversationSource: PastConversationSource = {
       .filter((candidate) => matchesPastConversationFilters(candidate, params));
   },
 };
-
-function singleLine(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
 
 function isoDate(timestamp: number): string {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
@@ -177,7 +189,12 @@ export async function findPastConversationCatalogEntry(
  */
 export async function loadPastConversation(
   ref: AttachedConversationRef,
-  options: { libraryID: number | undefined; source?: PastConversationSource },
+  options: {
+    libraryID: number | undefined;
+    source?: PastConversationSource;
+    /** Only the messages stored before this time (ms), when set. */
+    beforeTimestamp?: number;
+  },
 ): Promise<PastConversationLoadResult> {
   const source = options.source || defaultPastConversationSource;
   const id = pastConversationId(ref);
@@ -188,7 +205,7 @@ export async function loadPastConversation(
     status,
     ref,
     id,
-    title: singleLine(title) || `Conversation ${ref.conversationKey}`,
+    title: collapseWhitespace(title) || `Conversation ${ref.conversationKey}`,
   });
   const libraryID = Math.floor(Number(options.libraryID));
   if (!(libraryID > 0) || ref.libraryID !== libraryID) {
@@ -200,24 +217,27 @@ export async function loadPastConversation(
     const entry = checked;
     if (entry.libraryID !== libraryID) return unavailable("other_library");
     const title =
-      singleLine(entry.title || "") ||
-      singleLine(ref.title) ||
+      collapseWhitespace(entry.title || "") ||
+      collapseWhitespace(ref.title) ||
       `Conversation ${ref.conversationKey}`;
-    const stored = await source.loadMessages({
-      system: ref.system,
-      conversationKey: ref.conversationKey,
-      limit: PAST_CHAT_LOAD_MESSAGE_LIMIT,
-    });
-    const messages = cleanPastConversationMessages(stored);
+    const messages = cleanPastConversationMessages(
+      await source.loadMessageTexts({
+        system: ref.system,
+        conversationKey: ref.conversationKey,
+        ...(options.beforeTimestamp !== undefined
+          ? { beforeTimestamp: options.beforeTimestamp }
+          : {}),
+      }),
+    );
     const paperItemID = entry.paperItemID || ref.paperItemID;
     const paperLabel =
       entry.kind === "paper"
         ? (paperItemID && source.resolvePaperTitle
-            ? singleLine(source.resolvePaperTitle(paperItemID) || "")
+            ? collapseWhitespace(source.resolvePaperTitle(paperItemID) || "")
             : "") || "Paper chat"
         : "Library chat";
     return {
-      status: "ok",
+      status: "ok" as const,
       ref,
       id,
       title,
@@ -225,7 +245,6 @@ export async function loadPastConversation(
       date: isoDate(entry.lastActivityAt || entry.createdAt || 0),
       paperLabel,
       messages,
-      tokenEstimate: estimatePastConversationTokens(messages),
     };
   } catch {
     return unavailable("error");
@@ -261,15 +280,19 @@ export function renderPastChatSections(
   return results.map((result) => {
     if (result.status !== "ok")
       return formatPastChatUnavailableSection(result, { readTool: true });
+    // Sized here, where it decides full text or an outline: past_chat_read
+    // loads chats too and has no use for it.
+    const tokenEstimate = estimatePastConversationTokens(result);
     if (
-      result.tokenEstimate <= PAST_CHAT_FULL_TEXT_MAX_TOKENS &&
-      used + result.tokenEstimate <= budget
+      tokenEstimate <= PAST_CHAT_FULL_TEXT_MAX_TOKENS &&
+      used + tokenEstimate <= budget
     ) {
-      used += result.tokenEstimate;
+      used += tokenEstimate;
       return formatPastConversationFull(result);
     }
     return formatPastConversationOutline(result, {
       maxTokens: outlineMaxTokens,
+      tokenEstimate,
     });
   });
 }
@@ -438,8 +461,4 @@ export async function renderAgentPastChatMessageText(params: {
         renderParams,
       )
     : buildPastChatMessageText(renderParams);
-}
-
-export function clearPastChatRenderMemoForTests(): void {
-  renderMemo.clear();
 }

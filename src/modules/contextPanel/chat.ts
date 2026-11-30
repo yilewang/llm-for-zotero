@@ -3,7 +3,6 @@ import { noteHtmlToModelText } from "../../services/notes/noteRendering";
 import { runCodexNativePanelTurn } from "./codexNative/turnCallbacks";
 import { getPanelRequestUI, type PanelRequestUI } from "./panelRequestUI";
 import { isLiveDocument, isLivePanelBody } from "./panelLiveness";
-export type { PanelRequestUI } from "./panelRequestUI";
 import { createCoalescedFrameScheduler } from "./setupHandlers/controllers/uiSchedulingController";
 import { syncTaskProgressPanel } from "./taskProgress/panel";
 import {
@@ -17,7 +16,6 @@ import { wireStartPageTipActions } from "./startPageTipActions";
 import { appendSelectedTextSections } from "./selectedTextPreviewSections";
 import {
   t,
-  getWelcomeHtml,
   getWebChatWelcomeHtml,
   getStandaloneLibraryChatStartPageHtml,
   getPaperChatStartPageHtml,
@@ -25,7 +23,6 @@ import {
 } from "../../utils/i18n";
 import {
   appendMessage as appendStoredMessage,
-  clearConversation as clearStoredConversation,
   pruneConversation,
   updateLatestUserMessage as updateStoredLatestUserMessage,
   updateLatestAssistantMessage as updateStoredLatestAssistantMessage,
@@ -48,7 +45,13 @@ import {
   updateLatestCodexUserMessage,
 } from "../../codexAppServer/store";
 import { updateClaudeAssistantMessageQuoteLocations } from "../../claudeCode/store";
-import { archiveCodexAppServerThread } from "../../codexAppServer/nativeClient";
+import { detachRuntimeSessionForResend } from "./runtimeSessionReset";
+import { antigravityConversationStore } from "../../antigravity/store";
+import {
+  appendAntigravityConversationMessageWithinWriteLock,
+  updateLatestAntigravityConversationAssistantMessageWithinWriteLock,
+  updateLatestAntigravityConversationUserMessageWithinWriteLock,
+} from "../../antigravity/conversationWrites";
 import {
   enqueueConversationCleanupJob,
   performConversationCleanupJobAttempt,
@@ -63,13 +66,18 @@ import {
   captureClaudeSessionInfo,
   getClaudeBridgeRuntime,
   invalidateClaudeConversationSessionWithinWriteLock,
-  isClaudeConversationSystemActive,
   updateLatestClaudeConversationAssistantMessageWithinWriteLock,
   updateLatestClaudeConversationUserMessageWithinWriteLock,
 } from "../../claudeCode/runtime";
+import { getAntigravityRuntime } from "../../antigravity/runtime";
 import { getCodexProfileSignature } from "../../codexAppServer/constants";
 import { clearCodexNativeReadLedgerForConversation } from "../../codexAppServer/nativeContextLedger";
 import { resolveConversationStorageSystem } from "../../shared/conversationStorageRouting";
+import {
+  assertNeverConversationSystem,
+  isRuntimeConversationSystem,
+  sendsLocalPdfFiles,
+} from "../../core/conversations/conversationSystems";
 import { normalizeForcedSkillIds } from "../../shared/skillIds";
 import {
   isCodexAppServerModeEnabled,
@@ -89,10 +97,6 @@ import {
   type BuildAgentRuntimeRequestParams,
   type EffectiveRequestConfig,
   type TurnRequestContext,
-} from "./requestContext";
-export type {
-  BuildAgentRuntimeRequestParams,
-  EffectiveRequestConfig,
 } from "./requestContext";
 import {
   bindClaudeBridgeConversationSystem,
@@ -129,6 +133,10 @@ import {
   resolveModelInputTokenLimit,
   type ModelInputTokenLimitSource,
 } from "../../utils/modelInputCap";
+import {
+  documentContextPlacementFor,
+  type DocumentContextPlacement,
+} from "../../utils/documentContextMessages";
 import { subscribeModelProviderGroups } from "../../utils/modelProviders";
 import { createModelProviderGroupsPanelSync } from "./modelProviderPanelSync";
 import { formatDisplayModelName } from "../../utils/modelDisplayLabel";
@@ -137,7 +145,6 @@ import { inferLegacyProviderProtocol } from "../../utils/providerProtocol";
 import { isLocalModelApiBase } from "../../utils/providerPresets";
 import {
   PERSISTED_HISTORY_LIMIT,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatPaperCountLabel,
@@ -204,10 +211,7 @@ import {
   getConversationForkLink,
   type ConversationForkLink,
 } from "../../shared/conversationForkLinks";
-import {
-  isRenderableGeneratedImageSrc,
-  normalizeGeneratedChatImages,
-} from "../../shared/generatedImages";
+import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
 import { isEmbeddableGeneratedImage } from "../../services/images/generatedImageAssets";
 import { copyTextToClipboard } from "./clipboard";
 import {
@@ -230,19 +234,18 @@ import {
   surfaceChoices,
 } from "./surfaceChoices";
 import { readerRuntimeKeyForSystem } from "../../shared/readerSelection";
-import { renderAssistantGeneratedImagesInto } from "./generatedImageRender";
-export { copyTextToClipboard } from "./clipboard";
-export {
-  copyGeneratedImageToClipboard,
+import {
   renderAssistantGeneratedImagesInto,
+  openGeneratedImageFileUrl,
 } from "./generatedImageRender";
+export { copyTextToClipboard } from "./clipboard";
+export { copyGeneratedImageToClipboard } from "./generatedImageRender";
 import { ensureMineruCacheDirForAttachment } from "../../services/mineru/sync";
 import type {
   Message,
   ChatRuntimeMode,
   ReasoningProviderKind,
   ReasoningOption,
-  ReasoningLevelSelection,
   AdvancedModelParams,
   ChatAttachment,
   CollectionContextRef,
@@ -253,7 +256,6 @@ import type {
   ResolvedSelectedTextAnchor,
   SelectedTextSource,
   PaperContextRef,
-  PaperContextSendMode,
   ContextAssemblyStrategy,
   ResolvedContextSource,
 } from "./types";
@@ -295,7 +297,6 @@ import {
   isRequestActive,
   isRequestOwner,
   nextRequestId,
-  isRequestPending,
   setPendingRequestId,
   transferRequest,
   tryBeginRequest,
@@ -303,7 +304,6 @@ import {
   getResponseActionRunner,
   getForkSourceNavigationRunner,
   setPromptMenuTarget,
-  selectedRuntimeModeCache,
   type ResponseActionKind,
   type ResponseActionTarget,
 } from "./state";
@@ -377,9 +377,11 @@ import {
   getLastReasoningExpanded,
   getStringPref,
   setLastReasoningExpanded,
-  setLastUsedReasoningLevelForProvider,
 } from "./prefHelpers";
-import { resolveMultiContextPlan } from "./multiContextPlanner";
+import {
+  resolveMultiContextPlan,
+  limitFullTextPaperContexts,
+} from "./multiContextPlanner";
 import {
   formatPaperCitationLabel,
   resolvePaperContextDisplayRef,
@@ -403,7 +405,6 @@ import {
 } from "./portalScope";
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { shouldShowForkActionForAssistantTurn } from "./forkActionVisibility";
-import { buildChatHistoryNotePayload } from "./notes";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import { extractManagedBlobHash } from "../../services/attachmentStorage";
 import { buildContextPlanSystemMessages } from "./requestSystemMessages";
@@ -412,7 +413,15 @@ import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
 import { canEditUserPromptTurn } from "./editability";
 import { renderAgentTrace, disposeAgentTrace } from "./agentTrace/render";
 import {
-  conversationHasStreamingMessage,
+  answerFigureIndexKey,
+  indexConversationAnswerFigures,
+} from "./answerFigureBlocks";
+import {
+  expandAnswerFigureTokens,
+  type AnswerFigure,
+  type AnswerFigureIndex,
+} from "../../agent/figures/answerFigures";
+import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
   resetAssistantQuoteDisplay,
@@ -458,14 +467,11 @@ import {
 } from "./citationContexts";
 import {
   buildSelectedTextQuoteCitations,
-  extractQuoteCitationsFromToolContent,
-  finalizeAssistantQuoteCitations,
   mergeQuoteCitations,
 } from "../../services/quotes/quoteCitations";
 import {
   buildQuoteExpandedMarkdown,
   getMessageQuoteDisplay,
-  QUOTE_RENDER_OCCURRENCE_PATTERN,
 } from "./quoteRenderPlan";
 import { getCoreAgentRuntime, initAgentSubsystem } from "../../agent/index";
 import {
@@ -490,7 +496,6 @@ import type {
   AgentRunEventRecord,
   AgentRuntimeRequestInput as AgentRuntimeRequest,
 } from "../../agent/types";
-import { getCodexNativeRawString } from "../../codexAppServer/nativeActivityStages";
 import { buildAgentStageEvent } from "../../agent/stageEvents";
 import {
   sendAgentTurn,
@@ -529,7 +534,8 @@ import {
   isEphemeralConversationKey,
 } from "../../shared/conversationKeySpace";
 import { buildEphemeralBackgroundContextBlock } from "../../shared/ephemeralBackgroundContext";
-export { renderAssistantMarkdownHtmlForChat } from "./renderedMarkdown";
+import { positiveIntOrNull } from "../../core/values";
+import { isPdfAttachment } from "./setupHandlers/controllers/pdfPaperModelInputController";
 
 /** Get AbortController constructor from global scope */
 function getAbortControllerCtor(): (new () => AbortController) | undefined {
@@ -729,19 +735,12 @@ function isolateWebChatConversationKey(
   loadedConversationKeys.add(key);
 }
 
-function normalizeConversationScopeInt(value: unknown): number | null {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.floor(parsed);
-}
-
 function buildConversationRegistryScopeForItem(
   item: Zotero.Item,
   conversationKey: number,
   conversationSystem?: ConversationSystem | null,
 ): ConversationRegistryScope | null {
-  const normalizedConversationKey =
-    normalizeConversationScopeInt(conversationKey);
+  const normalizedConversationKey = positiveIntOrNull(conversationKey);
   if (!normalizedConversationKey) return null;
   const storageSystem = resolveConversationStorageSystemForItem({
     item,
@@ -749,7 +748,7 @@ function buildConversationRegistryScopeForItem(
   });
   if (!storageSystem) return null;
   const kind = resolveDisplayConversationKind(item);
-  const libraryID = normalizeConversationScopeInt(item?.libraryID);
+  const libraryID = positiveIntOrNull(item?.libraryID);
   if (!kind || !libraryID) return null;
   if (kind === "global") {
     return {
@@ -760,9 +759,8 @@ function buildConversationRegistryScopeForItem(
     };
   }
   const baseItem = resolveConversationBaseItem(item);
-  const paperItemID = normalizeConversationScopeInt(baseItem?.id);
-  const paperLibraryID =
-    normalizeConversationScopeInt(baseItem?.libraryID) || libraryID;
+  const paperItemID = positiveIntOrNull(baseItem?.id);
+  const paperLibraryID = positiveIntOrNull(baseItem?.libraryID) || libraryID;
   if (!paperItemID || !paperLibraryID) return null;
   return {
     conversationKey: normalizedConversationKey,
@@ -821,7 +819,7 @@ function collectMessagePaperContextIds(
 ): void {
   if (!Array.isArray(refs)) return;
   for (const ref of refs) {
-    const itemID = normalizeConversationScopeInt(ref?.itemId);
+    const itemID = positiveIntOrNull(ref?.itemId);
     if (itemID) out.add(itemID);
   }
 }
@@ -835,7 +833,7 @@ export function storedMessagesMatchActivePaper(
   if (resolveActiveNoteSession(item)) return true;
   if (resolveDisplayConversationKind(item) !== "paper") return true;
   const baseItem = resolveConversationBaseItem(item);
-  const activePaperItemID = normalizeConversationScopeInt(baseItem?.id);
+  const activePaperItemID = positiveIntOrNull(baseItem?.id);
   if (!activePaperItemID) return true;
   const ids = new Set<number>();
   for (const message of storedMessages) {
@@ -871,43 +869,6 @@ function appendReasoningPart(base: string | undefined, next?: string): string {
 
 function isReasoningExpandedByDefault(): boolean {
   return getLastReasoningExpanded();
-}
-
-function setHistoryControlsDisabled(body: Element, disabled: boolean): void {
-  const historyNewBtn = body.querySelector(
-    "#llm-history-new",
-  ) as HTMLButtonElement | null;
-  if (historyNewBtn) {
-    historyNewBtn.disabled = disabled;
-    historyNewBtn.setAttribute("aria-disabled", disabled ? "true" : "false");
-    if (disabled) {
-      historyNewBtn.setAttribute("aria-expanded", "false");
-    }
-  }
-  const historyToggleBtn = body.querySelector(
-    "#llm-history-toggle",
-  ) as HTMLButtonElement | null;
-  if (historyToggleBtn) {
-    historyToggleBtn.disabled = disabled;
-    historyToggleBtn.setAttribute("aria-disabled", disabled ? "true" : "false");
-    if (disabled) {
-      historyToggleBtn.setAttribute("aria-expanded", "false");
-    }
-  }
-  if (disabled) {
-    const historyNewMenu = body.querySelector(
-      "#llm-history-new-menu",
-    ) as HTMLDivElement | null;
-    if (historyNewMenu) {
-      historyNewMenu.style.display = "none";
-    }
-    const historyMenu = body.querySelector(
-      "#llm-history-menu",
-    ) as HTMLDivElement | null;
-    if (historyMenu) {
-      historyMenu.style.display = "none";
-    }
-  }
 }
 
 function resolveMultimodalRetryHint(
@@ -950,33 +911,7 @@ function resolveMultimodalRetryHint(
 function openStoredAttachmentFromMessage(attachment: ChatAttachment): boolean {
   const fileUrl = toFileUrl(attachment.storedPath);
   if (!fileUrl) return false;
-  return openFileUrl(fileUrl);
-}
-
-function openFileUrl(fileUrl: string): boolean {
-  try {
-    const launch = (Zotero as any).launchURL as
-      | ((url: string) => void)
-      | undefined;
-    if (typeof launch === "function") {
-      launch(fileUrl);
-      return true;
-    }
-  } catch (_err) {
-    void _err;
-  }
-  try {
-    const win = Zotero.getMainWindow?.() as
-      | (Window & { open?: (url?: string, target?: string) => unknown })
-      | null;
-    if (win?.open) {
-      win.open(fileUrl, "_blank");
-      return true;
-    }
-  } catch (_err) {
-    void _err;
-  }
-  return false;
+  return openGeneratedImageFileUrl(fileUrl);
 }
 
 function normalizeSelectedTexts(
@@ -1506,6 +1441,13 @@ export function buildAssistantResponseActionTarget(params: {
         }))
       : undefined,
     agentRunId: message.agentRunId,
+    ...(menuContent.contentText.includes("[[figure:")
+      ? {
+          answerFigures: getConversationAnswerFigures(
+            chatHistory.get(conversationKey) || [],
+          ),
+        }
+      : {}),
   };
 }
 
@@ -1547,16 +1489,6 @@ export function invokeResponseMenuActionButton(params: {
   setResponseMenuTarget(body, target);
   void runner(action, target);
   return true;
-}
-
-export function shouldDecorateInterleavedAgentTraceCitations(params: {
-  agentTraceEl: Element | null;
-  agentUsesInterleavedText: boolean;
-  streaming?: boolean;
-}): boolean {
-  return Boolean(
-    params.agentTraceEl && params.agentUsesInterleavedText && !params.streaming,
-  );
 }
 
 function attachAssistantResponseContextMenu(params: {
@@ -1736,6 +1668,43 @@ function appendMessageMetaActionButton(params: {
   }
   params.actions.appendChild(button);
   return button;
+}
+
+/**
+ * Shows secondary footer actions behind a "more" button; hovering or focusing
+ * the group shows them in its place. A single action stays visible.
+ */
+function appendMessageActionsOverflow(
+  doc: Document,
+  actions: HTMLElement,
+  overflow: HTMLElement,
+): void {
+  if (overflow.childElementCount === 0) return;
+  if (overflow.childElementCount === 1) {
+    actions.appendChild(overflow.firstElementChild!);
+    return;
+  }
+  const group = doc.createElement("span") as HTMLSpanElement;
+  group.className = "llm-message-actions-more";
+  const more = appendMessageMetaActionButton({
+    doc,
+    actions: group,
+    className: "llm-message-action-more",
+    title: "More actions",
+  });
+  more.setAttribute("aria-haspopup", "true");
+  more.addEventListener("click", (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    group.classList.add("is-open");
+    (overflow.firstElementChild as HTMLElement | null)?.focus();
+  });
+  group.addEventListener("focusout", (event: Event) => {
+    const next = (event as FocusEvent).relatedTarget as Node | null;
+    if (!next || !group.contains(next)) group.classList.remove("is-open");
+  });
+  group.appendChild(overflow);
+  actions.appendChild(group);
 }
 
 export function appendUserMessageCopyAction(params: {
@@ -2136,15 +2105,6 @@ function accumulateSessionTokens(
   return next;
 }
 
-export function getSessionTokenTotal(conversationKey: number): number {
-  return sessionTokenTotals.get(conversationKey) ?? 0;
-}
-
-export function resetSessionTokens(conversationKey: number): void {
-  sessionTokenTotals.delete(conversationKey);
-  contextUsageSnapshots.delete(conversationKey);
-}
-
 export function persistChatScrollSnapshot(
   item: Zotero.Item,
   chatBox: HTMLDivElement,
@@ -2238,20 +2198,40 @@ async function updateStoredLatestUserMessageByConversationUnlocked(
     conversationSystem,
   });
   if (!storageSystem) return;
-  const written =
-    storageSystem === "claude_code"
-      ? await updateLatestClaudeConversationUserMessageWithinWriteLock(
+  let written: boolean;
+  switch (storageSystem) {
+    case "claude_code":
+      written = await updateLatestClaudeConversationUserMessageWithinWriteLock(
+        conversationKey,
+        message,
+        options,
+      );
+      break;
+    case "codex":
+      written = await updateLatestCodexUserMessage(
+        conversationKey,
+        message,
+        options,
+      );
+      break;
+    case "antigravity":
+      written =
+        await updateLatestAntigravityConversationUserMessageWithinWriteLock(
           conversationKey,
           message,
           options,
-        )
-      : storageSystem === "codex"
-        ? await updateLatestCodexUserMessage(conversationKey, message, options)
-        : await updateStoredLatestUserMessage(
-            conversationKey,
-            message,
-            options,
-          );
+        );
+      break;
+    case "upstream":
+      written = await updateStoredLatestUserMessage(
+        conversationKey,
+        message,
+        options,
+      );
+      break;
+    default:
+      return assertNeverConversationSystem(storageSystem);
+  }
   if (!written && options?.expectedTimestamp !== undefined) {
     // The row is gone (for example, the turn was deleted), so nothing was
     // written. Not an error for the caller, but worth a trace.
@@ -2345,9 +2325,6 @@ async function announceFinalizedMaterialForRun(
   if (added.length) agentRunTraceCache.set(runId, [...cached, ...added]);
 }
 
-export const announceFinalizedMaterialForRunForTests =
-  announceFinalizedMaterialForRun;
-
 /**
  * Writes an assistant row through its system's store. Without `options` the
  * write targets the conversation's latest assistant row; with an expected
@@ -2396,24 +2373,41 @@ async function updateStoredLatestAssistantMessageByConversationUnlocked(
           : latestContextSnapshot?.contextWindow,
     };
   };
-  const written =
-    storageSystem === "claude_code"
-      ? await updateLatestClaudeConversationAssistantMessageWithinWriteLock(
+  let written: boolean;
+  switch (storageSystem) {
+    case "claude_code":
+      written =
+        await updateLatestClaudeConversationAssistantMessageWithinWriteLock(
           conversationKey,
           withContextUsage(),
           options,
-        )
-      : storageSystem === "codex"
-        ? await updateLatestCodexAssistantMessage(
-            conversationKey,
-            withContextUsage(),
-            options,
-          )
-        : await updateStoredLatestAssistantMessage(
-            conversationKey,
-            message,
-            options,
-          );
+        );
+      break;
+    case "codex":
+      written = await updateLatestCodexAssistantMessage(
+        conversationKey,
+        withContextUsage(),
+        options,
+      );
+      break;
+    case "antigravity":
+      written =
+        await updateLatestAntigravityConversationAssistantMessageWithinWriteLock(
+          conversationKey,
+          withContextUsage(),
+          options,
+        );
+      break;
+    case "upstream":
+      written = await updateStoredLatestAssistantMessage(
+        conversationKey,
+        message,
+        options,
+      );
+      break;
+    default:
+      return assertNeverConversationSystem(storageSystem);
+  }
   if (!written && options?.expectedTimestamp !== undefined) {
     // The row is gone (for example, the turn was deleted), so nothing was
     // written, and there is no answer to publish a plan document for.
@@ -2505,23 +2499,34 @@ export async function updateStoredAssistantQuoteLocations(
       timestamp: request.timestamp,
       messageId: request.messageId,
     };
-    return storageSystem === "claude_code"
-      ? updateClaudeAssistantMessageQuoteLocations(
+    switch (storageSystem) {
+      case "claude_code":
+        return updateClaudeAssistantMessageQuoteLocations(
           conversationKey,
           target,
           request.writes,
-        )
-      : storageSystem === "codex"
-        ? updateCodexAssistantMessageQuoteLocations(
-            conversationKey,
-            target,
-            request.writes,
-          )
-        : updateStoredAssistantMessageQuoteLocations(
-            conversationKey,
-            target,
-            request.writes,
-          );
+        );
+      case "codex":
+        return updateCodexAssistantMessageQuoteLocations(
+          conversationKey,
+          target,
+          request.writes,
+        );
+      case "antigravity":
+        return antigravityConversationStore.updateAssistantMessageQuoteLocations(
+          conversationKey,
+          target,
+          request.writes,
+        );
+      case "upstream":
+        return updateStoredAssistantMessageQuoteLocations(
+          conversationKey,
+          target,
+          request.writes,
+        );
+      default:
+        return assertNeverConversationSystem(storageSystem);
+    }
   });
 }
 
@@ -2584,18 +2589,34 @@ async function persistConversationMessage(
         conversationSystem,
       });
       if (!storageSystem) return;
-      if (storageSystem === "claude_code") {
-        await appendClaudeConversationMessageWithinWriteLock(
-          conversationKey,
-          message,
-          undefined,
-        );
-      } else if (storageSystem === "codex") {
-        await appendCodexMessage(conversationKey, message, undefined);
-        await pruneCodexConversation(conversationKey, PERSISTED_HISTORY_LIMIT);
-      } else {
-        await appendStoredMessage(conversationKey, message, undefined);
-        await pruneConversation(conversationKey, PERSISTED_HISTORY_LIMIT);
+      switch (storageSystem) {
+        case "claude_code":
+          await appendClaudeConversationMessageWithinWriteLock(
+            conversationKey,
+            message,
+            undefined,
+          );
+          break;
+        case "codex":
+          await appendCodexMessage(conversationKey, message, undefined);
+          await pruneCodexConversation(
+            conversationKey,
+            PERSISTED_HISTORY_LIMIT,
+          );
+          break;
+        case "antigravity":
+          await appendAntigravityConversationMessageWithinWriteLock(
+            conversationKey,
+            message,
+            undefined,
+          );
+          break;
+        case "upstream":
+          await appendStoredMessage(conversationKey, message, undefined);
+          await pruneConversation(conversationKey, PERSISTED_HISTORY_LIMIT);
+          break;
+        default:
+          assertNeverConversationSystem(storageSystem);
       }
       if (message.role === "assistant") {
         await publishPersistedPlanDocumentIfPresent({
@@ -2686,9 +2707,6 @@ function normalizeStoredPaperContextRoutes(params: {
   };
 }
 
-export const normalizeStoredPaperContextRoutesForTests =
-  normalizeStoredPaperContextRoutes;
-
 function getMessageDisplayPaperContexts(
   message: Pick<
     Message,
@@ -2701,9 +2719,6 @@ function getMessageDisplayPaperContexts(
     ...(message.pdfPaperContexts || []),
   ]);
 }
-
-export const getMessageDisplayPaperContextsForTests =
-  getMessageDisplayPaperContexts;
 
 type ConversationComposeContextSnapshot = {
   paperContexts: PaperContextRef[];
@@ -2747,9 +2762,6 @@ function deriveConversationComposeContextSnapshot(
     tagContexts: normalizeTagContexts(latestUserMessage.selectedTagContexts),
   };
 }
-
-export const deriveConversationComposeContextSnapshotForTests =
-  deriveConversationComposeContextSnapshot;
 
 function clearPaperContinuationOverrides(itemId: number): void {
   composeContextStore.paperSendModes.clearOwner(itemId);
@@ -3325,14 +3337,6 @@ async function ensureAgentRunTraceLoaded(
   await task;
 }
 
-export function ensureAgentRunTraceLoadedForTests(
-  runId: string,
-  body: Element,
-  item: Zotero.Item,
-): Promise<void> {
-  return ensureAgentRunTraceLoaded(runId, body, item);
-}
-
 /**
  * Each run's web markers, read ahead of its full trace: an old chat's answers
  * show their markers after one small read of the runs' final events, not
@@ -3420,6 +3424,66 @@ function getCachedAgentRunEvents(
   return agentRunTraceCache.get(normalizedRunId) || [];
 }
 
+/** The figures a conversation's agent runs returned, from the chat's caches. */
+export function getConversationAnswerFiguresForKey(
+  conversationKey: number,
+): AnswerFigureIndex {
+  return getConversationAnswerFigures(chatHistory.get(conversationKey) || []);
+}
+
+/**
+ * What an answer's figures were drawn from: empty for text that places no
+ * figure, so a crop arriving elsewhere does not redraw it.
+ */
+function answerFiguresKeyForText(
+  text: string | undefined,
+  figures: AnswerFigureIndex,
+): string {
+  return text?.includes("[[figure:") ? answerFigureIndexKey(figures) : "";
+}
+
+/** A run's figures, kept while its event list is the same and as long. */
+const runAnswerFigureCache = new WeakMap<
+  readonly AgentRunEventRecord[],
+  { length: number; index: AnswerFigureIndex }
+>();
+
+/**
+ * The figures every agent run of the conversation returned, for the
+ * `[[figure:ID]]` tokens its answers place. A run's live events stand in
+ * until the run is cached, as for the trace.
+ */
+function getConversationAnswerFigures(
+  history: readonly Message[],
+): AnswerFigureIndex {
+  const runs: AnswerFigureIndex[] = [];
+  for (const message of history) {
+    if (message.role !== "assistant" || message.runMode !== "agent") continue;
+    const cached = getCachedAgentRunEvents(message.agentRunId);
+    const events = cached.length
+      ? cached
+      : message.pendingAgentTraceEvents || [];
+    if (!events.length) continue;
+    let entry = runAnswerFigureCache.get(events);
+    if (!entry || entry.length !== events.length) {
+      entry = {
+        length: events.length,
+        index: indexConversationAnswerFigures([events]),
+      };
+      runAnswerFigureCache.set(events, entry);
+    }
+    if (entry.index.size) runs.push(entry.index);
+  }
+  if (runs.length === 1) return runs[0];
+  const merged = new Map<string, AnswerFigure>();
+  for (const index of runs)
+    for (const [id, figure] of index) {
+      merged.delete(id);
+      merged.set(id, figure);
+    }
+  return merged;
+}
+
 const REASONING_PROVIDER_KINDS = new Set<ReasoningProviderKind>([
   "openai",
   "gemini",
@@ -3486,8 +3550,6 @@ export function getReasoningOptions(
   }));
 }
 
-export { QUOTE_RENDER_OCCURRENCE_PATTERN };
-
 /**
  * The copied form of a response, which is what the reader saw and no more.
  *
@@ -3545,6 +3607,7 @@ export async function copyRenderedMarkdownToClipboard(
   body: Element,
   markdownText: string,
   quoteCitations?: QuoteCitation[],
+  answerFigures?: AnswerFigureIndex,
 ): Promise<void> {
   const currentItem = activeContextPanels.get(body)?.() || null;
   if (
@@ -3553,8 +3616,9 @@ export async function copyRenderedMarkdownToClipboard(
   ) {
     return;
   }
+  // A placed figure is copied as a Markdown image of its crop.
   const payload = buildRenderedMarkdownClipboardPayload(
-    markdownText,
+    expandAnswerFigureTokens(markdownText, answerFigures || new Map()),
     quoteCitations,
   );
   if (!payload) return;
@@ -3662,10 +3726,30 @@ type QueuedInputDrainScope = {
   webChatActive?: boolean;
 };
 
+/** A turn's run mode: fixed per runtime; upstream keeps the chosen one. */
+function resolveConversationSystemRuntimeMode(
+  system: ConversationSystem,
+  upstreamRuntimeMode: ChatRuntimeMode,
+): ChatRuntimeMode {
+  switch (system) {
+    case "claude_code":
+      return "agent";
+    case "codex":
+      return "chat";
+    // Antigravity runs through the shared agent engine like Claude Code (D4).
+    case "antigravity":
+      return "agent";
+    case "upstream":
+      return upstreamRuntimeMode;
+    default:
+      return assertNeverConversationSystem(system);
+  }
+}
+
 function normalizeQueuedInputConversationSystem(
   value: ConversationSystem | string | null | undefined,
 ): ConversationSystem {
-  return value === "claude_code" || value === "codex" ? value : "upstream";
+  return isRuntimeConversationSystem(value) ? value : "upstream";
 }
 
 function transferPanelRequest(
@@ -4320,10 +4404,11 @@ export function resolveEffectiveRequestConfig(params: {
   }
 
   if (isCodexAppServerConversationRequest(params)) {
-    const model =
-      (
-        params.model || surfaceChoices.codexRuntimeModel.get(resolveSurface())
-      ).trim() || "gpt-5.4";
+    // "" only before Codex's catalog has ever loaded; the Codex turn then
+    // asks Codex for its default (runCodexNativePanelTurn).
+    const model = (
+      params.model || surfaceChoices.codexRuntimeModel.get(resolveSurface())
+    ).trim();
     const reasoningMode =
       surfaceChoices.codexReasoningMode.get(resolveSurface());
     const reasoning =
@@ -4338,6 +4423,7 @@ export function resolveEffectiveRequestConfig(params: {
       modelProviderLabel: "Codex",
       reasoning,
       advanced: params.advanced,
+      codexServiceTier: surfaceChoices.codexServiceTier.get(resolveSurface()),
     };
   }
 
@@ -4436,6 +4522,12 @@ export function resolveEffectiveRequestConfig(params: {
       fallbackEntry?.providerLabel,
     reasoning,
     advanced,
+    ...(!webChatRequest && authMode === "codex_auth"
+      ? {
+          codexServiceTier:
+            surfaceChoices.codexDirectServiceTier.get(resolveSurface()),
+        }
+      : {}),
   };
 }
 
@@ -4626,7 +4718,12 @@ type CodexRetryRequestSite = {
     >;
   };
   item: Zotero.Item;
-  question: string;
+  /**
+   * The request's user text: the user's own words, as the send's request
+   * has them, or the continue instruction. The Codex turn renders the
+   * quotes and files itself (buildCodexTurnUserText).
+   */
+  userText: string;
   retrySelectedTextContexts: SelectedTextContext[];
   retryResolvedSelectedTextAnchors: ResolvedSelectedTextAnchor[];
   contextPlan: Pick<
@@ -4687,7 +4784,7 @@ function codexRetryRequestParams(
     conversationGeneration: site.conversationGeneration,
     sourceMessageTimestamp: site.retryPair.userMessage.timestamp,
     item: site.item,
-    userText: site.question,
+    userText: site.userText,
     effectiveRequestConfig: site.effectiveRequestConfig,
     history: site.llmHistory,
   });
@@ -4699,13 +4796,9 @@ function codexRetrySkillContext(
   return toCodexNativeSkillContext(codexRetryRequestContext(site));
 }
 
-export const codexSendRequestParamsForTests = codexSendRequestParams;
-export const codexSendSkillContextForTests = codexSendSkillContext;
-export const codexRetryRequestParamsForTests = codexRetryRequestParams;
-export const codexRetrySkillContextForTests = codexRetrySkillContext;
-
 type ContextPlanForRequest = {
   combinedContext: string;
+  contextPlacement: DocumentContextPlacement;
   strategy: ContextAssemblyStrategy;
   assistantInstruction?: string;
   contextCache?: import("../../contextCache/manager").ContextCachePlan;
@@ -4829,6 +4922,7 @@ function buildLightCodexNativeMcpContextPlan(params: {
   params.setStatusSafely("Using Codex native Zotero tools", "sending");
   return {
     combinedContext: "",
+    contextPlacement: "turn",
     strategy: "general-retrieval",
     assistantInstruction: "",
     paperContexts: params.paperContexts,
@@ -4999,6 +5093,7 @@ async function buildContextPlanForRequest(params: {
 
   return {
     combinedContext,
+    contextPlacement: documentContextPlacementFor(plan.mode),
     strategy: plan.strategy,
     assistantInstruction: plan.assistantInstruction,
     contextCache: plan.contextCache,
@@ -5420,6 +5515,8 @@ function reconstructRetryPayload(
   },
 ): {
   question: string;
+  /** The user's own words, without the quotes and files `question` adds. */
+  promptText: string;
   screenshotImages: string[];
   attachments: ChatAttachment[];
   paperContexts: PaperContextRef[];
@@ -5493,6 +5590,7 @@ function reconstructRetryPayload(
   );
   return {
     question,
+    promptText,
     screenshotImages,
     attachments: fileAttachments,
     paperContexts,
@@ -5519,13 +5617,6 @@ function buildHistoryMessageForLLM(message: Message): ChatMessage {
 
 function buildLLMHistoryMessages(history: Message[]): ChatMessage[] {
   return history.map((message) => buildHistoryMessageForLLM(message));
-}
-
-/** Stored messages as a loaded chat sends them to the model as history. */
-export function buildLLMHistoryFromStoredMessagesForTests(
-  messages: readonly StoredChatMessage[],
-): ChatMessage[] {
-  return buildLLMHistoryMessages(messages.map(toPanelMessage));
 }
 
 function normalizeModelFileAttachments(
@@ -5637,19 +5728,6 @@ function getPdfPaperAttachmentContextItemId(
   return Number.isFinite(contextItemId) && contextItemId > 0
     ? Math.floor(contextItemId)
     : null;
-}
-
-function isPdfChatAttachment(attachment: ChatAttachment): boolean {
-  const name = typeof attachment.name === "string" ? attachment.name : "";
-  const mime =
-    typeof attachment.mimeType === "string"
-      ? attachment.mimeType.trim().toLowerCase()
-      : "";
-  return (
-    attachment.category === "pdf" ||
-    mime === "application/pdf" ||
-    /\.pdf$/i.test(name)
-  );
 }
 
 function isSameRetryModelTarget(params: {
@@ -5768,8 +5846,8 @@ async function resolveRetryModelInputs(params: {
   if (
     params.effectiveRequestConfig.providerProtocol !== "web_sync" &&
     pdfSupport !== "native" &&
-    (visibleAttachments.some(isPdfChatAttachment) ||
-      (modelAttachmentsOverride || []).some(isPdfChatAttachment))
+    (visibleAttachments.some(isPdfAttachment) ||
+      (modelAttachmentsOverride || []).some(isPdfAttachment))
   ) {
     throw new Error(FULL_PDF_UNSUPPORTED_MESSAGE);
   }
@@ -5883,8 +5961,6 @@ async function resolveRetryModelInputs(params: {
   };
 }
 
-export const resolveRetryModelInputsForTests = resolveRetryModelInputs;
-
 function normalizeEditablePaperContexts(
   paperContexts?: PaperContextRef[],
 ): PaperContextRef[] {
@@ -5897,12 +5973,6 @@ function normalizeEditableFullTextPaperContexts(
   return limitFullTextPaperContexts(
     normalizePaperContexts(fullTextPaperContexts),
   );
-}
-
-function limitFullTextPaperContexts(
-  paperContexts: PaperContextRef[],
-): PaperContextRef[] {
-  return paperContexts.slice(0, MAX_FULL_TEXT_PAPER_CONTEXTS);
 }
 
 function includeAutoLoadedPaperContext(
@@ -5977,9 +6047,6 @@ function includeAutoLoadedPaperContext(
     activePaperContext,
   };
 }
-
-export const includeAutoLoadedPaperContextForTests =
-  includeAutoLoadedPaperContext;
 
 function syncComposeContextForInlineEdit(
   body: Element,
@@ -6066,9 +6133,6 @@ function syncComposeContextForInlineEdit(
   composeContextStore.initializedConversations.mark(conversationKey);
   activeContextPanelStateSync.get(body)?.();
 }
-
-export const syncComposeContextForInlineEditForTests =
-  syncComposeContextForInlineEdit;
 
 export async function editLatestUserMessageAndRetry(
   opts: import("./types").EditRetryOptions,
@@ -6208,11 +6272,6 @@ export async function editLatestUserMessageAndRetry(
   );
   const selectedTextPaperContextsForMessage =
     selectedTextContextsForMessage.map((context) => context.paperContext);
-  const selectedTextQuoteCitationsForMessage = buildSelectedTextQuoteCitations(
-    selectedTextsForMessage,
-    selectedTextSourcesForMessage,
-    selectedTextPaperContextsForMessage,
-  );
   const selectedTextNoteContextsForMessage = selectedTextContextsForMessage.map(
     (context) => context.noteContext,
   );
@@ -6725,6 +6784,7 @@ export async function retryLatestAssistantResponse(
   }
   const {
     question,
+    promptText: retryPromptText,
     screenshotImages,
     attachments,
     paperContexts,
@@ -6990,9 +7050,38 @@ export async function retryLatestAssistantResponse(
     return;
   }
 
+  // The runtime's session holds the turn this retry replaces; continuing an
+  // incomplete answer keeps it (runtimeSessionReset.ts).
+  if (
+    !continueIncomplete &&
+    isRuntimeConversationSystem(effectiveConversationSystem)
+  ) {
+    const detached = await detachRuntimeSessionForResend({
+      conversationKey,
+      conversationGeneration,
+      storageSystem: effectiveStorageSystem,
+      kind:
+        resolveDisplayConversationKind(item) === "paper" ? "paper" : "global",
+    });
+    if (await stopRetryPreparation()) return;
+    if (!detached) {
+      await restorePreparedTurn();
+      releaseRequest();
+      setStatusSafely(
+        "Could not reset the conversation's session for the retry.",
+        "error",
+      );
+      return;
+    }
+  }
+
   try {
+    // As the first send does (sendsLocalPdfFiles); a Codex conversation runs
+    // on the Codex runtime only through the app server.
     const usesLocalPdfTransport =
-      effectiveConversationSystem === "claude_code" || isCodexNativeTurn;
+      isRuntimeConversationSystem(effectiveConversationSystem) &&
+      (effectiveConversationSystem !== "codex" || isCodexNativeTurn) &&
+      sendsLocalPdfFiles(effectiveConversationSystem);
     const retryLocalDocuments =
       usesLocalPdfTransport && pdfPaperContexts.length
         ? await createLocalPdfResourceResolver().resolve(pdfPaperContexts)
@@ -7136,6 +7225,7 @@ export async function retryLatestAssistantResponse(
     const requestParams = {
       prompt: dispatchQuestion,
       context: combinedContext,
+      contextPlacement: contextPlan.contextPlacement,
       history: llmHistory,
       signal: getAbortController(conversationKey)?.signal,
       images: allImages.length ? allImages : undefined,
@@ -7146,6 +7236,7 @@ export async function retryLatestAssistantResponse(
       authMode: effectiveRequestConfig.authMode,
       providerProtocol: effectiveRequestConfig.providerProtocol,
       reasoning: effectiveRequestConfig.reasoning,
+      serviceTier: effectiveRequestConfig.codexServiceTier,
       temperature: effectiveRequestConfig.advanced?.temperature,
       outputTokenLimit: effectiveRequestConfig.advanced?.outputTokenLimit,
       inputTokenCap: effectiveRequestConfig.advanced?.inputTokenCap,
@@ -7214,7 +7305,7 @@ export async function retryLatestAssistantResponse(
       conversationGeneration,
       retryPair,
       item,
-      question,
+      userText: continueIncomplete ? dispatchQuestion : retryPromptText,
       retrySelectedTextContexts,
       retryResolvedSelectedTextAnchors,
       contextPlan,
@@ -7264,6 +7355,7 @@ export async function retryLatestAssistantResponse(
             messages: finalPrepared.messages,
             attachedPastChatText: codexPastChatText || undefined,
             reasoning: effectiveRequestConfig.reasoning,
+            serviceTier: effectiveRequestConfig.codexServiceTier,
             signal: getAbortController(conversationKey)?.signal,
             codexPath: getEffectiveCodexAppServerBinaryPath(
               effectiveRequestConfig.apiBase,
@@ -7429,91 +7521,6 @@ export async function retryLatestAssistantResponse(
 }
 
 /**
- * Detach provider history before an edit truncates local turns. Provider
- * threads/sessions contain the deleted trailing turns even after their local
- * rows are gone; retrying on the old session would silently reintroduce that
- * context. The cleanup obligation is persisted before the provider call so an
- * outage cannot turn the edit into an untracked provider leak.
- */
-async function detachProviderForEdit(
-  conversationKey: number,
-  catalog: Awaited<ReturnType<typeof conversationRepository.getCatalogEntry>>,
-): Promise<boolean> {
-  if (!catalog) return false;
-  const providerSessionId = String(catalog.providerSessionId || "").trim();
-  if (catalog.system === "codex") {
-    if (!providerSessionId) return true;
-    const job = await enqueueConversationCleanupJob({
-      operation: "codex_archive",
-      system: "codex",
-      conversationKey,
-      instanceID: catalog.instanceID,
-      conversationKind: catalog.kind,
-      libraryID: catalog.libraryID,
-      paperItemID: catalog.paperItemID,
-      providerSessionId,
-    });
-    if (!job) return false;
-    const attempt = await performConversationCleanupJobAttempt(
-      job,
-      async () => {
-        try {
-          await archiveCodexAppServerThread({ threadId: providerSessionId });
-        } catch (error) {
-          if (!/not found|unknown thread|does not exist/i.test(String(error))) {
-            throw error;
-          }
-        }
-      },
-    );
-    if (!attempt.ok) return false;
-    await clearCodexConversationSessionMetadata(
-      conversationKey,
-      providerSessionId,
-      catalog.instanceID,
-    );
-    return true;
-  }
-  if (catalog.system === "claude_code") {
-    const scope = buildClaudeScope({
-      libraryID: catalog.libraryID,
-      kind: catalog.kind,
-      paperItemID: catalog.paperItemID,
-    });
-    if (!catalog.instanceID || (!providerSessionId && !scope.scopeId)) {
-      return !providerSessionId;
-    }
-    const job = await enqueueConversationCleanupJob({
-      operation: "claude_invalidate",
-      system: "claude_code",
-      conversationKey,
-      instanceID: catalog.instanceID,
-      conversationKind: catalog.kind,
-      libraryID: catalog.libraryID,
-      paperItemID: catalog.paperItemID,
-      providerScope: scope,
-      providerSessionId,
-    });
-    if (!job) return false;
-    const attempt = await performConversationCleanupJobAttempt(job, async () =>
-      invalidateClaudeConversationSessionWithinWriteLock(
-        await initAgentSubsystem(),
-        {
-          conversationKey,
-          scope,
-          metadata: {
-            ...(providerSessionId ? { providerSessionId } : {}),
-            instanceID: catalog.instanceID,
-          },
-        },
-      ),
-    );
-    if (!attempt.ok) return false;
-  }
-  return true;
-}
-
-/**
  * Edit the user message in any turn (not just the latest) and retry.
  * Truncates all subsequent turns from memory and storage, updates the
  * user message text, then retries using the currently selected model.
@@ -7566,7 +7573,6 @@ export async function editUserTurnAndRetry(opts: {
     onProviderDispatch,
     contextSource,
     userTimestamp,
-    assistantTimestamp,
     newText,
     selectedTextContexts,
     selectedTexts,
@@ -7712,40 +7718,13 @@ export async function editUserTurnAndRetry(opts: {
   }
 
   if (subsequentPairs.length) {
-    const providerReset = await withConversationWriteLock(
+    const providerReset = await detachRuntimeSessionForResend({
       conversationKey,
-      async () => {
-        if (
-          areConversationWritesFrozen(conversationKey) ||
-          !isConversationWriteGenerationCurrent(
-            conversationKey,
-            conversationGeneration,
-          )
-        ) {
-          return false;
-        }
-        const catalog = await conversationRepository.getCatalogEntry({
-          system: retryStorageSystem,
-          kind:
-            resolveDisplayConversationKind(item) === "paper"
-              ? "paper"
-              : "global",
-          conversationKey,
-        });
-        const detached = await detachProviderForEdit(conversationKey, catalog);
-        if (!detached) return false;
-        if (retryStorageSystem === "codex") {
-          clearCodexNativeReadLedgerForConversation({
-            conversationKey,
-            instanceID: catalog?.instanceID,
-          });
-        }
-        return isConversationWriteGenerationCurrent(
-          conversationKey,
-          conversationGeneration,
-        );
-      },
-    );
+      conversationGeneration,
+      storageSystem: retryStorageSystem,
+      kind:
+        resolveDisplayConversationKind(item) === "paper" ? "paper" : "global",
+    });
     if (!providerReset) {
       appLogger.warn(
         "LLM: editUserTurnAndRetry — provider history could not be detached",
@@ -8474,16 +8453,24 @@ async function buildAgentRuntimeRequest(
             | "xhigh"
             | "max")
         : undefined,
+    codexServiceTier: params.effectiveRequestConfig.codexServiceTier,
+    claudeFastMode:
+      surfaceChoices.claudeFastMode.get(
+        params.surface || resolveSurfaceForMountedItem(params.item),
+      ) || undefined,
     advanced: params.effectiveRequestConfig.advanced,
     // The reader model picked for this runtime in the composer's model menu.
     readerSelection:
       getReaderSelectionForSurface(
         readerRuntimeKeyForSystem(
-          params.effectiveRequestConfig.authMode === "codex_app_server"
-            ? "codex"
-            : params.effectiveRequestConfig.modelProviderLabel === "Claude Code"
-              ? "claude_code"
-              : "upstream",
+          params.conversationSystem ||
+            resolveEffectiveConversationSystem({
+              item: params.item,
+              authMode: params.effectiveRequestConfig.authMode,
+              providerProtocol: params.effectiveRequestConfig.providerProtocol,
+              modelProviderLabel:
+                params.effectiveRequestConfig.modelProviderLabel,
+            }),
         ),
         params.surface || resolveSurfaceForMountedItem(params.item),
       ) || undefined,
@@ -8509,8 +8496,6 @@ async function buildAgentRuntimeRequest(
     },
   };
 }
-
-export const buildAgentRuntimeRequestForTests = buildAgentRuntimeRequest;
 
 function buildAgentEngineDeps(
   currentItem?: Zotero.Item,
@@ -8577,14 +8562,13 @@ function buildAgentEngineDeps(
     getConversationKey,
     buildLLMHistoryMessages,
     buildAgentRuntimeRequest: async (requestParams) => {
-      const runtimeRequest = await buildAgentRuntimeRequest(
-        panelBody && !requestParams.surface
-          ? {
-              ...requestParams,
-              surface: resolveSelectionSurfaceForBody(panelBody),
-            }
-          : requestParams,
-      );
+      const runtimeRequest = await buildAgentRuntimeRequest({
+        ...requestParams,
+        conversationSystem: effectiveConversationSystem,
+        ...(panelBody && !requestParams.surface
+          ? { surface: resolveSelectionSurfaceForBody(panelBody) }
+          : {}),
+      });
       // The agent turn's papers are final here: read their PDF page text
       // while the agent works, so its quote cards can be checked at the end.
       void prewarmQuoteSourcePageText({
@@ -8626,6 +8610,24 @@ function buildAgentEngineDeps(
     normalizePaperContexts,
     includeAutoLoadedPaperContext,
     findLatestRetryPair,
+    detachRuntimeSessionForResend: (conversationKey: number) =>
+      currentItem
+        ? detachRuntimeSessionForResend({
+            conversationKey,
+            conversationGeneration:
+              conversationGeneration ??
+              getConversationWriteGeneration(conversationKey),
+            storageSystem:
+              resolveConversationStorageSystemForItem({
+                item: currentItem,
+                conversationSystem: effectiveConversationSystem,
+              }) || effectiveConversationSystem,
+            kind:
+              resolveDisplayConversationKind(currentItem) === "paper"
+                ? "paper"
+                : "global",
+          })
+        : Promise.resolve(false),
     reconstructRetryPayload,
     isReasoningExpandedByDefault,
     createQueuedRefresh: (refresh) => createQueuedRefresh(refresh, panelBody),
@@ -8748,13 +8750,23 @@ function buildAgentEngineDeps(
     sendChatFallback: sendQuestion,
     // The turn's own system decides, not the saved one: the other chat
     // surface may have switched backend since (surfaceChoices.ts).
-    getAgentRuntime: () =>
-      getEffectiveConversationSystem() === "claude_code"
-        ? (bindClaudeBridgeConversationSystem(
-            getClaudeBridgeRuntime(getCoreAgentRuntime()),
+    getAgentRuntime: () => {
+      const coreRuntime = getCoreAgentRuntime();
+      switch (getEffectiveConversationSystem()) {
+        case "claude_code":
+          return bindClaudeBridgeConversationSystem(
+            getClaudeBridgeRuntime(coreRuntime),
             "claude_code",
-          ) as unknown as ReturnType<typeof getCoreAgentRuntime>)
-        : getCoreAgentRuntime(),
+          ) as unknown as typeof coreRuntime;
+        case "antigravity":
+          return getAntigravityRuntime(
+            coreRuntime,
+          ) as unknown as typeof coreRuntime;
+        default:
+          // Codex turns run natively and never reach the agent engine.
+          return coreRuntime;
+      }
+    },
     maxSelectedImages: MAX_SELECTED_IMAGES,
   };
 }
@@ -9074,12 +9086,10 @@ export async function sendQuestion(
       item,
       conversationSystem: effectiveConversationSystem,
     }) || effectiveConversationSystem;
-  const effectiveRuntimeMode: ChatRuntimeMode =
-    effectiveConversationSystem === "claude_code"
-      ? "agent"
-      : effectiveConversationSystem === "codex"
-        ? "chat"
-        : runtimeMode;
+  const effectiveRuntimeMode = resolveConversationSystemRuntimeMode(
+    effectiveConversationSystem,
+    runtimeMode,
+  );
   if (effectiveRuntimeMode === "agent" && !skipAgentDispatch) {
     try {
       await sendAgentQuestion({
@@ -10059,6 +10069,7 @@ export async function sendQuestion(
     const requestParams = {
       prompt: question,
       context: combinedContext,
+      contextPlacement: contextPlan.contextPlacement,
       history: llmHistory,
       signal: getAbortController(conversationKey)?.signal,
       images: allSendImages.length ? allSendImages : undefined,
@@ -10069,6 +10080,7 @@ export async function sendQuestion(
       authMode: effectiveRequestConfig.authMode,
       providerProtocol: effectiveRequestConfig.providerProtocol,
       reasoning: effectiveRequestConfig.reasoning,
+      serviceTier: effectiveRequestConfig.codexServiceTier,
       temperature: effectiveRequestConfig.advanced?.temperature,
       outputTokenLimit: effectiveRequestConfig.advanced?.outputTokenLimit,
       inputTokenCap: effectiveRequestConfig.advanced?.inputTokenCap,
@@ -10188,6 +10200,7 @@ export async function sendQuestion(
             messages: finalPrepared.messages,
             attachedPastChatText: codexPastChatText || undefined,
             reasoning: effectiveRequestConfig.reasoning,
+            serviceTier: effectiveRequestConfig.codexServiceTier,
             signal: getAbortController(conversationKey)?.signal,
             codexPath: getEffectiveCodexAppServerBinaryPath(
               effectiveRequestConfig.apiBase,
@@ -10604,6 +10617,8 @@ type MountedAssistantView = {
   quoteOverride?: Message["quoteDisplayOverride"];
   /** The web markers the answer was drawn with (see webSourceAnchorsKey). */
   webSourceAnchorsKey: string;
+  /** The figures the answer was drawn with (see answerFigureIndexKey). */
+  answerFiguresKey: string;
   answer?: HTMLElement;
   streaming?: boolean;
   documentId?: string;
@@ -10747,10 +10762,6 @@ function updateMountedReasoningPanel(
   view.reasoningDetails = message.reasoningDetails;
 }
 
-export const createReasoningPanelForTests = createReasoningPanel;
-export const renderReasoningPartForTests = renderReasoningPart;
-export const disposeMountedAssistantViewForTests = disposeMountedAssistantView;
-
 /**
  * What the answer's web markers depend on. An old chat's answers are drawn
  * before their run traces load, so the markers arrive later with the same
@@ -10798,6 +10809,9 @@ function updateMountedAssistantViews(
     )
       return false;
   }
+  const answerFigures = getConversationAnswerFigures(
+    chatHistory.get(getConversationKey(item)) || [],
+  );
   for (const message of messages) {
     const view = views.get(message)!;
     // As the full render: the live events stand in until the run is cached.
@@ -10807,6 +10821,7 @@ function updateMountedAssistantViews(
       : message.pendingAgentTraceEvents || [];
     const webSourceAnchors = getMessageWebSourceAnchors(message, events);
     const anchorsKey = webSourceAnchorsKey(webSourceAnchors);
+    const figuresKey = answerFiguresKeyForText(message.text, answerFigures);
     let interleaved = false;
     if (view.trace) {
       const trace = renderAgentTrace({
@@ -10818,6 +10833,7 @@ function updateMountedAssistantViews(
         previous: view.trace,
         readOnly: isChatPanelReadOnly(body),
         actionSummaryHost: view.actionSummaryHost,
+        answerFigures,
         onInterleavedText: () => {
           interleaved = true;
         },
@@ -10833,7 +10849,8 @@ function updateMountedAssistantViews(
       message.text !== view.text ||
       message.quoteCitations !== view.quoteCitations ||
       message.quoteDisplayOverride !== view.quoteOverride ||
-      anchorsKey !== view.webSourceAnchorsKey
+      anchorsKey !== view.webSourceAnchorsKey ||
+      figuresKey !== view.answerFiguresKey
     ) {
       const expandedQuoteCards = collectExpandedQuoteCardKeys(view.answer);
       if (!view.answer) {
@@ -10856,6 +10873,7 @@ function updateMountedAssistantViews(
         assistantMessage: message,
         pairedUserMessage: view.user,
         webSourceAnchors,
+        answerFigures,
         incremental: true,
         onContentRendered: () =>
           scheduleChatScrollReconciliation(getConversationKey(item), box),
@@ -10865,6 +10883,7 @@ function updateMountedAssistantViews(
       view.quoteCitations = message.quoteCitations;
       view.quoteOverride = message.quoteDisplayOverride;
       view.webSourceAnchorsKey = anchorsKey;
+      view.answerFiguresKey = figuresKey;
       updateStreamingTurnNavigator(body, message);
       if (message.text) {
         view.bubble.classList.toggle("streaming", Boolean(message.streaming));
@@ -10993,6 +11012,7 @@ function renderChatForPanel(
   // closes; they are only hidden from the render.
   const history = filterMessagesInPendingTurns(conversationKey, rawHistory);
   preloadWebSourceAnchors(body, item, history);
+  const answerFigures = getConversationAnswerFigures(rawHistory);
   const requestedRerenders = options.rerenderAssistantMessages;
   const renderedWrappers = requestedRerenders?.size
     ? (Array.from(chatBox.children) as HTMLElement[])
@@ -11168,24 +11188,14 @@ function renderChatForPanel(
     });
   if (useTargetedRerender) {
     // Completion unlocks every paired prompt, including wrappers retained from
-    // the busy render. Their click handlers read this current eligibility.
+    // the busy render, by showing their edit buttons again.
     for (const wrapper of renderedWrappers) {
       if (wrapper.dataset.messageRole !== "user") continue;
       const editable = canEditPromptAt(Number(wrapper.dataset.messageIndex));
-      wrapper
-        .querySelector(".llm-bubble.user")
-        ?.classList.toggle("llm-bubble-editable", editable);
-      // A hidden-body turn carries the edit cue on its expanded questions.
-      if (wrapper.querySelector(".llm-bubble.user")?.hasAttribute("hidden")) {
-        const questionEls = Array.from(
-          wrapper.querySelectorAll(
-            ".llm-user-selected-text-expanded .llm-selected-context-question",
-          ),
-        ) as Element[];
-        for (const questionEl of questionEls) {
-          questionEl.classList.toggle("llm-bubble-editable", editable);
-        }
-      }
+      const editButton = wrapper.querySelector(
+        ".llm-message-action-edit",
+      ) as HTMLElement | null;
+      if (editButton) editButton.hidden = !editable;
     }
   }
   const renderMessageInto = (
@@ -11220,6 +11230,9 @@ function renderChatForPanel(
       );
     }
     let inlineEditEl: HTMLElement | null = null;
+    // Opens the turn's inline edit; set for every prompt that has an answer.
+    let startPromptInlineEdit: ((e: Event) => void) | null = null;
+    let promptEditable = false;
     let responseWebSourceAnchors: readonly WebSourceAnchor[] = [];
 
     if (isUser) {
@@ -12122,15 +12135,13 @@ function renderChatForPanel(
       const canDeletePromptTurn = Boolean(
         hasPromptTurnPair && !assistantPairMsg?.streaming,
       );
-      const startInlineEditFromClick = (e: Event, editSurface: Element) => {
+      const startInlineEditFromClick = (e: Event) => {
         if (
-          !editSurface.classList.contains("llm-bubble-editable") ||
           !item ||
           !isPanelConversationCurrent(body, item) ||
           chatHistory.get(conversationKey)?.some((message) => message.streaming)
         )
           return;
-        if ((e.target as Element | null)?.closest("a, button")) return;
         e.preventDefault();
         e.stopPropagation();
         const win = body.ownerDocument?.defaultView;
@@ -12167,33 +12178,15 @@ function renderChatForPanel(
         // Each question already shows under its own selection above.
         bubble.hidden = true;
         bubble.style.display = "none";
-        // The hidden body no longer carries the edit entry; each expanded
-        // question does.
-        if (hasAssistantPair && !turnRewriteDisabled) {
-          const questionEls = Array.from(
-            wrapper.querySelectorAll(
-              ".llm-user-selected-text-expanded .llm-selected-context-question",
-            ),
-          ) as Element[];
-          for (const questionEl of questionEls) {
-            questionEl.classList.toggle(
-              "llm-bubble-editable",
-              canEditUserPrompt,
-            );
-            questionEl.addEventListener("click", (e: Event) => {
-              e.stopPropagation();
-              startInlineEditFromClick(e, questionEl);
-            });
-          }
-        }
       } else {
         renderUserBubbleContent(bubble, sanitizeText(msg.text || ""), doc);
-        bubble.classList.toggle("llm-bubble-editable", canEditUserPrompt);
-        if (hasAssistantPair && !turnRewriteDisabled) {
-          bubble.addEventListener("click", (e: Event) =>
-            startInlineEditFromClick(e, bubble),
-          );
-        }
+      }
+      // Editing starts only from the footer edit button, so the prompt text
+      // stays free to select and copy.
+      // A busy turn hides the button; completion shows it again.
+      if (!isInlineEditBubble && hasAssistantPair && !turnRewriteDisabled) {
+        startPromptInlineEdit = startInlineEditFromClick;
+        promptEditable = canEditUserPrompt;
       }
       if (hasPromptTurnPair && !readOnly) {
         // A hidden body leaves the turn's chips as the prompt surface.
@@ -12303,6 +12296,7 @@ function renderChatForPanel(
               events: traceEvents,
               readOnly: isChatPanelReadOnly(body),
               actionSummaryHost,
+              answerFigures,
               onTraceMissing:
                 agentRunId && !hasCachedTrace
                   ? () => {
@@ -12348,6 +12342,7 @@ function renderChatForPanel(
               assistantMessage: msg,
               pairedUserMessage: previousUserMessage,
               webSourceAnchors,
+              answerFigures,
               onContentRendered: () => {
                 scheduleChatScrollReconciliation(conversationKey, chatBox);
               },
@@ -12453,6 +12448,7 @@ function renderChatForPanel(
           quoteCitations: msg.quoteCitations,
           quoteOverride: msg.quoteDisplayOverride,
           webSourceAnchorsKey: webSourceAnchorsKey(webSourceAnchors),
+          answerFiguresKey: answerFiguresKeyForText(msg.text, answerFigures),
           reasoning: mountedReasoning,
         });
       }
@@ -12565,7 +12561,10 @@ function renderChatForPanel(
     time.className = "llm-message-time";
     time.textContent = formatTime(msg.timestamp);
     meta.appendChild(time);
-    if (isUser && shouldShowUserFooterCopyAction(msg)) {
+    if (
+      isUser &&
+      (shouldShowUserFooterCopyAction(msg) || startPromptInlineEdit)
+    ) {
       const actions = doc.createElement("div") as HTMLDivElement;
       actions.className = "llm-message-actions";
       appendUserMessageCopyAction({
@@ -12574,6 +12573,21 @@ function renderChatForPanel(
         actions,
         message: msg,
       });
+      if (startPromptInlineEdit) {
+        const startEdit = startPromptInlineEdit;
+        const editButton = appendMessageMetaActionButton({
+          doc,
+          actions,
+          className: "llm-message-action-edit",
+          title: "Edit query",
+        });
+        editButton.dataset.userAction = "edit";
+        editButton.hidden = !promptEditable;
+        editButton.addEventListener("click", (e: Event) => {
+          if (editButton.hidden) return;
+          startEdit(e);
+        });
+      }
       if (actions.childElementCount > 0) {
         meta.appendChild(actions);
       }
@@ -12650,6 +12664,9 @@ function renderChatForPanel(
         });
       }
 
+      // Fork, delete, extras, and expand sit behind a "more" button.
+      const overflow = doc.createElement("span") as HTMLSpanElement;
+      overflow.className = "llm-message-actions-overflow";
       const canShowForkAction =
         !readOnly &&
         actionUserTimestamp > 0 &&
@@ -12664,7 +12681,7 @@ function renderChatForPanel(
         appendMessageMetaActionButton({
           body,
           doc,
-          actions,
+          actions: overflow,
           className: "llm-message-action-fork",
           title: "Fork this turn",
           responseAction: "fork",
@@ -12678,7 +12695,7 @@ function renderChatForPanel(
         appendMessageMetaActionButton({
           body,
           doc,
-          actions,
+          actions: overflow,
           className: "llm-message-action-delete",
           title: "Delete this turn",
           responseAction: "delete",
@@ -12700,7 +12717,7 @@ function renderChatForPanel(
       if (extraAssistantActions.length && extraActionInfo) {
         appendExtraAssistantActionButtons({
           doc,
-          actions,
+          actions: overflow,
           extraActions: extraAssistantActions,
           info: extraActionInfo,
         });
@@ -12710,10 +12727,12 @@ function renderChatForPanel(
         appendAssistantResponseExpandAction({
           body,
           doc,
-          actions,
+          actions: overflow,
           target: actionResponseTarget,
         });
       }
+
+      appendMessageActionsOverflow(doc, actions, overflow);
 
       if (actions.childElementCount > 0) {
         meta.appendChild(actions);

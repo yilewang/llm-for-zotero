@@ -185,6 +185,13 @@ function normalizeContextWindowPayload(args: {
   };
 }
 
+/** An MCP image part's type, or an Anthropic image block's source type. */
+function imageBlockMimeType(block: Record<string, unknown>): string {
+  if (typeof block.mimeType === "string") return block.mimeType;
+  const source = asRecord(block.source);
+  return typeof source.media_type === "string" ? source.media_type : "";
+}
+
 function normalizeToolResultContent(content: unknown): string {
   if (typeof content === "string") {
     return content;
@@ -195,6 +202,11 @@ function normalizeToolResultContent(content: unknown): string {
         const block = asRecord(item);
         if (typeof block.text === "string") {
           return block.text;
+        }
+        // The model sees the image; the trace text names it, not its bytes.
+        if (block.type === "image") {
+          const mimeType = imageBlockMimeType(block);
+          return mimeType ? `[image: ${mimeType}]` : "[image]";
         }
         return JSON.stringify(block);
       })
@@ -510,19 +522,11 @@ export function mapSdkMessageToProviderEvents(raw: unknown): ProviderEvent[] {
     ];
   }
 
-  if (type === "tool_progress") {
-    return [
-      providerEvent,
-      {
-        type: "status",
-        payload: {
-          phase: "tool_progress",
-          ...msg,
-          sessionId,
-        },
-      },
-    ];
-  }
+  // A tool's heartbeat (its elapsed time, every 30 seconds) is not a status
+  // the reader can use: the call's own row and the run's clock already show
+  // the wait, and a Zotero tool reports its real progress itself. As a
+  // status it reached the panel as the bare text "tool_progress".
+  if (type === "tool_progress") return [providerEvent];
 
   if (type === "stream_event") {
     const event = asRecord(msg.event);

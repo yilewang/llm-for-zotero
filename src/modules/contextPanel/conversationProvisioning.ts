@@ -3,6 +3,10 @@ declare const Zotero: any;
 import { getNoteConversation } from "../../services/notes/conversationItem";
 
 import {
+  buildDefaultAntigravityGlobalConversationKey,
+  buildDefaultAntigravityPaperConversationKey,
+} from "../../antigravity/conversationKeys";
+import {
   buildDefaultClaudeGlobalConversationKey,
   buildDefaultClaudePaperConversationKey,
 } from "../../claudeCode/constants";
@@ -26,6 +30,10 @@ import {
 import { resolveConversationStorageSystem } from "../../shared/conversationStorageRouting";
 import type { ConversationSystem } from "../../shared/types";
 import {
+  assertNeverConversationSystem,
+  type RuntimeConversationSystem,
+} from "../../core/conversations/conversationSystems";
+import {
   bindProvisionedConversationKey,
   getConversationKey,
 } from "./conversationIdentity";
@@ -42,8 +50,31 @@ import {
   resolveDisplayConversationKind,
   resolvePreferredConversationSystem,
 } from "./portalScope";
+import { positiveIntOrNull } from "../../core/values";
 
 type ConversationKind = "global" | "paper";
+
+// Each runtime's deterministic default keys for a library chat and a paper chat.
+const RUNTIME_DEFAULT_CONVERSATION_KEY_BUILDERS: Record<
+  RuntimeConversationSystem,
+  {
+    global: (libraryID: number) => number;
+    paper: (paperItemID: number) => number;
+  }
+> = {
+  claude_code: {
+    global: buildDefaultClaudeGlobalConversationKey,
+    paper: buildDefaultClaudePaperConversationKey,
+  },
+  codex: {
+    global: buildDefaultCodexGlobalConversationKey,
+    paper: buildDefaultCodexPaperConversationKey,
+  },
+  antigravity: {
+    global: buildDefaultAntigravityGlobalConversationKey,
+    paper: buildDefaultAntigravityPaperConversationKey,
+  },
+};
 
 // A full item-pane render intentionally starts conversation loading from both
 // the deferred onRender path and onAsyncRender.  Provisioning performs several
@@ -54,12 +85,6 @@ const inFlightConversationProvisions = new Map<
   string,
   Promise<ConversationCatalogEntry | null>
 >();
-
-function normalizePositiveInt(value: unknown): number | null {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.floor(parsed);
-}
 
 function sameRuntimeScope(
   summary: ConversationCatalogEntry | null,
@@ -119,7 +144,7 @@ function resolveProvisionScope(
   paperItemID?: number;
 } | null {
   const noteScope = resolveActiveNoteSession(item);
-  const conversationKey = normalizePositiveInt(
+  const conversationKey = positiveIntOrNull(
     noteScope
       ? resolveConversationKeyForNoteFocus(item, { conversationSystem: system })
       : getConversationKey(item),
@@ -127,7 +152,7 @@ function resolveProvisionScope(
   const kind = resolveDisplayConversationKind(item);
   if (!conversationKey || !kind) return null;
   if (kind === "global") {
-    const libraryID = normalizePositiveInt(item?.libraryID);
+    const libraryID = positiveIntOrNull(item?.libraryID);
     return libraryID
       ? {
           conversationKey,
@@ -137,10 +162,8 @@ function resolveProvisionScope(
       : null;
   }
   const baseItem = resolveConversationBaseItem(item);
-  const paperItemID = normalizePositiveInt(baseItem?.id);
-  const libraryID = normalizePositiveInt(
-    baseItem?.libraryID || item?.libraryID,
-  );
+  const paperItemID = positiveIntOrNull(baseItem?.id);
+  const libraryID = positiveIntOrNull(baseItem?.libraryID || item?.libraryID);
   if (!libraryID || !paperItemID) return null;
   return {
     conversationKey,
@@ -189,7 +212,7 @@ export function resolveConversationStorageSystemForItem(params: {
       ? resolvePreferredConversationSystem({ item: params.item })
       : null) ||
     "upstream";
-  const conversationKey = normalizePositiveInt(
+  const conversationKey = positiveIntOrNull(
     noteScope
       ? resolveConversationKeyForNoteFocus(params.item, {
           conversationSystem: requestedSystem,
@@ -369,13 +392,20 @@ async function provisionConversationEntryUncoalesced(
   if (system === "upstream") {
     return provisionUpstreamConversation(scope);
   }
-  return system === "claude_code"
-    ? provisionClaudeConversation(scope)
-    : provisionCodexConversation(scope);
+  switch (system) {
+    case "claude_code":
+      return provisionClaudeConversation(scope);
+    case "codex":
+      return provisionCodexConversation(scope);
+    case "antigravity":
+      return provisionRuntimeConversationUncoalesced("antigravity", scope);
+    default:
+      return assertNeverConversationSystem(system);
+  }
 }
 
 async function provisionRuntimeConversationUncoalesced(
-  system: "claude_code" | "codex",
+  system: RuntimeConversationSystem,
   scope: {
     conversationKey: number;
     kind: ConversationKind;
@@ -407,10 +437,9 @@ async function provisionRuntimeConversationUncoalesced(
     return rememberProvisionedConversation(scope, ensured) ? ensured : null;
   }
   if (scope.kind === "global") {
-    const expectedKey =
-      system === "claude_code"
-        ? buildDefaultClaudeGlobalConversationKey(scope.libraryID)
-        : buildDefaultCodexGlobalConversationKey(scope.libraryID);
+    const expectedKey = RUNTIME_DEFAULT_CONVERSATION_KEY_BUILDERS[
+      system
+    ].global(scope.libraryID);
     const rememberedKey = isRememberedScopeKey(system, scope);
     if (scope.conversationKey !== expectedKey && !rememberedKey) return null;
     if (!existing && expectedKey !== scope.conversationKey) {
@@ -465,10 +494,9 @@ async function provisionRuntimeConversationUncoalesced(
       : null;
   }
   if (!scope.paperItemID) return null;
-  const expectedPaperKey =
-    system === "claude_code"
-      ? buildDefaultClaudePaperConversationKey(scope.paperItemID)
-      : buildDefaultCodexPaperConversationKey(scope.paperItemID);
+  const expectedPaperKey = RUNTIME_DEFAULT_CONVERSATION_KEY_BUILDERS[
+    system
+  ].paper(scope.paperItemID);
   const rememberedKey = isRememberedScopeKey(system, scope);
   if (scope.conversationKey !== expectedPaperKey && !rememberedKey) return null;
   if (!existing && expectedPaperKey !== scope.conversationKey) {
@@ -585,16 +613,16 @@ export async function provisionDefaultPaperConversation(params: {
   libraryID: number;
   paperItemID: number;
 }): Promise<ConversationCatalogEntry | null> {
-  const libraryID = normalizePositiveInt(params.libraryID);
-  const paperItemID = normalizePositiveInt(params.paperItemID);
+  const libraryID = positiveIntOrNull(params.libraryID);
+  const paperItemID = positiveIntOrNull(params.paperItemID);
   if (!libraryID || !paperItemID) return null;
   await initConversationKeyLedgerStore();
   const conversationKey =
-    params.system === "claude_code"
-      ? buildDefaultClaudePaperConversationKey(paperItemID)
-      : params.system === "codex"
-        ? buildDefaultCodexPaperConversationKey(paperItemID)
-        : paperItemID;
+    params.system === "upstream"
+      ? paperItemID
+      : RUNTIME_DEFAULT_CONVERSATION_KEY_BUILDERS[params.system].paper(
+          paperItemID,
+        );
   // Paper restoration and host loading must share the complete lookup/create
   // decision, including the identity allocated for a retired default key.
   return provisionConversationEntry(params.system, {

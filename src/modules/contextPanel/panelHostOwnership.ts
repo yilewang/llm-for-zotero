@@ -1,5 +1,6 @@
 import { appLogger } from "../../core/logging";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
+import { resolveChatFamilyItemID } from "../../services/notes/scope";
 import {
   resolveActiveNoteSession,
   resolveConversationBaseItem,
@@ -10,11 +11,13 @@ import {
 import { COMPOSER_BOUND_KEYS } from "./composerKeyBindings";
 import { getConversationKey } from "./conversationIdentity";
 import type { ConversationSystem } from "../../shared/types";
+import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import {
   parseSelectionSurface,
   type SelectionSurface,
   type TornSurface,
 } from "./conversationSelection";
+import { positiveIntOrZero } from "../../core/values";
 
 export type PanelHostSurface = "reader" | "library" | "standalone" | "side";
 
@@ -60,11 +63,6 @@ export type PanelOperationLease = {
 const hostBindings = new WeakMap<Element, PanelHostBinding>();
 const loggedVerdicts = new WeakMap<Element, Set<string>>();
 
-function normalizePositiveInt(value: unknown): number {
-  const parsed = Number(value || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
-
 function normalizeTabID(value: unknown): string {
   return typeof value === "string" || typeof value === "number"
     ? `${value}`.trim()
@@ -91,17 +89,15 @@ function getRawBasePaperItemID(item: Zotero.Item | null | undefined): number {
   if (!item) return 0;
   try {
     if ((item as any).isNote?.()) {
-      return normalizePositiveInt(item.parentID);
+      return positiveIntOrZero(item.parentID);
     }
     if (item.isAttachment?.()) {
-      return (
-        normalizePositiveInt(item.parentID) || normalizePositiveInt(item.id)
-      );
+      return positiveIntOrZero(item.parentID) || positiveIntOrZero(item.id);
     }
   } catch (_error) {
     return 0;
   }
-  return normalizePositiveInt(resolveConversationBaseItem(item)?.id);
+  return positiveIntOrZero(resolveConversationBaseItem(item)?.id);
 }
 
 function buildHostIdentity(binding: PanelHostBinding): string {
@@ -133,12 +129,12 @@ function buildLifecycleBinding(
     tabType: normalizedTabType,
     tabID,
     libraryID:
-      normalizePositiveInt(item?.libraryID) ||
-      (!isReader && !item ? normalizePositiveInt(resolveActiveLibraryID()) : 0),
-    rawItemID: normalizePositiveInt(item?.id),
+      positiveIntOrZero(item?.libraryID) ||
+      (!isReader && !item ? positiveIntOrZero(resolveActiveLibraryID()) : 0),
+    rawItemID: positiveIntOrZero(item?.id),
     basePaperItemID: getRawBasePaperItemID(item),
-    noteID: normalizePositiveInt(note?.noteId),
-    noteParentItemID: normalizePositiveInt(note?.parentItemId),
+    noteID: positiveIntOrZero(note?.noteId),
+    noteParentItemID: positiveIntOrZero(note?.parentItemId),
     selectionSurface: "embedded",
   };
 }
@@ -185,11 +181,11 @@ export function bindStandalonePanelHost(
     surface: "standalone",
     tabType: "standalone",
     tabID: "",
-    libraryID: normalizePositiveInt(item?.libraryID),
-    rawItemID: normalizePositiveInt(item?.id),
+    libraryID: positiveIntOrZero(item?.libraryID),
+    rawItemID: positiveIntOrZero(item?.id),
     basePaperItemID: getRawBasePaperItemID(item),
-    noteID: normalizePositiveInt(note?.noteId),
-    noteParentItemID: normalizePositiveInt(note?.parentItemId),
+    noteID: positiveIntOrZero(note?.noteId),
+    noteParentItemID: positiveIntOrZero(note?.parentItemId),
     selectionSurface,
   });
 }
@@ -206,8 +202,8 @@ export function bindSidePanelHost(
     surface: "side",
     tabType: "side",
     tabID: "",
-    libraryID: normalizePositiveInt(item?.libraryID),
-    rawItemID: normalizePositiveInt(item?.id),
+    libraryID: positiveIntOrZero(item?.libraryID),
+    rawItemID: positiveIntOrZero(item?.id),
     basePaperItemID: getRawBasePaperItemID(item),
     noteID: 0,
     noteParentItemID: 0,
@@ -316,8 +312,8 @@ function resolveScopeForItem(
       ? "global"
       : "paper";
   const basePaper = kind === "paper" ? resolveConversationBaseItem(item) : null;
-  const conversationKey = normalizePositiveInt(getConversationKey(item));
-  const libraryID = normalizePositiveInt(item.libraryID);
+  const conversationKey = positiveIntOrZero(getConversationKey(item));
+  const libraryID = positiveIntOrZero(item.libraryID);
   if (!conversationKey || !libraryID) return null;
   return {
     system: note
@@ -327,11 +323,11 @@ function resolveScopeForItem(
     conversationKey,
     kind,
     libraryID,
-    paperItemID: normalizePositiveInt(
+    paperItemID: positiveIntOrZero(
       kind === "note" ? note?.parentItemId : basePaper?.id,
     ),
-    noteID: normalizePositiveInt(note?.noteId),
-    noteParentItemID: normalizePositiveInt(note?.parentItemId),
+    noteID: positiveIntOrZero(note?.noteId),
+    noteParentItemID: positiveIntOrZero(note?.parentItemId),
     explicitGlobalMode,
   };
 }
@@ -339,10 +335,10 @@ function resolveScopeForItem(
 function resolveMountedScope(body: Element): ConversationScopeIdentity | null {
   const root = body.querySelector("#llm-main") as HTMLElement | null;
   if (!root) return null;
-  const conversationKey = normalizePositiveInt(root.dataset.itemId);
-  const libraryID = normalizePositiveInt(root.dataset.libraryId);
-  const noteID = normalizePositiveInt(root.dataset.noteId);
-  const noteParentItemID = normalizePositiveInt(root.dataset.noteParentItemId);
+  const conversationKey = positiveIntOrZero(root.dataset.itemId);
+  const libraryID = positiveIntOrZero(root.dataset.libraryId);
+  const noteID = positiveIntOrZero(root.dataset.noteId);
+  const noteParentItemID = positiveIntOrZero(root.dataset.noteParentItemId);
   const displayedKind = root.dataset.conversationKind;
   const kind = noteID
     ? "note"
@@ -353,15 +349,13 @@ function resolveMountedScope(body: Element): ConversationScopeIdentity | null {
         : null;
   if (!kind || !conversationKey || !libraryID) return null;
   return {
-    system:
-      root.dataset.conversationSystem === "claude_code" ||
-      root.dataset.conversationSystem === "codex"
-        ? root.dataset.conversationSystem
-        : "upstream",
+    system: isRuntimeConversationSystem(root.dataset.conversationSystem)
+      ? root.dataset.conversationSystem
+      : "upstream",
     conversationKey,
     kind,
     libraryID,
-    paperItemID: normalizePositiveInt(root.dataset.basePaperItemId),
+    paperItemID: positiveIntOrZero(root.dataset.basePaperItemId),
     noteID,
     noteParentItemID,
     explicitGlobalMode: displayedKind === "global",
@@ -376,19 +370,19 @@ function scopeBelongsToHost(
     return true;
   }
   if (!binding.libraryID || scope.libraryID !== binding.libraryID) return false;
-  if (binding.noteID) {
-    return (
-      scope.kind === "note" &&
-      scope.noteID === binding.noteID &&
-      scope.noteParentItemID === binding.noteParentItemID
-    );
+  // An opened note keeps its paper's chats (issue #577): a host showing a
+  // paper, or one of its notes, owns that paper's chats and the chats of the
+  // paper's notes. A standalone note owns its own chats.
+  const familyPaperID = binding.noteID
+    ? binding.noteParentItemID
+    : binding.basePaperItemID;
+  if (scope.kind === "note") {
+    return familyPaperID
+      ? scope.noteParentItemID === familyPaperID
+      : Boolean(binding.noteID) && scope.noteID === binding.noteID;
   }
-  if (scope.kind === "note") return false;
   if (scope.kind === "global") return scope.explicitGlobalMode;
-  return (
-    Boolean(binding.basePaperItemID) &&
-    scope.paperItemID === binding.basePaperItemID
-  );
+  return Boolean(familyPaperID) && scope.paperItemID === familyPaperID;
 }
 
 function sameScope(
@@ -427,7 +421,7 @@ export function evaluatePanelOwnership(
       root &&
       !root.dataset.itemId &&
       !root.dataset.conversationKind &&
-      normalizePositiveInt(root.dataset.libraryId) === binding.libraryID
+      positiveIntOrZero(root.dataset.libraryId) === binding.libraryID
     )
       return candidateItem ? "stale-candidate" : "match";
     return "unresolved";
@@ -578,14 +572,11 @@ export function renderPanelOwnershipBlocked(
  * the conversation it is showing and then switches, so the fence must deliver
  * the event instead of destroying it — otherwise the reader has no way out.
  *
- * Both surfaces that render these controls give every button the shared
- * `llm-runtime-system-toggle` class on top of their own
- * (`llm-panel-runtime-system-toggle`, `llm-standalone-runtime-system-toggle`),
- * so the shared class is what this matches. The runtime badge opens a menu
- * (`#llm-runtime-menu`); its options are controls of the same kind.
+ * The runtime badge (`#llm-runtime-mode-toggle`) opens a menu
+ * (`#llm-runtime-menu`); its options are the controls that switch runtime.
  */
 const OWNERSHIP_FENCE_EXEMPT_SELECTOR =
-  "#llm-runtime-mode-toggle, #llm-runtime-menu, .llm-runtime-system-toggle";
+  "#llm-runtime-mode-toggle, #llm-runtime-menu";
 
 function matchesWithin(target: unknown, selector: string): boolean {
   const element = target as {
@@ -649,10 +640,8 @@ export function requireCurrentPanelOwnership(
   if (verdict === "match") return true;
   const root = body.querySelector("#llm-main") as HTMLElement | null;
   if (verdict === "unresolved" && !root?.dataset.handlersInitialized) {
-    const displayedKey = normalizePositiveInt(root?.dataset.itemId);
-    const candidateKey = item
-      ? normalizePositiveInt(getConversationKey(item))
-      : 0;
+    const displayedKey = positiveIntOrZero(root?.dataset.itemId);
+    const candidateKey = item ? positiveIntOrZero(getConversationKey(item)) : 0;
     return !displayedKey || !candidateKey || displayedKey === candidateKey;
   }
   if (verdict === "host-mismatch" || verdict === "unresolved") {
@@ -755,20 +744,13 @@ export function isPanelHostCompatibleWithPaper(
   if (binding.surface === "standalone" || binding.surface === "side") {
     return true;
   }
-  if (binding.noteID) {
-    return (
-      binding.libraryID === normalizePositiveInt(paperItem.libraryID) &&
-      binding.noteID === normalizePositiveInt(paperItem.id)
-    );
-  }
-  return (
-    binding.libraryID === normalizePositiveInt(paperItem.libraryID) &&
-    binding.basePaperItemID === normalizePositiveInt(paperItem.id)
-  );
-}
-
-export function getConversationScopeIdentityForTests(
-  item: Zotero.Item,
-): ConversationScopeIdentity | null {
-  return resolveScopeForItem(item);
+  if (binding.libraryID !== positiveIntOrZero(paperItem.libraryID))
+    return false;
+  // The same family rule as scopeBelongsToHost: a paper and its notes.
+  const familyPaperID = binding.noteID
+    ? binding.noteParentItemID
+    : binding.basePaperItemID;
+  return familyPaperID
+    ? resolveChatFamilyItemID(paperItem.id) === familyPaperID
+    : binding.noteID === positiveIntOrZero(paperItem.id);
 }

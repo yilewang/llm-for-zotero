@@ -38,6 +38,8 @@ import {
   needsPreviewThemeSheet,
   previewSurfaceFor,
 } from "./previewTheme";
+import { isAbsoluteLocalPath, toFileUrl } from "./localPath";
+import { collapseWhitespace, escapeRegExp } from "../core/values";
 
 // =============================================================================
 // Types
@@ -451,14 +453,9 @@ function wrapCopyable(
 function countOccurrences(text: string, pattern: string | RegExp): number {
   const regex =
     typeof pattern === "string"
-      ? new RegExp(escapeRegex(pattern), "g")
+      ? new RegExp(escapeRegExp(pattern), "g")
       : pattern;
   return (text.match(regex) || []).length;
-}
-
-/** Escape special regex characters */
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function normalizeFenceLanguage(raw: string | undefined): string {
@@ -598,26 +595,7 @@ function renderCodeHtml(code: string, lang: string): string {
   return html;
 }
 
-export function __getCodeHighlightCacheStatsForTest(): {
-  size: number;
-  hits: number;
-  misses: number;
-} {
-  return {
-    size: codeHighlightCache.size,
-    hits: codeHighlightCacheHits,
-    misses: codeHighlightCacheMisses,
-  };
-}
-
-export function __resetCodeHighlightCacheForTest(): void {
-  codeHighlightCache.clear();
-  codeHighlightCacheBytes = 0;
-  codeHighlightCacheHits = 0;
-  codeHighlightCacheMisses = 0;
-}
-
-function trimSvgLeadingMetadata(svg: string): string {
+export function trimSvgLeadingMetadata(svg: string): string {
   let result = svg.trim().replace(/^\uFEFF/, "");
   let previous = "";
   while (previous !== result) {
@@ -647,7 +625,7 @@ function hasUnsafeSvgUrl(svg: string): boolean {
   return false;
 }
 
-function encodeBase64Utf8(value: string): string {
+export function encodeBase64Utf8(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
   const chunkSize = 0x8000;
@@ -690,15 +668,6 @@ export function buildSafeSvgMarkup(
 /** An already safe drawing as an image URI. */
 export function svgMarkupToDataUri(svg: string): string {
   return `data:image/svg+xml;base64,${encodeBase64Utf8(svg)}`;
-}
-
-export function buildSafeSvgDataUri(
-  code: string,
-  maxChars = SVG_PREVIEW_MAX_CHARS,
-): string | null {
-  const svg = buildSafeSvgMarkup(code, maxChars);
-  if (!svg) return null;
-  return svgMarkupToDataUri(svg);
 }
 
 function renderMermaidPreview(code: string): string {
@@ -917,7 +886,11 @@ function canOpenInlineDollarMath(text: string, index: number): boolean {
   return Boolean(next && !/\s/.test(next));
 }
 
-function canCloseInlineDollarMath(text: string, index: number): boolean {
+function canCloseInlineDollarMath(
+  text: string,
+  index: number,
+  openIndex: number,
+): boolean {
   if (text[index] !== "$") return false;
   if (isEscapedDelimiter(text, index)) return false;
   if (text[index - 1] === "$") return false;
@@ -925,15 +898,18 @@ function canCloseInlineDollarMath(text: string, index: number): boolean {
   const next = text[index + 1] || "";
   if (!previous || /\s/.test(previous)) return false;
   // In prose, a dollar sign followed by a digit is almost always another
-  // currency amount, not the closing delimiter for math.
-  if (/\d/.test(next)) return false;
+  // currency amount, not the closing delimiter for math; unless what it
+  // closes holds a TeX command ("$\le$70%"), which no amount of money does.
+  if (/\d/.test(next)) {
+    return /\\[a-zA-Z]/.test(text.slice(openIndex + 1, index));
+  }
   return true;
 }
 
 function findClosingInlineDollarMath(text: string, openIndex: number): number {
   for (let index = openIndex + 1; index < text.length; index++) {
     if (text[index] !== "$") continue;
-    if (canCloseInlineDollarMath(text, index)) return index;
+    if (canCloseInlineDollarMath(text, index, openIndex)) return index;
   }
   return -1;
 }
@@ -1258,7 +1234,6 @@ function hasBalancedInlineDelimiter(text: string, delimiter: string): boolean {
 /** Split text into independent blocks for isolated rendering */
 function splitIntoBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
-  const remaining = text;
 
   // First, extract fenced code blocks (they're atomic)
   const codeBlockRegex = /```[ \t]*([^\s`]*)[^\n`]*\n?([\s\S]*?)```/g;
@@ -1538,10 +1513,6 @@ function hasExpectedTableCells(row: string, expectedCells: number): boolean {
   return readTableCells(row).length >= expectedCells;
 }
 
-function normalizeTableLine(line: string): string {
-  return line.trim().replace(/\s+/g, " ");
-}
-
 function collectTableBlock(
   lines: string[],
   startIndex: number,
@@ -1549,10 +1520,10 @@ function collectTableBlock(
   const dividerIndex = findTableDividerIndex(lines, startIndex);
   if (dividerIndex < 0) return null;
 
-  const header = normalizeTableLine(
+  const header = collapseWhitespace(
     lines.slice(startIndex, dividerIndex).join(" "),
   );
-  const divider = normalizeTableLine(lines[dividerIndex] || "");
+  const divider = collapseWhitespace(lines[dividerIndex] || "");
   const expectedCells = Math.max(
     readTableCells(header).length,
     readTableCells(divider).length,
@@ -1564,7 +1535,7 @@ function collectTableBlock(
   let i = dividerIndex + 1;
 
   while (i < lines.length) {
-    const trimmed = normalizeTableLine(lines[i] || "");
+    const trimmed = collapseWhitespace(lines[i] || "");
     if (!trimmed) break;
     if (
       !currentRow &&
@@ -2279,7 +2250,10 @@ function renderInline(text: string): string {
           );
         }
       }
-      const safeSrc = sanitizeMarkdownUrl(trimmedSrc, "image");
+      const safeSrc = sanitizeMarkdownUrl(
+        markdownImageSource(trimmedSrc),
+        "image",
+      );
       if (!safeSrc) return escapeHtml(alt || trimmedSrc);
       // Always render as <img> — works for file://, data:, and http(s):// URLs
       return protect(
@@ -2311,6 +2285,54 @@ function renderInline(text: string): string {
   return result;
 }
 
+/**
+ * The address a Markdown picture loads from. A picture the reply names by its
+ * place on this computer (`![plot](/Users/me/plot.png)`, as an agent does for a
+ * file it saved) loads through a file: URL; anything else is left as written.
+ */
+function markdownImageSource(src: string): string {
+  return isAbsoluteLocalPath(src) ? toFileUrl(src) || src : src;
+}
+
+/**
+ * `![caption](/a folder/plot.png)`: a picture named by a local path that has
+ * spaces in it. Marked reads a link target only up to its first space, and the
+ * folders agents save into are named "KEY - Title", so without this the reply
+ * would show the raw Markdown. A trailing `"title"` stays a title.
+ */
+const LOCAL_IMAGE_WITH_SPACES_PATTERN =
+  /^!\[([^\]\n]*)\]\(\s*((?:\/|[A-Za-z]:[\\/])[^)"\n]*?\s[^)"\n]*?)(?:\s+"([^"\n]*)")?\s*\)/;
+
+function createLocalImageExtension(target: MarkdownRenderTarget) {
+  return {
+    name: "llmLocalImage",
+    level: "inline" as const,
+    start(src: string) {
+      const index = src.indexOf("![");
+      return index >= 0 ? index : undefined;
+    },
+    tokenizer(src: string) {
+      const match = LOCAL_IMAGE_WITH_SPACES_PATTERN.exec(src);
+      if (!match) return undefined;
+      return {
+        type: "llmLocalImage",
+        raw: match[0],
+        alt: match[1],
+        href: match[2].trim(),
+        title: match[3] ?? null,
+      };
+    },
+    renderer(token: { alt?: string; href?: string; title?: string | null }) {
+      return renderMarkdownImage(
+        token.alt || "",
+        token.href || "",
+        token.title,
+        target,
+      );
+    },
+  };
+}
+
 function renderMarkdownImage(
   alt: string,
   href: string,
@@ -2322,7 +2344,10 @@ function renderMarkdownImage(
   if (activeImageResolver) {
     resolvedSrc = activeImageResolver(trimmedHref);
   }
-  const safeSrc = sanitizeMarkdownUrl(resolvedSrc || trimmedHref, "image");
+  const safeSrc = sanitizeMarkdownUrl(
+    resolvedSrc || markdownImageSource(trimmedHref),
+    "image",
+  );
   if (!safeSrc) return escapeHtml(alt || trimmedHref);
 
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
@@ -2511,7 +2536,11 @@ function createMarkedMarkdownRenderer(target: MarkdownRenderTarget): Marked {
     breaks: false,
     gfm: true,
     renderer: createMarkedRenderer(target),
-    extensions: [...mathExtensions, literalTildeExtension],
+    extensions: [
+      ...mathExtensions,
+      literalTildeExtension,
+      createLocalImageExtension(target),
+    ],
     tokenizer: {
       lheading(src) {
         const heading = Tokenizer.prototype.lheading.call(this, src);
@@ -2631,11 +2660,6 @@ function reportMarkedMarkdownFailure(err: unknown): void {
   );
 }
 
-export function __setMarkdownParserDisabledForTest(disabled: boolean): void {
-  markedMarkdownDisabled = disabled;
-  markedMarkdownFailureReported = false;
-}
-
 // =============================================================================
 // Main Export
 // =============================================================================
@@ -2743,25 +2767,6 @@ export function renderMarkdownMemoized(text: string): string {
     renderedMarkdownCacheChars -= oldestKey.length + oldest.length;
   }
   return html;
-}
-
-export function __getRenderedMarkdownCacheStatsForTest(): {
-  size: number;
-  hits: number;
-  misses: number;
-} {
-  return {
-    size: renderedMarkdownCache.size,
-    hits: renderedMarkdownCacheHits,
-    misses: renderedMarkdownCacheMisses,
-  };
-}
-
-export function __resetRenderedMarkdownCacheForTest(): void {
-  renderedMarkdownCache.clear();
-  renderedMarkdownCacheChars = 0;
-  renderedMarkdownCacheHits = 0;
-  renderedMarkdownCacheMisses = 0;
 }
 
 /**

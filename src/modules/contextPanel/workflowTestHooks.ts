@@ -32,21 +32,27 @@ export type WorkflowTestFinalRequestInterceptor = (
   snapshot: WorkflowTestFinalRequestSnapshot,
 ) => Promise<boolean | void> | boolean | void;
 
-export type WorkflowTestHistoryOpenFailure = (target: {
+/**
+ * Makes opening a library chat fail, as a refused open does: true for the
+ * conversation that must not open. Read where a library chat is opened
+ * (`switchGlobalConversation`), so a history row and a runtime switch fail
+ * alike.
+ */
+export type WorkflowTestConversationOpenFailure = (target: {
   system: string;
   conversationKey: number;
 }) => boolean;
 
-let historyOpenFailure: WorkflowTestHistoryOpenFailure | null = null;
+let conversationOpenFailure: WorkflowTestConversationOpenFailure | null = null;
 
-export function setWorkflowTestHistoryOpenFailure(
-  fn: WorkflowTestHistoryOpenFailure | null,
+export function setWorkflowTestConversationOpenFailure(
+  fn: WorkflowTestConversationOpenFailure | null,
 ): void {
-  historyOpenFailure = fn;
+  conversationOpenFailure = fn;
 }
 
-export function getWorkflowTestHistoryOpenFailure(): WorkflowTestHistoryOpenFailure | null {
-  return historyOpenFailure;
+export function getWorkflowTestConversationOpenFailure(): WorkflowTestConversationOpenFailure | null {
+  return conversationOpenFailure;
 }
 
 let sendInterceptor: WorkflowTestSendInterceptor | null = null;

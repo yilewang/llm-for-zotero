@@ -1,30 +1,32 @@
 /**
- * A paper conversation that starts with turns held elsewhere (Inline Ask's
- * "Continue in sidebar"): the turns become real stored messages, the first
- * question carries the selection it was about, and the chat is titled by its
- * first question. Pure: no DOM, no store.
+ * A conversation that starts with turns held elsewhere: the turns become real
+ * stored messages and the chat is titled by its first question. Pure: no
+ * DOM, no store. Two places hand turns over:
+ * - Inline Ask's "Continue in sidebar" (origin "inlineask"): a paper chat
+ *   whose first question carries the selection it was about.
+ * - The standalone window's "Continue as main chat" on a side chat (origin
+ *   "sidechat"): a paper or library chat that links back to the main chat
+ *   the side chat branched from.
  *
- * A Claude Code chat starts a fresh provider session that gets only the
- * typed message, never the stored history; the panel attaches the paper,
- * page, passage and turns to the first sidebar message instead, as an
- * "Inline Ask" transcript chip. A Codex app-server chat needs no chip: its
- * new thread receives the stored messages as injected history. A plain API
- * chat sends them as history on every turn.
+ * A Claude Code or Antigravity chat starts a fresh provider session that
+ * gets only the typed message, never the stored history; the panel attaches
+ * the turns to the next message instead, as a transcript chip ("Inline Ask"
+ * or "Side chat"). A Codex app-server chat needs no chip: its new thread
+ * receives the stored messages as injected history. A plain API chat sends
+ * them as history on every turn.
  */
 import type { StoredChatMessage } from "../../utils/chatStore";
 import type {
   ConversationSystem,
   SelectedTextContext,
 } from "../../shared/types";
+import { assertNeverConversationSystem } from "../../core/conversations/conversationSystems";
 import { normalizeConversationTitleSeed } from "./setupHandlers/controllers/conversationHistoryController";
 import { SIDECHAT_SELECTED_TEXT_MAX_LENGTH } from "./constants";
-import { buildTranscriptContext } from "./sideChatContext";
-
-export type SeededConversationTurn = {
-  role: "user" | "assistant";
-  /** For a question, the text the model got (a quick prompt's full prompt). */
-  text: string;
-};
+import {
+  buildSideChatTranscriptContext,
+  buildTranscriptContext,
+} from "./sideChatContext";
 
 /** The model that wrote the answers, stored on each answer. */
 export type SeededConversationModel = {
@@ -33,39 +35,59 @@ export type SeededConversationModel = {
   providerLabel?: string;
 };
 
-export type SeedPaperConversationInput = {
+export type SeededConversationTurn = {
+  role: "user" | "assistant";
+  /** For a question, the text the model got (a quick prompt's full prompt). */
+  text: string;
+  /** An answer's own model; the input's `model` otherwise. */
+  model?: SeededConversationModel;
+};
+
+/** Where the turns come from; it picks the handover chip's source. */
+export type SeededConversationOrigin = "inlineask" | "sidechat";
+
+export type SeedConversationInput = {
+  origin: SeededConversationOrigin;
+  /** The chat kind to open; a panel showing the other kind moves to it. */
+  kind: "paper" | "global";
   /** The paper the turns are about; a panel on another paper refuses. */
   paperItemId?: number;
-  /** The selection the first question was about. */
-  selectedTextContext: SelectedTextContext;
+  /** The selection the first question was about (Inline Ask). */
+  selectedTextContext?: SelectedTextContext;
   turns: SeededConversationTurn[];
   model?: SeededConversationModel;
+  /**
+   * The chat the turns branched from (a side chat's main chat): the new
+   * chat records a fork link to it, shown after the last seeded answer.
+   */
+  forkSourceConversationKey?: number;
 };
 
 /**
  * Why the panel did not take the turns:
  * - busy: the panel's conversation is answering.
  * - webchat: WebChat chats live on the provider's site.
- * - unavailable: the panel cannot open a paper chat for this paper now.
+ * - unavailable: the panel cannot open a chat of this kind (or for this
+ *   paper) now.
  * - failed: the messages could not be stored.
  */
-export type SeedPaperConversationFailure =
+export type SeedConversationFailure =
   | "busy"
   | "webchat"
   | "unavailable"
   | "failed";
 
-export type SeedPaperConversationResult =
+export type SeedConversationResult =
   | {
       ok: true;
       conversationKey: number;
       /** The turns were attached to the composer for the provider session. */
       handover: boolean;
     }
-  | { ok: false; reason: SeedPaperConversationFailure };
+  | { ok: false; reason: SeedConversationFailure };
 
 /** Why a panel in this state cannot take the turns now, or null. */
-export function seedPaperConversationRefusal(state: {
+export function seedConversationRefusal(state: {
   /** Mounted, not cleaned up, and showing a conversation. */
   panelAlive: boolean;
   noteSession: boolean;
@@ -73,7 +95,7 @@ export function seedPaperConversationRefusal(state: {
   webChat: boolean;
   /** The panel's conversation has a request in flight. */
   answering: boolean;
-}): SeedPaperConversationFailure | null {
+}): SeedConversationFailure | null {
   if (!state.panelAlive || state.noteSession || state.runtimeSwitchInFlight)
     return "unavailable";
   if (state.webChat) return "webchat";
@@ -93,13 +115,55 @@ export function normalizeSeededTurns(
     const questionText = String(question.text || "").trim();
     const answerText = String(answer.text || "").trim();
     if (!questionText || !answerText) continue;
-    pairs.push(
-      { role: "user", text: questionText },
-      { role: "assistant", text: answerText },
-    );
+    const answerTurn: SeededConversationTurn = {
+      role: "assistant",
+      text: answerText,
+    };
+    if (answer.model?.name?.trim()) answerTurn.model = { ...answer.model };
+    pairs.push({ role: "user", text: questionText }, answerTurn);
     index += 1;
   }
   return pairs;
+}
+
+/** The fields seededTurnsFromChatMessages reads from a chat message. */
+export type SeedableChatMessage = {
+  role: string;
+  text: string;
+  streaming?: boolean;
+  compactMarker?: boolean;
+  modelName?: string;
+  modelEntryId?: string;
+  modelProviderLabel?: string;
+};
+
+/**
+ * A chat's finished turns (a side chat's, for Continue as main chat): each
+ * answer keeps the model that wrote it. Streaming and compaction-marker
+ * messages are skipped; normalizeSeededTurns then keeps whole pairs.
+ */
+export function seededTurnsFromChatMessages(
+  messages: readonly SeedableChatMessage[],
+): SeededConversationTurn[] {
+  const turns: SeededConversationTurn[] = [];
+  for (const message of messages) {
+    if (!message || message.streaming || message.compactMarker) continue;
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    const turn: SeededConversationTurn = {
+      role: message.role,
+      text: String(message.text || ""),
+    };
+    const name = String(message.modelName || "").trim();
+    if (message.role === "assistant" && name) {
+      turn.model = { name };
+      if (message.modelEntryId) turn.model.entryId = message.modelEntryId;
+      if (message.modelProviderLabel) {
+        turn.model.providerLabel = message.modelProviderLabel;
+      }
+    }
+    turns.push(turn);
+  }
+  return normalizeSeededTurns(turns);
 }
 
 /**
@@ -107,14 +171,11 @@ export function normalizeSeededTurns(
  * millisecond apart, so the next sidebar message sorts after them.
  */
 export function buildSeededConversationMessages(
-  input: Pick<
-    SeedPaperConversationInput,
-    "selectedTextContext" | "turns" | "model"
-  >,
+  input: Pick<SeedConversationInput, "selectedTextContext" | "turns" | "model">,
   now: number,
 ): StoredChatMessage[] {
   const turns = normalizeSeededTurns(input.turns);
-  const model = input.model?.name?.trim() ? input.model : undefined;
+  const inputModel = input.model?.name?.trim() ? input.model : undefined;
   return turns.map((turn, index): StoredChatMessage => {
     const message: StoredChatMessage = {
       role: turn.role,
@@ -122,9 +183,10 @@ export function buildSeededConversationMessages(
       timestamp: Math.floor(now) - (turns.length - 1 - index),
       runMode: "chat",
     };
-    if (index === 0) {
+    if (index === 0 && input.selectedTextContext) {
       message.selectedTextContexts = [{ ...input.selectedTextContext }];
     }
+    const model = turn.model || inputModel;
     if (turn.role === "assistant" && model) {
       message.modelName = model.name.trim();
       if (model.entryId) message.modelEntryId = model.entryId;
@@ -142,11 +204,8 @@ export function buildSeededConversationTitleSeed(
   return first ? normalizeConversationTitleSeed(first.text) : "";
 }
 
-/** The selected-text source of the handover chip ("Inline Ask"). */
-export const SEEDED_CONVERSATION_HANDOVER_SOURCE = "inlineask" as const;
-
 /**
- * Only a Claude Code chat needs the handover chip: its fresh provider
+ * Only a Claude Code or Antigravity chat needs the handover chip: its fresh provider
  * session gets the typed message alone (the bridge replays stored history
  * only after a failed resume). A Codex app-server chat's new thread gets the
  * stored messages injected (nativeClient buildNativeMessages with
@@ -155,7 +214,19 @@ export const SEEDED_CONVERSATION_HANDOVER_SOURCE = "inlineask" as const;
 export function seededConversationNeedsHandover(
   system: ConversationSystem,
 ): boolean {
-  return system === "claude_code";
+  switch (system) {
+    case "claude_code":
+      return true;
+    // Like Claude Code (D4): a new ACP session starts with no history, so
+    // the seeded turns must ride in the handover chip.
+    case "antigravity":
+      return true;
+    case "codex":
+    case "upstream":
+      return false;
+    default:
+      return assertNeverConversationSystem(system);
+  }
 }
 
 /** Leads the handover when its oldest turns were cut for length. */
@@ -193,25 +264,36 @@ function handoverHeader(context: SelectedTextContext): string {
 }
 
 /**
- * The handover chip's text: the paper, page and selected passage, then the
- * turns as "Q: ..." / "A: ..." blocks. It fits the chip's cap; when it would
- * not, the oldest turns go first, behind an Inline Ask omission marker.
+ * The handover chip, as a selected-text chip of the origin's source:
+ * - inlineask: the paper, page and selected passage, then the turns as
+ *   "Q: ..." / "A: ..." blocks, the oldest cut first behind an Inline Ask
+ *   omission marker when they do not fit the chip's cap;
+ * - sidechat: the turns, as "Add side chat" attaches them.
  */
-export function buildSeededConversationHandover(input: {
-  selectedTextContext: SelectedTextContext;
-  turns: readonly SeededConversationTurn[];
-}): string {
-  const header = handoverHeader(input.selectedTextContext);
+export function buildSeededConversationHandover(
+  input: Pick<SeedConversationInput, "origin" | "selectedTextContext"> & {
+    turns: readonly SeededConversationTurn[];
+  },
+): { text: string; source: SeededConversationOrigin } {
+  const turns = normalizeSeededTurns(input.turns);
+  if (input.origin === "sidechat") {
+    return { text: buildSideChatTranscriptContext(turns), source: "sidechat" };
+  }
+  const header = input.selectedTextContext
+    ? handoverHeader(input.selectedTextContext)
+    : "";
   const separator = header ? "\n\n" : "";
   const room =
     SIDECHAT_SELECTED_TEXT_MAX_LENGTH - header.length - separator.length;
   const transcript = buildTranscriptContext(
-    normalizeSeededTurns(input.turns),
+    turns,
     Math.max(0, room),
     INLINE_ASK_OMITTED_MARKER,
   );
-  if (!transcript) return header;
-  return `${header}${separator}${transcript}`;
+  return {
+    text: transcript ? `${header}${separator}${transcript}` : header,
+    source: "inlineask",
+  };
 }
 
 /** The store operations a seed needs, for one draft conversation. */
@@ -252,7 +334,7 @@ export async function storeSeededConversation(
       throw new Error(`stored ${stored} of ${messages.length} seeded messages`);
     }
   } catch (error) {
-    log("LLM: Failed to store the seeded paper chat", error);
+    log("LLM: Failed to store the seeded chat", error);
     // The messages are question-answer pairs, so each attempted message
     // belongs to a pair whose timestamps are known.
     for (let index = 0; index < attempted; index += 2) {
@@ -271,7 +353,7 @@ export async function storeSeededConversation(
     try {
       await store.setTitle(titleSeed);
     } catch (error) {
-      log("LLM: Failed to title the seeded paper chat", error);
+      log("LLM: Failed to title the seeded chat", error);
     }
   }
   return { ok: true };

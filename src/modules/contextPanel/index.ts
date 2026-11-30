@@ -1,4 +1,9 @@
 import { appLogger } from "../../core/logging";
+import {
+  closeNoteInlineWritingPopup,
+  syncNoteInlineWritingPopup,
+} from "./noteEditing/noteInlineWriting";
+import { syncOpenNoteContext } from "./noteEditing/openNoteContext";
 import { getSidebarLayout } from "./sidebarLayout";
 /**
  * Context Panel Module
@@ -26,25 +31,18 @@ import { getSidebarLayout } from "./sidebarLayout";
 
 import { getLocaleID } from "../../utils/locale";
 import { config, PANE_ID } from "./constants";
-import type { Message, PaperContextRef } from "./types";
-import type { ConversationSystem } from "../../shared/types";
+import type { PaperContextRef } from "./types";
+import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import {
   activeContextPanels,
   unregisterContextPanel,
   activeContextPanelRawItems,
   activeContextPanelStateSync,
-  chatHistory,
   loadedConversationKeys,
   readerContextPanelRegistered,
   setReaderContextPanelRegistered,
   recentReaderSelectionCache,
 } from "./state";
-import { clearConversation as clearStoredConversation } from "../../utils/chatStore";
-import {
-  ATTACHMENT_GC_MIN_AGE_MS,
-  clearOwnerAttachmentRefs,
-  collectAndDeleteUnreferencedBlobs,
-} from "../../utils/attachmentRefStore";
 import { normalizeSelectedText, setStatus } from "./textUtils";
 import { buildUI } from "./buildUI";
 import { setupHandlers } from "./setupHandlers";
@@ -70,16 +68,11 @@ import {
   getActiveContextAttachmentFromTabs,
   getItemSelectionCacheKeys,
   resolvePanelContextLifecycleState,
-  applySelectedTextPreview,
-  getSelectedTextContextEntries,
   getSelectedTextContextQueryForItem,
   updateSelectedTextContextQueryForItem,
   type SelectedTextPageLocation,
 } from "./contextResolution";
-import {
-  getActiveReaderForSelectedTab,
-  refreshLastKnownSelectedTabId,
-} from "../../services/pdf/zoteroReaderTabs";
+import { refreshLastKnownSelectedTabId } from "../../services/pdf/zoteroReaderTabs";
 import {
   clearNoteEditingSelectedText,
   getNoteFocusConversationKey,
@@ -139,6 +132,7 @@ import {
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import { getLockedGlobalConversationKey } from "./prefHelpers";
 import { getEditableSelectionFromDocument } from "./noteSelection";
+import { isShownOnScreen } from "./shownOnScreen";
 import {
   clearCompletedPanelLifecycleSignature,
   hasCompletedPanelLifecycleSignature,
@@ -563,12 +557,11 @@ export function registerReaderContextPanel() {
             ? Number(resolvedState.item.libraryID || 0)
             : 0) ||
           (item ? Number(item.libraryID || 0) : 0);
-        const lockedKey =
-          expectedSystem === "claude_code" || expectedSystem === "codex"
-            ? null
-            : libraryID > 0
-              ? getLockedGlobalConversationKey(libraryID)
-              : null;
+        const lockedKey = isRuntimeConversationSystem(expectedSystem)
+          ? null
+          : libraryID > 0
+            ? getLockedGlobalConversationKey(libraryID)
+            : null;
         const currentKind = panelRoot?.dataset?.conversationKind;
         const currentItemKey = panelRoot?.dataset?.itemId;
         const currentSystem = panelRoot?.dataset?.conversationSystem || "";
@@ -1004,7 +997,7 @@ function createReaderPanelReach(
     for (;;) {
       const current = resolveReaderPopupPanel(event);
       const handle = current ? getPanelHandle(current.body) : undefined;
-      if (handle) return handle.startPaperConversationWithTurns(input);
+      if (handle) return handle.startConversationWithTurns(input);
       if (Date.now() >= deadline) {
         appLogger.warn(
           "LLM: Continue in sidebar found no reader panel to take the chat",
@@ -1668,11 +1661,12 @@ type MainWindowWithNoteEditingTracker = _ZoteroTypes.MainWindow & {
 const noteEditingSelectionTrackingWindows =
   new Set<MainWindowWithNoteEditingTracker>();
 
+/** The note's editors on screen: one in a tab that is not selected is left out. */
 function getNoteEditorDocuments(rootDoc: Document, noteId: number): Document[] {
   const result: Document[] = [];
   for (const editor of Array.from(rootDoc.querySelectorAll("note-editor"))) {
     const noteEditor = editor as Element & { item?: Zotero.Item };
-    if (noteEditor.item?.id !== noteId || !noteEditor.getClientRects().length)
+    if (noteEditor.item?.id !== noteId || !isShownOnScreen(noteEditor))
       continue;
     const doc = (noteEditor.querySelector("iframe") as HTMLIFrameElement | null)
       ?.contentDocument;
@@ -1754,36 +1748,6 @@ function refreshPanelsForConversationKey(conversationKey: number): void {
   }
 }
 
-export function refreshNoteEditingPanelsForNote(noteId: number): number {
-  const normalizedNoteId = Math.floor(Number(noteId || 0));
-  if (!Number.isFinite(normalizedNoteId) || normalizedNoteId <= 0) return 0;
-  let refreshedPanels = 0;
-  for (const [activeBody, syncPanelState] of activeContextPanelStateSync) {
-    if (!(activeBody as Element).isConnected) {
-      unregisterContextPanel(activeBody);
-      continue;
-    }
-    const activeRoot = activeBody.querySelector(
-      "#llm-main",
-    ) as HTMLDivElement | null;
-    const panelNoteId = Number(activeRoot?.dataset.noteId || 0);
-    if (
-      !Number.isFinite(panelNoteId) ||
-      Math.floor(panelNoteId) !== normalizedNoteId
-    ) {
-      continue;
-    }
-    const activeConversationKey = Number(activeRoot?.dataset.itemId || 0);
-    if (Number.isFinite(activeConversationKey) && activeConversationKey > 0) {
-      applySelectedTextPreview(activeBody, Math.floor(activeConversationKey));
-    } else {
-      syncPanelState();
-    }
-    refreshedPanels += 1;
-  }
-  return refreshedPanels;
-}
-
 function refreshTrackedNoteEditingSelection(
   win: MainWindowWithNoteEditingTracker,
 ): void {
@@ -1796,6 +1760,22 @@ function refreshTrackedNoteEditingSelection(
   if (noteId && noteId === tracker.lastNoteId && !docs.length) return;
   for (const doc of docs) tracker.trackSelectionDocument(doc);
   const text = docs.map(getEditableSelectionFromDocument).find(Boolean) || "";
+  syncNoteInlineWritingPopup({ win, noteItem, docs });
+  const mountedChats: Array<{ conversationKey: number; root: HTMLElement }> =
+    [];
+  for (const [body] of activeContextPanelStateSync) {
+    if (
+      !body.isConnected ||
+      (body.ownerDocument?.defaultView as unknown) !== win
+    )
+      continue;
+    const root = body.querySelector("#llm-main") as HTMLElement | null;
+    const conversationKey = Number(root?.dataset.itemId || 0);
+    if (root && conversationKey > 0)
+      mountedChats.push({ conversationKey, root });
+  }
+  for (const key of syncOpenNoteContext({ noteItem, panels: mountedChats }))
+    refreshPanelsForConversationKey(key);
   const keys = new Set<number>();
   for (const [body] of activeContextPanelStateSync) {
     if (!body.isConnected) continue;
@@ -1862,6 +1842,7 @@ export function registerNoteEditingSelectionTracking(
 }
 
 export function unregisterNoteEditingSelectionTracking(win: Window): void {
+  closeNoteInlineWritingPopup(win);
   const trackedWindow = win as MainWindowWithNoteEditingTracker;
   trackedWindow.__llmNoteEditingSelectionTracking?.dispose();
 }
@@ -1870,30 +1851,4 @@ export function unregisterAllNoteEditingSelectionTracking(): void {
   for (const win of [...noteEditingSelectionTrackingWindows]) {
     unregisterNoteEditingSelectionTracking(win);
   }
-}
-
-export function clearConversation(itemId: number) {
-  chatHistory.set(itemId, []);
-  loadedConversationKeys.add(itemId);
-  void clearStoredConversation(itemId).catch((err) => {
-    appLogger.warn("LLM: Failed to clear persisted chat history", err);
-  });
-  void clearOwnerAttachmentRefs("conversation", itemId).catch((err) => {
-    appLogger.warn(
-      "LLM: Failed to clear persisted conversation attachment refs",
-      err,
-    );
-  });
-  void collectAndDeleteUnreferencedBlobs(ATTACHMENT_GC_MIN_AGE_MS).catch(
-    (err) => {
-      appLogger.warn(
-        "LLM: Failed to collect unreferenced attachment blobs",
-        err,
-      );
-    },
-  );
-}
-
-export function getConversationHistory(itemId: number): Message[] {
-  return chatHistory.get(itemId) || [];
 }

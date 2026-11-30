@@ -17,14 +17,18 @@ pref("lastUsedModelEntryId", "");
 pref("readerChoiceAgent", "");
 pref("readerChoiceCodex", "");
 pref("readerChoiceClaude", "");
+pref("readerChoiceAntigravity", "");
 pref("systemPrompt", "");
 pref("showPopupAddText", true);
 pref("showPopupInlineAsk", true);
+pref("noteIncludeUserPrompt", true);
 pref("inlineAskPrompts", "");
 pref("inlineAskDeletedPrompts", "");
 pref("inlineAskModelEntryId", "");
 pref("inlineAskReasoning", "");
 pref("inlineAskTextSize", 100);
+pref("noteInlinePrompts", "");
+pref("noteInlineDeletedPrompts", "");
 pref("semanticScholarApiKey", "");
 pref("temperaturePrimary", "0.3");
 pref("maxTokensPrimary", "4096");
@@ -34,7 +38,7 @@ pref("temperatureTertiary", "0.3");
 pref("maxTokensTertiary", "4096");
 pref("temperatureQuaternary", "0.3");
 pref("maxTokensQuaternary", "4096");
-pref("enableAgentMode", false);
+pref("enableAgentMode", true);
 pref("contextCacheTelemetry", "");
 pref("enableClaudeCodeMode", false);
 pref("agentBackendBridgeUrl", "http://127.0.0.1:19787");
@@ -46,19 +50,26 @@ pref("claudeCodeLegacyDaemonNoticeShown", false);
 pref("claudeCodeLegacyDaemonCheck", true);
 pref("agentClaudeConfigSource", "default");
 pref("agentPermissionMode", "safe");
-pref("claudeCodePermissionMode", "default");
+pref("claudeCodePermissionMode", "auto");
+// Claude Code fast mode, on models that report supportsFastMode.
+pref("claudeCodeFastMode", false);
 pref("claudeCodePermissionModeMigrationDone", false);
 // Complete permission mode for the in-plugin Original Agent. Claude Code and
 // Codex retain their independent native permission profiles.
 pref("originalAgentPermissionMode", "auto");
 pref("originalAgentPermissionModeMigrationDone", false);
 pref("tavilyApiKey", "");
+pref("openalexApiKey", "");
 pref("webAccessProvider", "tavily");
 pref("anysearchApiKey", "");
 pref("conversationSystem", "upstream");
 pref("enableCodexAppServerMode", false);
-pref("codexAppServerModel", "gpt-5.4");
+pref("codexAppServerModel", "");
+pref("codexAppServerCatalogDefaultModel", "");
 pref("codexAppServerReasoning", "auto");
+// Codex speed: "" = Codex's default, "default" = standard, else a tier id.
+pref("codexAppServerServiceTier", "");
+pref("codexDirectServiceTier", "");
 pref("codexAppServerPath", "");
 pref("codexHome", "");
 pref("codexAppServerConversationModeMap", "");
@@ -66,10 +77,9 @@ pref("codexAppServerZoteroMcpToolsEnabled", true);
 pref("codexAppServerNativeApprovalsEnabled", false);
 pref("codexAppServerApprovalsReviewer", "user");
 pref("codexAppServerPermissionProfile", ":read-only");
-pref(
-  "codexAppServerPermissionState",
-  '{"boundary":{"kind":"profile","profileId":":workspace"},"approvalOverride":{"policy":"on-request","reviewer":"user"}}',
-);
+// Empty: Codex uses "Approve for me" when guardian approval is available,
+// and "Ask for approval" otherwise (permissionProfiles.ts).
+pref("codexAppServerPermissionState", "");
 pref("codexAppServerPermissionStateMigrationDone", false);
 pref("codexNativeSkillMode", "native");
 pref("codexNativeSkillRoutingMode", "hybrid");
@@ -78,6 +88,15 @@ pref("codexAppServerPaperConversationMap", "");
 pref("codexAppServerLastAllocatedConversationKeyMap", "");
 pref("codexAppServerLastAllocatedGlobalConversationKey", 0);
 pref("codexAppServerLastAllocatedPaperConversationKey", 0);
+pref("enableAntigravityMode", false);
+pref("addedRuntimeSystems", "");
+pref("antigravityConversationModeMap", "");
+pref("antigravityGlobalConversationMap", "");
+pref("antigravityLastAllocatedConversationKeyMap", "");
+pref("antigravityPermissionMode", "auto");
+pref("antigravityRuntimeModel", "");
+pref("antigravityThoughtLevel", "");
+pref("antigravityBinaryPath", "");
 pref("claudeCodeConversationModeMap", "");
 pref("claudeCodeGlobalConversationMap", "");
 pref("claudeCodePaperConversationMap", "");

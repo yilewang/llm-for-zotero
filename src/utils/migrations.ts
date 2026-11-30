@@ -276,10 +276,16 @@ function migrateAttachmentsVaultRelative(): void {
 export function migrateClaudePermissionMode(): void {
   if (Zotero.Prefs.get(PREF_CLAUDE_PERMISSION_MODE_MIGRATION, true)) return;
 
-  if (!hasUserPref(PREF_CLAUDE_PERMISSION_MODE)) {
-    const legacyValue = hasUserPref(PREF_LEGACY_AGENT_PERMISSION_MODE)
-      ? Zotero.Prefs.get(PREF_LEGACY_AGENT_PERMISSION_MODE, true)
-      : undefined;
+  // Only an explicit legacy choice is carried over; without one the
+  // shipped default applies.
+  if (
+    !hasUserPref(PREF_CLAUDE_PERMISSION_MODE) &&
+    hasUserPref(PREF_LEGACY_AGENT_PERMISSION_MODE)
+  ) {
+    const legacyValue = Zotero.Prefs.get(
+      PREF_LEGACY_AGENT_PERMISSION_MODE,
+      true,
+    );
     Zotero.Prefs.set(
       PREF_CLAUDE_PERMISSION_MODE,
       legacyValue === "yolo" ? "bypassPermissions" : "default",
@@ -341,9 +347,4 @@ export async function runDeferredLegacyMigrations(): Promise<void> {
   await migrateMineruContentMdCleanup();
   // Run manifest build in background — non-blocking
   migrateMineruManifestBuild().catch(() => {});
-}
-
-export async function runLegacyMigrations(): Promise<void> {
-  runStartupPreferenceMigrations();
-  await runDeferredLegacyMigrations();
 }

@@ -1,6 +1,7 @@
 /**
- * The one rule for the ids inside quote and citation tokens: `[[quote:ID]]`,
- * `[[quote-occurrence:ID]]` and `[[cite:ID]]`. An id is letters, digits and
+ * The one rule for the ids inside quote, citation and figure tokens:
+ * `[[quote:ID]]`, `[[quote-occurrence:ID]]`, `[[cite:ID]]` and
+ * `[[figure:ID]]`. An id is letters, digits and
  * `. _ : -`. Host-minted ids (`Q_` and `QO_` plus base36) fit it, and so do
  * the ids a model writes for a plan document, such as `Q1.a` or `p:1`.
  *
@@ -15,7 +16,7 @@ export const QUOTE_ID_SOURCE = `[${QUOTE_ID_CHARSET}]+`;
 const QUOTE_ID_EXACT = new RegExp(`^${QUOTE_ID_SOURCE}$`);
 const NOT_QUOTE_ID_CHARACTER = new RegExp(`[^${QUOTE_ID_CHARSET}]`, "g");
 
-export type QuoteTokenKind = "quote" | "quote-occurrence" | "cite";
+export type QuoteTokenKind = "quote" | "quote-occurrence" | "cite" | "figure";
 
 /** Whether `value` is a whole id under the rule. */
 export function isQuoteTokenId(value: string): boolean {

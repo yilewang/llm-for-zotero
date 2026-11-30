@@ -17,6 +17,7 @@ import { resolveContextAttachmentSupportFromMetadata } from "../../../../service
 import { getContextSourceModeBadgeLabel } from "../../../../services/paperContent/contextSourceModes";
 import {
   browseAllItemCandidates,
+  listOpenTabPaperCandidates,
   normalizePaperSearchText,
   parseAtSearchToken,
   searchAllItemCandidates,
@@ -37,7 +38,7 @@ import {
 } from "../../../mineruTagIndex";
 import type { PaperContextRef, TagContextRef } from "../../types";
 import {
-  buildReferenceSelectorTagIndexItems,
+  applyReferenceSelectorDefaultSections,
   buildReferenceSelectorTagViewModel,
   buildReferenceSelectorViewModel,
   collectReferenceSelectorCollectionGroups,
@@ -52,18 +53,18 @@ import {
   isReferenceSelectorDirectSelection,
   isReferenceSelectorGroupExpanded,
   isReferenceSelectorSelected,
-  referenceSelectorCollectionMatchesFilter,
   resetReferenceSelectorReferenceFilters,
   resolveReferenceSelectorAttachmentSelectionState,
+  setReferenceSelectorCollapsedSections,
   setReferenceSelectorCollections,
   setReferenceSelectorFolderScope,
+  setReferenceSelectorOpenTabs,
   setReferenceSelectorSearchResults,
   toggleReferenceSelectorCollectionExpanded,
   toggleReferenceSelectorGroupExpanded,
   type ReferenceSelectionState,
   type ReferenceSelectorFolderScope,
   type ReferenceSelectorRow,
-  type ReferenceSelectorTagIndexItem,
   type ReferenceSelectorViewModel,
 } from "../../referenceSelector/model";
 import {
@@ -75,6 +76,7 @@ import {
   REFERENCE_SELECTOR_VIEWPORT_MARGIN,
   type ReferenceSelectorPanelKey,
 } from "../../referenceSelector/panelLayout";
+import { getOpenReaderTabAttachmentIds } from "../../../../services/pdf/zoteroReaderTabs";
 
 type StatusLevel = ContextSelectionStatusLevel;
 type ActiveSlashToken = PaperSearchSlashToken;
@@ -98,14 +100,7 @@ type PickerIconName =
   | "tag";
 type PaperPickerFolderScope = ReferenceSelectorFolderScope;
 type PaperPickerPanelKey = ReferenceSelectorPanelKey;
-export type PaperPickerTagIndexItem = ReferenceSelectorTagIndexItem;
 type PaperPickerRow = ReferenceSelectorRow;
-
-export function buildPaperPickerTagIndexItems(
-  groups: readonly PaperSearchGroupCandidate[],
-): PaperPickerTagIndexItem[] {
-  return buildReferenceSelectorTagIndexItems(groups);
-}
 
 export function filterPaperPickerGroupsForTagView(
   groups: readonly PaperSearchGroupCandidate[],
@@ -223,10 +218,19 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
   let referenceSelectorState = createReferenceSelectorState();
   let paperPickerRequestSeq = 0;
   let paperPickerDebounceTimer: number | null = null;
+  // The starting folds are chosen once per opening, from the open tabs.
+  let paperPickerSectionDefaultsApplied = false;
   const panelLayout = createReferenceSelectorPanelLayout({
     paperPicker,
     paperPickerList,
     getMode: () => referenceSelectorState.mode,
+    getOpenTabCount: () =>
+      referenceSelectorState.mode === "empty"
+        ? 0
+        : referenceSelectorState.openTabs.length,
+    getCollapsedSections: () => referenceSelectorState.collapsedSections,
+    setCollapsedSections: (sections) =>
+      setReferenceSelectorCollapsedSections(referenceSelectorState, sections),
     render: () => renderPaperPicker(),
   });
 
@@ -255,6 +259,7 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
 
   const resetPaperPickerState = () => {
     referenceSelectorState = createReferenceSelectorState();
+    paperPickerSectionDefaultsApplied = false;
     panelLayout.reset();
   };
 
@@ -797,7 +802,7 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         includeAutomatic: tag.includeAutomatic,
       });
     }
-    if (row.kind === "attachment") {
+    if (row.kind === "attachment" || row.kind === "openTab") {
       return selectPaperPickerAttachment(
         row.itemId,
         row.attachmentIndex,
@@ -915,7 +920,7 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
       }
       return;
     }
-    if (activeRow.kind === "tag") return;
+    if (activeRow.kind === "tag" || activeRow.kind === "openTab") return;
     const group = getPaperPickerGroupByItemId(activeRow.itemId);
     if (
       group &&
@@ -1669,6 +1674,130 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
     return tagPanel;
   };
 
+  /** Open-tab papers not yet in context, as their tabs' attachment items. */
+  const getOpenTabItemsToAdd = (): Zotero.Item[] => {
+    const selectedNoteContextItemIds = getSelectedNoteContextItemIds();
+    const items: Zotero.Item[] = [];
+    for (const openTab of referenceSelectorState.openTabs) {
+      const group = getPaperPickerGroupByItemId(openTab.itemId);
+      const attachment = group?.attachments[openTab.attachmentIndex];
+      if (!group || !attachment) continue;
+      const state = getPaperPickerAttachmentSelectionState(
+        group,
+        attachment,
+        selectedNoteContextItemIds,
+      );
+      if (isReferenceSelectorSelected(state)) continue;
+      const zoteroItem = Zotero.Items.get(attachment.contextItemId);
+      if (zoteroItem) items.push(zoteroItem);
+    }
+    return items;
+  };
+
+  const addAllOpenTabsAsContext = (): void => {
+    const items = getOpenTabItemsToAdd();
+    if (!items.length) return;
+    deps.log("LLM: Paper picker added all open tabs", { count: items.length });
+    addZoteroItemsAsPaperContext(items);
+    refreshPaperPickerAfterContextSelection({
+      preserveReferenceScroll: true,
+      skipActiveScroll: true,
+    });
+  };
+
+  const toggleOpenTabsCollapsed = (): void => {
+    const next = new Set(referenceSelectorState.collapsedSections);
+    if (next.has("openTabs")) next.delete("openTabs");
+    else next.add("openTabs");
+    setReferenceSelectorCollapsedSections(referenceSelectorState, next);
+    referenceSelectorState.activeRowIndex = 0;
+    renderPaperPicker({ preserveReferenceScroll: true });
+  };
+
+  const createOpenTabsSection = (ownerDoc: Document): HTMLElement | null => {
+    const openTabs = referenceSelectorState.openTabs;
+    if (!openTabs.length) return null;
+    const collapsed = referenceSelectorState.collapsedSections.has("openTabs");
+    const section = createElement(
+      ownerDoc,
+      "div",
+      `llm-paper-picker-open-tabs-panel${
+        collapsed ? " llm-paper-picker-panel-collapsed" : ""
+      }`,
+    );
+    applyPaperPickerPanelHeight(section, "openTabs");
+    const header = createElement(
+      ownerDoc,
+      "div",
+      "llm-paper-picker-open-tabs-header",
+    );
+    const toggle = createElement(
+      ownerDoc,
+      "button",
+      "llm-paper-picker-panel-toggle",
+      {
+        textContent: collapsed ? "›" : "▾",
+        title: collapsed ? t("Expand panel") : t("Collapse panel"),
+      },
+    );
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    const canAdd = getOpenTabItemsToAdd().length > 0;
+    const addAll = createElement(
+      ownerDoc,
+      "button",
+      "llm-paper-picker-open-tabs-add-all",
+      {
+        textContent: canAdd ? t("Add all") : t("All added"),
+        title: t("Add every open paper as context"),
+      },
+    );
+    addAll.type = "button";
+    addAll.disabled = !canAdd;
+    addAll.addEventListener("mousedown", (event: Event) => {
+      const mouse = event as MouseEvent;
+      if (typeof mouse.button === "number" && mouse.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      addAllOpenTabsAsContext();
+    });
+    header.append(
+      toggle,
+      createElement(ownerDoc, "span", "llm-paper-picker-open-tabs-title", {
+        textContent: t("Open tabs"),
+      }),
+      addAll,
+      createElement(ownerDoc, "span", "llm-paper-picker-open-tabs-count", {
+        textContent: String(openTabs.length),
+      }),
+    );
+    header.addEventListener("mousedown", (event: Event) => {
+      const mouse = event as MouseEvent;
+      if (typeof mouse.button === "number" && mouse.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleOpenTabsCollapsed();
+    });
+    for (const target of [header, addAll]) {
+      target.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+    }
+    if (!collapsed) {
+      section.appendChild(
+        createPaperPickerPanelSeparator(ownerDoc, "openTabs", section),
+      );
+    }
+    section.appendChild(header);
+    if (!collapsed) {
+      section.appendChild(
+        createElement(ownerDoc, "div", "llm-paper-picker-open-tabs-rows"),
+      );
+    }
+    return section;
+  };
+
   const renderPaperPicker = (options: PaperPickerRenderOptions = {}) => {
     if (!paperPicker || !paperPickerList) return;
     const ownerDoc = body.ownerDocument;
@@ -1735,6 +1864,11 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
     };
 
     const rowHost = createElement(ownerDoc, "div", "llm-paper-picker-row-host");
+    const openTabsSection = createOpenTabsSection(ownerDoc);
+    const openTabsRowHost =
+      (openTabsSection?.querySelector(
+        ".llm-paper-picker-open-tabs-rows",
+      ) as HTMLElement | null) || null;
     const renderedOptions: HTMLElement[] = [];
     const referencesCollapsed =
       referenceSelectorState.mode === "browse" &&
@@ -1750,6 +1884,9 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         }`,
       );
       applyPaperPickerPanelHeight(main, "references");
+      const topEdgeHandle = panelLayout.createTopEdgeHandle(ownerDoc);
+      if (topEdgeHandle) shell.append(topEdgeHandle);
+      if (openTabsSection) shell.append(openTabsSection);
       shell.append(
         renderPaperPickerFolderPanel(ownerDoc, viewModel.allBrowseGroups),
         main,
@@ -1777,7 +1914,13 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         "llm-paper-picker-main llm-paper-picker-main-full",
       );
       main.append(rowHost);
-      paperPickerList.appendChild(main);
+      if (openTabsSection) {
+        const shell = createElement(ownerDoc, "div", "llm-paper-picker-shell");
+        shell.append(openTabsSection, main);
+        paperPickerList.appendChild(shell);
+      } else {
+        paperPickerList.appendChild(main);
+      }
     }
 
     const appendActionCell = (
@@ -1824,7 +1967,10 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
       });
     };
 
-    if (shouldRenderReferenceRows && !referenceSelectorState.rows.length) {
+    if (
+      shouldRenderReferenceRows &&
+      !referenceSelectorState.rows.some((row) => row.kind !== "openTab")
+    ) {
       rowHost.appendChild(
         createElement(ownerDoc, "div", "llm-paper-picker-empty", {
           textContent:
@@ -1837,8 +1983,11 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
       );
     }
 
-    if (shouldRenderReferenceRows) {
+    {
       referenceSelectorState.rows.forEach((row, rowIndex) => {
+        const rowParent = row.kind === "openTab" ? openTabsRowHost : rowHost;
+        if (!rowParent) return;
+        if (row.kind !== "openTab" && !shouldRenderReferenceRows) return;
         const option = createElement(
           ownerDoc,
           "div",
@@ -1847,9 +1996,11 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
               ? "llm-paper-picker-attachment-row"
               : row.kind === "paper"
                 ? "llm-paper-picker-group-row"
-                : row.kind === "collection"
-                  ? "llm-paper-picker-group-row llm-paper-picker-collection-row"
-                  : "llm-paper-picker-group-row llm-paper-picker-tag-row"
+                : row.kind === "openTab"
+                  ? "llm-paper-picker-group-row llm-paper-picker-open-tab-row"
+                  : row.kind === "collection"
+                    ? "llm-paper-picker-group-row llm-paper-picker-collection-row"
+                    : "llm-paper-picker-group-row llm-paper-picker-tag-row"
           }`,
         );
         option.setAttribute("role", "option");
@@ -1868,11 +2019,16 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         let rowSelectionState: ReferenceSelectionState = "none";
         let rowSelected = false;
 
-        if (item && (row.kind === "paper" || row.kind === "attachment")) {
+        if (
+          item &&
+          (row.kind === "paper" ||
+            row.kind === "attachment" ||
+            row.kind === "openTab")
+        ) {
           const group = getPaperPickerGroupByItemId(row.itemId);
           if (group) {
             const attachments =
-              row.kind === "attachment"
+              row.kind === "attachment" || row.kind === "openTab"
                 ? [group.attachments[row.attachmentIndex]].filter(Boolean)
                 : group.attachments;
             rowSelectionState = getPaperPickerAttachmentSelectionStateForRow(
@@ -1972,6 +2128,51 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
             rowIndex,
             isTagSelected,
             isTagSelected ? t("Remove tag context") : t("Add tag as context"),
+          );
+        } else if (row.kind === "openTab") {
+          const group = getPaperPickerGroupByItemId(row.itemId);
+          const attachment = group?.attachments[row.attachmentIndex];
+          if (!group || !attachment) return;
+          const rowMain = createElement(
+            ownerDoc,
+            "div",
+            "llm-paper-picker-group-row-main llm-paper-picker-cell-title",
+          );
+          const titleLine = createElement(
+            ownerDoc,
+            "div",
+            "llm-paper-picker-group-title-line",
+          );
+          titleLine.append(
+            createPickerIcon(
+              ownerDoc,
+              resolvePickerKindIcon(resolvePickerAttachmentKind(attachment)),
+            ),
+            createElement(ownerDoc, "span", "llm-paper-picker-title", {
+              textContent: group.title,
+              title: group.title,
+            }),
+          );
+          rowMain.append(
+            titleLine,
+            createPaperPickerMetaLine(group.firstCreator, group.year),
+          );
+          option.append(rowMain);
+          appendActionCell(
+            option,
+            rowIndex,
+            rowSelected,
+            getPaperPickerAttachmentSelectionTitle(rowSelectionState),
+            () =>
+              selectPaperPickerAttachment(
+                row.itemId,
+                row.attachmentIndex,
+                "attachment",
+                {
+                  preserveReferenceScroll: true,
+                  skipActiveScroll: true,
+                },
+              ),
           );
         } else if (row.kind === "paper") {
           const group = getPaperPickerGroupByItemId(row.itemId);
@@ -2116,6 +2317,7 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
           selectPaperPickerRowAt(rowIndex, {
             preserveReferenceScroll:
               row.kind === "attachment" ||
+              row.kind === "openTab" ||
               (!!group && group.attachments.length > 0),
           });
         });
@@ -2123,11 +2325,17 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
           event.preventDefault();
           event.stopPropagation();
         });
-        rowHost.appendChild(option);
-        renderedOptions.push(option);
+        rowParent.appendChild(option);
+        renderedOptions[rowIndex] = option;
       });
     }
     showPaperPicker();
+    // The section was sized from an estimated row height; once the real
+    // rows are drawn, redraw at their measured height (first open only).
+    if (openTabsSection && panelLayout.measureOpenTabRows(openTabsSection)) {
+      renderPaperPicker(options);
+      return;
+    }
     if (
       options.preserveReferenceScroll &&
       typeof preservedReferenceScrollTop === "number"
@@ -2184,29 +2392,48 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         closePaperPicker();
         return;
       }
+      const openTabAttachmentIds = getOpenReaderTabAttachmentIds();
       if (!normalizePaperSearchText(activeSlashToken.query)) {
-        const collections = await browseAllItemCandidates(libraryID);
+        const [collections, openTabs] = await Promise.all([
+          browseAllItemCandidates(libraryID),
+          listOpenTabPaperCandidates(libraryID, openTabAttachmentIds),
+        ]);
         if (requestId !== paperPickerRequestSeq) return;
         if (!getActiveAtToken()) {
           closePaperPicker();
           return;
         }
         setPaperPickerCollections(collections);
+        setReferenceSelectorOpenTabs(referenceSelectorState, openTabs);
+        if (!paperPickerSectionDefaultsApplied) {
+          applyReferenceSelectorDefaultSections(
+            referenceSelectorState,
+            getOpenTabItemsToAdd().length > 0,
+          );
+          paperPickerSectionDefaultsApplied = true;
+        }
         referenceSelectorState.activeRowIndex = 0;
         renderPaperPicker();
         return;
       }
-      const [paperResults, collectionResults, tagResults] = await Promise.all([
-        searchAllItemCandidates(libraryID, activeSlashToken.query, 20),
-        searchCollectionCandidates(libraryID, activeSlashToken.query),
-        searchTagCandidates(libraryID, activeSlashToken.query),
-      ]);
+      const [paperResults, collectionResults, tagResults, openTabs] =
+        await Promise.all([
+          searchAllItemCandidates(libraryID, activeSlashToken.query, 20),
+          searchCollectionCandidates(libraryID, activeSlashToken.query),
+          searchTagCandidates(libraryID, activeSlashToken.query),
+          listOpenTabPaperCandidates(
+            libraryID,
+            openTabAttachmentIds,
+            activeSlashToken.query,
+          ),
+        ]);
       if (requestId !== paperPickerRequestSeq) return;
       if (!getActiveAtToken()) {
         closePaperPicker();
         return;
       }
       setPaperPickerSearchResults(paperResults, collectionResults, tagResults);
+      setReferenceSelectorOpenTabs(referenceSelectorState, openTabs);
       referenceSelectorState.activeRowIndex = 0;
       renderPaperPicker();
     };

@@ -8,6 +8,7 @@ import type {
   SelectedTextSource,
   TagContextRef,
 } from "../../shared/types";
+import { isConversationSystem } from "../../core/conversations/conversationSystems";
 
 type TextSanitizer = (value: string) => string;
 
@@ -159,15 +160,28 @@ export function normalizeSelectedTextContexts(
         : undefined;
     const rawPageLabel = normalizeText(typed.pageLabel, sanitize);
     const userQuery = normalizeSelectedTextUserQuery(typed.userQuery, sanitize);
+    const answerWords =
+      typeof typed.answerWords === "string" ? typed.answerWords : "";
+    const occurrence = typed.noteOccurrence as
+      | { index?: unknown; count?: unknown }
+      | undefined;
+    const occurrenceIndex = normalizePositiveInt(occurrence?.index);
+    const occurrenceCount = normalizePositiveInt(occurrence?.count);
     out.push({
       text,
       source,
       paperContext,
       noteContext,
+      ...(occurrenceIndex &&
+      occurrenceCount &&
+      occurrenceIndex <= occurrenceCount
+        ? { noteOccurrence: { index: occurrenceIndex, count: occurrenceCount } }
+        : {}),
       contextItemId,
       pageIndex,
       // Only a stored label; none is guessed from the page index.
       pageLabel: rawPageLabel || undefined,
+      ...(answerWords ? { answerWords } : {}),
       // Absent, not undefined, when empty (D1).
       ...(userQuery ? { userQuery } : {}),
     });
@@ -313,7 +327,7 @@ export function normalizeAttachmentContentHash(
   return /^[a-f0-9]{64}$/.test(normalized) ? normalized : undefined;
 }
 
-function normalizePaperContentSourceMode(
+export function normalizePaperContentSourceMode(
   value: unknown,
 ): PaperContentSourceMode | undefined {
   if (typeof value !== "string") return undefined;
@@ -483,8 +497,7 @@ export function normalizeAttachedConversationRefs(
     if (!entry || typeof entry !== "object") continue;
     const typed = entry as Record<string, unknown>;
     const system = typed.system;
-    if (system !== "upstream" && system !== "claude_code" && system !== "codex")
-      continue;
+    if (!isConversationSystem(system)) continue;
     const conversationKey = normalizePositiveInt(typed.conversationKey);
     const libraryID = normalizePositiveInt(typed.libraryID);
     if (!conversationKey || !libraryID) continue;

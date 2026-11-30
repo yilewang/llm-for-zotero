@@ -20,25 +20,19 @@ import {
   getOpenAIReasoningProfileForModel,
   getQwenReasoningProfileForModel,
   getReasoningDefaultLevelForModel,
-  getRuntimeReasoningOptionsForModel,
   getThinkingSwitchProfileForModel,
   supportsReasoningForModel,
   withGeminiThoughtSummaries,
 } from "./reasoningProfiles";
 import type {
-  ReasoningProvider,
   ReasoningLevel,
   OpenAIReasoningEffort,
-  OpenAIReasoningProfile,
-  GeminiThinkingParam,
-  GeminiThinkingValue,
   GeminiReasoningOption,
   GeminiReasoningProfile,
   AnthropicAdaptiveEffort,
   AnthropicThinkingMode,
   AnthropicReasoningProfile,
   QwenReasoningProfile,
-  RuntimeReasoningOption,
 } from "./reasoningProfiles";
 import type {
   ChatMessage,
@@ -53,11 +47,8 @@ import type {
 } from "../shared/llm";
 export type {
   ChatMessage,
-  ImageContent,
-  MessageContent,
   ReasoningConfig,
   ReasoningEvent,
-  TextContent,
   UsageStats,
   ModelTurnCompletion,
   ModelTurnOutcome,
@@ -112,6 +103,13 @@ import {
   resolveModelInputTokenLimit,
   type InputCapResult,
 } from "./modelInputCap";
+import {
+  documentContextEntry,
+  isDocumentContextPart,
+  placeDocumentContext,
+  type DocumentContextPlacement,
+  type RequestMessage,
+} from "./documentContextMessages";
 import { resolveProviderCapabilities } from "../providers";
 import {
   anthropicPromptTokens,
@@ -140,6 +138,7 @@ import {
 } from "../codexAuth/auth";
 import {
   assertCodexDirectModelAvailable,
+  buildCodexDirectServiceTierPayload,
   sanitizeCodexDirectReasoningConfig,
 } from "../codexAuth/modelCatalog";
 import {
@@ -166,6 +165,11 @@ export type ChatFileAttachment = {
 export type ChatParams = {
   prompt: string;
   context?: string;
+  /**
+   * Where the context goes in the conversation. Missing means the same
+   * context is sent on every turn ("conversation").
+   */
+  contextPlacement?: DocumentContextPlacement;
   history?: ChatMessage[];
   signal?: AbortSignal;
   /** Base64 data URL of an image to include with the prompt (legacy single-image field) */
@@ -182,6 +186,11 @@ export type ChatParams = {
   authMode?: ModelProviderAuthMode;
   /** Optional reasoning control from UI */
   reasoning?: ReasoningConfig;
+  /**
+   * Codex Direct requests: the speed choice (codexAuth/reasoningPrefs); the
+   * body names the tier it resolves to for the model.
+   */
+  serviceTier?: string;
   /** Optional custom sampling temperature */
   temperature?: number;
   /** Per-response provider output policy. Missing is Auto. */
@@ -620,21 +629,6 @@ export function getResolvedEmbeddingConfig(): ResolvedEmbeddingConfig {
     cacheKey,
     attemptKey: `${cacheKey}:auth=${fingerprintEmbeddingSecret(apiKey)}`,
   };
-}
-
-/**
- * Returns the currently configured embedding model name.
- */
-export function getEmbeddingModelName(): string {
-  const explicit = (getPref("embeddingModel") || "").toString().trim();
-  if (explicit) return explicit as string;
-
-  try {
-    return getResolvedEmbeddingConfig().model;
-  } catch {
-    // No embedding provider configured
-  }
-  return DEFAULT_EMBEDDING_MODEL;
 }
 
 type IOUtilsLike = {
@@ -1265,19 +1259,18 @@ export async function uploadFilesForResponses(params: {
   return fileIds;
 }
 
-/** Build messages array from params */
+/**
+ * Build the request's messages. The system channel holds instructions only;
+ * the document context is its own entry until prepareChatRequest places it
+ * in a user message.
+ */
 function buildMessages(
   params: ChatParams,
   systemPrompt: string,
-): ChatMessage[] {
-  const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
-
-  if (params.context) {
-    messages.push({
-      role: "system",
-      content: `Document Context:\n${params.context}`,
-    });
-  }
+): RequestMessage[] {
+  const messages: RequestMessage[] = [
+    { role: "system", content: systemPrompt },
+  ];
 
   if (Array.isArray(params.systemMessages)) {
     for (const systemMessage of params.systemMessages) {
@@ -1287,6 +1280,10 @@ function buildMessages(
         content: systemMessage.trim(),
       });
     }
+  }
+
+  if (params.context) {
+    messages.push(documentContextEntry(params.context));
   }
 
   if (params.history?.length) {
@@ -1333,8 +1330,8 @@ function buildMessages(
   return messages;
 }
 
-function stripUnsupportedImageContent(
-  messages: ChatMessage[],
+function stripUnsupportedImageContent<T extends ChatMessage>(
+  messages: T[],
   params: {
     modelName: string;
     apiBase?: string;
@@ -1342,7 +1339,7 @@ function stripUnsupportedImageContent(
     providerProtocol?: ProviderProtocol;
     inputMode?: ModelInputMode;
   },
-): ChatMessage[] {
+): T[] {
   const capabilities = resolveProviderCapabilities({
     model: params.modelName,
     apiBase: params.apiBase,
@@ -1411,7 +1408,10 @@ export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
     authMode,
     model,
     systemPrompt,
-    messages: inputCap.messages as ChatMessage[],
+    messages: placeDocumentContext(
+      inputCap.messages as RequestMessage[],
+      params.contextPlacement ?? "conversation",
+    ),
     inputCap,
     providerProtocol,
     contextCache: params.contextCache,
@@ -1790,30 +1790,9 @@ function getReasoningLevelAlias(level: ReasoningLevel): ReasoningLevel | null {
 
 // Re-export reasoning profile helpers so consumers can import from llmClient
 // without coupling directly to reasoningProfiles.
-export type {
-  ReasoningProvider,
-  ReasoningLevel,
-  OpenAIReasoningEffort,
-  OpenAIReasoningProfile,
-  GeminiThinkingParam,
-  GeminiThinkingValue,
-  GeminiReasoningOption,
-  GeminiReasoningProfile,
-  AnthropicAdaptiveEffort,
-  AnthropicThinkingMode,
-  AnthropicReasoningProfile,
-  QwenReasoningProfile,
-  RuntimeReasoningOption,
-} from "./reasoningProfiles";
+export type { ReasoningLevel } from "./reasoningProfiles";
 
-export {
-  getRuntimeReasoningOptionsForModel as getRuntimeReasoningOptions,
-  getOpenAIReasoningProfileForModel as getOpenAIReasoningProfile,
-  getGrokReasoningProfileForModel as getGrokReasoningProfile,
-  getGeminiReasoningProfileForModel as getGeminiReasoningProfile,
-  getAnthropicReasoningProfileForModel as getAnthropicReasoningProfile,
-  getQwenReasoningProfileForModel as getQwenReasoningProfile,
-} from "./reasoningProfiles";
+export { getGeminiReasoningProfileForModel as getGeminiReasoningProfile } from "./reasoningProfiles";
 
 // Local aliases for internal use (re-exports above don't create local bindings)
 const getOpenAIReasoningProfile = getOpenAIReasoningProfileForModel;
@@ -2050,6 +2029,39 @@ function mergeSystemMessagesForChatPayload(
     },
     ...messages.filter((message) => message.role !== "system"),
   ];
+}
+
+/**
+ * A message that carries the document context, as chat-compatible providers
+ * take it: its text as one string, because some relays reject content parts,
+ * and parts only when it also carries images.
+ */
+function renderDocumentContextForChatPayload(
+  message: ChatMessage,
+): ChatMessage {
+  if (
+    typeof message.content === "string" ||
+    !message.content.some(isDocumentContextPart)
+  ) {
+    return message;
+  }
+  const text = message.content
+    .filter((part): part is TextContent => part.type === "text")
+    .map((part) => part.text)
+    .join("\n\n");
+  const images = message.content.filter(
+    (part): part is ImageContent => part.type === "image_url",
+  );
+  return {
+    role: message.role,
+    content: images.length ? [{ type: "text", text }, ...images] : text,
+  };
+}
+
+function buildChatPayloadMessages(messages: ChatMessage[]): ChatMessage[] {
+  return mergeSystemMessagesForChatPayload(messages).map(
+    renderDocumentContextForChatPayload,
+  );
 }
 
 function buildResponsesInput(
@@ -2627,12 +2639,28 @@ function buildAnthropicMessagesPayload(params: {
       data: part.base64,
     },
   }));
+  const cacheControl =
+    params.contextCache?.enabled &&
+    params.contextCache.requestHints?.anthropicBlockCacheControl
+      ? params.contextCache.requestHints.anthropicBlockCacheControl
+      : undefined;
+  // The cached prefix ends at the document context: the system text and the
+  // document are what later turns repeat.
+  let documentContextCached = false;
   const nonSystemMessages = nonSystemSourceMessages.map((m, index) => {
-    const content =
+    const content: Array<Record<string, unknown>> =
       typeof m.content === "string"
         ? [{ type: "text", text: m.content }]
         : m.content.map((c) => {
             if (c.type !== "image_url") {
+              if (cacheControl && isDocumentContextPart(c)) {
+                documentContextCached = true;
+                return {
+                  type: "text",
+                  text: c.text,
+                  cache_control: cacheControl,
+                };
+              }
               return { type: "text", text: (c as { text: string }).text };
             }
             const parsed = parseDataUrl(
@@ -2685,14 +2713,10 @@ function buildAnthropicMessagesPayload(params: {
   Object.assign(payload, reasoningPayload.extra);
   if (systemParts.length > 0) {
     const systemText = systemParts.join("\n\n");
-    const cacheControl =
-      params.contextCache?.enabled &&
-      params.contextCache.requestHints?.anthropicBlockCacheControl
-        ? params.contextCache.requestHints.anthropicBlockCacheControl
-        : undefined;
-    payload.system = cacheControl
-      ? [{ type: "text", text: systemText, cache_control: cacheControl }]
-      : systemText;
+    payload.system =
+      cacheControl && !documentContextCached
+        ? [{ type: "text", text: systemText, cache_control: cacheControl }]
+        : systemText;
   }
   if (!reasoningPayload.omitTemperature) {
     payload.temperature = params.effectiveTemperature;
@@ -3348,6 +3372,8 @@ function createChatPayloadBuilder(params: {
   contextCache?: ContextCachePlan;
   profileOverride?: ModelProfileOverride;
   continuationState?: unknown;
+  /** Codex Direct: the speed choice (ChatParams.serviceTier). */
+  serviceTier?: string;
 }) {
   const {
     model,
@@ -3363,6 +3389,7 @@ function createChatPayloadBuilder(params: {
     contextWindow,
     stream,
     contextCache,
+    serviceTier,
   } = params;
   return (reasoningOverride: ReasoningConfig | undefined) => {
     const isCodexAuth = authMode === "codex_auth";
@@ -3373,7 +3400,7 @@ function createChatPayloadBuilder(params: {
       : null;
     const chatMessages = useResponses
       ? messages
-      : mergeSystemMessagesForChatPayload(messages);
+      : buildChatPayloadMessages(messages);
     if (useResponses && isCodexAuth && responsesInput) {
       const codexReasoningEffort = sanitizeCodexDirectReasoningConfig(
         model,
@@ -3394,6 +3421,7 @@ function createChatPayloadBuilder(params: {
         ...(codexReasoningEffort
           ? { reasoning: { effort: codexReasoningEffort, summary: "detailed" } }
           : {}),
+        ...buildCodexDirectServiceTierPayload(model, serviceTier),
         store: false,
         stream: true,
       };
@@ -4453,6 +4481,7 @@ export async function callLLM(params: ChatParams): Promise<ModelTurnOutcome> {
     contextCache: params.contextCache,
     profileOverride: params.profileOverride,
     continuationState: params.continuationState,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,
@@ -4623,6 +4652,7 @@ export async function callLLMStream(
     stream: true,
     contextCache: params.contextCache,
     profileOverride: params.profileOverride,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,

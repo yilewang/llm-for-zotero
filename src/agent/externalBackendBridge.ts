@@ -1,16 +1,26 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
+import { recordClaudeFastModeResult } from "../claudeCode/fastModeStatus";
 import { appLogger } from "../core/logging";
-import { settleExternalTurn } from "./execution/externalTurnSettlement";
+import {
+  hasRuntimeHistory,
+  selectRuntimeHistory,
+} from "./context/runtimeHistory";
 import { createClaudeTurnStageTracker } from "./claudeTurnStages";
+import type {
+  TurnSteerResult,
+  TurnSteeringHandle,
+  TurnSteeringRegistration,
+} from "./steering/turnSteering";
 import { config } from "../../package.json";
+import type { AgentContentInputCapabilities } from "./types";
 import {
   MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_PAPER_CONTEXTS,
 } from "../shared/contextLimits";
+import { getConversationSystemPref } from "../shared/conversationSystemPrefs";
 import {
   getClaudeBridgeUrl,
-  getClaudeCustomInstructionPref,
-  getConversationSystemPref,
+  getClaudeSettingSourcesCsvByPref,
 } from "../claudeCode/prefs";
 import {
   fetchClaudeModelCatalog,
@@ -25,21 +35,30 @@ import {
 } from "../claudeCode/bridgeProcess";
 import { buildScopedConversationKey } from "../shared/conversationScopedKey";
 import { getClaudeConversationSummary } from "../claudeCode/store";
-import { hasPendingEmptyClaudeCleanupJob } from "../core/conversations/conversationCleanupJobs";
-import { isNativeZoteroMcpToolsEnabled } from "../codexAppServer/prefs";
+import {
+  claudeFreshStartOwed,
+  settleClaudeFreshStart,
+} from "../claudeCode/sessionResets";
+import {
+  hasPendingEmptyClaudeCleanupJob,
+  hasPendingSessionCleanupJob,
+} from "../core/conversations/conversationCleanupJobs";
 import type { ClaudePermissionMode } from "../shared/claudePermissionMode";
+import { buildClaudePermissionOption } from "../shared/permissionOptions";
+import {
+  withdrawApprovalsForModeChange,
+  type LivePermissionModeHandle,
+  type LivePermissionModeRegistration,
+  type LivePermissionModeResult,
+} from "./steering/livePermissionMode";
 import type { ConversationSystem } from "../shared/types";
 import { getClaudePermissionModePref } from "../claudeCode/prefs";
 import {
-  assertRequiredCodexZoteroMcpToolsReady,
   buildClaudeZoteroMcpServerConfig,
-  preflightCodexZoteroMcpServer,
   REQUIRED_CLAUDE_RAW_PDF_MCP_TOOL_NAMES,
   REQUIRED_CLAUDE_ZOTERO_MCP_TOOL_NAMES,
 } from "../codexAppServer/mcpSetup";
 import { dbg, dbgError } from "../utils/debugLogger";
-import { buildNotesDirectoryConfigSection } from "../utils/notesDirectoryConfig";
-import { buildAgentFilesInstructionForScope } from "../utils/agentFilesDirectory";
 import {
   externalRuntimeCommandEffect,
   externalRuntimeFileEffect,
@@ -47,27 +66,26 @@ import {
   type ExternalRuntimeEffect,
 } from "./contracts/externalRuntimeEffects";
 import type { AgentRuntime } from "./runtime";
-import { paperLedgerUpdateFromMcpActivity } from "./context/taskPaperLedgerRecorder";
 import {
-  addZoteroMcpToolActivityObserver,
-  registerScopedZoteroMcpScope,
   resolveConversationScopeToken,
-  updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
-  type ZoteroMcpToolActivityEvent,
 } from "./mcp/server";
-import {
-  appendAgentRunEvent,
-  createAgentRun,
-  finishAgentRun,
-} from "./store/traceStore";
 import {
   areConversationWritesFrozen,
   getConversationWriteGeneration,
   isConversationWriteGenerationCurrent,
   withConversationWriteLock,
 } from "../shared/conversationWriteFence";
-import { AGENT_PERSONA_INSTRUCTIONS } from "./model/agentPersona";
+import {
+  makeProfilingEvent,
+  renderExternalRuntimePrompt,
+  requestLocalDocuments,
+  requestPaperRefs,
+  runExternalRuntimeTurn,
+  type ExternalRunTurnParams,
+  type ExternalRuntimeTransport,
+  type ResolvedExternalRunTurnParams,
+} from "./externalRuntimeTurnHost";
 import { buildAgentModelCapabilities } from "./model/contentCapabilities";
 import type {
   ActionConfirmationMode,
@@ -82,34 +100,22 @@ import type {
   AgentRuntimeRequest,
   AgentRuntimeRequestInput,
 } from "./types";
-import { resolveAgentRuntimeRequest } from "./context/resolvedAgentRequest";
 import type {
   LocalDocumentResource,
-  NoteContextRef,
   PaperContentSourceMode,
   PaperContextRef,
-  ResolvedSelectedTextAnchor,
-  SelectedTextContext,
 } from "../shared/types";
 import {
   normalizeExcludedItemIds,
   synthesizeSelectedTextContexts,
+  normalizePaperContentSourceMode,
 } from "../services/context/normalizers";
 import { formatSelectedTextLocator } from "../services/context/selectedTextAnchorFormatting";
-import {
-  buildTurnContextEnvelope,
-  renderTurnContextEnvelopeForModel,
-} from "./context/turnContextEnvelope";
+import { resolveTurnUserRequestText } from "./context/turnMaterial";
 import {
   getActiveTurnPaper,
   getSelectedPassagePaper,
-  listTurnPapersWithRoles,
-  type TurnPaperRole,
 } from "./context/turnPaperScope";
-import { validateLocalPdfDocumentBatch } from "./context/localDocumentBatch";
-import { RAW_PDF_TRANSPORT_POLICY_BLOCK } from "./context/rawPdfTransportPolicy";
-import { loadLatestDocumentForRun } from "./documents/store";
-import { rememberOutsidePapers } from "./context/outsidePaperRecords";
 import { resolveAgentPromptBudgetLimits } from "./context/promptBudget";
 import {
   renderAgentPastChatMessageText,
@@ -119,24 +125,12 @@ import {
   isSlashCommandText,
   normalizeAttachedConversationScope,
 } from "../services/pastConversations/pastConversationText";
-import {
-  AgentEventLocalDocumentStreamRedactor,
-  acquireLocalDocumentPathLease,
-  LocalDocumentPathStreamRedactor,
-} from "./privacy/localDocumentPathRedaction";
+import { LocalDocumentPathStreamRedactor } from "./privacy/localDocumentPathRedaction";
+import { positiveIntOrUndefined, trimmedStringOrNull } from "../core/values";
 
-export type RunTurnParams = {
-  request: AgentRuntimeRequestInput;
-  onEvent?: (event: AgentEvent) => void | Promise<void>;
-  onStart?: (runId: string) => void | Promise<void>;
-  /** As for the in-plugin runtime; a bridge turn never waits, so never called. */
-  onWaiting?: (text: string) => void | Promise<void>;
-  signal?: AbortSignal;
-};
+export type RunTurnParams = ExternalRunTurnParams;
 
-type ResolvedRunTurnParams = Omit<RunTurnParams, "request"> & {
-  request: AgentRuntimeRequest;
-};
+type ResolvedRunTurnParams = ResolvedExternalRunTurnParams;
 
 type ResolveExternalConfirmation = (
   requestId: string,
@@ -250,21 +244,6 @@ type BridgeLine =
   | { type: "outcome"; outcome: BridgeTurnOutcome }
   | { type: "error"; error: string };
 
-function makeProfilingEvent(
-  stage: string,
-  payload?: Record<string, unknown>,
-): AgentEvent {
-  return {
-    type: "provider_event",
-    providerType: "profiling",
-    ts: Date.now(),
-    payload: {
-      stage,
-      ...(payload || {}),
-    },
-  };
-}
-
 type ToolMutability = "read" | "write";
 type ToolRiskLevel = "low" | "medium" | "high";
 type ToolSource = "claude-runtime" | "zotero-bridge" | "mcp";
@@ -319,7 +298,6 @@ type ContextEnvelope = {
   pinnedPaperCount: number;
   attachmentCount: number;
   screenshotCount: number;
-  visibleContext?: string;
   selectedTexts: Array<{
     source: string;
     text: string;
@@ -404,20 +382,6 @@ type BridgePaperContext = {
   contextFilePath?: string;
 };
 
-type BridgeCollectionContext = {
-  collectionId?: number;
-  name?: string;
-  libraryID?: number;
-};
-
-type BridgeTagContext = {
-  name?: string;
-  libraryID?: number;
-  normalizedName?: string;
-  scope?: "allTagged" | "untagged";
-  includeAutomatic?: boolean;
-};
-
 type BridgeScopeType =
   | "paper"
   | "open"
@@ -478,41 +442,24 @@ type BridgeRuntimeRequest = {
   authMode?: string;
   providerProtocol?: string;
   executionContext?: AgentRuntimeRequest["executionContext"];
-  selectedTextContexts?: SelectedTextContext[];
-  resolvedSelectedTextAnchors?: ResolvedSelectedTextAnchor[];
-  selectedTexts?: string[];
-  selectedTextSources?: unknown[];
-  selectedTextNoteContexts?: NoteContextRef[];
+  /**
+   * The Zotero context and the material the user attached (the open note,
+   * the selected passages), rendered as the original agent's prompt states
+   * them; the bridge places it before the user's words.
+   */
+  turnContext?: string;
   selectedPaperContexts?: BridgePaperContext[];
   fullTextPaperContexts?: BridgePaperContext[];
   pinnedPaperContexts?: BridgePaperContext[];
-  selectedCollectionContexts?: BridgeCollectionContext[];
-  selectedTagContexts?: BridgeTagContext[];
   localDocuments?: readonly LocalDocumentResource[];
   attachments?: BridgeAttachment[];
   screenshots?: string[];
   history?: Array<{ role: string; content: string }>;
-  activeNoteContext?: {
-    noteId: number;
-    title: string;
-    noteKind: string;
-    parentItemId?: number;
-    noteText?: string;
-  };
+  /** Earlier messages left out of `history` by its budget. */
+  historyOmitted?: number;
+  /** With `historyOmitted`: the chat id past_chat_read opens to read them. */
+  historyChatId?: string;
 };
-
-function requestPaperRefs(
-  request: AgentRuntimeRequest,
-  roles: readonly TurnPaperRole[],
-): PaperContextRef[] {
-  return [...listTurnPapersWithRoles(request.turnPaperScope, roles)];
-}
-
-function requestLocalDocuments(
-  request: AgentRuntimeRequest,
-): readonly LocalDocumentResource[] {
-  return (request.localDocuments || []).map((entry) => entry.resource);
-}
 
 const lastRunBridgeContextByConversationKey = new Map<
   number,
@@ -521,6 +468,32 @@ const lastRunBridgeContextByConversationKey = new Map<
 
 function isBridgeDebugEnabled(): boolean {
   return false;
+}
+
+/** Request metadata: the reset a forced fresh start settles (sessionResets.ts). */
+const FRESH_START_FOR_RESET = "freshStartForReset";
+
+/**
+ * Whether the bridge may still hold the chat's current session though its
+ * drop is pending (a reset or a deleted turn whose bridge reply was lost).
+ * The bridge resumes its own mapping without a hint, so a turn must start
+ * fresh and keep-warm must not run then. Fails closed.
+ */
+async function isClaudeSessionDropPending(
+  conversationKey: number,
+): Promise<boolean> {
+  try {
+    const summary = await getClaudeConversationSummary(conversationKey);
+    const providerSessionId = summary?.providerSessionId?.trim();
+    if (!providerSessionId) return false;
+    return await hasPendingSessionCleanupJob({
+      conversationKey,
+      operation: "claude_invalidate",
+      providerSessionId,
+    });
+  } catch {
+    return true;
+  }
 }
 
 async function resolveClaudeProviderSessionHint(
@@ -532,6 +505,16 @@ async function resolveClaudeProviderSessionHint(
   );
   const providerSessionId = summary?.providerSessionId?.trim();
   if (!summary || !providerSessionId) return undefined;
+  // A session whose drop is still pending (a reset or a deleted turn whose
+  // bridge reply was lost) is never handed back to resume or keep warm.
+  if (
+    await hasPendingSessionCleanupJob({
+      conversationKey,
+      operation: "claude_invalidate",
+      providerSessionId,
+    }).catch(() => true)
+  )
+    return undefined;
   const expectedScopedConversationKey = buildScopedConversationKey(
     conversationKey,
     scope,
@@ -592,12 +575,6 @@ export async function preflightClaudeBridgeLocalPdfCapability(): Promise<void> {
     throw new Error("Claude bridge URL is empty.");
   }
   await assertClaudeBridgeLocalPdfCapability(bridgeUrl);
-}
-
-export function supportsClaudeBridgeLocalPdfPathsForTests(
-  payload: unknown,
-): boolean {
-  return supportsClaudeBridgeLocalPdfPaths(payload);
 }
 
 export function getBridgeQuickFixHint(baseUrl?: string): string {
@@ -681,10 +658,6 @@ function getClaudeSettingSourcesByPref(): Array<"user" | "project" | "local"> {
   return ["user", "project", "local"];
 }
 
-function getClaudeSettingSourcesCsvByPref(): string {
-  return getClaudeSettingSourcesByPref().join(",");
-}
-
 function buildAgentPermissionMetadata(): {
   permissionMode: ClaudePermissionMode;
   allowDangerouslySkipPermissions?: true;
@@ -697,74 +670,6 @@ function buildAgentPermissionMetadata(): {
     };
   }
   return { permissionMode };
-}
-
-/**
- * The Claude Code bridge's map from the search-routing source families
- * (SEARCH_ROUTING_CONTRACT) to its own tools: the Zotero MCP tools for the
- * turn's papers, the library and scholarly sources, and Claude Code's
- * WebSearch and WebFetch for the web (user decision 2a, 2026-10-20). The
- * bridge allows WebFetch and WebSearch by default (start-bridge-server.ts
- * --default-allowed-tools), but extra bridge arguments, the user's Claude
- * settings or the model provider can remove them, so the line says "when
- * available". Native web search has no tool description that carries the
- * query-language rule, so the line states it.
- */
-export const CLAUDE_BRIDGE_SEARCH_TOOL_ROUTES =
-  "Search tools: the Zotero MCP tools, when listed, read the turn's papers (paper_read), search the library (library_retrieve, library_search) search scholarly sources (literature_search) and read a found paper's abstract and open-access text (literature_read); Claude Code's WebSearch and WebFetch search and read the web when available. Write web search queries in the user's language by default.";
-
-function buildOriginalAgentModeInstructionBlock(): string {
-  return [
-    "## Original agent-mode Zotero behavior",
-    ...AGENT_PERSONA_INSTRUCTIONS,
-  ].join("\n\n");
-}
-
-function buildClaudeBridgeNotesDirectoryInstruction(): string {
-  const configSection = buildNotesDirectoryConfigSection().trim();
-  if (!configSection) return "";
-  return [
-    configSection,
-    "Claude Code note-directory rules:",
-    "- The notes directory is already configured by the user. Do not use Bash, Glob, Find, LS, or Read to rediscover the vault path, inspect likely note folders, or probe write access when this section is present.",
-    "- When the user asks to save a file-based note into the configured notes directory, use the configured Default target path unless the user explicitly names a different folder or absolute path.",
-    "- Do not create a Papers, papers, Notes, or other alternate subfolder unless the user explicitly requested that exact folder.",
-    "- For a requested file-based note, finalize it with submit_document and call the Zotero MCP file_io tool with its documentId, exact visibleMarkdown, and a `.md` path under the configured Default target path. file_io exports and verifies the complete figure bundle without native shell or Write access.",
-  ].join("\n");
-}
-
-function buildClaudeBridgeCustomInstruction(
-  options: {
-    rawPdfMode?: boolean;
-    /** Where saved files go and when to show a page in the answer instead. */
-    agentFilesInstruction?: string;
-  } = {},
-): string {
-  return [
-    getClaudeCustomInstructionPref(),
-    buildOriginalAgentModeInstructionBlock(),
-    options.rawPdfMode
-      ? "Claude Code receives Zotero MCP access for metadata and write operations. For raw-PDF identities, use the exact current-turn local paths instead of Zotero paper-content retrieval."
-      : "Claude Code receives Zotero access through the scoped MCP tools for this turn. When those tools are available, use library_search, library_retrieve, library_read, and paper_read for Zotero library or paper-content questions before relying on filesystem exploration or conversation-visible snippets. Use zotero_script for Zotero-native API inspection or scripted library operations only when the semantic Zotero tools cannot cover the request.",
-    CLAUDE_BRIDGE_SEARCH_TOOL_ROUTES,
-    'If the turn includes selected collection or tag scopes, resolve phrases like "this folder", "this collection", "inside this folder", and "this tag" against those selected Zotero scopes. Do not ask the user which folder or tag they mean unless no selected scope is present or multiple selected scopes make the reference genuinely ambiguous.',
-    // Unconditional on purpose: where notes belong is a property of Zotero, not
-    // of whether this user happens to have configured a notes directory. The
-    // directory block below only carves out the file writes that are not notes.
-    "A note you are asked to write is a Zotero note: use the Zotero note_write tool, not Claude Code's Write tool. note_write is the only note path Zotero can authorize, journal, and verify against the saved note, so a note written straight to disk leaves the host with no record of what changed.",
-    buildClaudeBridgeNotesDirectoryInstruction(),
-    options.rawPdfMode ? "" : options.agentFilesInstruction || "",
-    options.rawPdfMode ? RAW_PDF_TRANSPORT_POLICY_BLOCK : "",
-  ]
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .join("\n\n");
-}
-
-export function buildClaudeBridgeCustomInstructionForTests(
-  rawPdfMode = false,
-): string {
-  return buildClaudeBridgeCustomInstruction({ rawPdfMode });
 }
 
 function isClaudeCodeModeEnabled(): boolean {
@@ -815,12 +720,6 @@ function normalizeScopeType(value: unknown): BridgeScopeType | null {
     default:
       return null;
   }
-}
-
-function normalizeScopeId(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const normalized = value.trim();
-  return normalized ? normalized : null;
 }
 
 function resolvePaperScopeFromRequest(
@@ -882,7 +781,7 @@ function resolveBridgeScope(request: AgentRuntimeRequest): BridgeScope {
   const explicitType = normalizeScopeType(
     (request as unknown as { scopeType?: unknown }).scopeType,
   );
-  const explicitId = normalizeScopeId(
+  const explicitId = trimmedStringOrNull(
     (request as unknown as { scopeId?: unknown }).scopeId,
   );
   const explicitLabel =
@@ -963,6 +862,90 @@ async function updateExternalRuntimeRetention(params: {
     throw new Error(`Bridge HTTP ${response.status}`);
   }
   return (await response.json()) as unknown as RuntimeRetentionResponse;
+}
+
+async function steerExternalBridgeTurn(params: {
+  baseUrl: string;
+  conversationKey: number;
+  scope?: BridgeScope;
+  text: string;
+}): Promise<TurnSteerResult> {
+  const normalized = normalizeBaseUrl(params.baseUrl);
+  if (!normalized) return { status: "rejected", reason: "no_active_turn" };
+  const response = await claudeBridgeFetch(`${normalized}/steer-turn`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversationKey: params.conversationKey,
+      scopeType: params.scope?.scopeType,
+      scopeId: params.scope?.scopeId,
+      scopeLabel: params.scope?.scopeLabel,
+      text: params.text,
+    }),
+  });
+  if (!response.ok) {
+    // A bridge from before steering has no such route.
+    return {
+      status: "rejected",
+      reason: response.status === 404 ? "no_active_turn" : "failed",
+      message: `Bridge HTTP ${response.status}`,
+    };
+  }
+  const result = (await response.json()) as {
+    status?: unknown;
+    reason?: unknown;
+    message?: unknown;
+  };
+  if (result?.status === "delivered") return { status: "delivered" };
+  return {
+    status: "rejected",
+    reason:
+      result?.reason === "no_active_turn" || result?.reason === "turn_ended"
+        ? result.reason
+        : "failed",
+    ...(typeof result?.message === "string" ? { message: result.message } : {}),
+  };
+}
+
+/**
+ * Changes the permission mode of the conversation's running bridge turn. A
+ * bridge from before live modes has no such route, and a cold turn or a mode
+ * the query refuses keeps the turn's mode: the mode then applies next turn.
+ */
+async function setExternalBridgePermissionMode(params: {
+  baseUrl: string;
+  conversationKey: number;
+  scope?: BridgeScope;
+  permissionMode: ClaudePermissionMode;
+}): Promise<LivePermissionModeResult> {
+  const normalized = normalizeBaseUrl(params.baseUrl);
+  if (!normalized) return { status: "next_turn" };
+  const response = await claudeBridgeFetch(
+    `${normalized}/set-permission-mode`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationKey: params.conversationKey,
+        scopeType: params.scope?.scopeType,
+        scopeId: params.scope?.scopeId,
+        scopeLabel: params.scope?.scopeLabel,
+        permissionMode: params.permissionMode,
+      }),
+    },
+  );
+  if (!response.ok) {
+    return { status: "next_turn", message: `Bridge HTTP ${response.status}` };
+  }
+  const result = (await response.json()) as {
+    status?: unknown;
+    message?: unknown;
+  };
+  if (result?.status === "applied") return { status: "applied" };
+  return {
+    status: "next_turn",
+    ...(typeof result?.message === "string" ? { message: result.message } : {}),
+  };
 }
 
 async function invalidateExternalBridgeSession(params: {
@@ -1054,16 +1037,31 @@ function fromExternalActionName(actionName: string): string | null {
   return tool || null;
 }
 
+/**
+ * The Claude SDK's raw per-token envelope (`stream_event`). The bridge also
+ * sends what it carries as its own events (`message_delta`, `reasoning`,
+ * `usage`), and nothing in the plugin reads the envelope. Kept, it became one
+ * stored row per token between the answer's chunks, which kept them from
+ * merging: a recorded turn held 1,797 of them.
+ */
+function isSdkStreamEnvelope(line: BridgeLine): boolean {
+  return (
+    line.type === "event" &&
+    line.event.type === "provider_event" &&
+    line.event.providerType === "stream_event"
+  );
+}
+
 async function streamBridgeLines(
   response: Response,
   onLine: (line: BridgeLine) => void | Promise<void>,
 ): Promise<void> {
+  const deliver = async (line: BridgeLine | null) => {
+    if (line && !isSdkStreamEnvelope(line)) await onLine(line);
+  };
   if (!response.body) {
     const text = await response.text();
-    for (const chunk of text.split("\n")) {
-      const line = parseLine(chunk);
-      if (line) await onLine(line);
-    }
+    for (const chunk of text.split("\n")) await deliver(parseLine(chunk));
     return;
   }
 
@@ -1081,17 +1079,13 @@ async function streamBridgeLines(
     while (idx !== -1) {
       const rawLine = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 1);
-      const line = parseLine(rawLine);
-      if (line) await onLine(line);
+      await deliver(parseLine(rawLine));
       idx = buffer.indexOf("\n");
     }
   }
 
   buffer += decoder.decode(new Uint8Array());
-  if (buffer.trim()) {
-    const line = parseLine(buffer);
-    if (line) await onLine(line);
-  }
+  if (buffer.trim()) await deliver(parseLine(buffer));
 }
 
 /**
@@ -1101,16 +1095,19 @@ async function streamBridgeLines(
  * message. The block is the built-in agent's past-chat message, rendered
  * under the same memo key as the resume-fallback history
  * (agentMode/pastChatHistory.ts), so a later replay sends the same bytes.
- * The bridge needs no change: it reads userText as the prompt.
+ * The bridge needs no change: it reads userText as the prompt. A send from
+ * an empty composer carries only the questions attached to the selections,
+ * which the turn context already shows under each quote, so a short
+ * instruction stands in for them (resolveTurnUserRequestText).
  *
  * request.userText itself stays unchanged, for the MCP scope and skill
  * routing. Never fails the turn.
  */
-async function buildClaudeBridgeUserText(
+export async function buildExternalRuntimeUserText(
   request: AgentRuntimeRequest,
   source?: PastConversationSource,
 ): Promise<string> {
-  const userText = request.userText || "";
+  const userText = resolveTurnUserRequestText(request) || "";
   const refs = normalizeAttachedConversationScope(
     request.deliveredConversations,
   );
@@ -1154,19 +1151,14 @@ async function buildClaudeBridgeUserText(
   }
 }
 
-export function buildClaudeBridgeUserTextForTests(
-  request: AgentRuntimeRequestInput,
-  source?: PastConversationSource,
-): Promise<string> {
-  return buildClaudeBridgeUserText(resolveAgentRuntimeRequest(request), source);
-}
-
 async function runExternalBridgeTurn(
   baseUrl: string,
   params: ResolvedRunTurnParams & {
     pastConversationSource?: PastConversationSource;
     contextEnvelope?: ContextEnvelope;
     runtimeRequest?: BridgeRuntimeRequest;
+    /** The prompt's standing blocks (renderExternalRuntimePrompt). */
+    standingInstructions?: string;
     allowedTools?: string[];
     mcpServers?: ClaudeMcpServersConfig;
     scope?: BridgeScope;
@@ -1175,6 +1167,11 @@ async function runExternalBridgeTurn(
       resolve: (resolution: AgentConfirmationResolution) => void,
     ) => void;
     resolveExternalConfirmation?: ResolveExternalConfirmation;
+    openSteering?: (handle: TurnSteeringHandle) => TurnSteeringRegistration;
+    trackWithdrawableApproval?: (requestId: string) => () => void;
+    openLivePermissionMode?: (
+      handle: LivePermissionModeHandle,
+    ) => LivePermissionModeRegistration;
   },
 ): Promise<BridgeTurnOutcome> {
   const url = `${normalizeBaseUrl(baseUrl)}/run-turn`;
@@ -1206,7 +1203,7 @@ async function runExternalBridgeTurn(
 
   const probeRequested =
     debugModeEnabled && params.request.metadata?.testPermissionProbe === true;
-  const userTextForBridge = await buildClaudeBridgeUserText(
+  const userTextForBridge = await buildExternalRuntimeUserText(
     params.request,
     params.pastConversationSource,
   );
@@ -1215,15 +1212,6 @@ async function runExternalBridgeTurn(
     params.request.metadata && typeof params.request.metadata === "object"
       ? params.request.metadata
       : undefined;
-  const agentFilesInstruction = await buildAgentFilesInstructionForScope({
-    conversationKind:
-      params.request.conversationKind === "paper" ? "paper" : "global",
-    libraryID: resolveFallbackLibraryId(params.request),
-    paperItemId: (
-      getActiveTurnPaper(params.request.turnPaperScope) ||
-      params.request.turnPaperScope.papers[0]?.paper
-    )?.itemId,
-  });
   const providerIdentityStack = await buildClaudeProviderIdentityStack();
   const providerIdentity = hashProviderIdentityStack(providerIdentityStack);
   const providerSessionIdHint = await resolveClaudeProviderSessionHint(
@@ -1247,14 +1235,12 @@ async function runExternalBridgeTurn(
       claudeSettingSources: getClaudeSettingSourcesByPref(),
       settingSources: getClaudeSettingSourcesCsvByPref(),
       ...buildAgentPermissionMetadata(),
-      customInstruction: buildClaudeBridgeCustomInstruction({
-        rawPdfMode: requestLocalDocuments(params.request).length > 0,
-        agentFilesInstruction,
-      }),
+      customInstruction: params.standingInstructions,
       providerIdentity,
       providerIdentityStack,
       model: resolveClaudeBridgeModelForMetadata(params.request.model),
       effort,
+      ...(params.request.claudeFastMode ? { fastMode: true } : {}),
       activeItemId: params.request.activeItemId,
       libraryID: params.request.libraryID,
       contextEnvelope: params.contextEnvelope,
@@ -1288,8 +1274,59 @@ async function runExternalBridgeTurn(
       );
     }
     if (line.type === "start") {
+      // The bridge dropped the chat's old session before starting this run.
+      const owedReset = requestMetadata?.[FRESH_START_FOR_RESET];
+      if (typeof owedReset === "number") {
+        settleClaudeFreshStart(params.request.conversationKey, owedReset);
+      }
       await params.onStart?.(line.runId);
+      // The bridge runs the turn now: a message the user steers in goes to
+      // it, and comes back as a `user_steering` event once Claude has it.
+      params.openSteering?.({
+        steer: (text) =>
+          steerExternalBridgeTurn({
+            baseUrl,
+            conversationKey: params.request.conversationKey,
+            scope: params.scope,
+            text,
+          }),
+      });
+      // A mode picked while the turn runs goes to its live query; open
+      // permission prompts are withdrawn unless the mode is Default, which
+      // asks anyway.
+      params.openLivePermissionMode?.({
+        conversationSystem: "claude_code",
+        applySavedMode: async () => {
+          const mode = getClaudePermissionModePref();
+          const result = await setExternalBridgePermissionMode({
+            baseUrl,
+            conversationKey: params.request.conversationKey,
+            scope: params.scope,
+            permissionMode: mode,
+          });
+          if (result.status !== "applied") return result;
+          if (mode !== "default") {
+            withdrawApprovalsForModeChange(
+              params.request.conversationKey,
+              buildClaudePermissionOption({ id: mode }).fullLabel,
+            );
+          }
+          return result;
+        },
+      });
       return;
+    }
+    if (
+      line.type === "event" &&
+      line.event.type === "provider_event" &&
+      line.event.providerType === "result"
+    ) {
+      // Whether Claude Code really ran this turn in fast mode.
+      recordClaudeFastModeResult(
+        params.request.conversationKey,
+        line.event.payload,
+        params.request.claudeFastMode === true,
+      );
     }
     if (line.type === "event") {
       if (
@@ -1298,8 +1335,12 @@ async function runExternalBridgeTurn(
         params.resolveExternalConfirmation
       ) {
         const requestId = line.event.requestId;
+        // Claude's own permission prompt: a mode change may withdraw it.
+        const untrackWithdrawable =
+          params.trackWithdrawableApproval?.(requestId) ?? (() => undefined);
         const registerResolver = () => {
           params.registerPendingConfirmation?.(requestId, (resolution) => {
+            untrackWithdrawable();
             const syncConfirmation = async (attempt = 0): Promise<void> => {
               try {
                 const result = await params.resolveExternalConfirmation?.(
@@ -1401,12 +1442,6 @@ function trimText(value: unknown, max = 360): string {
   return `${normalized.slice(0, Math.max(0, max - 3)).trimEnd()}...`;
 }
 
-function normalizePositiveInt(value: unknown): number | undefined {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-  return Math.floor(parsed);
-}
-
 function resolveLibraryName(libraryID: number | undefined): string | undefined {
   if (!libraryID) return undefined;
   try {
@@ -1444,13 +1479,13 @@ function resolveFallbackLibraryId(
     request.turnPaperScope.tags,
     1,
   )[0]?.libraryID;
-  const userLibraryId = normalizePositiveInt(
+  const userLibraryId = positiveIntOrUndefined(
     (Zotero as unknown as { Libraries?: { userLibraryID?: unknown } }).Libraries
       ?.userLibraryID,
   );
   return (
-    normalizePositiveInt(request.libraryID) ||
-    normalizePositiveInt(request.item?.libraryID) ||
+    positiveIntOrUndefined(request.libraryID) ||
+    positiveIntOrUndefined(request.item?.libraryID) ||
     selectedCollectionLibraryId ||
     selectedTagLibraryId ||
     userLibraryId
@@ -1485,24 +1520,54 @@ export function resolveClaudeBridgeMcpScopeToken(
   });
 }
 
-function buildClaudeZoteroMcpScope(
+/**
+ * What the Zotero MCP scope says about the runtime that holds it: who is
+ * calling (the server maps it to the conversation system) and what can read
+ * a paper in full for it.
+ */
+export type ExternalRuntimeMcpIdentity = {
+  runtimeAuthority: NonNullable<ZoteroMcpActiveScope["runtimeAuthority"]>;
+  exhaustiveReadBackend: NonNullable<
+    ZoteroMcpActiveScope["exhaustiveReadBackend"]
+  >;
+  /** What the runtime's model reads, as its getCapabilities declares. */
+  contentInputs: AgentContentInputCapabilities;
+};
+
+/** Claude Code reads images, PDFs, and files. */
+const CLAUDE_BRIDGE_CONTENT_INPUTS: AgentContentInputCapabilities = {
+  images: true,
+  pdfDocuments: true,
+  nativeFiles: true,
+};
+
+const CLAUDE_MCP_IDENTITY: ExternalRuntimeMcpIdentity = {
+  runtimeAuthority: "claude",
+  contentInputs: CLAUDE_BRIDGE_CONTENT_INPUTS,
+  // paper_read's full mode reads with the chat's model through the bridge.
+  exhaustiveReadBackend: "claude_bridge",
+};
+
+/** The per-turn Zotero MCP scope for an external runtime's request. */
+export function buildExternalRuntimeZoteroMcpScope(
   request: AgentRuntimeRequest,
   profileSignature: string,
+  identity: ExternalRuntimeMcpIdentity,
 ): ZoteroMcpActiveScope {
   const selectedPaper =
     getActiveTurnPaper(request.turnPaperScope) ||
     request.turnPaperScope.papers[0]?.paper;
   const kind = request.conversationKind === "paper" ? "paper" : "global";
   const activeItemId =
-    normalizePositiveInt(request.activeItemId) ||
-    normalizePositiveInt(request.item?.id) ||
+    positiveIntOrUndefined(request.activeItemId) ||
+    positiveIntOrUndefined(request.item?.id) ||
     selectedPaper?.itemId;
   const activeNote = request.activeNoteContext;
   const paperItemID =
     kind === "paper" ? selectedPaper?.itemId || activeItemId : undefined;
   const libraryID = resolveFallbackLibraryId(request);
   return {
-    runtimeAuthority: "claude",
+    runtimeAuthority: identity.runtimeAuthority,
     sourceMessageTimestamp: Number(request.metadata?.sourceMessageTimestamp),
     executionContext: request.executionContext,
     clarificationHistory: request.clarificationHistory,
@@ -1512,19 +1577,19 @@ function buildClaudeZoteroMcpScope(
     outsidePaperSelection: request.outsidePaperSelection,
     profileSignature,
     conversationGeneration: request.conversationGeneration,
-    conversationKey: normalizePositiveInt(request.conversationKey),
+    conversationKey: positiveIntOrUndefined(request.conversationKey),
     libraryID,
     kind,
     paperItemID,
     activeItemId: paperItemID || activeItemId,
     activeContextItemId: selectedPaper?.contextItemId,
-    activeNoteId: normalizePositiveInt(activeNote?.noteId),
+    activeNoteId: positiveIntOrUndefined(activeNote?.noteId),
     activeNoteKind:
       activeNote?.noteKind === "item" || activeNote?.noteKind === "standalone"
         ? activeNote.noteKind
         : undefined,
     activeNoteTitle: activeNote?.title,
-    activeNoteParentItemId: normalizePositiveInt(activeNote?.parentItemId),
+    activeNoteParentItemId: positiveIntOrUndefined(activeNote?.parentItemId),
     libraryName: resolveLibraryName(libraryID),
     title: selectedPaper?.title,
     userText: request.userText,
@@ -1532,102 +1597,14 @@ function buildClaudeZoteroMcpScope(
     // paper_read's full mode reads with this model through the bridge.
     model: resolveClaudeBridgeModelForMetadata(request.model),
     reasoning: request.reasoning,
-    exhaustiveReadBackend: "claude_bridge",
-    // The reader model the user picked for Claude Code, by entry ID or name.
+    exhaustiveReadBackend: identity.exhaustiveReadBackend,
+    contentInputs: identity.contentInputs,
+    // The reader model the user picked for this runtime, by entry ID or name.
     readerSelection: request.readerSelection,
     attachedConversationScope: request.attachedConversationScope,
     turnPaperScope: request.turnPaperScope,
     turnPaperScopeWarnings: request.turnPaperScopeWarnings,
   };
-}
-
-export function buildClaudeZoteroMcpScopeForTests(
-  request: AgentRuntimeRequestInput,
-  profileSignature: string,
-): ZoteroMcpActiveScope {
-  return buildClaudeZoteroMcpScope(
-    resolveAgentRuntimeRequest(request),
-    profileSignature,
-  );
-}
-
-/**
- * Copies what a successful Zotero MCP call Claude made attested back into the
- * run's request: its read observations and the outside papers it returned.
- */
-export function copyMcpCallEvidenceToRequest(
-  request: AgentRuntimeRequest,
-  event: ZoteroMcpToolActivityEvent,
-): void {
-  if (event.phase !== "completed" || !event.ok) return;
-  if (event.readObservations?.length) {
-    const merged = new Map(
-      (request.documentReadObservations || []).map((entry) => [
-        entry.observationId,
-        entry,
-      ]),
-    );
-    for (const observation of event.readObservations) {
-      merged.set(observation.observationId, observation);
-    }
-    request.documentReadObservations = [...merged.values()];
-  }
-  rememberOutsidePapers(request, event.outsidePapers || []);
-}
-
-/**
- * The trace row for a Zotero MCP call Claude made.
- *
- * The receipts travel with the row: they are what the verification chip reads,
- * so a write the connected client ran over MCP would otherwise reach the trace
- * with no verdict at all — indistinguishable from one nobody verified.
- *
- * A completed call's passage citations travel with it too, so the panel adds
- * them to the answer's citations as the Codex panel does, whatever text the
- * client relays as the tool's result.
- */
-export function buildClaudeMcpToolActivityEvent(
-  event: ZoteroMcpToolActivityEvent,
-): AgentEvent {
-  const quoteCitations =
-    event.phase === "completed" && event.ok && event.quoteCitations?.length
-      ? event.quoteCitations
-      : undefined;
-  return {
-    type: "codex_tool_activity",
-    itemId: `mcp:${event.requestId || `${event.toolName}:${event.timestamp}`}`,
-    phase: event.phase,
-    toolName: event.toolName,
-    toolLabel: event.toolLabel,
-    serverName: event.serverName,
-    args: event.arguments,
-    ok: event.ok,
-    text: event.error,
-    artifacts: event.artifacts,
-    actionReceipts: event.actionReceipts,
-    workCategory: event.workCategory,
-    mutability: event.mutability,
-    ...(quoteCitations ? { quoteCitations } : {}),
-  };
-}
-
-function normalizePaperContentSourceMode(
-  value: unknown,
-): PaperContentSourceMode | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim().toLowerCase();
-  switch (normalized) {
-    case "text":
-    case "mineru":
-    case "pdf":
-    case "markdown":
-    case "html":
-    case "txt":
-    case "docx":
-      return normalized;
-    default:
-      return undefined;
-  }
 }
 
 function normalizePaperRefs(list: unknown, limit = 8): PaperContextRef[] {
@@ -1776,9 +1753,6 @@ function normalizeTagRefs(
 }
 
 function buildContextEnvelope(request: AgentRuntimeRequest): ContextEnvelope {
-  const turnContextEnvelope = buildTurnContextEnvelope(request);
-  const visibleContext =
-    renderTurnContextEnvelopeForModel(turnContextEnvelope) || undefined;
   const selectedTextContexts = synthesizeSelectedTextContexts({
     selectedTextContexts: request.selectedTextContexts,
     selectedTexts: request.selectedTexts,
@@ -1885,7 +1859,6 @@ function buildContextEnvelope(request: AgentRuntimeRequest): ContextEnvelope {
     screenshotCount: Array.isArray(request.screenshots)
       ? request.screenshots.length
       : 0,
-    visibleContext,
     selectedTexts: selectedTextRows,
     selectedPapers,
     selectedCollections,
@@ -1899,6 +1872,10 @@ function buildContextEnvelope(request: AgentRuntimeRequest): ContextEnvelope {
 
 async function buildBridgeRuntimeRequest(
   request: AgentRuntimeRequest,
+  /** The prompt's turn blocks (renderExternalRuntimePrompt). */
+  turnContext: string,
+  /** The turn has the Zotero tools (past_chat_read among them). */
+  offersZoteroTools: boolean,
 ): Promise<BridgeRuntimeRequest> {
   const joinPath = (base: string, segment: string): string => {
     if (!base) return segment;
@@ -2080,6 +2057,9 @@ async function buildBridgeRuntimeRequest(
           : undefined,
     }));
 
+  const history = selectRuntimeHistory(request, {
+    pastChatReadAvailable: offersZoteroTools,
+  });
   const screenshots = Array.isArray(request.screenshots)
     ? request.screenshots.filter(
         (entry): entry is string =>
@@ -2104,66 +2084,28 @@ async function buildBridgeRuntimeRequest(
     authMode: request.authMode,
     providerProtocol: request.providerProtocol,
     executionContext: request.executionContext,
-    selectedTextContexts: Array.isArray(request.selectedTextContexts)
-      ? request.selectedTextContexts
-      : undefined,
-    resolvedSelectedTextAnchors: Array.isArray(
-      request.resolvedSelectedTextAnchors,
-    )
-      ? request.resolvedSelectedTextAnchors
-      : undefined,
-    selectedTexts: Array.isArray(request.selectedTexts)
-      ? request.selectedTexts
-      : undefined,
-    selectedTextSources: Array.isArray(request.selectedTextSources)
-      ? request.selectedTextSources
-      : undefined,
-    selectedTextNoteContexts: Array.isArray(request.selectedTextNoteContexts)
-      ? request.selectedTextNoteContexts.filter(
-          (entry): entry is NoteContextRef => Boolean(entry),
-        )
-      : undefined,
+    turnContext: turnContext || undefined,
     selectedPaperContexts,
     fullTextPaperContexts,
     pinnedPaperContexts,
-    selectedCollectionContexts: normalizeCollectionRefs(
-      request.turnPaperScope.collections,
-      20,
-    ),
-    selectedTagContexts: normalizeTagRefs(request.turnPaperScope.tags, 20),
     localDocuments: requestLocalDocuments(request).length
       ? requestLocalDocuments(request)
       : undefined,
     attachments: attachments.length ? attachments : undefined,
     screenshots: screenshots.length ? screenshots : undefined,
-    activeNoteContext: request.activeNoteContext
+    // The bridge replays it only when the Claude session cannot be resumed.
+    ...(hasRuntimeHistory(history)
       ? {
-          noteId: request.activeNoteContext.noteId,
-          title: request.activeNoteContext.title,
-          noteKind: request.activeNoteContext.noteKind,
-          parentItemId: request.activeNoteContext.parentItemId,
-          noteText: request.activeNoteContext.noteText,
+          history: history.entries,
+          ...(history.omitted
+            ? {
+                historyOmitted: history.omitted,
+                ...(history.chatId ? { historyChatId: history.chatId } : {}),
+              }
+            : {}),
         }
-      : undefined,
-    history: Array.isArray(request.history)
-      ? request.history.map((entry) => ({
-          role: typeof entry.role === "string" ? entry.role : "user",
-          content: typeof entry.content === "string" ? entry.content : "",
-        }))
-      : undefined,
+      : {}),
   };
-}
-
-export function buildBridgeRuntimeRequestForTests(
-  request: AgentRuntimeRequestInput,
-): Promise<BridgeRuntimeRequest> {
-  return buildBridgeRuntimeRequest(resolveAgentRuntimeRequest(request));
-}
-
-export function buildExternalBridgeContextEnvelopeForTests(
-  request: AgentRuntimeRequestInput,
-) {
-  return buildContextEnvelope(resolveAgentRuntimeRequest(request));
 }
 
 function signatureForContextEnvelope(envelope: ContextEnvelope): string {
@@ -2205,14 +2147,6 @@ function signatureForContextEnvelope(envelope: ContextEnvelope): string {
     ),
     activeNoteId: envelope.activeNote?.noteId,
   });
-}
-
-export function buildExternalBridgeContextSignatureForTests(
-  request: AgentRuntimeRequestInput,
-): string {
-  return signatureForContextEnvelope(
-    buildContextEnvelope(resolveAgentRuntimeRequest(request)),
-  );
 }
 
 async function fetchExternalTools(
@@ -2588,6 +2522,65 @@ export function bindClaudeBridgeConversationSystem(
   };
 }
 
+type ClaudeBridgeTurnPrepared = {
+  bridgeUrl: string;
+  contextEnvelope: ContextEnvelope;
+  runtimeRequest: BridgeRuntimeRequest;
+  /** The prompt's standing blocks, the Claude system-prompt append. */
+  standingInstructions: string;
+  scope: BridgeScope;
+};
+
+/** Sends the user's answer to a Claude permission request to the bridge. */
+async function resolveClaudeBridgeConfirmation(
+  bridgeUrl: string,
+  requestId: string,
+  resolution: AgentConfirmationResolution,
+): ReturnType<ResolveExternalConfirmation> {
+  const response = await claudeBridgeFetch(
+    `${normalizeBaseUrl(bridgeUrl)}/resolve-confirmation`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requestId,
+        approved: Boolean(resolution.approved),
+        actionId: resolution.actionId,
+        data: resolution.data,
+      }),
+    },
+  );
+  const payload = (await response.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >;
+  const accepted = Boolean(payload.ok);
+  return {
+    ok: response.ok && accepted,
+    requestId,
+    httpStatus: response.status,
+    accepted,
+    source: typeof payload.source === "string" ? payload.source : undefined,
+    pendingPermissionCount:
+      typeof payload.pendingPermissionCount === "number"
+        ? payload.pendingPermissionCount
+        : undefined,
+    recentPendingRequestIds: Array.isArray(payload.recentPendingRequestIds)
+      ? payload.recentPendingRequestIds
+          .filter((x): x is string => typeof x === "string")
+          .slice(0, 5)
+      : undefined,
+    errorMessage:
+      typeof payload.error === "string"
+        ? payload.error
+        : !response.ok
+          ? `resolve-confirmation failed (${response.status})`
+          : accepted
+            ? undefined
+            : "backend returned ok=false",
+  };
+}
+
 export function createExternalBackendBridgeRuntime(options: {
   coreRuntime: AgentRuntime;
   getBridgeUrl: () => string;
@@ -2598,6 +2591,182 @@ export function createExternalBackendBridgeRuntime(options: {
   pastConversationSource?: PastConversationSource;
 }): AgentRuntimeLike {
   const { coreRuntime, getBridgeUrl, pastConversationSource } = options;
+  const claudeBridgeTransport: ExternalRuntimeTransport<
+    ClaudeBridgeTurnPrepared,
+    ClaudeMcpServersConfig
+  > = {
+    logLabel: "External bridge",
+    failureRunIdPrefix: "bridge-error",
+    adjustRequest: async (request) => {
+      const requestMetadata =
+        request.metadata && typeof request.metadata === "object"
+          ? request.metadata
+          : {};
+      const conversationInstanceID =
+        typeof requestMetadata.conversationInstanceID === "string"
+          ? requestMetadata.conversationInstanceID.trim()
+          : "";
+      if (request.conversationKey <= 0) return request;
+      // A Retry or Edit reset the chat's session: whatever the bridge still
+      // maps for it (a session the plugin never heard of, or one keep-warm
+      // mapped again) is dropped by the bridge as it starts this turn.
+      const owedReset = claudeFreshStartOwed(request.conversationKey);
+      if (owedReset !== null) {
+        return {
+          ...request,
+          metadata: {
+            ...requestMetadata,
+            forceFreshSession: true,
+            [FRESH_START_FOR_RESET]: owedReset,
+          },
+        };
+      }
+      try {
+        if (
+          !(await isClaudeSessionDropPending(request.conversationKey)) &&
+          !(await hasPendingEmptyClaudeCleanupJob({
+            conversationKey: request.conversationKey,
+            ...(conversationInstanceID
+              ? { instanceID: conversationInstanceID }
+              : {}),
+          }))
+        )
+          return request;
+        // Clear may have had to defer an empty-session invalidation while
+        // the catalog had no provider ID. Do not resume the old bridge
+        // mapping; the adapter will invalidate it before starting fresh.
+        // (A reset a Retry or Edit could not finish is finished before the
+        // chat's next send: runtimeSessionReset.finishPendingRuntimeSessionResets.)
+      } catch {
+        // A pending empty-session cleanup is a deletion boundary, not an
+        // advisory hint. If the cleanup table cannot be read, fail closed
+        // by forcing a fresh provider session; reusing a hot mapping here
+        // could resurrect the pre-Clear runtime while the durable worker
+        // is still waiting to invalidate it.
+      }
+      return {
+        ...request,
+        metadata: { ...requestMetadata, forceFreshSession: true },
+      };
+    },
+    prepare: async ({
+      request,
+      offersZoteroTools,
+      recordProfiling,
+      writeAllowed,
+    }) => {
+      const bridgeUrl = normalizeBaseUrl(getBridgeUrl());
+      if (!bridgeUrl) {
+        throw new Error(
+          "Claude bridge URL is empty. Set Bridge URL to http://127.0.0.1:19787.",
+        );
+      }
+      if (requestLocalDocuments(request).length) {
+        await assertClaudeBridgeLocalPdfCapability(bridgeUrl);
+      }
+      const contextEnvelope = buildContextEnvelope(request);
+      await recordProfiling("frontend.context_envelope.ready");
+      const runtimePrompt = await renderExternalRuntimePrompt(
+        "claude_code",
+        request,
+      );
+      const runtimeRequest = await buildBridgeRuntimeRequest(
+        request,
+        runtimePrompt.turn,
+        offersZoteroTools,
+      );
+      await recordProfiling("frontend.bridge_runtime_request.ready");
+      const scope = resolveBridgeScope(request);
+      await withConversationWriteLock(request.conversationKey, async () => {
+        if (!writeAllowed()) {
+          throw new Error("Conversation write generation changed");
+        }
+        rememberLastRunBridgeContext(request.conversationKey, scope);
+        if (isBridgeDebugEnabled()) {
+          dbg("run-turn scope snapshot", {
+            conversationKey: request.conversationKey,
+            scopeType: scope.scopeType,
+            scopeId: scope.scopeId,
+            scopeLabel: scope.scopeLabel,
+            scopedConversationKey: buildScopedConversationKey(
+              request.conversationKey,
+              scope,
+            ),
+          });
+        }
+        conversationScopeByKey.set(request.conversationKey, scope);
+        conversationContextSignature.set(
+          request.conversationKey,
+          signatureForContextEnvelope(contextEnvelope),
+        );
+      });
+      return {
+        bridgeUrl,
+        contextEnvelope,
+        runtimeRequest,
+        standingInstructions: runtimePrompt.standing,
+        scope,
+      };
+    },
+    createStageTracker: createClaudeTurnStageTracker,
+    zoteroMcp: {
+      profileSignature: getClaudeProfileSignature,
+      buildScope: (request, profileSignature) =>
+        buildExternalRuntimeZoteroMcpScope(
+          request,
+          profileSignature,
+          CLAUDE_MCP_IDENTITY,
+        ),
+      scopeToken: resolveClaudeBridgeMcpScopeToken,
+      buildServerConfig: ({ profileSignature, scopeToken, rawPdfMode }) => {
+        const config = buildClaudeZoteroMcpServerConfig({
+          profileSignature,
+          scopeToken,
+          required: true,
+          rawPdfMode,
+        });
+        return {
+          serverName: config.serverName,
+          servers: config.mcpServers,
+          allowedTools: config.allowedTools,
+        };
+      },
+      requiredToolNames: (rawPdfMode) =>
+        rawPdfMode
+          ? REQUIRED_CLAUDE_RAW_PDF_MCP_TOOL_NAMES
+          : REQUIRED_CLAUDE_ZOTERO_MCP_TOOL_NAMES,
+    },
+    run: (ctx) =>
+      runExternalBridgeTurn(ctx.prepared.bridgeUrl, {
+        ...ctx.params,
+        request: ctx.request,
+        pastConversationSource,
+        onStart: ctx.onStart,
+        onEvent: ctx.emit,
+        contextEnvelope: ctx.prepared.contextEnvelope,
+        runtimeRequest: ctx.prepared.runtimeRequest,
+        standingInstructions: ctx.prepared.standingInstructions,
+        allowedTools: ctx.zoteroMcp?.allowedTools,
+        mcpServers: ctx.zoteroMcp?.servers,
+        scope: ctx.prepared.scope,
+        registerPendingConfirmation: ctx.registerPendingConfirmation,
+        openSteering: ctx.openSteering,
+        trackWithdrawableApproval: ctx.trackWithdrawableApproval,
+        openLivePermissionMode: ctx.openLivePermissionMode,
+        resolveExternalConfirmation: (requestId, resolution) =>
+          resolveClaudeBridgeConfirmation(
+            ctx.prepared.bridgeUrl,
+            requestId,
+            resolution,
+          ),
+      }),
+    describeFailure: (error, prepared) =>
+      formatBridgeUserError(
+        error,
+        prepared?.bridgeUrl ?? normalizeBaseUrl(getBridgeUrl()),
+        "External agent backend unavailable",
+      ),
+  };
   let cachedTools: ExternalToolDescriptor[] = [];
   let cacheExpiresAt = 0;
   let refreshInFlight: Promise<void> | null = null;
@@ -2932,11 +3101,7 @@ export function createExternalBackendBridgeRuntime(options: {
       return buildAgentModelCapabilities({
         streaming: true,
         toolCalls: true,
-        contentInputs: {
-          images: true,
-          pdfDocuments: true,
-          nativeFiles: true,
-        },
+        contentInputs: CLAUDE_BRIDGE_CONTENT_INPUTS,
         fileInputs: true,
         reasoning: true,
       });
@@ -2973,19 +3138,30 @@ export function createExternalBackendBridgeRuntime(options: {
       if (!bridgeUrl) {
         return null;
       }
-      return updateExternalRuntimeRetention({
-        baseUrl: bridgeUrl,
-        conversationKey,
-        scope,
-        mountId,
-        retain,
-        probeId,
-        providerSessionId:
-          providerSessionId ||
-          (retain
-            ? await resolveClaudeProviderSessionHint(conversationKey, scope)
-            : undefined),
-      });
+      const send = async () => {
+        // A session on its way out is not kept warm; the bridge would warm
+        // its own mapping of it even without a hint.
+        if (retain && (await isClaudeSessionDropPending(conversationKey)))
+          return null;
+        return updateExternalRuntimeRetention({
+          baseUrl: bridgeUrl,
+          conversationKey,
+          scope,
+          mountId,
+          retain,
+          probeId,
+          providerSessionId:
+            providerSessionId ||
+            (retain
+              ? await resolveClaudeProviderSessionHint(conversationKey, scope)
+              : undefined),
+        });
+      };
+      // Not under the conversation's lock, so a bridge that stops answering
+      // holds up only this request. A retain that maps the chat's session
+      // again after a Retry reset it is harmless: the re-sent turn has the
+      // bridge drop whatever it maps (sessionResets.ts).
+      return send();
     },
     invalidateSession: ({ conversationKey, scope, metadata }) =>
       withConversationWriteLock(conversationKey, () =>
@@ -3206,538 +3382,10 @@ export function createExternalBackendBridgeRuntime(options: {
       });
       return result;
     },
-    runTurn: async (rawParams: RunTurnParams): Promise<AgentRuntimeOutcome> => {
-      const params: ResolvedRunTurnParams = {
-        ...rawParams,
-        request:
-          "turnPaperScope" in rawParams.request
-            ? (rawParams.request as AgentRuntimeRequest)
-            : resolveAgentRuntimeRequest(rawParams.request),
-      };
-      params.request.conversationGeneration ??= getConversationWriteGeneration(
-        params.request.conversationKey,
-      );
-      params.request = await coreRuntime.prepareExecutionRequest(
-        params.request,
-        {
-          signal: params.signal,
-          permissionOwner: "external_runtime",
-        },
-      );
-      const requestMetadata =
-        params.request.metadata && typeof params.request.metadata === "object"
-          ? params.request.metadata
-          : {};
-      const conversationInstanceID =
-        typeof requestMetadata.conversationInstanceID === "string"
-          ? requestMetadata.conversationInstanceID.trim()
-          : "";
-      if (params.request.conversationKey > 0) {
-        try {
-          if (
-            await hasPendingEmptyClaudeCleanupJob({
-              conversationKey: params.request.conversationKey,
-              ...(conversationInstanceID
-                ? { instanceID: conversationInstanceID }
-                : {}),
-            })
-          ) {
-            // Clear may have had to defer an empty-session invalidation while
-            // the catalog had no provider ID. Do not resume the old bridge
-            // mapping; the adapter will invalidate it before starting fresh.
-            params.request = {
-              ...params.request,
-              metadata: {
-                ...requestMetadata,
-                forceFreshSession: true,
-              },
-            };
-          }
-        } catch {
-          // A pending empty-session cleanup is a deletion boundary, not an
-          // advisory hint. If the cleanup table cannot be read, fail closed
-          // by forcing a fresh provider session; reusing a hot mapping here
-          // could resurrect the pre-Clear runtime while the durable worker
-          // is still waiting to invalidate it.
-          params.request = {
-            ...params.request,
-            metadata: {
-              ...requestMetadata,
-              forceFreshSession: true,
-            },
-          };
-        }
-      }
-      validateLocalPdfDocumentBatch({
-        pdfPaperContexts: requestPaperRefs(params.request, ["raw_pdf"]),
-        localDocuments: requestLocalDocuments(params.request),
-      });
-      const pathLease = acquireLocalDocumentPathLease(
-        params.request.conversationKey,
-        requestLocalDocuments(params.request),
-      );
-      try {
-        const bridgeUrl = normalizeBaseUrl(getBridgeUrl());
-        if (!bridgeUrl) {
-          throw new Error(
-            "Claude bridge URL is empty. Set Bridge URL to http://127.0.0.1:19787.",
-          );
-        }
-        if (requestLocalDocuments(params.request).length) {
-          await assertClaudeBridgeLocalPdfCapability(bridgeUrl);
-        }
-        const writeAllowed = () =>
-          !areConversationWritesFrozen(params.request.conversationKey) &&
-          (params.request.conversationGeneration === undefined ||
-            isConversationWriteGenerationCurrent(
-              params.request.conversationKey,
-              params.request.conversationGeneration,
-            ));
-        const persistIfLive = async <T>(task: () => Promise<T>) => {
-          if (!writeAllowed()) return undefined;
-          return withConversationWriteLock(
-            params.request.conversationKey,
-            async () => {
-              if (!writeAllowed()) return undefined;
-              return task();
-            },
-          );
-        };
-        const notifyIfLive = async (event: AgentEvent): Promise<void> => {
-          if (writeAllowed()) await params.onEvent?.(event);
-        };
-        let persistedRunId = "";
-        let persistedRunCreated = false;
-        let persistedSeq = 0;
-        const pendingEventsBeforeRunId: AgentEvent[] = [];
-        const eventStreamRedactor = new AgentEventLocalDocumentStreamRedactor(
-          params.request.conversationKey,
-        );
-        const turnPathRedactor = new LocalDocumentPathStreamRedactor(
-          params.request.conversationKey,
-        );
-        const ensurePersistedRun = async (runId: string): Promise<void> => {
-          const normalized = (runId || "").trim();
-          if (!normalized) return;
-          if (!writeAllowed()) return;
-          if (!persistedRunCreated || persistedRunId !== normalized) {
-            persistedRunId = normalized;
-            persistedSeq = 0;
-            await persistIfLive(() =>
-              createAgentRun({
-                runId: persistedRunId,
-                conversationKey: params.request.conversationKey,
-                mode: "agent",
-                model: params.request.model,
-                status: "running",
-                createdAt: Date.now(),
-              }),
-            );
-            persistedRunCreated = writeAllowed();
-            if (!persistedRunCreated) return;
-            if (pendingEventsBeforeRunId.length) {
-              for (const event of pendingEventsBeforeRunId.splice(0)) {
-                persistedSeq += 1;
-                await persistIfLive(() =>
-                  appendAgentRunEvent(persistedRunId, persistedSeq, event),
-                );
-              }
-            }
-          }
-        };
-        const appendPersistedEvent = async (
-          event: AgentEvent,
-        ): Promise<void> => {
-          const redactedEvent = turnPathRedactor.redactTerminalValue(event);
-          if (!persistedRunCreated || !persistedRunId) {
-            pendingEventsBeforeRunId.push(redactedEvent);
-            return;
-          }
-          persistedSeq += 1;
-          await persistIfLive(() =>
-            appendAgentRunEvent(persistedRunId, persistedSeq, redactedEvent),
-          );
-        };
-        await appendPersistedEvent(
-          makeProfilingEvent("frontend.run_turn.enter"),
-        );
-        await notifyIfLive(makeProfilingEvent("frontend.run_turn.enter"));
-        const contextEnvelope = buildContextEnvelope(params.request);
-        await appendPersistedEvent(
-          makeProfilingEvent("frontend.context_envelope.ready"),
-        );
-        await notifyIfLive(
-          makeProfilingEvent("frontend.context_envelope.ready"),
-        );
-        const runtimeRequest = await buildBridgeRuntimeRequest(params.request);
-        await appendPersistedEvent(
-          makeProfilingEvent("frontend.bridge_runtime_request.ready"),
-        );
-        await notifyIfLive(
-          makeProfilingEvent("frontend.bridge_runtime_request.ready"),
-        );
-        const scope = resolveBridgeScope(params.request);
-        await withConversationWriteLock(
-          params.request.conversationKey,
-          async () => {
-            if (!writeAllowed()) {
-              throw new Error("Conversation write generation changed");
-            }
-            rememberLastRunBridgeContext(params.request.conversationKey, scope);
-            if (isBridgeDebugEnabled()) {
-              dbg("run-turn scope snapshot", {
-                conversationKey: params.request.conversationKey,
-                scopeType: scope.scopeType,
-                scopeId: scope.scopeId,
-                scopeLabel: scope.scopeLabel,
-                scopedConversationKey: buildScopedConversationKey(
-                  params.request.conversationKey,
-                  scope,
-                ),
-              });
-            }
-            conversationScopeByKey.set(params.request.conversationKey, scope);
-            const currentSignature =
-              signatureForContextEnvelope(contextEnvelope);
-            conversationContextSignature.set(
-              params.request.conversationKey,
-              currentSignature,
-            );
-          },
-        );
-        const stageTurnEvent = createClaudeTurnStageTracker();
-        const emitTurnEvent = async (event: AgentEvent): Promise<void> => {
-          for (const staged of stageTurnEvent(event)) {
-            for (const redactedEvent of eventStreamRedactor.process(staged)) {
-              await appendPersistedEvent(redactedEvent);
-              await notifyIfLive(redactedEvent);
-            }
-          }
-        };
-        const pendingMcpActivity: Promise<void>[] = [];
-        let mcpServers: ClaudeMcpServersConfig | undefined;
-        let allowedTools: string[] | undefined;
-        let clearScopedMcpScope: () => void = () => undefined;
-        let unregisterMcpToolActivity: () => void = () => undefined;
-        let scopedMcpToken = "";
-        const hostReceipts: import("./contracts/types").AgentActionReceipt[] =
-          [];
-        try {
-          if (isNativeZoteroMcpToolsEnabled()) {
-            const rawPdfMode = requestLocalDocuments(params.request).length > 0;
-            const profileSignature = getClaudeProfileSignature();
-            const mcpScope = buildClaudeZoteroMcpScope(
-              params.request,
-              profileSignature,
-            );
-            mcpScope.publishHostEvent = emitTurnEvent;
-            mcpScope.requestInteraction = async (action) => {
-              if (!writeAllowed() || params.signal?.aborted)
-                return { approved: false };
-              const requestId = `host-review-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-              const pending = new Promise<AgentConfirmationResolution>(
-                (resolve) =>
-                  coreRuntime.registerPendingConfirmation(requestId, resolve),
-              );
-              const abort = () =>
-                coreRuntime.resolveConfirmation(requestId, false);
-              params.signal?.addEventListener("abort", abort, { once: true });
-              try {
-                const event: AgentEvent = {
-                  type: "confirmation_required",
-                  requestId,
-                  action,
-                };
-                await appendPersistedEvent(event);
-                await notifyIfLive(event);
-                const resolution = await pending;
-                const settled: AgentEvent = {
-                  type: "confirmation_resolved",
-                  requestId,
-                  ...resolution,
-                };
-                await appendPersistedEvent(settled);
-                await notifyIfLive(settled);
-                return writeAllowed() ? resolution : { approved: false };
-              } finally {
-                params.signal?.removeEventListener("abort", abort);
-                coreRuntime.resolveConfirmation(requestId, false);
-              }
-            };
-            const scopedMcp = registerScopedZoteroMcpScope(mcpScope, {
-              token: resolveClaudeBridgeMcpScopeToken(
-                params.request,
-                profileSignature,
-              ),
-            });
-            scopedMcpToken = scopedMcp.token;
-            clearScopedMcpScope = scopedMcp.clear;
-            unregisterMcpToolActivity = addZoteroMcpToolActivityObserver(
-              (event) => {
-                if (
-                  event.conversationKey !== params.request.conversationKey ||
-                  event.profileSignature !== profileSignature ||
-                  event.runId !== persistedRunId ||
-                  event.conversationGeneration !==
-                    params.request.conversationGeneration
-                )
-                  return;
-                if (event.phase === "completed")
-                  hostReceipts.push(...(event.actionReceipts || []));
-                copyMcpCallEvidenceToRequest(params.request, event);
-                const pending = (async () => {
-                  await emitTurnEvent(buildClaudeMcpToolActivityEvent(event));
-                  // What the read read from each paper, persisted right after
-                  // its row like the in-plugin runtime's tool_result.
-                  const ledgerUpdate = paperLedgerUpdateFromMcpActivity(event);
-                  if (ledgerUpdate) await emitTurnEvent(ledgerUpdate);
-                })();
-                pendingMcpActivity.push(pending);
-                // Observe rejection immediately, but retain the original promise until
-                // the turn drains all evidence before reporting completion.
-                void pending.catch(() => undefined);
-              },
-            );
-            const mcpConfig = buildClaudeZoteroMcpServerConfig({
-              profileSignature,
-              scopeToken: scopedMcp.token,
-              required: true,
-              rawPdfMode,
-            });
-            const mcpStatus = await preflightCodexZoteroMcpServer({
-              serverName: mcpConfig.serverName,
-              scopeToken: scopedMcp.token,
-              required: true,
-              rawPdfMode,
-            });
-            assertRequiredCodexZoteroMcpToolsReady(
-              mcpStatus,
-              rawPdfMode
-                ? REQUIRED_CLAUDE_RAW_PDF_MCP_TOOL_NAMES
-                : REQUIRED_CLAUDE_ZOTERO_MCP_TOOL_NAMES,
-            );
-            mcpServers = mcpConfig.mcpServers;
-            allowedTools = mcpConfig.allowedTools;
-            await emitTurnEvent(
-              makeProfilingEvent("frontend.zotero_mcp.ready", {
-                serverName: mcpConfig.serverName,
-                toolNames: mcpStatus.toolNames,
-              }),
-            );
-          }
-          const resolveExternalConfirmation: ResolveExternalConfirmation =
-            async (requestId, resolution) => {
-              const response = await claudeBridgeFetch(
-                `${normalizeBaseUrl(bridgeUrl)}/resolve-confirmation`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    requestId,
-                    approved: Boolean(resolution.approved),
-                    actionId: resolution.actionId,
-                    data: resolution.data,
-                  }),
-                },
-              );
-              const payload = (await response
-                .json()
-                .catch(() => ({}))) as Record<string, unknown>;
-              const accepted = Boolean(payload.ok);
-              return {
-                ok: response.ok && accepted,
-                requestId,
-                httpStatus: response.status,
-                accepted,
-                source:
-                  typeof payload.source === "string"
-                    ? payload.source
-                    : undefined,
-                pendingPermissionCount:
-                  typeof payload.pendingPermissionCount === "number"
-                    ? payload.pendingPermissionCount
-                    : undefined,
-                recentPendingRequestIds: Array.isArray(
-                  payload.recentPendingRequestIds,
-                )
-                  ? payload.recentPendingRequestIds
-                      .filter((x): x is string => typeof x === "string")
-                      .slice(0, 5)
-                  : undefined,
-                errorMessage:
-                  typeof payload.error === "string"
-                    ? payload.error
-                    : !response.ok
-                      ? `resolve-confirmation failed (${response.status})`
-                      : accepted
-                        ? undefined
-                        : "backend returned ok=false",
-              };
-            };
-          const runBridge = async (
-            request: AgentRuntimeRequest,
-            bridgeRuntimeRequest: BridgeRuntimeRequest,
-          ): Promise<BridgeTurnOutcome> =>
-            runExternalBridgeTurn(bridgeUrl, {
-              ...params,
-              request,
-              pastConversationSource,
-              onStart: async (runId) => {
-                if (scopedMcpToken) {
-                  updateScopedZoteroMcpScope(scopedMcpToken, { runId });
-                }
-                await ensurePersistedRun(runId);
-                if (writeAllowed()) await params.onStart?.(runId);
-              },
-              onEvent: emitTurnEvent,
-              contextEnvelope,
-              runtimeRequest: bridgeRuntimeRequest,
-              allowedTools,
-              mcpServers,
-              scope,
-              registerPendingConfirmation: (requestId, resolve) =>
-                coreRuntime.registerPendingConfirmation(requestId, resolve),
-              resolveExternalConfirmation,
-            });
-          const loadFinalizedDocument = async () =>
-            loadLatestDocumentForRun(persistedRunId);
-
-          let outcome = await runBridge(params.request, runtimeRequest);
-          await Promise.all(pendingMcpActivity);
-          // Only an answered turn has a finalized document, and the bridge
-          // keys it by the persisted run.
-          const finalizedDocument =
-            outcome.kind === "completed" ? await loadFinalizedDocument() : null;
-          const settlement = settleExternalTurn({
-            answerText:
-              outcome.kind === "completed" ? outcome.text : outcome.reason,
-            answered: outcome.kind === "completed",
-            document: finalizedDocument,
-            hostReceipts,
-          });
-          const terminalRunStatus = settlement.status;
-          if (settlement.unverified !== undefined) {
-            await emitTurnEvent({
-              type: "provider_event",
-              providerType: "agent_completion_unverified",
-              payload: { reason: settlement.unverified },
-            });
-            // The report replaces the outcome, a fallback included.
-            outcome = {
-              kind: "completed",
-              runId: outcome.runId,
-              text: settlement.text,
-              documentId: settlement.documentId,
-              usedFallback: false,
-              ...(terminalRunStatus === "failed"
-                ? { runStatus: "failed" as const }
-                : {}),
-            };
-          } else if (outcome.kind === "completed" && finalizedDocument) {
-            outcome = {
-              ...outcome,
-              text: settlement.text,
-              documentId: settlement.documentId,
-            };
-          }
-
-          for (const redactedEvent of eventStreamRedactor.flush()) {
-            await appendPersistedEvent(redactedEvent);
-            await notifyIfLive(redactedEvent);
-          }
-          const safeOutcome: BridgeTurnOutcome =
-            outcome.kind === "completed"
-              ? {
-                  ...outcome,
-                  text: turnPathRedactor.redactTerminalText(outcome.text),
-                }
-              : {
-                  ...outcome,
-                  reason: turnPathRedactor.redactTerminalText(outcome.reason),
-                };
-          const finalRunId = persistedRunId || safeOutcome.runId;
-          if (finalRunId) {
-            await ensurePersistedRun(finalRunId);
-            await persistIfLive(() =>
-              finishAgentRun(
-                finalRunId,
-                terminalRunStatus,
-                safeOutcome.kind === "completed"
-                  ? safeOutcome.text
-                  : safeOutcome.reason,
-              ),
-            );
-          }
-          return safeOutcome;
-        } catch (error) {
-          const failedRunStatus = params.signal?.aborted
-            ? "cancelled"
-            : "failed";
-          if (persistedRunId) {
-            await persistIfLive(() =>
-              finishAgentRun(
-                persistedRunId,
-                failedRunStatus,
-                turnPathRedactor.redactTerminalText(
-                  error instanceof Error ? error.message : String(error),
-                ),
-              ),
-            );
-          }
-          const rawErrorMessage =
-            error instanceof Error ? error.message : String(error);
-          const safeErrorMessage =
-            turnPathRedactor.redactTerminalText(rawErrorMessage);
-          const safeError =
-            error instanceof Error
-              ? new Error(safeErrorMessage)
-              : safeErrorMessage;
-          const message = turnPathRedactor.redactTerminalText(
-            formatBridgeUserError(
-              safeError,
-              bridgeUrl,
-              "External agent backend unavailable",
-            ),
-          );
-          const fallbackRunId = persistedRunId || `bridge-error-${Date.now()}`;
-          if (!persistedRunCreated) {
-            await ensurePersistedRun(fallbackRunId);
-            if (writeAllowed()) await params.onStart?.(fallbackRunId);
-          }
-          const statusEvent: AgentEvent = {
-            type: "status",
-            text: message,
-          };
-          await appendPersistedEvent(statusEvent);
-          await notifyIfLive(statusEvent);
-          const fallbackEvent: AgentEvent = {
-            type: "fallback",
-            reason: message,
-          };
-          await appendPersistedEvent(fallbackEvent);
-          await notifyIfLive(fallbackEvent);
-          await persistIfLive(() =>
-            finishAgentRun(fallbackRunId, failedRunStatus, message),
-          );
-          appLogger.warn("LLM Agent: External bridge unavailable", message);
-          // The throwing public runTurn rethrows the report as it always has.
-          const cause = new Error(message);
-          return failedRunStatus === "cancelled"
-            ? { kind: "cancelled", runId: fallbackRunId, cause }
-            : {
-                kind: "failed",
-                runId: fallbackRunId,
-                message,
-                interrupted: false,
-                cause,
-              };
-        } finally {
-          unregisterMcpToolActivity();
-          clearScopedMcpScope();
-        }
-      } finally {
-        pathLease.release();
-      }
-    },
+    runTurn: (rawParams: RunTurnParams): Promise<AgentRuntimeOutcome> =>
+      runExternalRuntimeTurn(rawParams, {
+        coreRuntime,
+        transport: claudeBridgeTransport,
+      }),
   };
 }

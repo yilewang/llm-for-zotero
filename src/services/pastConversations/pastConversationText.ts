@@ -17,6 +17,12 @@ import type {
 } from "../../shared/types";
 import { normalizeAttachedConversationRefs } from "../context/normalizers";
 import { estimateTextTokens } from "../../utils/modelInputCap";
+import {
+  isConversationSystem,
+  isRuntimeConversationSystem,
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
+  usesExternalTurnHost,
+} from "../../core/conversations/conversationSystems";
 
 /** First line of every past-chat message; the compactor recognises it. */
 export const PAST_CHAT_MESSAGE_TITLE =
@@ -73,7 +79,6 @@ export type LoadedPastConversation = {
   /** Paper title, "Paper chat" when it cannot be resolved, or "Library chat". */
   paperLabel: string;
   messages: PastConversationMessage[];
-  tokenEstimate: number;
 };
 
 /** A past chat that cannot be read; it renders as one line. */
@@ -100,18 +105,18 @@ export function parsePastConversationId(
   value: unknown,
 ): { system: ConversationSystem; conversationKey: number } | null {
   if (typeof value !== "string") return null;
-  const match = /^(upstream|claude_code|codex):([1-9]\d*)$/.exec(value.trim());
-  if (!match) return null;
+  const match = /^([a-z_]+):([1-9]\d*)$/.exec(value.trim());
+  if (!match || !isConversationSystem(match[1])) return null;
   const conversationKey = Number(match[2]);
   if (!Number.isSafeInteger(conversationKey)) return null;
-  return { system: match[1] as ConversationSystem, conversationKey };
+  return { system: match[1], conversationKey };
 }
 
 /** User-visible name of the system a past chat belongs to. */
 export function pastConversationModeLabel(system: ConversationSystem): string {
-  if (system === "codex") return "Codex";
-  if (system === "claude_code") return "Claude Code";
-  return "Chat";
+  return isRuntimeConversationSystem(system)
+    ? RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS[system].label
+    : "Chat";
 }
 
 /**
@@ -203,8 +208,9 @@ export function isSlashCommandText(text: unknown): boolean {
  * it, so the two always agree on which turn carries which chat.
  *
  * - "upstream" and "codex": the message's own chats.
- * - "claude_code": a slash message delivers nothing, because Claude Code
- *   takes it as a command. The next non-slash user message carries the chats
+ * - A runtime run by the external turn host (Claude Code, Antigravity): a
+ *   slash message delivers nothing, because the runtime takes it as a
+ *   command. The next non-slash user message carries the chats
  *   of that run of slash messages: its own chats first, then those of the
  *   slash messages since the previous non-slash user message, oldest first,
  *   one entry per chat.
@@ -234,7 +240,7 @@ export function resolveDeliveredPastChatRefs(
     options.excludeAgentAttached
       ? withoutAgentAttachedConversationRefs(refs)
       : refs;
-  if (system !== "claude_code") {
+  if (!isRuntimeConversationSystem(system) || !usesExternalTurnHost(system)) {
     return pick(collectConversationAttachedRefs([message]));
   }
   if (isSlashCommandText(message.text)) return [];
@@ -335,12 +341,16 @@ export function cleanPastConversationMessages(
   return out;
 }
 
+/**
+ * The tokens of the chat's full-text section as formatPastConversationFull
+ * renders it: the header, and each message with its number and role label.
+ * The choice between full text and an outline is made on this size; the
+ * message texts alone undercount a chat of many short messages.
+ */
 export function estimatePastConversationTokens(
-  messages: readonly PastConversationMessage[],
+  chat: LoadedPastConversation,
 ): number {
-  return estimateTextTokens(
-    messages.map((message) => message.text).join("\n\n"),
-  );
+  return estimateTextTokens(formatPastConversationFull(chat));
 }
 
 function formatHeader(chat: LoadedPastConversation): string {
@@ -416,7 +426,11 @@ export function previewPastChatText(text: string): string {
  */
 export function formatPastConversationOutline(
   chat: LoadedPastConversation,
-  options: { maxTokens?: number } = {},
+  options: {
+    maxTokens?: number;
+    /** The chat's full-text size (estimatePastConversationTokens). */
+    tokenEstimate?: number;
+  } = {},
 ): string {
   const maxTokens = Math.max(
     OUTLINE_MIN_TOKENS,
@@ -425,7 +439,7 @@ export function formatPastConversationOutline(
   const questions = chat.messages.filter((message) => message.role === "user");
   const head = [
     formatHeader(chat),
-    `This chat is long (${chat.messages.length} messages, about ${chat.tokenEstimate} tokens), so only the user's questions are listed:`,
+    `This chat is long (${chat.messages.length} messages, about ${options.tokenEstimate ?? estimatePastConversationTokens(chat)} tokens), so only the user's questions are listed:`,
   ].join("\n\n");
   const footer = `Open messages with ${PAST_CHAT_READ_TOOL_NAME} (chat: "${chat.id}", message: <number>), or search with query.`;
   let used = estimateTextTokens(head) + estimateTextTokens(footer) + 12;

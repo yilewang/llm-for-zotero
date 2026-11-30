@@ -22,6 +22,7 @@ import type {
   AgentPendingAction,
   AgentRunEventRecord,
   AgentToolArtifact,
+  AgentToolProgress,
   AgentWorkCategory,
 } from "../../../agent/types";
 import {
@@ -70,7 +71,6 @@ type CodexNativeTraceDeltaEvent = {
 
 type CodexNativeMcpToolActivityEvent = {
   requestId: string;
-  phase: "started" | "completed";
   toolName: string;
   toolLabel?: string;
   serverName?: string;
@@ -89,7 +89,14 @@ type CodexNativeMcpToolActivityEvent = {
   correlationId?: string;
   /** What a successful read call read from each paper, for Task progress. */
   paperLedgerDelta?: TaskPaperLedgerDelta;
-};
+} & (
+  | { phase: "started" | "completed" }
+  | {
+      /** The running call's counted work, which moves its own row. */
+      phase: "progress";
+      progress: AgentToolProgress;
+    }
+);
 
 type CodexToolActivityEventPayload = Extract<
   AgentEvent,
@@ -222,6 +229,8 @@ export function createCodexNativeActivityTraceController(
   const toolEventIndexes = new Map<string, number>();
   const stageEventIndexes = new Map<string, number>();
   const mcpRequestToolItemIds = new Map<string, string>();
+  /** A call's row key → the index of the one progress event it keeps. */
+  const toolProgressIndexes = new Map<string, number>();
   /** MCP requests whose paper ledger update this trace already holds. */
   const mcpPaperLedgerRequestIds = new Set<string>();
   const activatedSkillIds = new Set<string>();
@@ -677,6 +686,32 @@ export function createCodexNativeActivityTraceController(
     const existingItemId = requestId
       ? mcpRequestToolItemIds.get(requestId)
       : undefined;
+    if (event.phase === "progress") {
+      // The latest progress of the call, under the key its row was kept by;
+      // only the latest is read, so it replaces the one before.
+      const callId =
+        existingItemId ||
+        correlationId ||
+        (requestId ? `mcp:${requestId}` : "");
+      if (!callId) return;
+      const progressEvent = createEvent({
+        type: "tool_progress",
+        callId,
+        ...event.progress,
+      });
+      const index = toolProgressIndexes.get(callId);
+      if (
+        index !== undefined &&
+        events[index]?.payload.type === "tool_progress"
+      )
+        events[index] = progressEvent;
+      else {
+        toolProgressIndexes.set(callId, events.length);
+        events.push(progressEvent);
+      }
+      sync();
+      return;
+    }
     const itemId =
       correlationId ||
       existingItemId ||
@@ -789,9 +824,14 @@ export function createCodexNativeActivityTraceController(
     }
   };
 
-  /** A host event the turn published: its provider events join the trace. */
+  /**
+   * A host event the turn published: its provider events join the trace, and
+   * a running call's per-paper Task progress rows join the stored run, so a
+   * reopened conversation rebuilds them.
+   */
   const appendHostEvent = (event: AgentEvent): void => {
-    if (event.type !== "provider_event") return;
+    if (event.type !== "provider_event" && event.type !== "paper_ledger_update")
+      return;
     events.push(createEvent(event));
     sync();
   };

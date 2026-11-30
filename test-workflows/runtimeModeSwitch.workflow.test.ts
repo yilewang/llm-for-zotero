@@ -26,9 +26,22 @@ import { isConversationKeyForKind } from "../src/shared/conversationKeySpace";
 
 const PREF_PREFIX = "extensions.zotero.llmforzotero";
 
-/** The control the reader presses to enter and leave Codex. */
-const CODEX_TOGGLE_SELECTOR =
-  ".llm-panel-runtime-system-toggle[data-conversation-system='codex']";
+/** The control the reader presses to open the runtime menu. */
+const RUNTIME_BADGE_SELECTOR = "#llm-runtime-mode-toggle";
+
+const runtimeMenuOption = (system: string) =>
+  `#llm-runtime-menu [data-runtime-system='${system}']`;
+
+/** Every runtime on, as a reader who uses all four has it. */
+const ALL_RUNTIME_PREFS = {
+  enableAgentMode: true,
+  enableClaudeCodeMode: false,
+  enableCodexAppServerMode: true,
+  enableAntigravityMode: true,
+  conversationSystem: "upstream",
+  agentLibraryWriteMode: "auto",
+  antigravityRuntimeModel: "gemini-4-neon",
+};
 
 const AGENT_AND_CODEX_PREFS = {
   enableAgentMode: true,
@@ -537,10 +550,10 @@ describe("workflow: runtime mode switch", function () {
       const agent = await api.getDiagnostics(panel.panelId);
       assert.equal(agent.runtimeMode, "agent");
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
       assert.equal(
         back.runtimeMode,
@@ -551,15 +564,9 @@ describe("workflow: runtime mode switch", function () {
       await assertMainThreadResponsive("empty Codex conversation");
       await assertComposerAcceptsInput(panel.panelId, api, "after the switch");
 
-      const secondCodex = await api.clickPanelSystemToggle(
-        panel.panelId,
-        "codex",
-      );
+      const secondCodex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(secondCodex.conversationSystem, "codex");
-      const secondBack = await api.clickPanelSystemToggle(
-        panel.panelId,
-        "codex",
-      );
+      const secondBack = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(secondBack.conversationSystem, "upstream");
       await assertMainThreadResponsive("second empty switch");
     });
@@ -573,7 +580,7 @@ describe("workflow: runtime mode switch", function () {
       const agent = await api.getDiagnostics(panel.panelId);
       assert.equal(agent.runtimeMode, "agent");
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
 
       const runId = `mode-switch-${Date.now()}`;
@@ -589,22 +596,16 @@ describe("workflow: runtime mode switch", function () {
       );
       await Zotero.Promise.delay(200);
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
       assert.equal(back.runtimeMode, "agent");
 
       await assertMainThreadResponsive("Codex conversation with a turn");
       await assertComposerAcceptsInput(panel.panelId, api, "after the switch");
 
-      const secondCodex = await api.clickPanelSystemToggle(
-        panel.panelId,
-        "codex",
-      );
+      const secondCodex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(secondCodex.conversationSystem, "codex");
-      const secondBack = await api.clickPanelSystemToggle(
-        panel.panelId,
-        "codex",
-      );
+      const secondBack = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(secondBack.conversationSystem, "upstream");
       await assertMainThreadResponsive("second switch after a turn");
     });
@@ -615,11 +616,11 @@ describe("workflow: runtime mode switch", function () {
       const paper = await createPaper("Mode Switch Toggle");
       const panel = await api.renderPanelForItem(paper.parentItemId);
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
       assert.equal(codex.runtimeBadge?.label, "Codex");
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
 
       const secondCodex = await api.pickPanelRuntime(panel.panelId, "codex");
@@ -656,7 +657,7 @@ describe("workflow: runtime mode switch", function () {
       );
       await Zotero.Promise.delay(200);
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
 
       const unfinishedRunId = `unfinished-${Date.now()}`;
@@ -673,7 +674,7 @@ describe("workflow: runtime mode switch", function () {
       );
       await Zotero.Promise.delay(200);
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
       assert.equal(back.runtimeMode, "agent");
 
@@ -700,7 +701,7 @@ describe("workflow: runtime mode switch", function () {
         "the panel delivers keystrokes before the switch",
       );
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
       await assertMainThreadResponsive("library conversation in Codex");
       // The panel settles into the state the reader sees before the fence is
@@ -717,8 +718,12 @@ describe("workflow: runtime mode switch", function () {
       // mode, with a probe on the same element so a swallowed event is told
       // apart from a handler that ran and did nothing.
       assert.isTrue(
-        clickReachesPanelTarget(panel.panelId, CODEX_TOGGLE_SELECTOR),
-        "the click that returns to Agent mode must reach the Codex toggle",
+        clickReachesPanelTarget(panel.panelId, RUNTIME_BADGE_SELECTOR),
+        "the click that opens the runtime menu must reach the badge",
+      );
+      assert.isTrue(
+        clickReachesPanelTarget(panel.panelId, runtimeMenuOption("upstream")),
+        "the click that returns to Agent mode must reach its menu option",
       );
       const back = await waitForConversationSystem(panel.panelId, "upstream");
       assert.equal(
@@ -726,6 +731,134 @@ describe("workflow: runtime mode switch", function () {
         "global",
         "the reader must come back to the library conversation they left",
       );
+    });
+  });
+
+  /** The model the composer shows, as the reader reads it. */
+  function modelButtonText(panelId: string): string {
+    return (
+      getPanelRoot(panelId)
+        .querySelector<HTMLElement>("#llm-model-toggle")
+        ?.textContent?.trim() || ""
+    );
+  }
+
+  /**
+   * The runtime the reader picked is the one the chat belongs to: its badge,
+   * its conversation (whose key decides where a message is sent) and the
+   * model it shows all name that runtime.
+   */
+  async function assertLibraryChatOn(
+    panelId: string,
+    system: "antigravity",
+    label: string,
+  ): Promise<Awaited<ReturnType<WorkflowTestApi["getDiagnostics"]>>> {
+    const diagnostics = await api.getDiagnostics(panelId);
+    assert.equal(diagnostics.conversationSystem, system, `${label}: runtime`);
+    assert.equal(diagnostics.conversationKind, "global", `${label}: kind`);
+    assert.isTrue(
+      isConversationKeyForKind(
+        system,
+        "global",
+        diagnostics.conversationKey || 0,
+      ),
+      `${label}: the chat must be a ${system} library chat, got key ${diagnostics.conversationKey}`,
+    );
+    // The button's text is drawn on the next layout pass after its label.
+    const deadline = Date.now() + 2000;
+    while (
+      !modelButtonText(panelId).includes("gemini-4-neon") &&
+      Date.now() < deadline
+    )
+      await Zotero.Promise.delay(50);
+    const button =
+      getPanelRoot(panelId).querySelector<HTMLElement>("#llm-model-toggle");
+    assert.include(
+      modelButtonText(panelId),
+      "gemini-4-neon",
+      `${label}: the composer must show the ${system} model (label data: ${button?.dataset.modelLabel})`,
+    );
+    return diagnostics;
+  }
+
+  it("moves a new library chat from Codex to Antigravity, and starts new chats there", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Mode Switch Codex To Antigravity");
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const global = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(global.conversationKind, "global");
+      await api.pickPanelRuntime(panel.panelId, "codex");
+      const fresh = await api.startNewPanelConversation(panel.panelId, {
+        allowReusedDraft: true,
+      });
+      assert.equal(fresh.conversationSystem, "codex");
+
+      await api.pickPanelRuntime(panel.panelId, "antigravity");
+      const moved = await assertLibraryChatOn(
+        panel.panelId,
+        "antigravity",
+        "after picking Antigravity",
+      );
+
+      // A chat with a question in it, as the reader's was when Start a new
+      // chat stopped working.
+      await api.seedPanelStoredTurn(
+        panel.panelId,
+        "Summarize each paper in this collection",
+        "Here is a summary of each paper.",
+      );
+      const next = await api.startNewPanelConversation(panel.panelId);
+      assert.notEqual(
+        next.conversationKey,
+        moved.conversationKey,
+        "Start a new chat must open a new chat",
+      );
+      await assertLibraryChatOn(panel.panelId, "antigravity", "the new chat");
+    });
+  });
+
+  it("shows Antigravity's model once a library chat moves there from Agent", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Mode Switch Agent To Antigravity");
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const global = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(global.conversationSystem, "upstream");
+      await api.pickPanelRuntime(panel.panelId, "antigravity");
+      await assertLibraryChatOn(
+        panel.panelId,
+        "antigravity",
+        "after picking Antigravity",
+      );
+    });
+  });
+
+  it("keeps a library chat on its runtime, badge included, when the picked runtime's chat cannot open", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Mode Switch Refused Open");
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const global = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(global.conversationSystem, "upstream");
+      const modelBefore = modelButtonText(panel.panelId);
+
+      const { diagnostics, interceptorHit } =
+        await api.pickPanelRuntimeWithForcedOpenFailure(
+          panel.panelId,
+          "antigravity",
+        );
+      assert.isTrue(interceptorHit, "the switch tried to open the chat");
+      assert.equal(diagnostics.conversationSystem, "upstream");
+      assert.equal(
+        diagnostics.conversationKey,
+        global.conversationKey,
+        "the panel stays on the chat it was on",
+      );
+      assert.equal(
+        diagnostics.runtimeBadge?.label,
+        "Agent",
+        "the badge must name the runtime the chat is on",
+      );
+      assert.equal(modelButtonText(panel.panelId), modelBefore);
+      await assertPanelStillUsable(panel.panelId, "after the refused switch");
     });
   });
 
@@ -738,7 +871,7 @@ describe("workflow: runtime mode switch", function () {
       const upstreamKey = global.conversationKey || 0;
       await assertPanelStillUsable(panel.panelId, "library chat before Codex");
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
       assert.notEqual(
         codex.conversationKey,
@@ -754,7 +887,7 @@ describe("workflow: runtime mode switch", function () {
         "empty library chat in Codex",
       );
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
       assert.equal(
         back.conversationKey,
@@ -766,7 +899,7 @@ describe("workflow: runtime mode switch", function () {
         "empty library chat back in Agent",
       );
 
-      const again = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const again = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(again.conversationSystem, "codex");
       assert.equal(
         again.conversationKey,
@@ -797,7 +930,7 @@ describe("workflow: runtime mode switch", function () {
       );
       await Zotero.Promise.delay(200);
 
-      const codex = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const codex = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(codex.conversationSystem, "codex");
       assert.isTrue(
         isConversationKeyForKind("codex", "global", codex.conversationKey || 0),
@@ -821,7 +954,7 @@ describe("workflow: runtime mode switch", function () {
       );
       await Zotero.Promise.delay(200);
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
       assert.equal(back.conversationKind, "global");
       // Returning from a runtime opens a fresh draft rather than resuming a
@@ -855,7 +988,7 @@ describe("workflow: runtime mode switch", function () {
         assert.equal(library.conversationKind, "global");
         assert.equal(library.conversationSystem, "upstream");
 
-        const codex = await api.clickStandaloneSystemToggle("codex");
+        const codex = await api.toggleStandaloneRuntime("codex");
         assert.equal(codex.conversationSystem, "codex");
         assert.isTrue(
           isConversationKeyForKind(
@@ -868,7 +1001,7 @@ describe("workflow: runtime mode switch", function () {
         await assertMainThreadResponsive("standalone library chat in Codex");
 
         // The toggle still answering is the proof the window did not go deaf.
-        const back = await api.clickStandaloneSystemToggle("codex");
+        const back = await api.toggleStandaloneRuntime("codex");
         assert.equal(back.conversationSystem, "upstream");
         assert.equal(back.conversationKind, "global");
         assert.isTrue(
@@ -927,8 +1060,12 @@ describe("workflow: runtime mode switch", function () {
 
       // The reader's way out.
       assert.isTrue(
-        clickReachesPanelTarget(panel.panelId, CODEX_TOGGLE_SELECTOR),
-        "the click that ends the blocked state must reach the toggle",
+        clickReachesPanelTarget(panel.panelId, RUNTIME_BADGE_SELECTOR),
+        "the click that opens the runtime menu must reach the badge",
+      );
+      assert.isTrue(
+        clickReachesPanelTarget(panel.panelId, runtimeMenuOption("codex")),
+        "the click that ends the blocked state must reach the Codex option",
       );
       const recovered = await waitForConversationSystem(panel.panelId, "codex");
       assert.isTrue(
@@ -941,7 +1078,7 @@ describe("workflow: runtime mode switch", function () {
       );
       await assertPanelStillUsable(panel.panelId, "after drift recovery");
 
-      const back = await api.clickPanelSystemToggle(panel.panelId, "codex");
+      const back = await api.togglePanelRuntime(panel.panelId, "codex");
       assert.equal(back.conversationSystem, "upstream");
       await assertPanelStillUsable(
         panel.panelId,

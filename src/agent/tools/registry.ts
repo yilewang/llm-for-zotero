@@ -120,7 +120,7 @@ const MODEL_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   library_retrieve:
     "Retrieve ranked paper evidence from a library scope with explicit coverage.",
   paper_read:
-    "Read or search the turn's papers; mode:targeted with query finds passages. Write query and queryVariants in the paper's language (its section titles show it), adding the user's language only if it differs and helps; several variants (synonyms, specific terms, both languages) widen coverage. For figure crops use mode:figures and figureLabels (e.g. ['Figure 1']); extracts from the source PDF without requiring MinerU. Preserve the active attachment; a sibling PDF's cache is not the same source.",
+    "Read or search the turn's papers; mode:targeted with query finds passages. Write query and queryVariants in the paper's language (its section titles show it), adding the user's language only if it differs and helps; several variants (synonyms, specific terms, both languages) widen coverage. For figure crops use mode:figures and figureLabels (e.g. ['Figure 1']); extracts from the source PDF without requiring MinerU. To show a returned figure in the chat answer, put its answerToken on its own line. Preserve the active attachment; a sibling PDF's cache is not the same source.",
   library_update:
     "Change tags, metadata, memberships, parents, or Related links; kind:'collection' creates, renames, moves, or deletes a collection, kind:'attachment' renames, relinks, or deletes one, kind:'savedSearch' saves or deletes one. A membership move removes its named source. kind:'metadata' with itemId and itemType (not inside metadata) changes the item type; the card names the fields it drops.",
   context_read:
@@ -144,7 +144,7 @@ const MODEL_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Trash or restore Zotero objects, or merge duplicates into a named master.",
   undo: "Undo the latest reversible action in this chat; count or actionIds revert several, dryRun lists them with conflicts.",
   annotate_pdf:
-    "Highlight a quoted PDF passage with an optional comment; Zotero computes the placement.",
+    "Highlight or underline a quoted PDF passage with an optional comment, or put a sticky note at it (annotationType:'note'; comment is its required text); Zotero computes the placement.",
   file_io:
     "Read or write local files, including partial text and images, for data, scripts and exports; read papers with paper_read. Zotero asks no approval for reads; a write can be undone and goes through the caller's approval rules.",
   run_command:

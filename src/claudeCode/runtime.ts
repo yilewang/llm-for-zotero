@@ -1,14 +1,5 @@
 import type { AgentRuntime } from "../agent/runtime";
-import type {
-  AgentEvent,
-  AgentRuntimeOutcome,
-  AgentRuntimeRequestInput as AgentRuntimeRequest,
-} from "../agent/types";
-import type {
-  ClaudeConversationKind,
-  ClaudeConversationSummary,
-  ConversationSystem,
-} from "../shared/types";
+import type { ClaudeConversationKind } from "../shared/types";
 import {
   createExternalBackendBridgeRuntime,
   fetchExternalBridgeSessionInfo,
@@ -26,11 +17,7 @@ import {
 import {
   appendClaudeMessage,
   clearClaudeConversationSessionMetadata,
-  deleteClaudeTurnMessages as deleteClaudeConversationTurnMessagesStore,
   getClaudeConversationSummary,
-  listClaudeGlobalConversations,
-  listClaudePaperConversations,
-  loadClaudeConversation,
   pruneClaudeConversation,
   updateLatestClaudeAssistantMessage,
   updateLatestClaudeUserMessage,
@@ -39,22 +26,11 @@ import {
 import type { StoredChatMessage } from "../utils/chatStore";
 import {
   getClaudeBridgeUrl,
-  getClaudePermissionModePref,
-  getClaudeReasoningModePref,
   getClaudeRuntimeModelPref,
-  getConversationSystemPref,
   getLastUsedClaudeGlobalConversationKey,
   getLastUsedClaudePaperConversationKey,
-  setConversationSystemPref,
-  setLastUsedClaudeGlobalConversationKey,
-  setLastUsedClaudePaperConversationKey,
 } from "./prefs";
 import type { RuntimeModelEntry } from "../utils/modelProviders";
-import {
-  CLAUDE_REASONING_OPTIONS,
-  type ClaudeReasoningMode,
-  type ClaudeRuntimeModel,
-} from "./constants";
 import {
   areConversationWritesFrozen,
   getConversationWriteGeneration,
@@ -68,28 +44,11 @@ import {
   type ClaudeModelCatalogRequestContext,
 } from "./modelCatalog";
 
-export type ClaudeBridgeActionDescriptor = {
-  name: string;
-  description: string;
-  inputSchema: object;
-  source: "backend";
-  backendToolName: string;
-  riskLevel: "low" | "medium" | "high";
-  requiresConfirmation: boolean;
-  mutability: "read" | "write";
-};
-
 export type ClaudeSlashCommandDescriptor = {
   name: string;
   description: string;
   argumentHint?: string;
   source: "sdk" | "fallback";
-};
-
-export type ClaudeEffortFallback = {
-  requested: string;
-  resolved: string;
-  supported: string[];
 };
 
 export type ClaudeBridgeSessionInfo = ExternalBridgeSessionInfo;
@@ -107,51 +66,11 @@ function getBridgeUrl(): string {
   return getClaudeBridgeUrl();
 }
 
-export function isClaudeConversationSystemActive(): boolean {
-  return getConversationSystemPref() === "claude_code";
-}
-
-export function setClaudeConversationSystemActive(active: boolean): void {
-  setConversationSystemPref(active ? "claude_code" : "upstream");
-}
-
-export function getClaudeConversationSystem(): ConversationSystem {
-  return getConversationSystemPref();
-}
-
 export function getClaudeRuntimeModelEntries(): RuntimeModelEntry[] {
   return buildClaudeRuntimeModelEntries({
     models: [],
     selectedModel: getClaudeRuntimeModelPref(),
   });
-}
-
-export function getSelectedClaudeRuntimeEntry(): RuntimeModelEntry {
-  const selectedModel = getClaudeRuntimeModelPref();
-  return (
-    getClaudeRuntimeModelEntries().find(
-      (entry) => entry.model === selectedModel,
-    ) || getClaudeRuntimeModelEntries()[0]
-  );
-}
-
-export function getSelectedClaudeReasoningMode(): ClaudeReasoningMode {
-  return getClaudeReasoningModePref();
-}
-
-export function getClaudePermissionMode(): import("../shared/claudePermissionMode").ClaudePermissionMode {
-  return getClaudePermissionModePref();
-}
-
-export function buildClaudeReasoningConfig():
-  | { provider: "anthropic"; level: "low" | "medium" | "high" | "xhigh" }
-  | undefined {
-  const mode = getClaudeReasoningModePref();
-  if (mode === "auto") return undefined;
-  return {
-    provider: "anthropic",
-    level: mode === "max" ? "xhigh" : mode,
-  };
 }
 
 export function buildClaudeScope(params: {
@@ -233,18 +152,6 @@ export async function listClaudeModels(
     context,
     options,
   );
-}
-
-export async function runClaudeTurn(
-  coreRuntime: AgentRuntime,
-  params: {
-    request: AgentRuntimeRequest;
-    onStart?: (runId: string) => void | Promise<void>;
-    onEvent?: (event: AgentEvent) => void | Promise<void>;
-    signal?: AbortSignal;
-  },
-): Promise<AgentRuntimeOutcome> {
-  return getClaudeBridgeRuntime(coreRuntime).runTurn(params);
 }
 
 export async function updateClaudeRuntimeRetention(
@@ -335,17 +242,23 @@ export async function invalidateClaudeConversationSessionWithinWriteLock(
     conversationKey: params.conversationKey,
     instanceID: expectedInstanceID || undefined,
   });
+  // The bridge drops its session first. The chat's saved session id is the
+  // witness that the bridge still holds one: cleared before a bridge call
+  // that then fails, a later reset would find nothing to drop and let the
+  // bridge resume the old session. So it is cleared only once the bridge
+  // has dropped it, and a failure keeps it for the next attempt.
+  if (bridgeUrl.trim()) {
+    await getClaudeBridgeRuntime(coreRuntime).invalidateSessionWithinWriteLock({
+      conversationKey: params.conversationKey,
+      scope: params.scope || undefined,
+      metadata: params.metadata,
+    });
+  }
   await clearClaudeConversationSessionMetadata(
     params.conversationKey,
     expectedProviderSessionId || undefined,
     expectedInstanceID || undefined,
   );
-  if (!bridgeUrl.trim()) return;
-  await getClaudeBridgeRuntime(coreRuntime).invalidateSessionWithinWriteLock({
-    conversationKey: params.conversationKey,
-    scope: params.scope || undefined,
-    metadata: params.metadata,
-  });
 }
 
 export async function fetchClaudeSessionInfo(
@@ -363,41 +276,6 @@ export async function fetchClaudeSessionInfo(
   });
 }
 
-export async function listClaudeConversationsForScope(params: {
-  libraryID: number;
-  kind: ClaudeConversationKind;
-  paperItemID?: number;
-  limit?: number;
-}): Promise<ClaudeConversationSummary[]> {
-  return params.kind === "paper"
-    ? listClaudePaperConversations(
-        params.libraryID,
-        params.paperItemID || 0,
-        params.limit,
-      )
-    : listClaudeGlobalConversations(params.libraryID, params.limit);
-}
-
-export async function loadClaudeConversationMessages(
-  conversationKey: number,
-): Promise<StoredChatMessage[]> {
-  return loadClaudeConversation(conversationKey);
-}
-
-export async function appendClaudeConversationMessage(
-  conversationKey: number,
-  message: StoredChatMessage,
-  instanceID?: string,
-): Promise<void> {
-  await withConversationWriteLock(conversationKey, () =>
-    appendClaudeConversationMessageWithinWriteLock(
-      conversationKey,
-      message,
-      instanceID,
-    ),
-  );
-}
-
 /** Caller must already hold the conversation write lock. */
 export async function appendClaudeConversationMessageWithinWriteLock(
   conversationKey: number,
@@ -411,18 +289,6 @@ export async function appendClaudeConversationMessageWithinWriteLock(
     model: message.modelName,
     instanceID,
   });
-}
-
-export async function updateLatestClaudeConversationUserMessage(
-  conversationKey: number,
-  message: Parameters<typeof updateLatestClaudeUserMessage>[1],
-): Promise<void> {
-  await withConversationWriteLock(conversationKey, () =>
-    updateLatestClaudeConversationUserMessageWithinWriteLock(
-      conversationKey,
-      message,
-    ),
-  );
 }
 
 /**
@@ -448,18 +314,6 @@ export async function updateLatestClaudeConversationUserMessageWithinWriteLock(
   return true;
 }
 
-export async function updateLatestClaudeConversationAssistantMessage(
-  conversationKey: number,
-  message: Parameters<typeof updateLatestClaudeAssistantMessage>[1],
-): Promise<void> {
-  await withConversationWriteLock(conversationKey, () =>
-    updateLatestClaudeConversationAssistantMessageWithinWriteLock(
-      conversationKey,
-      message,
-    ),
-  );
-}
-
 /**
  * Caller must already hold the conversation write lock. With
  * `options.expectedTimestamp` the write targets that assistant row only; when
@@ -482,23 +336,6 @@ export async function updateLatestClaudeConversationAssistantMessageWithinWriteL
     model: message.modelName,
   });
   return written;
-}
-
-export async function deleteClaudeConversationTurnMessages(
-  conversationKey: number,
-  userTimestamp: number,
-  assistantTimestamp: number,
-): Promise<void> {
-  await withConversationWriteLock(conversationKey, async () => {
-    await deleteClaudeConversationTurnMessagesStore(
-      conversationKey,
-      userTimestamp,
-      assistantTimestamp,
-    );
-    await touchClaudeConversationWithinWriteLock(conversationKey, {
-      updatedAt: Date.now(),
-    });
-  });
 }
 
 type ClaudeConversationTouchUpdates = {
@@ -578,71 +415,46 @@ export async function touchClaudeConversation(
   );
 }
 
+/**
+ * Saves the session the bridge reports for the chat after a turn. The read
+ * of the chat's record, the bridge's report and the write are one step under
+ * the conversation's lock, so a reset cannot run between them: after a reset
+ * the bridge reports no session and nothing is written back.
+ */
 export async function captureClaudeSessionInfo(
   conversationKey: number,
   scope?: ClaudeBridgeScope | null,
   expectedGeneration = getConversationWriteGeneration(conversationKey),
 ): Promise<ClaudeBridgeSessionInfo | null> {
-  const before = await getClaudeConversationSummary(conversationKey);
-  if (!before) return null;
+  // Asked outside the conversation's lock, so a bridge that stops answering
+  // holds up only this report, not the chat's saves, Clear or next send. A
+  // report that lands after a Retry reset the session is harmless: the
+  // re-sent turn has the bridge drop whatever it maps (sessionResets.ts).
+  if (!(await getClaudeConversationSummary(conversationKey))) return null;
   const session = await fetchClaudeSessionInfo(conversationKey, scope);
   if (!session) return null;
-  if (
-    areConversationWritesFrozen(conversationKey) ||
-    !isConversationWriteGenerationCurrent(conversationKey, expectedGeneration)
-  ) {
+  return withConversationWriteLock(conversationKey, async () => {
+    const before = await getClaudeConversationSummary(conversationKey);
+    if (!before) return null;
+    if (
+      areConversationWritesFrozen(conversationKey) ||
+      !isConversationWriteGenerationCurrent(conversationKey, expectedGeneration)
+    ) {
+      return session;
+    }
+    await touchClaudeConversationWithinWriteLock(conversationKey, {
+      providerSessionId: session.providerSessionId,
+      scopedConversationKey: session.scopedConversationKey,
+      scopeType: session.scopeType,
+      scopeId: session.scopeId,
+      scopeLabel: session.scopeLabel,
+      cwd: session.cwd,
+      updatedAt: Date.now(),
+      instanceID: before.instanceID,
+      expectedGeneration,
+    });
     return session;
-  }
-  const current = await getClaudeConversationSummary(conversationKey);
-  if (
-    !current ||
-    current.instanceID !== before.instanceID ||
-    current.providerSessionId !== before.providerSessionId
-  ) {
-    return session;
-  }
-  await touchClaudeConversation(conversationKey, {
-    providerSessionId: session.providerSessionId,
-    scopedConversationKey: session.scopedConversationKey,
-    scopeType: session.scopeType,
-    scopeId: session.scopeId,
-    scopeLabel: session.scopeLabel,
-    cwd: session.cwd,
-    updatedAt: Date.now(),
-    instanceID: before.instanceID,
-    expectedGeneration,
   });
-  return session;
-}
-
-export function rememberClaudeConversationSelection(
-  summary: Pick<
-    ClaudeConversationSummary,
-    "libraryID" | "kind" | "paperItemID" | "conversationKey"
-  >,
-): void {
-  if (summary.kind === "paper" && summary.paperItemID) {
-    const paperKey = buildClaudePaperStateKey(
-      summary.libraryID,
-      summary.paperItemID,
-    );
-    activeClaudePaperConversationByPaper.set(paperKey, summary.conversationKey);
-    setLastUsedClaudePaperConversationKey(
-      summary.libraryID,
-      summary.paperItemID,
-      summary.conversationKey,
-    );
-    return;
-  }
-  const libraryKey = buildClaudeLibraryStateKey(summary.libraryID);
-  activeClaudeGlobalConversationByLibrary.set(
-    libraryKey,
-    summary.conversationKey,
-  );
-  setLastUsedClaudeGlobalConversationKey(
-    summary.libraryID,
-    summary.conversationKey,
-  );
 }
 
 export function resolveRememberedClaudeConversationKey(params: {
@@ -670,20 +482,4 @@ export function resolveRememberedClaudeConversationKey(params: {
     getLastUsedClaudeGlobalConversationKey(params.libraryID) ||
     null
   );
-}
-
-export function resolveClaudeSystemLabel(): string {
-  return "Claude Code";
-}
-
-export function isClaudeRuntimeModel(
-  model: string,
-): model is ClaudeRuntimeModel {
-  return Boolean(model.trim());
-}
-
-export function isClaudeReasoningMode(
-  mode: string,
-): mode is ClaudeReasoningMode {
-  return CLAUDE_REASONING_OPTIONS.includes(mode as ClaudeReasoningMode);
 }

@@ -51,6 +51,7 @@ import {
   quoteTokenPattern,
   quoteTokenSource,
 } from "./quoteTokenIds";
+import { escapeRegExp } from "../../core/values";
 
 export const QUOTE_CITATION_PATTERN = quoteTokenPattern("quote");
 const BLOCKQUOTE_WRAPPED_QUOTE_CITATION_LINE_SOURCE = `^[ \\t]*(?:>[ \\t]*)+${quoteTokenSource("quote")}[ \\t]*$`;
@@ -91,8 +92,12 @@ const MAX_ADJACENT_PAGE_EDGE_GAP_TOKENS = 600;
 const MARKDOWN_IMAGE_PATTERN = /!\[[^\]\n]*\]\([^)\n]+\)/g;
 const COMPLETE_TRAILING_SOURCE_LOCATOR_PATTERN =
   /(\((?:(?:supplementary|supp\.?)\s+)?(?:fig(?:ure)?|table|eq(?:uation)?|appendix)\b[^()\n]{0,120}\)[.!?。！？]+["'”’]?)$/iu;
-const TRAILING_PARTIAL_TOKEN_ELLIPSIS_PATTERN =
-  /([\p{L}\p{M}]{3,})(?:\.{3,}|\u2026)$/u;
+/**
+ * A quote that stops partway into its last word: either a word cut by an
+ * ellipsis ("relationsh…") or a bare fragment, as when a reader selection
+ * ends one letter into the next sentence ("between them. T").
+ */
+const TRAILING_PARTIAL_TOKEN_PATTERN = /([\p{L}\p{M}]+)(?:\.{3,}|\u2026)?$/u;
 
 function isInvalidTextControlCode(code: number): boolean {
   return (
@@ -648,10 +653,6 @@ export function isNonSourceQuoteLabel(value: string): boolean {
   return isNonSourceCitationLabel(value);
 }
 
-export function isSectionOnlyCitationLabel(value: string): boolean {
-  return isNonSourceQuoteLabel(value);
-}
-
 export function isCanonicalQuoteSourceLabel(value: string): boolean {
   return isCanonicalSourceCitationLabel(value);
 }
@@ -680,7 +681,7 @@ function parseCitationOnlyLine(value: string): string | null {
   return null;
 }
 
-function stripBlockquoteMarker(line: string): string {
+export function stripBlockquoteMarker(line: string): string {
   return line.replace(/^[ \t]*(?:>[ \t]?)+/, "");
 }
 
@@ -2184,31 +2185,6 @@ export function buildQuoteSourceIndex(params: {
   return { quoteCitations, sources, metadataTexts: [...metadataTextSet] };
 }
 
-/**
- * A review-citation index must include the citations themselves, so it cannot
- * be the cached evidence-only index. It can still borrow that index's source
- * text indexes, which are the expensive part: full-paper text is normalized
- * and indexed once per evidence scope instead of once per validated message.
- */
-export function withReusableQuoteTextIndexes(
-  sourceTexts: QuoteSourceText[] | undefined | null,
-  prepared: QuoteSourceIndex,
-): QuoteSourceText[] {
-  const indexesBySourceText = new Map<string, QuoteTextIndex>();
-  for (const entry of prepared.sources) {
-    if (entry.origin !== "source-text" || !entry.textIndex) continue;
-    indexesBySourceText.set(entry.sourceText, entry.textIndex);
-  }
-  return (sourceTexts || []).map((source) => {
-    if (source.textIndex) return source;
-    const normalized = normalizeMultilineText(source.sourceText || source.text);
-    const textIndex = normalized
-      ? indexesBySourceText.get(normalized)
-      : undefined;
-    return textIndex ? { ...source, textIndex } : source;
-  });
-}
-
 export function resolveExactDisplayedQuoteCitation(params: {
   quoteText: string;
   citationLabel?: string;
@@ -2549,15 +2525,6 @@ export function recheckPartialPageLocation(
 const PARAGRAPH_LOCATE_MISS_CACHE_LIMIT = 500;
 const paragraphLocateMisses = new Set<string>();
 let paragraphLocateSearchRuns = 0;
-
-/** Number of full searches run; tests read it to prove a miss was cached. */
-export function getParagraphLocateSearchRunCount(): number {
-  return paragraphLocateSearchRuns;
-}
-
-export function clearParagraphLocateMissCache(): void {
-  paragraphLocateMisses.clear();
-}
 
 function hashForMissCache(value: string): string {
   let hash = 5381;
@@ -3268,24 +3235,6 @@ function cacheDisplayedQuoteAnchorMatches(
   }
 }
 
-export function __cacheDisplayedQuoteAnchorMatchesForTest(
-  sourceIndex: QuoteSourceIndex,
-  cacheKey: string,
-  matches: QuoteTextAnchorMatch[],
-): void {
-  cacheDisplayedQuoteAnchorMatches(sourceIndex, cacheKey, matches);
-}
-
-export function __getDisplayedQuoteAnchorMatchCacheStatsForTest(
-  sourceIndex: QuoteSourceIndex,
-): { entries: number; estimatedBytes: number } {
-  const cache = displayedQuoteAnchorMatchCache.get(sourceIndex);
-  return {
-    entries: cache?.entries.size || 0,
-    estimatedBytes: cache?.estimatedBytes || 0,
-  };
-}
-
 function findDisplayedQuoteAnchorMatch(params: {
   quoteText: string;
   citationLabel?: string;
@@ -3717,9 +3666,7 @@ function resolveTrailingPartialTokenQuoteCitation(params: {
   const displayedQuoteText = stripOuterQuoteDelimiters(
     normalizeMultilineText(params.quoteText),
   );
-  const partialMatch = displayedQuoteText.match(
-    TRAILING_PARTIAL_TOKEN_ELLIPSIS_PATTERN,
-  );
+  const partialMatch = displayedQuoteText.match(TRAILING_PARTIAL_TOKEN_PATTERN);
   if (!partialMatch || partialMatch.index === undefined) return undefined;
 
   const partialIndex = buildQuoteTextIndex(partialMatch[1] || "");
@@ -4404,10 +4351,6 @@ function extractLeadingParentheticalLabel(value: string): {
 
 function normalizeCitationRemainder(value: string | undefined): string {
   return stripLeadingCitationSeparators(normalizeMultilineText(value || ""));
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function stripMetadataQuoteCitationPlaceholders(
@@ -5533,29 +5476,6 @@ export function normalizeQuoteCitationPlaceholdersForDisplay(
   );
 }
 
-export function findUnresolvedQuoteCitationPlaceholderIds(
-  markdown: string,
-  quoteCitations: QuoteCitation[] | undefined | null,
-): string[] {
-  if (!markdown) return [];
-  QUOTE_CITATION_PATTERN.lastIndex = 0;
-  const matches = Array.from(markdown.matchAll(QUOTE_CITATION_PATTERN));
-  QUOTE_CITATION_PATTERN.lastIndex = 0;
-  if (!matches.length) return [];
-  const byId = new Set(
-    normalizeQuoteCitations(quoteCitations).map((citation) => citation.id),
-  );
-  const unresolved: string[] = [];
-  const seen = new Set<string>();
-  for (const match of matches) {
-    const id = match[1] || "";
-    if (!id || byId.has(id) || seen.has(id)) continue;
-    seen.add(id);
-    unresolved.push(id);
-  }
-  return unresolved;
-}
-
 export function replaceQuoteCitationPlaceholdersForMarkdown(
   markdown: string,
   quoteCitations: QuoteCitation[] | undefined | null,
@@ -5703,6 +5623,77 @@ export function extractQuoteCitationsFromToolContent(
   const out: QuoteCitation[] = [];
   extractFromUnknown(content, out, new WeakSet<object>());
   return mergeQuoteCitations(out);
+}
+
+/**
+ * The fields of a quote record a model reads: the id it writes as an anchor,
+ * the quote, whose words they are and where. The source-match bookkeeping
+ * (match kind and source, fingerprint, page hint index and occurrence) is
+ * the host's: the run's collector and the panel read the whole record from
+ * the whole result. The matched source text is shown only where it is not
+ * the quote itself.
+ */
+const MODEL_QUOTE_CITATION_FIELDS = [
+  "id",
+  "quoteText",
+  "displayQuoteText",
+  "citationLabel",
+  "itemId",
+  "contextItemId",
+  "sourceSectionLabel",
+  "pageHintLabel",
+] as const;
+
+export function modelQuoteCitation(
+  citation: QuoteCitation,
+): Record<string, unknown> {
+  const source = citation as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const field of MODEL_QUOTE_CITATION_FIELDS) {
+    if (source[field] !== undefined) out[field] = source[field];
+  }
+  if (out.displayQuoteText === out.quoteText) delete out.displayQuoteText;
+  if (
+    typeof citation.sourceMatchText === "string" &&
+    citation.sourceMatchText !== citation.quoteText
+  )
+    out.sourceMatchText = citation.sourceMatchText;
+  return out;
+}
+
+/** The model's quote records: each as modelQuoteCitation shows it. */
+export function modelQuoteCitations(
+  citations: readonly QuoteCitation[],
+): Record<string, unknown>[] {
+  return citations.map(modelQuoteCitation);
+}
+
+/** How deep withModelQuoteCitations looks for quote records. */
+const MODEL_QUOTE_CITATIONS_MAX_DEPTH = 8;
+
+/**
+ * A tool result as its model reads it: every `quoteCitations` list in it,
+ * at any depth, with each record as modelQuoteCitation shows it.
+ */
+export function withModelQuoteCitations<T>(value: T): T {
+  const map = (entry: unknown, depth: number): unknown => {
+    if (!entry || typeof entry !== "object") return entry;
+    if (depth > MODEL_QUOTE_CITATIONS_MAX_DEPTH) return entry;
+    if (Array.isArray(entry)) return entry.map((item) => map(item, depth + 1));
+    const out: Record<string, unknown> = {};
+    for (const [key, field] of Object.entries(entry)) {
+      out[key] =
+        key === "quoteCitations" && Array.isArray(field)
+          ? field.map((citation) =>
+              citation && typeof citation === "object"
+                ? modelQuoteCitation(citation as QuoteCitation)
+                : citation,
+            )
+          : map(field, depth + 1);
+    }
+    return out;
+  };
+  return map(value, 0) as T;
 }
 
 export function buildSelectedTextQuoteCitations(

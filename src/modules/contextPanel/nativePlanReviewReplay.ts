@@ -102,6 +102,10 @@ export async function exerciseNativeQuestionReview(
     ).find((row) =>
       Boolean(row?.textContent?.includes("Answered 1 planning question")),
     );
+    // A row's details are built when it opens, as when the reader opens it.
+    (historyRow as HTMLElement | undefined)
+      ?.querySelector<HTMLElement>("summary")
+      ?.click();
     return {
       cardsWhilePending,
       answer,

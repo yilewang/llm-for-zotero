@@ -3,12 +3,25 @@ import { DEFAULT_TEMPERATURE } from "../utils/llmDefaults";
 import {
   buildCodexReasoningChoices,
   buildCodexRuntimeModelCandidates,
+  CODEX_STANDARD_SERVICE_TIER,
   formatCodexReasoningLabel,
+  normalizeCodexDefaultServiceTier,
+  normalizeCodexServiceTiers,
   reconcileCodexReasoningChoice,
   type CodexReasoningChoice,
+  type CodexServiceTier,
 } from "../codex/catalogSelection";
 import { CODEX_REASONING_OPTIONS } from "./constants";
-import { listCodexAppServerModels } from "./nativeClient";
+import {
+  listCodexAppServerModels,
+  readCodexAppServerConfigServiceTier,
+} from "./nativeClient";
+import {
+  getCodexRuntimeModelPref,
+  setCodexCatalogDefaultModelPref,
+  setCodexRuntimeModelPref,
+} from "./prefs";
+import { trimmedString } from "../core/values";
 
 /** Escape hatch in the model picker: the user names a model by hand. */
 export const CODEX_CUSTOMIZED_MODEL_OPTION_KEY = "customized";
@@ -25,10 +38,24 @@ export type CodexAppServerModelCatalogEntry = {
   hidden: boolean;
   supportedReasoningEfforts: string[];
   defaultReasoningEffort?: string;
+  /** Codex's own default model (model/list `isDefault`). */
+  isDefault: boolean;
+  /**
+   * Speeds beyond standard the model offers (model/list `serviceTiers`).
+   * Absent or empty: the model runs at standard speed only.
+   */
+  serviceTiers?: CodexServiceTier[];
+  /** The tier Codex runs the model at by default; none means standard. */
+  defaultServiceTier?: string;
 };
 
 export type CodexAppServerModelCatalog = {
   models: CodexAppServerModelCatalogEntry[];
+  /**
+   * The service tier the user's Codex config sets (`service_tier`). Codex
+   * runs a turn that names no tier at this tier, over a model's own default.
+   */
+  configServiceTier?: string;
 };
 
 export type CodexAppServerReasoningChoice = CodexReasoningChoice;
@@ -45,6 +72,9 @@ export type ListCodexAppServerModelsFn = (
   params: ListCodexAppServerModelsParams,
 ) => Promise<unknown>;
 
+/** This session's catalog per Codex binary, loaded by the first Codex turn. */
+const sessionCatalogs = new Map<string, Promise<CodexAppServerModelCatalog>>();
+
 let catalogLoaderForTests:
   | ((params: { codexPath?: string }) => Promise<CodexAppServerModelCatalog>)
   | undefined;
@@ -53,10 +83,8 @@ export function setCodexAppServerModelCatalogLoaderForTests(
   loader?: typeof catalogLoaderForTests,
 ): void {
   catalogLoaderForTests = loader;
-}
-
-function normalizeString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+  // A new catalog source: the next Codex turn asks it again.
+  sessionCatalogs.clear();
 }
 
 function normalizeReasoningEfforts(value: unknown): string[] {
@@ -69,7 +97,7 @@ function normalizeReasoningEfforts(value: unknown): string[] {
       continue;
     }
     if (!entry || typeof entry !== "object") continue;
-    const effort = normalizeString(
+    const effort = trimmedString(
       (entry as Record<string, unknown>).reasoningEffort,
     );
     if (effort) efforts.push(effort);
@@ -82,22 +110,61 @@ function normalizeCatalogModel(
 ): CodexAppServerModelCatalogEntry | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
-  const model = normalizeString(record.model);
+  const model = trimmedString(record.model);
   if (!model) return null;
-  const displayName = normalizeString(record.displayName) || model;
-  const id = normalizeString(record.id) || model;
-  const defaultReasoningEffort = normalizeString(record.defaultReasoningEffort);
+  const displayName = trimmedString(record.displayName) || model;
+  const id = trimmedString(record.id) || model;
+  const defaultReasoningEffort = trimmedString(record.defaultReasoningEffort);
+  const serviceTiers = normalizeCodexServiceTiers(record.serviceTiers);
+  const defaultServiceTier = normalizeCodexDefaultServiceTier(
+    record.defaultServiceTier,
+    serviceTiers,
+  );
   return {
     id,
     model,
     displayName,
-    description: normalizeString(record.description),
+    description: trimmedString(record.description),
     hidden: record.hidden === true,
     supportedReasoningEfforts: normalizeReasoningEfforts(
       record.supportedReasoningEfforts,
     ),
     ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    isDefault: record.isDefault === true,
+    ...(serviceTiers.length ? { serviceTiers } : {}),
+    ...(defaultServiceTier ? { defaultServiceTier } : {}),
   };
+}
+
+/** Codex's default model in a catalog: the one it marks, else its first. */
+export function getCodexCatalogDefaultModel(
+  models: CodexAppServerModelCatalogEntry[],
+): string {
+  return (models.find((entry) => entry.isDefault) ?? models[0])?.model ?? "";
+}
+
+/**
+ * The model this plugin used to save as every user's Codex pick when none
+ * was chosen. Codex no longer offers it to ChatGPT sign-ins, so a saved copy
+ * that the loaded catalog does not offer is dropped for Codex's default.
+ */
+const RETIRED_PLUGIN_DEFAULT_CODEX_MODEL = "gpt-5.4";
+
+/** Remembers a loaded catalog's default and retires the old plugin default. */
+function recordLoadedCodexCatalog(
+  models: CodexAppServerModelCatalogEntry[],
+): void {
+  const defaultModel = getCodexCatalogDefaultModel(models);
+  if (!defaultModel) return;
+  setCodexCatalogDefaultModelPref(defaultModel);
+  const offered = (model: string) =>
+    models.some((entry) => entry.model.toLowerCase() === model.toLowerCase());
+  if (
+    getCodexRuntimeModelPref() === RETIRED_PLUGIN_DEFAULT_CODEX_MODEL &&
+    !offered(RETIRED_PLUGIN_DEFAULT_CODEX_MODEL)
+  ) {
+    setCodexRuntimeModelPref("");
+  }
 }
 
 function normalizeCatalogPage(value: unknown): {
@@ -114,7 +181,7 @@ function normalizeCatalogPage(value: unknown): {
     .filter((entry): entry is CodexAppServerModelCatalogEntry =>
       Boolean(entry),
     );
-  const nextCursor = normalizeString(record.nextCursor);
+  const nextCursor = trimmedString(record.nextCursor);
   return {
     models,
     ...(nextCursor ? { nextCursor } : {}),
@@ -127,9 +194,12 @@ export async function loadCodexAppServerModelCatalog(params: {
   limit?: number;
   processKey?: string;
   listModels?: ListCodexAppServerModelsFn;
+  readConfigServiceTier?: typeof readCodexAppServerConfigServiceTier;
 }): Promise<CodexAppServerModelCatalog> {
   if (catalogLoaderForTests && !params.listModels) {
-    return catalogLoaderForTests(params);
+    const catalog = await catalogLoaderForTests(params);
+    recordLoadedCodexCatalog(catalog.models);
+    return catalog;
   }
   const listModels = params.listModels || listCodexAppServerModels;
   const includeHidden = params.includeHidden === true;
@@ -161,7 +231,93 @@ export async function loadCodexAppServerModelCatalog(params: {
     cursor = page.nextCursor;
   }
 
-  return { models };
+  recordLoadedCodexCatalog(models);
+  // The models load without it: a config Codex cannot read sets no tier.
+  const readConfigServiceTier =
+    params.readConfigServiceTier ||
+    (params.listModels ? undefined : readCodexAppServerConfigServiceTier);
+  const configServiceTier = await readConfigServiceTier?.({
+    codexPath: params.codexPath,
+    processKey: params.processKey,
+  }).catch(() => undefined);
+  return { models, ...(configServiceTier ? { configServiceTier } : {}) };
+}
+
+/**
+ * The model a Codex turn runs. The first turn of a session asks Codex for
+ * its catalog (later turns reuse it), which refreshes Codex's default and
+ * retires the old plugin default. A turn without a model, or with the
+ * retired default Codex does not offer, runs Codex's default; a catalog that
+ * cannot load leaves the model as it is, and Codex reports any problem.
+ */
+export async function resolveCodexTurnModel(params: {
+  model: string;
+  codexPath?: string;
+}): Promise<string> {
+  const models = await loadSessionCatalogModels(params.codexPath);
+  const model = params.model.trim();
+  const retired =
+    model.toLowerCase() === RETIRED_PLUGIN_DEFAULT_CODEX_MODEL &&
+    models.length > 0 &&
+    !models.some((entry) => entry.model.toLowerCase() === model.toLowerCase());
+  if (model && !retired) return model;
+  return getCodexCatalogDefaultModel(models) || model;
+}
+
+/** This session's catalog for a Codex binary; [] when it cannot load. */
+function loadSessionCatalogModels(
+  codexPath?: string,
+): Promise<CodexAppServerModelCatalogEntry[]> {
+  const key = codexPath || "";
+  let pending = sessionCatalogs.get(key);
+  if (!pending) {
+    pending = loadCodexAppServerModelCatalog({ codexPath });
+    sessionCatalogs.set(key, pending);
+    pending.catch(() => sessionCatalogs.delete(key));
+  }
+  return pending.then(
+    (catalog) => catalog.models,
+    () => [] as CodexAppServerModelCatalogEntry[],
+  );
+}
+
+function findCatalogModel(
+  models: CodexAppServerModelCatalogEntry[],
+  model: string,
+): CodexAppServerModelCatalogEntry | undefined {
+  const wanted = model.trim().toLowerCase();
+  return models.find((entry) => entry.model.toLowerCase() === wanted);
+}
+
+/** The speeds beyond standard the selected model offers. */
+export function getCodexServiceTierChoices(params: {
+  models: CodexAppServerModelCatalogEntry[];
+  selectedModel: string;
+}): CodexServiceTier[] {
+  return (
+    findCatalogModel(params.models, params.selectedModel)?.serviceTiers ?? []
+  );
+}
+
+/**
+ * The `serviceTierForTurn` a Codex turn sends for the user's speed choice.
+ * Standard sends Codex's standard value, so a model whose catalog default is
+ * a faster tier still runs at standard speed; a tier the model offers sends
+ * its id. Codex's default, and a stored tier this model does not offer, send
+ * nothing, so Codex applies its own default. The value applies to this turn
+ * only and leaves the thread's own tier as Codex holds it.
+ */
+export async function resolveCodexTurnServiceTier(params: {
+  choice: string;
+  model: string;
+  codexPath?: string;
+}): Promise<string | undefined> {
+  const choice = params.choice.trim();
+  if (!choice) return undefined;
+  if (choice === CODEX_STANDARD_SERVICE_TIER) return choice;
+  const models = await loadSessionCatalogModels(params.codexPath);
+  const offered = findCatalogModel(models, params.model)?.serviceTiers ?? [];
+  return offered.some((tier) => tier.id === choice) ? choice : undefined;
 }
 
 export function formatCodexAppServerReasoningLabel(value: string): string {

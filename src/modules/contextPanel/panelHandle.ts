@@ -1,8 +1,9 @@
 import type {
-  SeedPaperConversationInput,
-  SeedPaperConversationResult,
+  SeedConversationInput,
+  SeedConversationResult,
 } from "./seededConversation";
 import type { StandaloneConversationSwitchDecision } from "./standaloneConversationSwitch";
+import type { ComposerContextHandoff } from "./contexts/composerContextHandoff";
 
 /**
  * The typed surface a mounted panel publishes for code outside its setup
@@ -29,6 +30,8 @@ export type PanelHandle = {
       source: "model" | "sidechat" | "inlineask";
       focusInput?: boolean;
       question?: string;
+      /** Text selected in a chat answer: see `SelectedTextContext`. */
+      answerWords?: string;
     },
   ): boolean;
   /** Show the reasoning effort that the Claude runtime resolved. */
@@ -63,18 +66,37 @@ export type PanelHandle = {
    */
   switchConversationInPlace(nextItem: Zotero.Item): Promise<boolean>;
   /**
-   * Inline Ask's Continue in sidebar: opens a fresh paper chat for the
-   * panel's paper (a reused empty draft or a new one) that holds `turns` as
-   * real messages, the first question with the selection as its
-   * selected-text context, and titles it by that question. In a Claude Code
-   * chat the paper, page, passage and turns also go into the composer as a
-   * transcript chip, sent with the next message (a fresh Claude Code session
-   * gets no stored history). Refuses, changing nothing, while the panel's
-   * conversation is answering (`busy`).
+   * Opens a fresh chat of `input.kind` (for a paper chat, the panel's paper)
+   * that holds `turns` as real messages and is titled by the first question:
+   * a reused empty draft or a new one, in the panel's runtime. Used by
+   * Inline Ask's Continue in sidebar (the first question carries the
+   * selection) and the side chat's Continue as main chat (the new chat links
+   * back to the main chat). In a Claude Code or Antigravity chat the turns
+   * also go into the composer as a transcript chip, sent with the next
+   * message (a fresh provider session gets no stored history). Refuses,
+   * changing nothing, while the panel's conversation is answering (`busy`).
    */
-  startPaperConversationWithTurns(
-    input: SeedPaperConversationInput,
-  ): Promise<SeedPaperConversationResult>;
+  startConversationWithTurns(
+    input: SeedConversationInput,
+  ): Promise<SeedConversationResult>;
+  /**
+   * What the composer would send now (papers, references, folders, tags,
+   * attached chats, images, files, selected text), for another panel to
+   * send instead ("/btw"). The composer then clears as after a send:
+   * unpinned images, files and selected text and attached chats go; papers,
+   * references, folders and tags stay. Null for a panel with no
+   * conversation.
+   */
+  takeComposerContext(): ComposerContextHandoff | null;
+  /**
+   * Sends `text` from this panel's composer, with `context` added to the
+   * composer first (entries it already holds are not added twice). Resolves
+   * false, sending nothing, for empty text or a panel with no conversation.
+   */
+  sendQuestion(
+    text: string,
+    context?: ComposerContextHandoff | null,
+  ): Promise<boolean>;
 };
 
 const panelHandles = new WeakMap<Element, PanelHandle>();

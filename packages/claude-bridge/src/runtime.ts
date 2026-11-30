@@ -13,9 +13,27 @@ export type ProviderEventType =
   | "message_rollback"
   | "usage"
   | "context_compacted"
+  | "user_steering"
   | "codex_progress"
   | "final"
   | "unknown";
+
+export type RuntimeSteerResult =
+  | { status: "delivered" }
+  | {
+      status: "rejected";
+      reason: "no_active_turn" | "turn_ended" | "failed";
+      message?: string;
+    };
+
+/** The answer to a permission mode change for a running turn. */
+export type RuntimePermissionModeResult =
+  | { status: "applied" }
+  | {
+      status: "rejected";
+      reason: "no_active_turn" | "failed";
+      message?: string;
+    };
 
 export interface ProviderEvent {
   type: ProviderEventType;
@@ -150,6 +168,16 @@ export interface ClaudeCodeRuntimeClient {
   warmHotRuntime?(request: RuntimeTurnRequest): Promise<void>;
   releaseHotRuntime?(conversationKey: string, mountId: string): Promise<void>;
   invalidateHotRuntime?(conversationKey: string): Promise<void>;
+  /** Sends a message into the conversation's running turn (steering). */
+  steerTurn?(params: {
+    conversationKey: string;
+    text: string;
+  }): Promise<RuntimeSteerResult>;
+  /** Changes the permission mode of the conversation's running turn. */
+  setPermissionMode?(params: {
+    conversationKey: string;
+    permissionMode: string;
+  }): Promise<RuntimePermissionModeResult>;
   invalidateAllHotRuntimes?(): Promise<void>;
   listCommands?(options?: {
     settingSources?: Array<"user" | "project" | "local">;

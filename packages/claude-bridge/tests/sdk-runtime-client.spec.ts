@@ -39,6 +39,99 @@ function makeModelProbe(models: unknown[] = []): any {
   };
 }
 
+/**
+ * What the real SDK sends to the Claude Code process when the runtime client
+ * starts a cold turn: its command-line arguments and its `initialize`
+ * control request. A fake process stands in for Claude Code, so the check
+ * runs against the SDK's own option handling with no model call.
+ */
+async function captureSdkStartup(
+  sdkQuery: (args: { prompt: unknown; options?: any }) => any,
+  params: { appendSystemPrompt?: string; customInstruction?: string },
+): Promise<{ args: string[]; initialize: Record<string, any> | undefined }> {
+  const { PassThrough } = await import("node:stream");
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let args: string[] = [];
+  let pending = "";
+  let resolveInitialize: (value: Record<string, any>) => void = () => {};
+  const initialize = new Promise<Record<string, any>>((resolve) => {
+    resolveInitialize = resolve;
+  });
+  stdin.on("data", (chunk) => {
+    pending += String(chunk);
+    let newline: number;
+    while ((newline = pending.indexOf("\n")) >= 0) {
+      const line = pending.slice(0, newline);
+      pending = pending.slice(newline + 1);
+      const message = JSON.parse(line);
+      if (message?.request?.subtype === "initialize")
+        resolveInitialize(message.request);
+    }
+  });
+  const exitListeners: Array<(code: number | null, signal: null) => void> = [];
+  const fakeProcess = {
+    stdin,
+    stdout,
+    killed: false,
+    exitCode: null as number | null,
+    kill() {
+      if (this.killed) return true;
+      this.killed = true;
+      this.exitCode = 0;
+      stdout.end();
+      for (const listener of exitListeners) listener(0, null);
+      return true;
+    },
+    on(event: string, listener: (code: number | null, signal: null) => void) {
+      if (event === "exit") exitListeners.push(listener);
+    },
+    once(event: string, listener: (code: number | null, signal: null) => void) {
+      if (event === "exit") exitListeners.push(listener);
+    },
+    off() {},
+  };
+  const runtime = new ClaudeAgentSdkRuntimeClient({
+    appendSystemPrompt: params.appendSystemPrompt,
+    queryImpl: ((queryArgs: { prompt: unknown; options?: any }) =>
+      sdkQuery({
+        prompt: queryArgs.prompt,
+        options: {
+          ...queryArgs.options,
+          pathToClaudeCodeExecutable: process.execPath,
+          spawnClaudeCodeProcess(spawnOptions: { args: string[] }) {
+            args = spawnOptions.args;
+            return fakeProcess;
+          },
+        },
+      })) as any,
+  });
+  const turn = await runtime.startTurn({
+    conversationKey: "conv-sdk-startup",
+    userMessage: "hello",
+    metadata: params.customInstruction
+      ? { customInstruction: params.customInstruction }
+      : undefined,
+  });
+  const drained = (async () => {
+    try {
+      for await (const _event of turn.events) void _event;
+    } catch {
+      // The fake process ends without answering; the turn fails after.
+    }
+  })();
+  const request = await Promise.race([
+    initialize,
+    new Promise<undefined>((resolve) => setTimeout(resolve, 5_000)),
+  ]);
+  fakeProcess.kill();
+  await Promise.race([
+    drained,
+    new Promise((resolve) => setTimeout(resolve, 2_000)),
+  ]);
+  return { args, initialize: request };
+}
+
 const temporaryDirectories = new Set<string>();
 
 async function createPdfFile(
@@ -50,6 +143,20 @@ async function createPdfFile(
   const path = join(directory, name);
   await writeFile(path, contents);
   return path;
+}
+
+/** A prompt's text parts: the string itself, or each text block streamed. */
+async function readPromptParts(prompt: unknown): Promise<string[]> {
+  if (typeof prompt === "string") return [prompt];
+  const parts: string[] = [];
+  for await (const message of prompt as AsyncIterable<any>) {
+    const content = message?.message?.content;
+    if (typeof content === "string") parts.push(content);
+    else
+      for (const block of content || [])
+        if (block?.type === "text") parts.push(block.text);
+  }
+  return parts;
 }
 
 function stringifyJson(value: unknown): string {
@@ -167,7 +274,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     ]);
   });
 
-  it("renders selected Zotero collection and tag scopes in the Claude prompt", async () => {
+  it("places the plugin's turn context before the user's words", async () => {
     let seenPrompt = "";
 
     const runtime = new ClaudeAgentSdkRuntimeClient({
@@ -175,11 +282,6 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
         seenPrompt = typeof args.prompt === "string" ? args.prompt : "";
         return makeStream([
           { type: "system", session_id: "session-scope", subtype: "init" },
-          {
-            type: "assistant",
-            session_id: "session-scope",
-            message: { content: [{ type: "text", text: "ok" }] },
-          },
           {
             type: "result",
             session_id: "session-scope",
@@ -190,44 +292,22 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       },
     });
 
+    const turnContext = [
+      "Zotero context for this turn:",
+      'Collection 1: name="Computational_Psychiatry", collectionId=42',
+      'Selected text 1 [source=model response]:\n"""\nAttention weighs every token.\n"""\nQuestion about this text:\nWhy?',
+    ].join("\n");
     const stream = await runtime.startTurn({
       conversationKey: "conv-scope",
-      userMessage:
-        "can you find the commonality of the papers inside this folder?",
-      runtimeRequest: {
-        selectedCollectionContexts: [
-          {
-            collectionId: 42,
-            name: "Computational_Psychiatry",
-            libraryID: 1,
-          },
-        ],
-        selectedTagContexts: [
-          {
-            name: "Drift",
-            normalizedName: "drift",
-            libraryID: 1,
-          },
-        ],
-      },
+      userMessage: "I don't get this sentence.",
+      runtimeRequest: { turnContext },
     });
 
     for await (const _event of stream.events) {
       // Drain the provider stream so the runtime reaches its final state.
     }
 
-    expect(seenPrompt).toContain(
-      "Selected Zotero collection scope for this turn:",
-    );
-    expect(seenPrompt).toContain("Computational_Psychiatry");
-    expect(seenPrompt).toContain("collectionId=42");
-    expect(seenPrompt).toContain("libraryID=1");
-    expect(seenPrompt).toContain('"this folder"');
-    expect(seenPrompt).toContain("library_search");
-    expect(seenPrompt).toContain("library_retrieve");
-    expect(seenPrompt).toContain("Selected Zotero tag scope for this turn:");
-    expect(seenPrompt).toContain("Drift");
-    expect(seenPrompt).toContain("normalizedName=drift");
+    expect(seenPrompt).toBe(`${turnContext}\n\nI don't get this sentence.`);
   });
 
   it("passes exact current-turn PDF paths and enforces path-scoped Read access", async () => {
@@ -558,13 +638,46 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     });
   });
 
+  it("sends a slash command after the turn's quoted context, as its own part", async () => {
+    const seen: unknown[] = [];
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        seen.push(args.prompt);
+        return makeStream([
+          { type: "result", session_id: "s", result: "ok", is_error: false },
+        ]);
+      },
+    });
+    const quoted = await runtime.startTurn({
+      conversationKey: "conv-slash-quote",
+      userMessage: "/explain-simply",
+      runtimeRequest: {
+        turnContext:
+          'Selected text 1 [source=model response]:\n"""\nAttention weighs tokens.\n"""',
+      },
+    });
+    for await (const _event of quoted.events) void _event;
+    const bare = await runtime.startTurn({
+      conversationKey: "conv-slash-bare",
+      userMessage: "/cost",
+    });
+    for await (const _event of bare.events) void _event;
+
+    expect(await readPromptParts(seen[0])).toEqual([
+      'Selected text 1 [source=model response]:\n"""\nAttention weighs tokens.\n"""',
+      "/explain-simply",
+    ]);
+    // With nothing to add, the command goes as it is.
+    expect(seen[1]).toBe("/cost");
+  });
+
   it("keeps an explicitly invoked skill on a PDF turn", async () => {
     const pdfPath = await createPdfFile();
-    let seenPrompt = "";
+    let seenPrompt: unknown;
     let seenOptions: Record<string, unknown> = {};
     const runtime = new ClaudeAgentSdkRuntimeClient({
       queryImpl(args) {
-        seenPrompt = typeof args.prompt === "string" ? args.prompt : "";
+        seenPrompt = args.prompt;
         seenOptions = args.options;
         return makeStream([
           {
@@ -598,8 +711,12 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     });
     for await (const _event of stream.events) void _event;
 
-    expect(seenPrompt).toContain("/my-pdf-skill answer with my format");
-    expect(seenPrompt).toContain(pdfPath);
+    // The command goes alone as the last part, so Claude Code runs it with
+    // its own arguments; the PDF goes in a part before it.
+    const parts = await readPromptParts(seenPrompt);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toContain(pdfPath);
+    expect(parts[1]).toBe("/my-pdf-skill answer with my format");
     expect(seenOptions.allowedTools).toEqual(["Skill"]);
     expect(seenOptions.settingSources).toEqual(["user", "project", "local"]);
   });
@@ -868,7 +985,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(remainingTypes).toContain("final");
   });
 
-  it("omits host permission callback in yolo/bypass mode", async () => {
+  it("keeps the host permission callback in yolo/bypass mode, for a stricter mode set mid-turn", async () => {
     let seenOptions: Record<string, unknown> = {};
     const runtime = new ClaudeAgentSdkRuntimeClient({
       queryImpl(args) {
@@ -897,7 +1014,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
 
     expect(seenOptions.permissionMode).toBe("bypassPermissions");
     expect(seenOptions.allowDangerouslySkipPermissions).toBe(true);
-    expect(seenOptions.canUseTool).toBeUndefined();
+    expect(typeof seenOptions.canUseTool).toBe("function");
     expect(globalPermissionStore.pendingCount()).toBe(0);
   });
 
@@ -1009,7 +1126,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       [
         ["default", true],
         ["auto", true],
-        ["bypassPermissions", false],
+        ["bypassPermissions", true],
       ].flatMap(([permissionMode, hasCanUseTool]) => [
         {
           permissionMode,
@@ -1883,7 +2000,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(seenEfforts).toEqual(["xhigh", "high", "high", "xhigh"]);
   });
 
-  it("forwards appendSystemPrompt option to sdk query options", async () => {
+  it("hands the SDK its standing instructions through the Claude Code preset", async () => {
     let seenOptions: Record<string, unknown> = {};
 
     const runtime = new ClaudeAgentSdkRuntimeClient({
@@ -1904,11 +2021,96 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     await runtime.startTurn({
       conversationKey: "conv-1",
       userMessage: "hello",
+      metadata: { customInstruction: "Cite passages as [[cite:ID]]." },
     });
 
-    expect(seenOptions.appendSystemPrompt).toBe(
-      "Use evidence-first reading style.",
+    expect(seenOptions.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append:
+        "Use evidence-first reading style.\n\nCite passages as [[cite:ID]].",
+    });
+    // The SDK reads no top-level appendSystemPrompt option.
+    expect(seenOptions).not.toHaveProperty("appendSystemPrompt");
+  });
+
+  it("delivers the standing instructions to the Claude Code process through the real SDK", async () => {
+    const { query: sdkQuery } = await import("@anthropic-ai/claude-agent-sdk");
+    const sent = await captureSdkStartup(sdkQuery, {
+      appendSystemPrompt: "Bridge rule.",
+      customInstruction:
+        "Cite passages as [[cite:ID]] at the end of each supported sentence.",
+    });
+
+    expect(sent.initialize?.appendSystemPrompt).toBe(
+      "Bridge rule.\n\nCite passages as [[cite:ID]] at the end of each supported sentence.",
     );
+    // No custom system prompt: Claude keeps Claude Code's own prompt.
+    expect(sent.initialize?.systemPrompt).toBeUndefined();
+    // Plugin turns keep no Claude Code auto-memory of their own.
+    const settingsIndex = sent.args.indexOf("--settings");
+    expect(settingsIndex).toBeGreaterThanOrEqual(0);
+    expect(JSON.parse(sent.args[settingsIndex + 1])).toEqual({
+      autoMemoryEnabled: false,
+    });
+  });
+
+  it("rebuilds the hot runtime when the standing instructions change", async () => {
+    const seenAppends: unknown[] = [];
+    let turnIndex = 0;
+
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        const options = args.options as Record<string, unknown>;
+        const prompt = args.prompt;
+        if (typeof prompt !== "string") {
+          seenAppends.push(
+            (options.systemPrompt as Record<string, unknown> | undefined)
+              ?.append,
+          );
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _message of prompt as AsyncIterable<unknown>) {
+              turnIndex += 1;
+              yield {
+                type: "system",
+                session_id: "sess-standing",
+                subtype: "init",
+              };
+              yield {
+                type: "result",
+                session_id: "sess-standing",
+                result: `ok-${turnIndex}`,
+                is_error: false,
+              };
+            }
+          },
+          close() {},
+        } as any;
+      },
+    });
+
+    await runtime.retainHotRuntime(
+      { conversationKey: "conv-standing", userMessage: "" },
+      "mount-1",
+    );
+    for (const [userMessage, customInstruction] of [
+      ["first", "Rule A."],
+      ["same rules", "Rule A."],
+      ["new rules", "Rule B."],
+    ] as const) {
+      const turn = await runtime.startTurn({
+        conversationKey: "conv-standing",
+        userMessage,
+        metadata: { customInstruction },
+      });
+      for await (const _event of turn.events) {
+        void _event;
+      }
+    }
+
+    expect(seenAppends).toEqual(["Rule A.", "Rule B."]);
   });
 
   it("falls back to USERPROFILE for user settings path", async () => {
@@ -1937,9 +2139,9 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       userMessage: "hello",
     });
 
-    expect(String(seenOptions.appendSystemPrompt)).toContain(
-      "/tmp/windows-home/.claude/settings.json",
-    );
+    expect(
+      String((seenOptions.systemPrompt as Record<string, unknown>).append),
+    ).toContain("/tmp/windows-home/.claude/settings.json");
   });
 
   it("includes paper, attachment, and note context in prompt text", async () => {
@@ -1979,7 +2181,6 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
             mimeType: "text/plain",
           },
         ],
-        activeNoteContext: { title: "Note", noteText: "content" },
       } as Record<string, unknown>,
     });
 
@@ -1994,8 +2195,70 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(String(seenPrompt)).toContain("Paper C");
     expect(String(seenPrompt)).toContain("Attachments:");
     expect(String(seenPrompt)).toContain("notes.txt");
-    expect(String(seenPrompt)).toContain("Active note context:");
-    expect(String(seenPrompt)).toContain("Title: Note");
+  });
+
+  it("replays the plugin's fallback history whole and says what it left out", async () => {
+    let prompt: unknown;
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        prompt = args.prompt;
+        return makeStream([
+          { type: "result", session_id: "s", result: "ok", is_error: false },
+        ]);
+      },
+    });
+    const longAnswer = `${"evidence ".repeat(600)}END-OF-ANSWER`;
+    const history = Array.from({ length: 30 }, (_value, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: index === 1 ? longAnswer : `message ${index}`,
+    }));
+    const stream = await runtime.startTurn({
+      conversationKey: "conv-fallback-whole",
+      userMessage: "continue",
+      metadata: { claudeResumeFallbackHistory: true },
+      runtimeRequest: {
+        history,
+        historyOmitted: 4,
+        historyChatId: "claude_code:3000000000000042",
+      } as Record<string, unknown>,
+    });
+    for await (const _event of stream.events) void _event;
+
+    const text = String(prompt);
+    // Every entry the plugin chose, including the first and a long one.
+    expect(text).toContain("1. user: message 0");
+    expect(text).toContain("END-OF-ANSWER");
+    expect(text).toContain("30. assistant: message 29");
+    expect(text).toContain(
+      '(4 earlier messages did not fit and are not shown. Read them with past_chat_read({ chat: "claude_code:3000000000000042" })',
+    );
+  });
+
+  it("still says where the history is when none of it fit", async () => {
+    let prompt: unknown;
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        prompt = args.prompt;
+        return makeStream([
+          { type: "result", session_id: "s", result: "ok", is_error: false },
+        ]);
+      },
+    });
+    const stream = await runtime.startTurn({
+      conversationKey: "conv-fallback-none-fit",
+      userMessage: "continue",
+      metadata: { claudeResumeFallbackHistory: true },
+      runtimeRequest: {
+        history: [],
+        historyOmitted: 2,
+        historyChatId: "claude_code:3000000000000043",
+      } as Record<string, unknown>,
+    });
+    for await (const _event of stream.events) void _event;
+
+    expect(String(prompt)).toContain(
+      '(2 earlier messages did not fit and are not shown. Read them with past_chat_read({ chat: "claude_code:3000000000000043" })',
+    );
   });
 
   it("injects local Zotero history only for resume fallback turns", async () => {
@@ -2061,80 +2324,113 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(String(normalPrompt)).not.toContain("old answer");
   });
 
-  describe("per-snippet questions", () => {
-    async function promptFor(runtimeRequest: Record<string, unknown>) {
-      let prompt: unknown;
-      const runtime = new ClaudeAgentSdkRuntimeClient({
-        queryImpl(args) {
-          prompt = args.prompt;
-          return makeStream([
-            {
-              type: "result",
-              session_id: "session-snippet",
-              result: "ok",
-              is_error: false,
-            },
-          ]);
+  it("gives a new Claude session the chat's history after its session was dropped", async () => {
+    const prompts: unknown[] = [];
+    const resumed: Array<string | undefined> = [];
+    let calls = 0;
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        calls += 1;
+        prompts.push(args.prompt);
+        resumed.push((args.options as { resume?: string }).resume);
+        return makeStream([
+          {
+            type: "result",
+            session_id: `session-${calls}`,
+            result: "ok",
+            is_error: false,
+          },
+        ]);
+      },
+    });
+    const sessionMapper = new InMemorySessionMapper();
+    const adapter = new ClaudeCodeRuntimeAdapter({
+      runtimeClient: runtime,
+      sessionMapper,
+    });
+    await adapter.runTurn({
+      conversationKey: "conv-retry",
+      userMessage: "Pick a number.",
+      runtimeRequest: { history: [] },
+    });
+    // A retry of that turn: the plugin dropped the session first.
+    await adapter.invalidateConversationSession("conv-retry");
+    await adapter.runTurn({
+      conversationKey: "conv-retry",
+      userMessage: "Pick a number.",
+      runtimeRequest: {
+        history: [
+          { role: "user", content: "Hello." },
+          { role: "assistant", content: "Hi there." },
+        ],
+      },
+    });
+    // A follow-up continues the new session, without the history again.
+    await adapter.runTurn({
+      conversationKey: "conv-retry",
+      userMessage: "And another?",
+      runtimeRequest: {
+        history: [
+          { role: "user", content: "Hello." },
+          { role: "assistant", content: "Hi there." },
+          { role: "user", content: "Pick a number." },
+          { role: "assistant", content: "ok" },
+        ],
+      },
+    });
+
+    expect(String(prompts[0])).not.toContain(
+      "Local Zotero conversation history",
+    );
+    expect(resumed[1]).toBeUndefined();
+    expect(String(prompts[1])).toContain("Local Zotero conversation history");
+    expect(String(prompts[1])).toContain("2. assistant: Hi there.");
+    expect(resumed[2]).toBe("session-2");
+    expect(String(prompts[2])).not.toContain(
+      "Local Zotero conversation history",
+    );
+  });
+
+  it("tells a new Claude session where the history is when none of it fit", async () => {
+    const prompts: unknown[] = [];
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        prompts.push(args.prompt);
+        return makeStream([
+          { type: "result", session_id: "s", result: "ok", is_error: false },
+        ]);
+      },
+    });
+    const adapter = new ClaudeCodeRuntimeAdapter({
+      runtimeClient: runtime,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    // The one earlier message was larger than the history budget; a
+    // sender may also leave the empty list out.
+    for (const [index, history] of [[], undefined].entries()) {
+      await adapter.runTurn({
+        conversationKey: `conv-none-fit-${index}`,
+        userMessage: "Summarize what I pasted.",
+        runtimeRequest: {
+          ...(history ? { history } : {}),
+          historyOmitted: 1,
+          historyChatId: "claude_code:3000000000000044",
         },
       });
-      await runtime.startTurn({
-        conversationKey: "conv-snippet-questions",
-        userMessage: "hello",
-        runtimeRequest,
-      });
-      return String(prompt);
+      expect(String(prompts[index])).toContain(
+        '(1 earlier message did not fit and are not shown. Read them with past_chat_read({ chat: "claude_code:3000000000000044" })',
+      );
     }
-
-    it("includes the question under its snippet", async () => {
-      const prompt = await promptFor({
-        selectedTexts: ["alpha text"],
-        selectedTextContexts: [
-          { text: "alpha text", userQuery: "What is alpha?" },
-        ],
-      });
-      expect(prompt).toContain(
-        "Selected snippets:\n\n1. alpha text\n   Question: What is alpha?",
-      );
-    });
-
-    it("pairs questions by snippet index", async () => {
-      const prompt = await promptFor({
-        selectedTexts: ["one", "two", "three"],
-        selectedTextContexts: [
-          { text: "one", userQuery: "Q1" },
-          { text: "two" },
-          { text: "three", userQuery: "Q3\nline2" },
-        ],
-      });
-      expect(prompt).toContain(
-        "1. one\n   Question: Q1\n\n2. two\n\n3. three\n   Question: Q3\n   line2",
-      );
-    });
-
-    it("leaves snippets without contexts unchanged", async () => {
-      const prompt = await promptFor({ selectedTexts: ["solo"] });
-      expect(prompt).toContain("Selected snippets:\n\n1. solo");
-      expect(prompt).not.toContain("Question:");
-    });
-
-    it("uses context text when selectedTexts is empty", async () => {
-      const prompt = await promptFor({
-        selectedTextContexts: [{ text: "ctx only", userQuery: "Why?" }],
-      });
-      expect(prompt).toContain("1. ctx only\n   Question: Why?");
-    });
   });
 
   it("preserves history-gap continuity across compact and skill commands", async () => {
     const pdfPath = await createPdfFile();
-    const seenPrompts: string[] = [];
+    const seenPrompts: unknown[] = [];
     let queryCalls = 0;
     const runtime = new ClaudeAgentSdkRuntimeClient({
       queryImpl(args) {
         queryCalls += 1;
-        seenPrompts.push(
-          typeof args.prompt === "string" ? args.prompt : "[stream]",
-        );
+        seenPrompts.push(args.prompt);
         return makeStream([
           {
             type: "result",
@@ -2198,9 +2494,11 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       runtimeRequest: { history },
     });
 
-    expect(seenPrompts[1]).toMatch(/^\/my-skill compare the result/);
-    expect(seenPrompts[1]).toContain("Local Zotero conversation history");
-    expect(seenPrompts[1]).toContain("PDF summary");
+    const parts = await readPromptParts(seenPrompts[1]);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toContain("Local Zotero conversation history");
+    expect(parts[0]).toContain("PDF summary");
+    expect(parts[1]).toBe("/my-skill compare the result");
     expect(
       await sessionMapper.get("conv-gap-command::local-pdf-history-gap"),
     ).toBeUndefined();
@@ -2414,6 +2712,78 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(seenPermissionModes).toEqual(["default", "default", "plan"]);
   });
 
+  it("opts the SDK into fast mode per turn and rebuilds the hot runtime when it changes", async () => {
+    const seenSettings: Array<unknown> = [];
+    const seenResumes: Array<unknown> = [];
+    const seenTopLevelFastMode: Array<unknown> = [];
+    let turnIndex = 0;
+
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      forwardFrontendModel: true,
+      queryImpl(args) {
+        const options = args.options as Record<string, unknown>;
+        const prompt = args.prompt;
+        if (typeof prompt !== "string") {
+          seenSettings.push(options.settings);
+          seenResumes.push(options.resume);
+          seenTopLevelFastMode.push(options.fastMode);
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _message of prompt as AsyncIterable<unknown>) {
+              turnIndex += 1;
+              yield {
+                type: "system",
+                session_id: "sess-fast",
+                subtype: "init",
+              };
+              yield {
+                type: "result",
+                session_id: "sess-fast",
+                result: `ok-${turnIndex}`,
+                is_error: false,
+              };
+            }
+          },
+          close() {},
+        } as any;
+      },
+    });
+
+    await runtime.retainHotRuntime(
+      { conversationKey: "conv-fast", userMessage: "" },
+      "mount-1",
+    );
+    for (const [userMessage, fastMode] of [
+      ["standard", undefined],
+      ["fast", true],
+      ["fast again", true],
+      ["standard again", false],
+    ] as const) {
+      const turn = await runtime.startTurn({
+        conversationKey: "conv-fast",
+        userMessage,
+        metadata: {
+          model: "opus",
+          ...(fastMode === undefined ? {} : { fastMode }),
+        },
+      });
+      for await (const _event of turn.events) {
+        void _event;
+      }
+    }
+
+    // Turning fast mode on and off each rebuild the runtime; an unchanged
+    // choice keeps it. Every rebuild resumes the same Claude session.
+    expect(seenSettings).toEqual([
+      { autoMemoryEnabled: false },
+      { autoMemoryEnabled: false, fastMode: true },
+      { autoMemoryEnabled: false },
+    ]);
+    expect(seenResumes).toEqual([undefined, "sess-fast", "sess-fast"]);
+    expect(seenTopLevelFastMode).toEqual([undefined, undefined, undefined]);
+  });
+
   it("uses a fresh ephemeral query for every PDF turn", async () => {
     const firstPdf = await createPdfFile("paper.pdf");
     const secondPdf = await createPdfFile("paper.pdf");
@@ -2525,6 +2895,69 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     const retainedEntry = (runtime as any).hotRuntimePool.get("conv-hot-pdf");
     expect(Array.from(retainedEntry?.mounts || [])).toEqual(["mount-1"]);
     await runtime.invalidateHotRuntime("conv-hot-pdf");
+  });
+
+  it("rebuilds retained hot runtime when the claude executable is upgraded on disk", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "claude-upgrade-"));
+    const executable = join(dir, "claude");
+    await writeFile(executable, "#!/bin/sh\n# 2.1.0\n");
+    let queryCount = 0;
+    const seenResumes: Array<unknown> = [];
+    let turnIndex = 0;
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      claudeCodeExecutablePath: executable,
+      queryImpl(args) {
+        const options = args.options as Record<string, unknown>;
+        const prompt = args.prompt;
+        if (typeof prompt !== "string") {
+          queryCount += 1;
+          seenResumes.push(options.resume);
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _message of prompt as AsyncIterable<unknown>) {
+              turnIndex += 1;
+              yield {
+                type: "system",
+                session_id: "sess-hot-upgrade",
+                subtype: "init",
+              };
+              yield {
+                type: "result",
+                session_id: "sess-hot-upgrade",
+                result: `ok-${turnIndex}`,
+                is_error: false,
+              };
+            }
+          },
+          close() {},
+        } as any;
+      },
+    });
+    try {
+      await runtime.retainHotRuntime(
+        { conversationKey: "conv-hot-upgrade", userMessage: "" },
+        "mount-1",
+      );
+      const runTurn = async (userMessage: string) => {
+        const turn = await runtime.startTurn({
+          conversationKey: "conv-hot-upgrade",
+          userMessage,
+        });
+        for await (const _event of turn.events) void _event;
+      };
+
+      await runTurn("hello");
+      await runTurn("unchanged");
+      expect(queryCount).toBe(1);
+
+      await writeFile(executable, "#!/bin/sh\n# 2.2.0 upgraded\n");
+      await runTurn("after upgrade");
+      expect(queryCount).toBe(2);
+      expect(seenResumes).toEqual([undefined, "sess-hot-upgrade"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("rebuilds retained hot runtime when MCP server config changes", async () => {

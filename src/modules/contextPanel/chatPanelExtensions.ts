@@ -4,9 +4,12 @@
  * A panel body can register optional behavior that refreshChat and the "/"
  * menu read on every render: a read-only flag, extra footer actions on
  * finished assistant messages, a post-render decorator, the provider for
- * the "Add side chat" slash item, and the target of "Quote in side chat". A body with nothing registered renders
+ * the side chat slash items ("/btw" and "Add side chat"), and the target of
+ * "Quote in side chat". A body with nothing registered renders
  * exactly as before; the lookup is one WeakMap read.
  */
+
+import type { ComposerContextHandoff } from "./contexts/composerContextHandoff";
 
 export type ChatPanelAssistantActionInfo = {
   contentText: string;
@@ -26,14 +29,27 @@ export type ChatPanelSideChatSlashItem = {
   /** `title` names the side chat that "Add side chat" would attach. */
   getState(): { available: boolean; title?: string };
   attach(): void;
+  /**
+   * "/btw": opens a new side chat and sends `question` from it, with the
+   * main composer's `context`. False when no side chat could open.
+   */
+  askSideQuestion(
+    question: string,
+    context: ComposerContextHandoff | null,
+  ): boolean;
 };
 
 export type ChatPanelSideChatQuote = {
   /**
-   * Quotes `text` into the shown side chat, or a new one when none is shown;
-   * `question` becomes the chip's question.
+   * Quotes a selection into the shown side chat, or a new one when none is
+   * shown: its Markdown `text`, and its `answerWords` as drawn here, by
+   * which its chip finds it in this chat. `question` becomes the chip's
+   * question.
    */
-  quote(text: string, question?: string): void;
+  quote(
+    selection: { text: string; answerWords?: string },
+    question?: string,
+  ): void;
 };
 
 export type ChatPanelExtensions = {

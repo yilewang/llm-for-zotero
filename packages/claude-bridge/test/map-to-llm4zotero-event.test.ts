@@ -21,6 +21,16 @@ describe("mapToLlm4ZoteroEvent", () => {
     });
   });
 
+  it("passes a steered message through as user_steering", () => {
+    expect(
+      mapToLlm4ZoteroEvent({
+        type: "user_steering",
+        ts: 123,
+        payload: { text: "focus on the methods" },
+      }),
+    ).toEqual({ type: "user_steering", text: "focus on the methods" });
+  });
+
   it("passes a step snapshot through with its runtime", () => {
     const mapped = mapToLlm4ZoteroEvent({
       type: "codex_progress",

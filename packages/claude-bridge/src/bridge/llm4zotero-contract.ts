@@ -48,6 +48,8 @@ export type Llm4ZoteroAgentEvent =
       model?: string;
     }
   | { type: "context_compacted"; automatic?: boolean }
+  // A message the user steered into the running turn, once Claude took it.
+  | { type: "user_steering"; text: string }
   | {
       // The run's step list, whole: the plugin shows it in Task progress.
       type: "codex_progress";
@@ -87,6 +89,24 @@ export interface Llm4ZoteroRuntimeRetentionRequest {
   mountId: string;
   retain: boolean;
   probeId?: string;
+}
+
+/** Steers a message into the conversation's running turn. */
+export interface Llm4ZoteroSteerTurnRequest {
+  conversationKey: string | number;
+  text: string;
+  scopeType?: "paper" | "open" | "folder" | "tag" | "tagset" | "custom";
+  scopeId?: string;
+  scopeLabel?: string;
+}
+
+/** Changes the permission mode of the conversation's running turn. */
+export interface Llm4ZoteroSetPermissionModeRequest {
+  conversationKey: string | number;
+  permissionMode: string;
+  scopeType?: "paper" | "open" | "folder" | "tag" | "tagset" | "custom";
+  scopeId?: string;
+  scopeLabel?: string;
 }
 
 export interface Llm4ZoteroSessionInvalidationRequest {

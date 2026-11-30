@@ -4,34 +4,21 @@ import {
   resolvePaperPortalBaseItem,
 } from "../context/portalItems";
 import {
-  isClaudeGlobalPortalItem,
-  isClaudePaperPortalItem,
-  resolveClaudePaperPortalBaseItem,
-} from "../../claudeCode/portal";
-import {
-  isCodexGlobalPortalItem,
-  isCodexPaperPortalItem,
-  resolveCodexPaperPortalBaseItem,
-} from "../../codexAppServer/portal";
+  isAnyRuntimeGlobalPortalItem,
+  resolveRuntimePaperPortalBaseItem,
+  runtimePaperPortalSystemOf,
+} from "../context/runtimePortalItems";
 import { resolveNoteEditingParentItem } from "./scope";
 
 export function resolveParentItemForNoteTarget(
   item: Zotero.Item,
 ): Zotero.Item | null {
-  if (
-    isGlobalPortalItem(item) ||
-    isClaudeGlobalPortalItem(item) ||
-    isCodexGlobalPortalItem(item)
-  ) {
+  if (isGlobalPortalItem(item) || isAnyRuntimeGlobalPortalItem(item)) {
     return null;
   }
   if (isPaperPortalItem(item)) return resolvePaperPortalBaseItem(item);
-  if (isClaudePaperPortalItem(item)) {
-    return resolveClaudePaperPortalBaseItem(item);
-  }
-  if (isCodexPaperPortalItem(item)) {
-    return resolveCodexPaperPortalBaseItem(item);
-  }
+  const runtime = runtimePaperPortalSystemOf(item);
+  if (runtime) return resolveRuntimePaperPortalBaseItem(runtime, item);
   const noteParentItem = resolveNoteEditingParentItem(item);
   if (noteParentItem) return noteParentItem;
   if ((item as any).isNote?.()) return null;

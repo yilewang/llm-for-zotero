@@ -47,7 +47,9 @@
  *
  * Close policy: before the first question an outside pointerdown closes the
  * card, as the Add Text prompt does. Once a question exists, only Escape,
- * Discard, or another overlay on the same document closes it; a new text
+ * Discard, the close button (shown while the pointer is near the card's
+ * top-left corner), or
+ * another overlay on the same document closes it; a new text
  * selection popup leaves it open (keepsOpenOnNewSelection).
  *
  * Width: DEFAULT_CARD_WIDTH, a reading measure. When the card replaces the
@@ -63,11 +65,14 @@ import {
   inlineAskAnswerToPlainText,
   renderInlineAskAnswer,
 } from "./inlineAskAnswerRender";
-import type { InlineAskModelMenuGroup } from "./inlineAskModel";
-import type {
-  InlineAskPromptEditing,
-  InlineAskQuickPrompt,
-} from "./inlineAskPrompts";
+import type { QuickPrompt } from "./quickPromptStore";
+import {
+  applyQuickPromptMenuAction,
+  buildQuickPromptMenu,
+  createQuickPromptEditorPanel,
+  type QuickPromptEditingSetup,
+  type QuickPromptMenuAction,
+} from "./quickPromptEditingUi";
 import {
   createInlineAskSession,
   finishedInlineAskTurns,
@@ -87,12 +92,34 @@ import {
   readerOverlayScheduler,
   registerReaderOverlay,
   releaseReaderOverlay,
-  XHTML_NS,
   type ReaderOverlayAnchor,
   type ReaderOverlayHandle,
-  type ReaderOverlayPalette,
 } from "./readerOverlayShared";
 import { classifySelectionPromptKey } from "./selectionPromptKeys";
+import { inlineAskButtonCss, inlineAskPalette } from "./inlineAskPalette";
+import {
+  buildTextSizeMenu,
+  MORE_BUTTON_GLYPH,
+  stepTextSize as stepTextSizeIn,
+  textSizeKeyDirection,
+  type TextSizeMenu,
+} from "./textSizeMenu";
+import { createInlineCardCloseButton } from "./inlineCardCloseButton";
+import type {
+  InlineAskModelLine,
+  InlineAskModelPicker,
+} from "./inlineAskModelMenu";
+export { inlineAskPalette } from "./inlineAskPalette";
+export type {
+  InlineAskModelLine,
+  InlineAskModelPicker,
+} from "./inlineAskModelMenu";
+import {
+  buildInlineAskModelMenu,
+  createInlineAskMenuOption,
+  inlineAskMenuPanelCss,
+  inlineAskMenuSectionCss,
+} from "./inlineAskModelMenu";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -105,6 +132,8 @@ export type InlineAskOverlayLabels = {
   /** Shown while the first chunk of an answer is on its way. */
   reading: string;
   discard: string;
+  /** The floating close button's tooltip. */
+  close: string;
   continueInSidebar: string;
   saveAsAnnotation: string;
   reasoningEffort: string;
@@ -114,50 +143,6 @@ export type InlineAskOverlayLabels = {
   resetTextSize: string;
   /** Shown when no model can answer. */
   modelUnavailable: string;
-};
-
-/** The model line: the model and effort the next question uses. */
-export type InlineAskModelLine = {
-  label: string;
-  effort?: string;
-  title?: string;
-};
-
-/** The model and effort menus behind the model line. */
-export type InlineAskModelPicker = {
-  /** The line now; read again after each pick. */
-  line(): InlineAskModelLine | null;
-  /** A short note shown first (or null), then the models by provider. */
-  modelMenu(): { note: string | null; groups: InlineAskModelMenuGroup[] };
-  pickModel(entryId: string): void;
-  /** The section title and the levels the model in use offers. */
-  effortMenu(): {
-    title: string;
-    levels: Array<{ value: string; label: string; selected: boolean }>;
-  };
-  pickEffort(value: string): void;
-  /**
-   * Called when the model or effort menu opens: may start loading model
-   * data (the Codex Direct catalog) and calls `onChange` when it arrives,
-   * so the card redraws its line and the open menu.
-   */
-  prepareMenu?(onChange: () => void): void;
-};
-
-export type InlineAskPromptEditingSetup = {
-  api: InlineAskPromptEditing;
-  labels: {
-    edit: string;
-    delete: string;
-    add: string;
-    reset: string;
-    /** Placeholder of the Label field. */
-    label: string;
-    /** Placeholder of the Prompt field. */
-    prompt: string;
-    cancel: string;
-    save: string;
-  };
 };
 
 export type InlineAskSavePayload = { color: string; comment: string };
@@ -202,13 +187,13 @@ export type InlineAskOverlayInput = {
   selectedText: string;
   /** "Ratzon et al., 2024": the passage's source; empty shows no label. */
   sourceLabel?: string;
-  prompts: InlineAskQuickPrompt[];
+  prompts: QuickPrompt[];
   /** Null when no usable model exists; picker.line() replaces it. */
   model: InlineAskModelLine | null;
   /** Without it, the model line is display only. */
   modelPicker?: InlineAskModelPicker;
   /** Without it, right-clicking a pill does nothing of the card's own. */
-  promptEditing?: InlineAskPromptEditingSetup;
+  promptEditing?: QuickPromptEditingSetup;
   labels: InlineAskOverlayLabels;
   runTurn: InlineAskTurnRunner;
   createAbortController?: () => { signal?: AbortSignal; abort(): void } | null;
@@ -256,7 +241,7 @@ function svgIcon(
 }
 
 /** The up-arrow send glyph, drawn inside the card's send circle. */
-function sendIcon(doc: Document): Element {
+export function sendIcon(doc: Document): Element {
   return svgIcon(doc, 15, { fill: "none" }, [
     {
       tag: "path",
@@ -269,15 +254,6 @@ function sendIcon(doc: Document): Element {
       },
     },
   ]);
-}
-
-/** +1, -1 or 0 (reset) for Cmd/Ctrl with = + - 0; null for other keys. */
-function textSizeKeyDirection(event: KeyboardEvent): number | null {
-  if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
-  if (event.key === "=" || event.key === "+") return 1;
-  if (event.key === "-") return -1;
-  if (event.key === "0") return 0;
-  return null;
 }
 
 function closeIcon(doc: Document): Element {
@@ -315,80 +291,6 @@ const DEFAULT_CARD_WIDTH = 460;
 const MIN_CARD_WIDTH = 240;
 /** The floating prompt editor; narrower when the card is. */
 const FLOATING_EDITOR_WIDTH = 286;
-
-/** The Inline Ask card's colors; the Add Text prompt keeps its own. */
-type InlineAskPalette = ReaderOverlayPalette & {
-  /** Placeholder text. */
-  tertiary: string;
-  /** The send circle when a question can go, and its arrow. */
-  sendBg: string;
-  sendFg: string;
-  /** The send circle while the field is empty or a turn runs. */
-  sendOffBg: string;
-  sendOffFg: string;
-  menuBorder: string;
-  cardShadow: string;
-  menuShadow: string;
-  floatShadow: string;
-  /** The passage text at rest (the full color on hover and when open). */
-  quoteRestFg: string;
-  /** The quote line beside the passage. */
-  quoteBar: string;
-};
-
-function inlineAskPalette(dark: boolean): InlineAskPalette {
-  return dark
-    ? {
-        bg: "#1e1e20",
-        fg: "#ececee",
-        border: "rgba(255,255,255,0.1)",
-        fieldBg: "#2c2c2f",
-        quoteFg: "#f4f4f6",
-        labelFg: "#9a9aa0",
-        fill2: "#9a9aa0",
-        fill3: "#4a4a50",
-        accent: "#0a84ff",
-        accentTint: "rgba(10,132,255,0.16)",
-        accentFg: "#ffffff",
-        hover: "rgba(255,255,255,0.07)",
-        tertiary: "#6c6c72",
-        sendBg: "#ececee",
-        sendFg: "#1e1e20",
-        sendOffBg: "rgba(255,255,255,0.12)",
-        sendOffFg: "#85858b",
-        menuBorder: "rgba(255,255,255,0.12)",
-        cardShadow: "0 4px 14px rgba(0,0,0,.38)",
-        menuShadow: "0 8px 18px rgba(0,0,0,.24)",
-        floatShadow: "0 12px 30px rgba(0,0,0,.5)",
-        quoteRestFg: "rgba(244,244,246,0.7)",
-        quoteBar: "rgba(255,255,255,0.17)",
-      }
-    : {
-        bg: "#ffffff",
-        fg: "#1f1f1f",
-        border: "rgba(0,0,0,0.12)",
-        fieldBg: "#f1f1f2",
-        quoteFg: "#1a1a1a",
-        labelFg: "#6b6b70",
-        fill2: "#6b6b70",
-        fill3: "#c4c4c8",
-        accent: "#3478f6",
-        accentTint: "rgba(52,120,246,0.1)",
-        accentFg: "#ffffff",
-        hover: "rgba(0,0,0,0.055)",
-        tertiary: "#a2a2a7",
-        sendBg: "#1f1f1f",
-        sendFg: "#ffffff",
-        sendOffBg: "rgba(0,0,0,0.09)",
-        sendOffFg: "#8e8e93",
-        menuBorder: "rgba(0,0,0,0.14)",
-        cardShadow: "0 4px 14px rgba(0,0,0,.16)",
-        menuShadow: "0 8px 18px rgba(0,0,0,.14)",
-        floatShadow: "0 12px 30px rgba(0,0,0,.2)",
-        quoteRestFg: "rgba(26,26,26,0.7)",
-        quoteBar: "rgba(0,0,0,0.16)",
-      };
-}
 
 function sidebarIcon(doc: Document): Element {
   return svgIcon(
@@ -437,44 +339,6 @@ export function createInlineAskSparkIcon(doc: Document): Element {
       },
     },
   ]);
-}
-
-function buttonCss(
-  palette: InlineAskPalette,
-  variant: "plain" | "ghost" | "primary",
-  extra: string[] = [],
-): string[] {
-  const base = [
-    "display:inline-flex",
-    "align-items:center",
-    "justify-content:center",
-    "gap:5px",
-    "padding:4px 9px",
-    `border:1px solid ${palette.border}`,
-    "border-radius:6px",
-    `background:${palette.fieldBg}`,
-    `color:${palette.fg}`,
-    "white-space:nowrap",
-    "font:inherit",
-    "font-size:12px",
-    "line-height:1.35",
-    "cursor:pointer",
-  ];
-  if (variant === "ghost") {
-    base.push(
-      "background:transparent",
-      "border-color:transparent",
-      `color:${palette.labelFg}`,
-    );
-  }
-  if (variant === "primary") {
-    base.push(
-      `background:${palette.accent}`,
-      `border-color:${palette.accent}`,
-      `color:${palette.accentFg}`,
-    );
-  }
-  return [...base, ...extra];
 }
 
 function setButtonDisabled(button: HTMLButtonElement, disabled: boolean) {
@@ -890,7 +754,7 @@ export function openInlineAskOverlay(
   moreBtn.setAttribute("aria-label", labels.more);
   moreBtn.setAttribute("aria-haspopup", "menu");
   moreBtn.setAttribute("aria-expanded", "false");
-  moreBtn.textContent = "\u22EF";
+  moreBtn.textContent = MORE_BUTTON_GLYPH;
   fieldBar.append(spacer, moreBtn, sendBtn);
   field.append(fieldBar);
   // Secondary at rest, primary on hover or while the button's menu is open.
@@ -1070,7 +934,7 @@ export function openInlineAskOverlay(
   ]);
   pills.setAttribute("data-llm-inline-ask-pills", "true");
   const promptSetup = input.promptEditing;
-  let shownPrompts: InlineAskQuickPrompt[] = input.prompts.slice();
+  let shownPrompts: QuickPrompt[] = input.prompts.slice();
   /** The prompt the editor is open for; id null for Add. */
   let editingPrompt: { id: string | null } | null = null;
   const pillCss = (editing: boolean) => [
@@ -1126,98 +990,25 @@ export function openInlineAskOverlay(
       FLOATING_EDITOR_WIDTH,
       (root.getBoundingClientRect().width || cardWidth) - 16,
     );
-  const promptEditor = el("div", [
-    "display:none",
-    "position:absolute",
-    "z-index:5",
-    "flex-direction:column",
-    "gap:6px",
-    `width:${editorWidth}px`,
-    "box-sizing:border-box",
-    "padding:10px",
-    `background:${bg}`,
-    `border:1px solid ${palette.menuBorder}`,
-    "border-radius:12px",
-    `box-shadow:${palette.floatShadow}`,
-    "min-width:0",
-  ]);
-  promptEditor.setAttribute("data-llm-inline-ask-prompt-editor", "true");
-  const inputCss = [
-    "width:100%",
-    "min-width:0",
-    "box-sizing:border-box",
-    "padding:5px 8px",
-    "border:1px solid transparent",
-    "border-radius:6px",
-    `background:${palette.fieldBg}`,
-    `color:${fg}`,
-    "font:inherit",
-    "font-size:12px",
-    "line-height:1.35",
-    "outline:none",
-  ];
-  // <input type=text>: the reader's key handlers skip it (see
-  // createReaderOverlayEditor), so letters and digits type.
-  const labelInput = doc.createElementNS(XHTML_NS, "input") as HTMLInputElement;
-  labelInput.style.cssText = inputCss.join(";");
-  labelInput.setAttribute("type", "text");
-  labelInput.setAttribute("data-llm-inline-ask-prompt-label", "true");
-  labelInput.setAttribute("placeholder", promptSetup?.labels.label || "");
-  labelInput.setAttribute("aria-label", promptSetup?.labels.label || "");
-  const promptBox = createReaderOverlayEditor({
+  const promptPanel = createQuickPromptEditorPanel({
     doc,
-    placeholder: promptSetup?.labels.prompt || "",
-    fieldCss: ["position:relative", "min-width:0"],
-    editorCss: [
-      ...inputCss,
-      "min-height:58px",
-      "max-height:120px",
-      "overflow-y:auto",
-      "white-space:pre-wrap",
-      "overflow-wrap:anywhere",
-      "cursor:text",
-    ],
-    placeholderCss: [
-      "position:absolute",
-      "left:9px",
-      "top:6px",
-      "right:9px",
-      "overflow:hidden",
-      "white-space:nowrap",
-      "text-overflow:ellipsis",
-      "pointer-events:none",
-      `color:${palette.tertiary}`,
-      "font-size:12px",
-      "line-height:1.35",
-    ],
-    editorAttribute: "data-llm-inline-ask-prompt-text",
-    placeholderAttribute: "data-llm-inline-ask-prompt-placeholder",
+    palette,
+    labels: promptSetup?.labels || {
+      edit: "",
+      delete: "",
+      add: "",
+      reset: "",
+      label: "",
+      prompt: "",
+      cancel: "",
+      save: "",
+    },
+    width: editorWidth,
+    onCancel: () => closePromptEditor(true),
+    onSave: () => savePrompt(),
   });
-  const promptFooter = el("div", [
-    "display:flex",
-    "gap:6px",
-    "align-items:center",
-  ]);
-  const cancelPromptBtn = el(
-    "button",
-    buttonCss(palette, "ghost"),
-  ) as HTMLButtonElement;
-  cancelPromptBtn.setAttribute("type", "button");
-  cancelPromptBtn.setAttribute("data-llm-inline-ask-prompt-action", "cancel");
-  cancelPromptBtn.textContent = promptSetup?.labels.cancel || "";
-  const savePromptBtn = el(
-    "button",
-    buttonCss(palette, "primary"),
-  ) as HTMLButtonElement;
-  savePromptBtn.setAttribute("type", "button");
-  savePromptBtn.setAttribute("data-llm-inline-ask-prompt-action", "save");
-  savePromptBtn.textContent = promptSetup?.labels.save || "";
-  promptFooter.append(
-    el("span", ["flex:1 1 auto"]),
-    cancelPromptBtn,
-    savePromptBtn,
-  );
-  promptEditor.append(labelInput, promptBox.field, promptFooter);
+  const promptEditor = promptPanel.node;
+  const { labelInput, promptBox } = promptPanel;
 
   // ── Menus: the pill menu, and the model and effort menus ───────────────
   type OpenMenu = {
@@ -1225,37 +1016,11 @@ export function openInlineAskOverlay(
     node: HTMLElement;
   };
   let openMenu: OpenMenu | null = null;
-  /** The parts of the open More menu, updated in place on a size change. */
-  let moreMenu: {
-    value: HTMLElement;
-    smaller: HTMLButtonElement;
-    larger: HTMLButtonElement;
-    dots: HTMLElement[];
-    reset: HTMLButtonElement;
-  } | null = null;
+  /** The open More menu, updated in place on a size change. */
+  let moreMenu: TextSizeMenu | null = null;
   /** A pointerdown that only closed the pill menu also swallows its click. */
   let swallowPillClick = false;
 
-  const menuItemCss = [
-    "display:flex",
-    "align-items:center",
-    "justify-content:flex-start",
-    "box-sizing:border-box",
-    "width:100%",
-    "min-height:24px",
-    "margin:0",
-    "background:none",
-    "border:none",
-    `color:${fg}`,
-    "padding:4px 8px",
-    "font:inherit",
-    "font-size:11px",
-    "line-height:1.2",
-    "text-align:left",
-    "cursor:pointer",
-    "border-radius:4px",
-    "white-space:nowrap",
-  ];
   const addHover = (
     node: HTMLElement,
     on: () => void,
@@ -1304,104 +1069,19 @@ export function openInlineAskOverlay(
   const openPromptMenu = (promptId: string | null, x: number, y: number) => {
     if (!promptSetup) return;
     closeMenus();
-    const menu = el("div", [
-      "position:absolute",
-      "z-index:3",
-      "display:flex",
-      "flex-direction:column",
-      "gap:2px",
-      "min-width:64px",
-      "padding:4px",
-      "box-sizing:border-box",
-      `background:${bg}`,
-      `border:1px solid ${palette.menuBorder}`,
-      "border-radius:6px",
-      `box-shadow:${palette.menuShadow}`,
-    ]);
-    menu.setAttribute("data-llm-inline-ask-prompt-menu", promptId || "");
-    menu.setAttribute("role", "menu");
-    const items: Array<[string, string, boolean]> = promptId
-      ? [
-          ["edit", promptSetup.labels.edit, true],
-          ["delete", promptSetup.labels.delete, true],
-          ["add", promptSetup.labels.add, promptSetup.api.canAdd()],
-          ["reset", promptSetup.labels.reset, true],
-        ]
-      : [
-          ["add", promptSetup.labels.add, promptSetup.api.canAdd()],
-          ["reset", promptSetup.labels.reset, true],
-        ];
-    for (const [action, text, enabled] of items) {
-      const item = el("button", menuItemCss) as HTMLButtonElement;
-      item.setAttribute("type", "button");
-      item.setAttribute("role", "menuitem");
-      item.setAttribute("data-llm-inline-ask-prompt-menu-item", action);
-      item.textContent = text;
-      if (!enabled) {
-        item.disabled = true;
-        item.style.opacity = "0.45";
-        item.style.cursor = "not-allowed";
-      }
-      addHover(
-        item,
-        () => {
-          if (!item.disabled) item.style.background = palette.hover;
-        },
-        () => {
-          item.style.background = "none";
-        },
-      );
-      item.addEventListener("click", (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (item.disabled) return;
-        runPromptMenuAction(action, promptId);
-      });
-      menu.append(item);
-    }
+    const menu = buildQuickPromptMenu({
+      doc,
+      palette,
+      setup: promptSetup,
+      promptId,
+      onAction: (action) => runPromptMenuAction(action, promptId),
+    });
     const width = root.getBoundingClientRect().width || cardWidth;
     mountMenu("prompt", menu, Math.min(x, width - 130), y);
   };
 
-  const menuPanelCss = [
-    "position:absolute",
-    "z-index:4",
-    "display:grid",
-    "gap:3px",
-    "width:max-content",
-    "min-width:150px",
-    "max-width:240px",
-    "max-height:min(320px, 60vh)",
-    "overflow-y:auto",
-    "padding:6px",
-    "box-sizing:border-box",
-    `border:1px solid ${palette.menuBorder}`,
-    "border-radius:12px",
-    `background:${bg}`,
-    `box-shadow:${palette.menuShadow}`,
-  ];
-  const sectionCss = [
-    "padding:4px 10px",
-    "font-size:10px",
-    "font-weight:600",
-    `color:${labelFg}`,
-  ];
-  const optionCss = (selected: boolean) => [
-    `border:1px solid ${selected ? palette.accent : "transparent"}`,
-    "border-radius:8px",
-    "background:none",
-    `color:${fg}`,
-    "text-align:left",
-    "padding:7px 9px",
-    "margin:0",
-    "font:inherit",
-    "font-size:11px",
-    "line-height:1.2",
-    "white-space:nowrap",
-    "overflow:hidden",
-    "text-overflow:ellipsis",
-    "cursor:pointer",
-  ];
+  const menuPanelCss = inlineAskMenuPanelCss(palette);
+  const sectionCss = inlineAskMenuSectionCss(palette);
   const menuOption = (
     attribute: string,
     value: string,
@@ -1409,30 +1089,15 @@ export function openInlineAskOverlay(
     selected: boolean,
     pick: () => void,
     title?: string,
-  ): HTMLButtonElement => {
-    const option = el("button", optionCss(selected)) as HTMLButtonElement;
-    option.setAttribute("type", "button");
-    option.setAttribute("role", "menuitemradio");
-    option.setAttribute(attribute, value);
-    option.setAttribute("aria-checked", selected ? "true" : "false");
-    if (title) option.setAttribute("title", title);
-    option.textContent = text;
-    addHover(
-      option,
-      () => {
-        if (!selected) option.style.borderColor = palette.menuBorder;
-      },
-      () => {
-        if (!selected) option.style.borderColor = "transparent";
-      },
-    );
-    option.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      pick();
+  ): HTMLButtonElement =>
+    createInlineAskMenuOption(doc, palette, {
+      attribute,
+      value,
+      text,
+      selected,
+      pick,
+      title,
     });
-    return option;
-  };
   const afterPick = () => {
     closeMenus();
     syncModelLine();
@@ -1471,66 +1136,15 @@ export function openInlineAskOverlay(
   const showModelMenu = (kind: "model" | "effort") => {
     if (!picker) return;
     const button = kind === "model" ? modelLabel : effortLabel;
-    const menu = el("div", menuPanelCss);
-    menu.setAttribute("data-llm-inline-ask-model-menu", kind);
-    menu.setAttribute("role", "menu");
+    let menu: HTMLElement;
     try {
-      if (kind === "model") {
-        const { note, groups } = picker.modelMenu();
-        if (note) {
-          const explain = el("div", [
-            "padding:4px 10px 8px",
-            "font-size:9.5px",
-            "line-height:1.45",
-            `color:${labelFg}`,
-            "white-space:normal",
-          ]);
-          explain.setAttribute("data-llm-inline-ask-model-note", "true");
-          explain.textContent = note;
-          menu.append(explain);
-        }
-        for (const group of groups) {
-          const section = el("div", sectionCss);
-          section.setAttribute("data-llm-inline-ask-menu-section", "true");
-          section.textContent = group.label;
-          menu.append(section);
-          for (const option of group.options) {
-            menu.append(
-              menuOption(
-                "data-llm-inline-ask-model-option",
-                option.entryId,
-                option.label,
-                option.selected,
-                () => {
-                  picker.pickModel(option.entryId);
-                  afterPick();
-                },
-                option.title,
-              ),
-            );
-          }
-        }
-      } else {
-        const { title, levels } = picker.effortMenu();
-        const section = el("div", sectionCss);
-        section.setAttribute("data-llm-inline-ask-menu-section", "true");
-        section.textContent = title;
-        menu.append(section);
-        for (const level of levels) {
-          menu.append(
-            menuOption(
-              "data-llm-inline-ask-effort-option",
-              level.value,
-              level.label,
-              level.selected,
-              () => {
-                picker.pickEffort(level.value);
-                afterPick();
-              },
-            ),
-          );
-        }
-      }
+      menu = buildInlineAskModelMenu({
+        doc,
+        palette,
+        picker,
+        kind,
+        onPick: afterPick,
+      });
     } catch {
       return;
     }
@@ -1580,12 +1194,11 @@ export function openInlineAskOverlay(
     show(promptEditor, visible, "flex");
     if (visible) placePromptEditor();
   };
-  const openPromptEditor = (prompt: InlineAskQuickPrompt | null) => {
+  const openPromptEditor = (prompt: QuickPrompt | null) => {
     if (!promptSetup) return;
     closeMenus();
     editingPrompt = { id: prompt?.id ?? null };
-    labelInput.value = prompt?.label || "";
-    promptBox.setText(prompt?.prompt || "");
+    promptPanel.fill(prompt);
     renderPills();
     syncPromptEditor();
     schedule(() => {
@@ -1606,18 +1219,8 @@ export function openInlineAskOverlay(
   };
   const savePrompt = () => {
     if (!promptSetup || !editingPrompt) return;
-    const value = {
-      label: (labelInput.value || "").trim(),
-      prompt: promptBox.readText().trim(),
-    };
-    if (!value.label) {
-      labelInput.focus({ preventScroll: true });
-      return;
-    }
-    if (!value.prompt) {
-      promptBox.editor.focus({ preventScroll: true });
-      return;
-    }
+    const value = promptPanel.read();
+    if (!value) return;
     try {
       if (editingPrompt.id) promptSetup.api.edit(editingPrompt.id, value);
       else promptSetup.api.add(value);
@@ -1632,25 +1235,20 @@ export function openInlineAskOverlay(
       editor.focus({ preventScroll: true });
     }, 0);
   };
-  function runPromptMenuAction(action: string, promptId: string | null) {
+  function runPromptMenuAction(
+    action: QuickPromptMenuAction,
+    promptId: string | null,
+  ) {
     closeMenus();
     if (!promptSetup) return;
     const prompt = shownPrompts.find((entry) => entry.id === promptId) || null;
-    if (action === "edit" && prompt) {
-      openPromptEditor(prompt);
-      return;
-    }
-    if (action === "add") {
-      if (promptSetup.api.canAdd()) openPromptEditor(null);
-      return;
-    }
-    try {
-      if (action === "delete" && promptId) promptSetup.api.remove(promptId);
-      else if (action === "reset") promptSetup.api.reset();
-      else return;
-    } catch {
-      // The prefs refused the write; the pills show what is stored.
-    }
+    const changed = applyQuickPromptMenuAction(
+      promptSetup.api,
+      action,
+      prompt,
+      openPromptEditor,
+    );
+    if (!changed) return;
     if (action === "reset" || editingPrompt?.id === promptId) {
       editingPrompt = null;
       syncPromptEditor();
@@ -1773,7 +1371,7 @@ export function openInlineAskOverlay(
   const saveHeaderSpacer = el("span", ["flex:1 1 auto"]);
   const backBtn = el(
     "button",
-    buttonCss(palette, "ghost", ["padding:4px 6px"]),
+    inlineAskButtonCss(palette, "ghost", ["padding:4px 6px"]),
   ) as HTMLButtonElement;
   backBtn.setAttribute("type", "button");
   backBtn.setAttribute("data-llm-inline-ask-save-action", "back");
@@ -1882,14 +1480,14 @@ export function openInlineAskOverlay(
     "align-items:center",
   ]);
   const cancelSaveBtn = scaleText(
-    el("button", buttonCss(palette, "ghost")) as HTMLButtonElement,
+    el("button", inlineAskButtonCss(palette, "ghost")) as HTMLButtonElement,
     12,
   );
   cancelSaveBtn.setAttribute("type", "button");
   cancelSaveBtn.setAttribute("data-llm-inline-ask-save-action", "cancel");
   cancelSaveBtn.textContent = saveSetup?.labels.cancel || "";
   const confirmSaveBtn = scaleText(
-    el("button", buttonCss(palette, "primary")) as HTMLButtonElement,
+    el("button", inlineAskButtonCss(palette, "primary")) as HTMLButtonElement,
     12,
   );
   confirmSaveBtn.setAttribute("type", "button");
@@ -1915,12 +1513,8 @@ export function openInlineAskOverlay(
   // The corner grips: drag a corner to resize the card. Each grip is an
   // invisible hit area that straddles its corner. While the pointer is over
   // it (or a drag from it runs), an arc shows just outside the card's corner.
-  const RESIZE_CORNERS = [
-    "top-left",
-    "top-right",
-    "bottom-left",
-    "bottom-right",
-  ] as const;
+  // The top-left corner holds the floating close button instead.
+  const RESIZE_CORNERS = ["top-right", "bottom-left", "bottom-right"] as const;
   type ResizeCorner = (typeof RESIZE_CORNERS)[number];
   const resizeGrips = new Map<ResizeCorner, HTMLElement>();
   const resizeArcs = new Map<ResizeCorner, HTMLElement>();
@@ -1993,6 +1587,17 @@ export function openInlineAskOverlay(
     resizeArcs.set(corner, arc);
   }
 
+  // The floating close button on the top-left corner, shown while the
+  // pointer is near it: closes like Discard.
+  const closeControl = createInlineCardCloseButton(
+    doc,
+    root,
+    palette,
+    labels.close,
+  );
+  const closeBtn = closeControl.button;
+  closeBtn.setAttribute("data-llm-inline-ask-close", "true");
+
   root.append(
     quoteSection,
     thread,
@@ -2004,6 +1609,7 @@ export function openInlineAskOverlay(
     selectionBar,
     saveView,
     ...resizeGrips.values(),
+    closeBtn,
   );
 
   // ── Rendering ──────────────────────────────────────────────────────────
@@ -2199,6 +1805,7 @@ export function openInlineAskOverlay(
     // A move in flight cannot be discarded: the sidebar would still show
     // the chat the user threw away.
     setButtonDisabled(discardBtn, continuing);
+    closeControl.setDisabled(continuing);
     sidebarError.textContent = sidebarErrorText;
     show(
       sidebarError,
@@ -2319,13 +1926,13 @@ export function openInlineAskOverlay(
   };
   /** Moves one step: 1 larger, -1 smaller, 0 back to 100. */
   const stepTextSize = (direction: number) => {
-    if (direction === 0) {
-      setTextSize(100);
-      return;
-    }
-    const index = INLINE_ASK_TEXT_SIZES.indexOf(textSize);
-    const next = INLINE_ASK_TEXT_SIZES[index + direction];
-    if (next !== undefined) setTextSize(next);
+    const next = stepTextSizeIn(
+      INLINE_ASK_TEXT_SIZES,
+      textSize,
+      direction,
+      100,
+    );
+    if (next !== null) setTextSize(next);
   };
   root.setAttribute("data-text-size", String(textSize));
 
@@ -2357,128 +1964,28 @@ export function openInlineAskOverlay(
     )}px`;
     node.style.top = `${Math.round(top)}px`;
   };
-  const refreshMoreMenu = () => {
-    const parts = moreMenu;
-    if (!parts) return;
-    parts.value.textContent = `${textSize}%`;
-    const index = INLINE_ASK_TEXT_SIZES.indexOf(textSize);
-    const atEnd = [index <= 0, index >= INLINE_ASK_TEXT_SIZES.length - 1];
-    [parts.smaller, parts.larger].forEach((button, i) => {
-      button.disabled = atEnd[i];
-      button.style.color = atEnd[i] ? palette.fill3 : fg;
-      button.style.cursor = atEnd[i] ? "default" : "pointer";
-      button.style.background = "none";
-    });
-    parts.dots.forEach((dot, i) => {
-      dot.style.background = i === index ? fg : palette.fill3;
-    });
-    // Reset stays in the menu, inactive at 100 percent: a row that came and
-    // went would change the menu's height and move the A buttons under the
-    // pointer between two clicks.
-    const atDefault = textSize === 100;
-    parts.reset.disabled = atDefault;
-    parts.reset.style.color = atDefault ? palette.fill3 : fg;
-    parts.reset.style.cursor = atDefault ? "default" : "pointer";
-    parts.reset.style.pointerEvents = atDefault ? "none" : "";
-  };
+  const refreshMoreMenu = () => moreMenu?.refresh();
   const showMoreMenu = () => {
-    const menu = el("div", menuPanelCss);
-    menu.setAttribute("data-llm-inline-ask-more-menu", "true");
-    menu.setAttribute("role", "menu");
-    const heading = el("div", sectionCss);
-    heading.setAttribute("data-llm-inline-ask-menu-section", "true");
-    heading.textContent = labels.textSize;
-    const row = el("div", [
-      "display:flex",
-      "align-items:center",
-      "justify-content:space-between",
-      "gap:6px",
-    ]);
-    const stepButton = (
-      step: "smaller" | "larger",
-      glyphSize: number,
-      direction: number,
-    ) => {
-      const button = el("button", [
-        "flex:none",
-        // The glyph sits in the middle of the button, both ways.
-        "display:inline-flex",
-        "align-items:center",
-        "justify-content:center",
-        "text-align:center",
-        "width:34px",
-        "height:30px",
-        "box-sizing:border-box",
-        "margin:0",
-        "padding:0",
-        "border:none",
-        "border-radius:7px",
-        "background:none",
-        `color:${fg}`,
-        `font-family:${PAPER_FONT}`,
-        `font-size:${glyphSize}px`,
-        "line-height:1",
-        "cursor:pointer",
-      ]) as HTMLButtonElement;
-      button.setAttribute("type", "button");
-      button.setAttribute("role", "menuitem");
-      button.setAttribute("data-llm-inline-ask-text-size-step", step);
-      button.textContent = "A";
-      addHover(
-        button,
-        () => {
-          if (!button.disabled) button.style.background = palette.hover;
-        },
-        () => {
-          button.style.background = "none";
-        },
-      );
-      button.addEventListener("click", (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (button.disabled) return;
+    const menu = buildTextSizeMenu({
+      doc,
+      palette,
+      labels: {
+        textSize: labels.textSize,
+        resetTextSize: labels.resetTextSize,
+      },
+      sizes: INLINE_ASK_TEXT_SIZES,
+      defaultSize: 100,
+      current: () => textSize,
+      onStep: (direction) => {
         stepTextSize(direction);
         refocusEditor();
-      });
-      return button;
-    };
-    const smaller = stepButton("smaller", 12, -1);
-    const larger = stepButton("larger", 18, 1);
-    const value = el("span", [
-      "font-size:11px",
-      `color:${palette.fill2}`,
-      "font-variant-numeric:tabular-nums",
-    ]);
-    value.setAttribute("data-llm-inline-ask-text-size-value", "true");
-    row.append(smaller, value, larger);
-    const dotRow = el("div", [
-      "display:flex",
-      "justify-content:center",
-      "gap:5px",
-      "padding:0 0 3px",
-    ]);
-    const dots = INLINE_ASK_TEXT_SIZES.map(() =>
-      el("span", ["width:5px", "height:5px", "border-radius:50%"]),
-    );
-    dotRow.append(...dots);
-    const reset = menuOption(
-      "data-llm-inline-ask-text-size-step",
-      "reset",
-      labels.resetTextSize,
-      false,
-      () => {
-        stepTextSize(0);
-        refocusEditor();
       },
-    );
-    reset.setAttribute("role", "menuitem");
-    reset.removeAttribute("aria-checked");
-    menu.append(heading, row, dotRow, reset);
+      dataPrefix: "inline-ask",
+    });
     moreBtn.setAttribute("aria-expanded", "true");
     moreBtn.style.color = fg;
-    mountMenu("more", menu, 0, 0);
-    moreMenu = { value, smaller, larger, dots, reset };
-    refreshMoreMenu();
+    mountMenu("more", menu.node, 0, 0);
+    moreMenu = menu;
     // Placed once: a size step grows the card under the menu, and a menu
     // that followed the More button would move the A buttons between clicks.
     placeMoreMenu();
@@ -3031,26 +2538,6 @@ export function openInlineAskOverlay(
     e.stopPropagation();
     toggleMoreMenu();
   };
-  const onCancelPromptClick = (e: Event) => {
-    e.preventDefault();
-    e.stopPropagation();
-    closePromptEditor(true);
-  };
-  const onSavePromptClick = (e: Event) => {
-    e.preventDefault();
-    e.stopPropagation();
-    savePrompt();
-  };
-  const focusBorder = (node: HTMLElement) => ({
-    focus: () => {
-      node.style.borderColor = palette.accent;
-    },
-    blur: () => {
-      node.style.borderColor = "transparent";
-    },
-  });
-  const labelFocus = focusBorder(labelInput);
-  const promptFocus = focusBorder(promptBox.editor);
   // A click on the empty space of the composer box focuses the field.
   const onFieldMouseDown = (e: Event) => {
     const target = e.target as Node | null;
@@ -3292,6 +2779,8 @@ export function openInlineAskOverlay(
     root.removeEventListener("keypress", stop);
     sendBtn.removeEventListener("click", onSendClick);
     discardBtn.removeEventListener("click", onDiscardClick);
+    closeBtn.removeEventListener("click", onDiscardClick);
+    closeControl.detach();
     saveBtn.removeEventListener("click", onSaveClick);
     sidebarBtn.removeEventListener("click", onSidebarClick);
     for (const [node, listener] of saveViewListeners)
@@ -3327,13 +2816,7 @@ export function openInlineAskOverlay(
       modelLabel.removeEventListener("click", onModelClick);
       effortLabel.removeEventListener("click", onEffortClick);
     }
-    cancelPromptBtn.removeEventListener("click", onCancelPromptClick);
-    savePromptBtn.removeEventListener("click", onSavePromptClick);
-    labelInput.removeEventListener("focus", labelFocus.focus);
-    labelInput.removeEventListener("blur", labelFocus.blur);
-    promptBox.editor.removeEventListener("focus", promptFocus.focus);
-    promptBox.editor.removeEventListener("blur", promptFocus.blur);
-    promptBox.detach();
+    promptPanel.detach();
     input.onClose?.();
   }
 
@@ -3362,6 +2845,8 @@ export function openInlineAskOverlay(
   root.addEventListener("keypress", stop);
   sendBtn.addEventListener("click", onSendClick);
   discardBtn.addEventListener("click", onDiscardClick);
+  closeBtn.addEventListener("click", onDiscardClick);
+  closeControl.attach();
   saveBtn.addEventListener("click", onSaveClick);
   sidebarBtn.addEventListener("click", onSidebarClick);
   for (const [node, listener] of saveViewListeners)
@@ -3391,13 +2876,7 @@ export function openInlineAskOverlay(
     modelLabel.addEventListener("click", onModelClick);
     effortLabel.addEventListener("click", onEffortClick);
   }
-  cancelPromptBtn.addEventListener("click", onCancelPromptClick);
-  savePromptBtn.addEventListener("click", onSavePromptClick);
-  labelInput.addEventListener("focus", labelFocus.focus);
-  labelInput.addEventListener("blur", labelFocus.blur);
-  promptBox.editor.addEventListener("focus", promptFocus.focus);
-  promptBox.editor.addEventListener("blur", promptFocus.blur);
-  promptBox.attach();
+  promptPanel.attach();
   // Deferred so focus lands after the popup's pointerdown handler finishes.
   schedule(() => {
     if (closed) return;

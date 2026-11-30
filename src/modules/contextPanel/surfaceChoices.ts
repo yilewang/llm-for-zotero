@@ -17,9 +17,10 @@
  *
  * The choices covered: the model entry (and with it WebChat mode, which is a
  * property of the entry), the conversation system (API / Claude Code /
- * Codex), the Claude Code and Codex runtime model and reasoning effort, the
- * last-used reasoning levels the API model menu falls back to, the Codex
- * Direct reasoning selection per model, and the sticky Chat/Agent default.
+ * Codex / Antigravity), the Claude Code, Codex and Antigravity runtime model
+ * and reasoning effort, the last-used reasoning levels the API model menu
+ * falls back to, the Codex Direct reasoning selection per model, and the
+ * sticky Chat/Agent default.
  * Permission settings are deliberately not here: they stay one global setting.
  *
  * - Each torn-off window ("torn:<id>") keeps its own in-memory choices,
@@ -41,13 +42,18 @@
  * work — keep reading the prefs directly.
  */
 import type { ConversationSystem } from "../../shared/types";
+import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import {
+  getConversationSystemPref,
+  setConversationSystemPref,
+} from "../../shared/conversationSystemPrefs";
+import {
+  getClaudeFastModePref,
   getClaudeReasoningModePref,
   getClaudeRuntimeModelPref,
-  getConversationSystemPref,
+  setClaudeFastModePref,
   setClaudeReasoningModePref,
   setClaudeRuntimeModelPref,
-  setConversationSystemPref,
 } from "../../claudeCode/prefs";
 import {
   CLAUDE_REASONING_OPTIONS,
@@ -56,14 +62,24 @@ import {
 import {
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
+  getCodexServiceTierPref,
+  resolveCodexRuntimeModel,
   setCodexReasoningModePref,
   setCodexRuntimeModelPref,
+  setCodexServiceTierPref,
 } from "../../codexAppServer/prefs";
-import { DEFAULT_CODEX_RUNTIME_MODEL } from "../../codexAppServer/constants";
+import {
+  getAntigravityRuntimeModelPref,
+  getAntigravityThoughtLevelPref,
+  setAntigravityRuntimeModelPref,
+  setAntigravityThoughtLevelPref,
+} from "../../antigravity/prefs";
 import {
   getCodexDirectReasoningSelection,
   getCodexDirectReasoningSelections,
+  getCodexDirectServiceTierPref,
   setCodexDirectReasoningSelection,
+  setCodexDirectServiceTierPref,
 } from "../../codexAuth/reasoningPrefs";
 import {
   getReaderChoicePref,
@@ -408,7 +424,7 @@ const conversationSystem = surfaceChoice<ConversationSystem>({
   getPref: getConversationSystemPref,
   setPref: setConversationSystemPref,
   normalize: (system) =>
-    system === "claude_code" || system === "codex" ? system : "upstream",
+    isRuntimeConversationSystem(system) ? system : "upstream",
   // The side chat is never saved, so it runs only on the API runtime.
   side: () => "upstream",
 });
@@ -427,11 +443,20 @@ const claudeReasoningMode = surfaceChoice<ClaudeReasoningMode>({
   normalize: (mode) => (CLAUDE_REASONING_OPTIONS.includes(mode) ? mode : null),
 });
 
+/** Whether a surface runs Claude Code in fast mode (prefs.ts). */
+const claudeFastMode = surfaceChoice<boolean>({
+  name: "claudeFastMode",
+  getPref: getClaudeFastModePref,
+  setPref: setClaudeFastModePref,
+  normalize: (on) => on === true,
+});
+
+/** The Codex model a surface runs: its pick, else Codex's catalog default. */
 const codexRuntimeModel = surfaceChoice<string>({
   name: "codexRuntimeModel",
-  getPref: getCodexRuntimeModelPref,
+  getPref: () => resolveCodexRuntimeModel(getCodexRuntimeModelPref()),
   setPref: setCodexRuntimeModelPref,
-  normalize: (model) => model.trim() || DEFAULT_CODEX_RUNTIME_MODEL,
+  normalize: (model) => model.trim() || null,
 });
 
 const codexReasoningMode = surfaceChoice<string>({
@@ -444,6 +469,30 @@ const codexReasoningMode = surfaceChoice<string>({
       ? "auto"
       : normalized;
   },
+});
+
+/** The Codex speed a surface runs: "" for Codex's default (prefs.ts). */
+const codexServiceTier = surfaceChoice<string>({
+  name: "codexServiceTier",
+  getPref: getCodexServiceTierPref,
+  setPref: setCodexServiceTierPref,
+  normalize: (tier) => tier.trim(),
+});
+
+/** The base model agy runs; "" for agy's own default. */
+const antigravityRuntimeModel = surfaceChoice<string>({
+  name: "antigravityRuntimeModel",
+  getPref: getAntigravityRuntimeModelPref,
+  setPref: setAntigravityRuntimeModelPref,
+  normalize: (model) => model.trim(),
+});
+
+/** The thinking level agy runs at; "" for agy's own default. */
+const antigravityThoughtLevel = surfaceChoice<string>({
+  name: "antigravityThoughtLevel",
+  getPref: getAntigravityThoughtLevelPref,
+  setPref: setAntigravityThoughtLevelPref,
+  normalize: (level) => level.trim(),
 });
 
 const lastUsedReasoningLevel = surfaceChoice<ReasoningLevelSelection | null>({
@@ -478,6 +527,14 @@ const codexDirectReasoningSelection = keyedSurfaceChoice<string>({
   unset: "auto",
   setPref: setCodexDirectReasoningSelection,
   normalize: (selection) => selection.trim() || "auto",
+});
+
+/** The speed Codex Direct requests run at (codexAuth/reasoningPrefs). */
+const codexDirectServiceTier = surfaceChoice<string>({
+  name: "codexDirectServiceTier",
+  getPref: getCodexDirectServiceTierPref,
+  setPref: setCodexDirectServiceTierPref,
+  normalize: (tier) => tier.trim(),
 });
 
 const lastUsedRuntimeMode = surfaceChoice<ChatRuntimeMode | null>({
@@ -515,11 +572,16 @@ export const surfaceChoices = {
   conversationSystem,
   claudeRuntimeModel,
   claudeReasoningMode,
+  claudeFastMode,
   codexRuntimeModel,
   codexReasoningMode,
+  codexServiceTier,
+  antigravityRuntimeModel,
+  antigravityThoughtLevel,
   lastUsedReasoningLevel,
   lastUsedReasoningLevelForProvider,
   codexDirectReasoningSelection,
+  codexDirectServiceTier,
   lastUsedRuntimeMode,
 };
 
@@ -640,12 +702,26 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
     getClaudeReasoningMode: () => claudeReasoningMode.get(resolveSurface()),
     setClaudeReasoningMode: (mode: ClaudeReasoningMode) =>
       claudeReasoningMode.set(mode, resolveSurface()),
+    getClaudeFastMode: () => claudeFastMode.get(resolveSurface()),
+    setClaudeFastMode: (on: boolean) =>
+      claudeFastMode.set(on, resolveSurface()),
     getCodexRuntimeModel: () => codexRuntimeModel.get(resolveSurface()),
     setCodexRuntimeModel: (model: string) =>
       codexRuntimeModel.set(model, resolveSurface()),
     getCodexReasoningMode: () => codexReasoningMode.get(resolveSurface()),
     setCodexReasoningMode: (mode: string) =>
       codexReasoningMode.set(mode, resolveSurface()),
+    getCodexServiceTier: () => codexServiceTier.get(resolveSurface()),
+    setCodexServiceTier: (tier: string) =>
+      codexServiceTier.set(tier, resolveSurface()),
+    getAntigravityRuntimeModel: () =>
+      antigravityRuntimeModel.get(resolveSurface()),
+    setAntigravityRuntimeModel: (model: string) =>
+      antigravityRuntimeModel.set(model, resolveSurface()),
+    getAntigravityThoughtLevel: () =>
+      antigravityThoughtLevel.get(resolveSurface()),
+    setAntigravityThoughtLevel: (level: string) =>
+      antigravityThoughtLevel.set(level, resolveSurface()),
     getLastUsedReasoningLevel: () =>
       lastUsedReasoningLevel.get(resolveSurface()),
     setLastUsedReasoningLevel: (level: ReasoningLevelSelection) =>
@@ -661,6 +737,10 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
       codexDirectReasoningSelection.get(model, resolveSurface()),
     setCodexDirectReasoningSelection: (model: string, selection: string) =>
       codexDirectReasoningSelection.set(model, selection, resolveSurface()),
+    getCodexDirectServiceTier: () =>
+      codexDirectServiceTier.get(resolveSurface()),
+    setCodexDirectServiceTier: (tier: string) =>
+      codexDirectServiceTier.set(tier, resolveSurface()),
     getReaderSelection: (runtime: ReaderRuntimeKey): ReaderSelection | null =>
       getReaderSelectionForSurface(runtime, resolveSurface()),
     setReaderSelection: (
@@ -677,5 +757,3 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
       lastUsedRuntimeMode.set(mode, resolveSurface()),
   };
 }
-
-export type PanelSurfaceChoices = ReturnType<typeof bindSurfaceChoices>;

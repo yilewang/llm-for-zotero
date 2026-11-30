@@ -74,7 +74,8 @@ describe("workflow: switching papers keeps the mounted library panel", function 
       panel()?.querySelectorAll(".llm-selected-context-text") || [],
     ).map((node: any) => node.textContent || "");
 
-  // Open each paper's chat once and seed it under the key the panel uses.
+  // Open each paper's chat once and seed it under the key the panel uses,
+  // once the panel has registered that key.
   let seeded = false;
   async function seedPaperChats() {
     if (seeded) return;
@@ -88,7 +89,7 @@ describe("workflow: switching papers keeps the mounted library panel", function 
         `panel is on paper ${index}`,
       );
       const timestamp = Date.now() - 10000 + index * 10;
-      await api.seedStoredConversationTurns(Number(panel()!.dataset.itemId), [
+      await api.seedMountedPanelConversationTurns(panel()!.parentElement!, [
         { role: "user", text: `Question for paper ${index}`, timestamp },
         {
           role: "assistant",

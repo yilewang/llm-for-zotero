@@ -27,7 +27,7 @@
  * `alreadyReturned`, never read again and never recorded again), the failed
  * papers' retries, at most two, and the failures already reported (flagged
  * `alreadyReported`, so a repeat call adds no second ledger row). All reader calls of
- * the MCP host share one limit (`PAPER_DIGEST_READER_CALL_LIMIT`), however
+ * the MCP host share one limit (`HOST_READER_CALL_LIMIT`), however
  * many calls and papers run at once.
  */
 import type { AgentToolContext, AgentToolDefinition } from "../../types";
@@ -39,10 +39,7 @@ import {
   limitReaderCompletion,
   type ReaderCallLimiter,
 } from "../../../shared/readerCompletion";
-import {
-  HOST_READER_CALL_LIMIT,
-  hostReaderCallLimiter,
-} from "../../reader/readerLimiter";
+import { hostReaderCallLimiter } from "../../reader/readerLimiter";
 import {
   mapReaderCompletion,
   type ReaderAdapterFactories,
@@ -60,6 +57,7 @@ import {
   DIGEST_FAILURE_REASONS,
   DIGEST_SCOPE_EMPTY_REASONS,
   DIGEST_TEXT_MAX_CHARS,
+  createDigestCallProgress,
   digestMissesNamedSections,
   digestSourceLabel,
   runPaperDigestJob,
@@ -83,7 +81,10 @@ import {
   createHandleStorePaperDigestCache,
   type DigestJobHostDeps,
 } from "../../digests/digestJobHost";
-import { taskPaperDigestPartLabel } from "../../context/taskPaperLedger";
+import {
+  buildDigestLandedLedgerDelta,
+  taskPaperDigestPartLabel,
+} from "../../context/taskPaperLedger";
 import { createSectionPicker } from "../../digests/sectionPicker";
 
 export const PAPER_DIGEST_TOOL_NAME = "paper_digest";
@@ -104,12 +105,6 @@ export const PAPER_DIGEST_MAX_ABSTRACTS_PER_CALL = 50;
 
 /** The most papers one call may name, as a digest part. */
 export const PAPER_DIGEST_MAX_TARGETS = 200;
-
-/**
- * Reader calls in flight at once across every paper_digest call (and the
- * native paper_read full reads): the host's one shared limit.
- */
-export const PAPER_DIGEST_READER_CALL_LIMIT = HOST_READER_CALL_LIMIT;
 
 /** Papers of one call read at once (bounded again by the shared limit). */
 const PAPER_DIGEST_CONCURRENCY = 4;
@@ -189,11 +184,6 @@ export function clearPaperDigestRunBounds(runId?: string): void {
   else
     for (const key of [...runBounds.keys()])
       if (key.endsWith(`\u0000${runId}`)) runBounds.delete(key);
-}
-
-/** Run ids whose bounds are held now (test seam). */
-export function trackedPaperDigestRuns(): string[] {
-  return [...runBounds.keys()].map((key) => key.split("\u0000")[1]);
 }
 
 function boundsFor(
@@ -531,6 +521,41 @@ export async function executePaperDigest(
     ...(pickQuestion ? { question: pickQuestion } : {}),
     ...(context.signal ? { signal: context.signal } : {}),
   });
+  /** A landed paper's state, for Task progress while the call runs. */
+  const publishLanded = async (
+    itemId: number,
+    outcome: { digest?: HostPaperDigest; failureReason?: string },
+  ) => {
+    const paper = resolved.get(itemId);
+    if (!paper?.libraryID || !context.publishPaperLedgerDelta) return;
+    try {
+      await context.publishPaperLedgerDelta(
+        buildDigestLandedLedgerDelta({
+          runId: context.runId,
+          callId: context.toolCallId || `paper_digest:${runId}`,
+          paper: {
+            libraryID: paper.libraryID,
+            itemId,
+            ...(paper.contextItemId
+              ? { contextItemId: paper.contextItemId }
+              : {}),
+            ...(paper.title ? { title: paper.title } : {}),
+            ...(paper.year ? { year: paper.year } : {}),
+            ...(paper.firstCreator ? { creator: paper.firstCreator } : {}),
+          },
+          ...outcome,
+        }),
+      );
+    } catch {
+      // The row arrives with the call's result all the same.
+    }
+  };
+  const progress = createDigestCallProgress({
+    total: readable.length,
+    report: context.reportProgress,
+    titleOf,
+  });
+  if (readable.length) await progress.start();
   const job = readable.length
     ? await runPaperDigestJob({
         targets: readable,
@@ -559,9 +584,18 @@ export async function executePaperDigest(
         signal: context.signal,
         cache,
         ...(deps.wait ? { wait: deps.wait } : {}),
-        // The MCP server records the rows once the call returns.
-        onDigest: async () => undefined,
-        onFailure: async () => undefined,
+        // The MCP server records the rows once the call returns; as each
+        // paper lands it moves the call's progress and its Task progress row.
+        onDigest: async (digest) => {
+          await progress.settle(digest.itemId, true);
+          await publishLanded(digest.itemId, { digest });
+        },
+        onFailure: async (failure) => {
+          await progress.settle(failure.itemId, false);
+          await publishLanded(failure.itemId, {
+            failureReason: failure.reason,
+          });
+        },
       })
     : { digests: [], failures: [], pending: [], publishErrors: 0 };
 
@@ -793,10 +827,14 @@ export function createPaperDigestTool(
      * task_update digest part, and a client without a native runtime has
      * no reader model.
      */
+    // A connected runtime with a reader: its own (Codex, Claude Code,
+    // Antigravity) or a reader model the user picked.
     isAvailable: (request) =>
       request.executionContext?.permissionOwner === "external_runtime" &&
       (request.exhaustiveReadBackend === "codex_responses" ||
-        request.exhaustiveReadBackend === "claude_bridge"),
+        request.exhaustiveReadBackend === "claude_bridge" ||
+        request.exhaustiveReadBackend === "antigravity_session" ||
+        Boolean(request.readerSelection)),
     validate: validatePaperDigestInput,
     // The model cites a row's quote by the id beside it; the citation
     // records ride on the call's activity to the panel.

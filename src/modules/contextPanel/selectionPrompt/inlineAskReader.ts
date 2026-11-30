@@ -100,10 +100,17 @@ export const INLINE_ASK_MODEL_ENTRY_PREF = "inlineAskModelEntryId";
 export const INLINE_ASK_REASONING_PREF = "inlineAskReasoning";
 export const INLINE_ASK_TEXT_SIZE_PREF = "inlineAskTextSize";
 
-/** The saved text size in percent; an unknown value reads as 100. */
-function readInlineAskTextSize(): number {
+/**
+ * The inline cards' saved text size in percent; an unknown value reads as
+ * 100. Inline Ask and the note editor's writing popup share it.
+ */
+export function readInlineAskTextSize(): number {
   const saved = getNumberPref(INLINE_ASK_TEXT_SIZE_PREF);
   return saved !== null && INLINE_ASK_TEXT_SIZES.includes(saved) ? saved : 100;
+}
+
+export function saveInlineAskTextSize(size: number): void {
+  setNumberPref(INLINE_ASK_TEXT_SIZE_PREF, size);
 }
 
 export type InlineAskModelChoice = {
@@ -248,6 +255,10 @@ function inlineAskModelNoteText(
   if (note === "claude_code")
     return t(
       "Claude Code runs only in the sidebar. Inline Ask uses an API model from this list.",
+    );
+  if (note === "antigravity")
+    return t(
+      "Antigravity runs only in the sidebar. Inline Ask uses an API model from this list.",
     );
   if (note === "webchat")
     return t(
@@ -587,6 +598,7 @@ export function openInlineAskCardForReader(params: {
       send: t("Send"),
       reading: t("Reading the selection…"),
       discard: t("Discard"),
+      close: t("Close"),
       continueInSidebar: t("Continue in sidebar"),
       saveAsAnnotation: t("Save as annotation"),
       reasoningEffort: t("Reasoning effort"),
@@ -596,7 +608,7 @@ export function openInlineAskCardForReader(params: {
       modelUnavailable: t("Inline Ask needs an API model."),
     },
     textSize: readInlineAskTextSize(),
-    onTextSizeChange: (size) => setNumberPref(INLINE_ASK_TEXT_SIZE_PREF, size),
+    onTextSizeChange: saveInlineAskTextSize,
     runTurn,
     save: buildInlineAskSaveSetup(snapshot, params.resolveConversationKey),
     continueInSidebar: params.reachPanel

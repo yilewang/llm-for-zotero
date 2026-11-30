@@ -19,6 +19,7 @@ import { markStandaloneFlatScope } from "./contentChrome";
 import { t } from "../../utils/i18n";
 import { getIOUtils } from "../../utils/geckoFs";
 import {
+  areEquivalentLocalPaths,
   fileUrlToPath,
   isAbsoluteLocalPath,
   joinLocalPath,
@@ -47,6 +48,7 @@ import {
   isGlobalPortalItem,
   resolvePaperPortalBaseItem,
 } from "../../services/context/portalItems";
+import { escapeRegExp } from "../../core/values";
 
 export const SAVED_FILES_MANIFEST = ".llm-files.json";
 /** A page bigger than this opens only from Finder, not in the chat. */
@@ -157,10 +159,6 @@ function isInside(path: string, directory: string): boolean {
   return (
     path === dir || path.startsWith(`${dir}/`) || path.startsWith(`${dir}\\`)
   );
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function normalizeCandidate(raw: string, homeDir: string): string | null {
@@ -536,14 +534,6 @@ export async function resolveTurnSavedFiles(params: {
   } finally {
     pendingTurns.delete(messageKey);
   }
-}
-
-/** "~/Desktop/x.html" for a path in the home folder. */
-export function displayLocalPath(path: string, homeDir?: string): string {
-  if (homeDir && isInside(path, homeDir)) {
-    return `~${path.slice(homeDir.replace(/[\\/]+$/, "").length)}`;
-  }
-  return path;
 }
 
 export type SavedFileCardOptions = {
@@ -1120,6 +1110,22 @@ export async function createSavedFileCard(
  * marked as a "file" item, so it gets a row in Miscellaneous, like the other
  * things the answer made.
  */
+/**
+ * The local pictures the answer already shows in its text (`![plot](path)`),
+ * read from the rendered answer the cards sit under.
+ */
+function picturesShownInAnswer(host: HTMLElement): string[] {
+  const answer = host.parentElement;
+  if (!answer) return [];
+  return (
+    Array.from(
+      answer.querySelectorAll("img.llm-chat-inline-figure"),
+    ) as HTMLImageElement[]
+  )
+    .map((img) => fileUrlToPath(img.getAttribute("src") || ""))
+    .filter((path): path is string => Boolean(path));
+}
+
 export async function mountSavedFileCards(
   host: HTMLElement,
   params: Parameters<typeof resolveTurnSavedFiles>[0] &
@@ -1128,7 +1134,11 @@ export async function mountSavedFileCards(
       onMounted?: () => void;
     },
 ): Promise<void> {
-  const paths = await resolveTurnSavedFiles(params);
+  // A picture shown in the answer's text needs no second copy as a card.
+  const shown = picturesShownInAnswer(host);
+  const paths = (await resolveTurnSavedFiles(params)).filter(
+    (path) => !shown.some((inline) => areEquivalentLocalPaths(inline, path)),
+  );
   if (!paths.length || !host.isConnected) return;
   const doc = host.ownerDocument;
   const cards = await Promise.all(

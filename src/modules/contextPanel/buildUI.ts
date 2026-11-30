@@ -6,7 +6,6 @@ import {
   getScreenshotExpandedLabel,
   SCREENSHOT_COMPACT_LABEL,
   SELECT_TEXT_COMPACT_LABEL,
-  UPLOAD_FILE_EXPANDED_LABEL,
   formatFigureCountLabel,
   formatFileCountLabel,
 } from "./constants";
@@ -23,7 +22,6 @@ import {
   resolvePreferredConversationSystem,
 } from "./portalScope";
 import { getConversationKey } from "./conversationIdentity";
-import { createRuntimeSystemControls } from "./runtimeSystemControls";
 import {
   resolveSidebarChatModeToggleState,
   type SidebarChatModeTab,
@@ -35,7 +33,10 @@ import { createChatLatestButton } from "./chatLatestButton";
 import {
   SIDE_CHAT_SLASH_ITEM_ID,
   SIDE_CHAT_SLASH_SEPARATOR_ATTR,
+  SIDE_QUESTION_COMMAND,
+  SIDE_QUESTION_SLASH_ITEM_ID,
 } from "./sideChatSlashItem";
+import { MORE_BUTTON_GLYPH } from "./selectionPrompt/textSizeMenu";
 import { createTaskProgressToggleButton } from "./taskProgress/toggleButton";
 import { createTaskProgressCurtain } from "./taskProgress/view";
 
@@ -57,6 +58,32 @@ function createActionDropdown(doc: Document, spec: ActionDropdownSpec) {
   menu.style.display = "none";
   slot.append(button, menu);
   return { slot, button, menu };
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// The arc is concentric with the composer section's 16px corner, 4.5px outside
+// it, with 6px tails along both edges. The corner sits at (12, 12) in the 18px
+// view box.
+const RESIZE_ARC_PATH = "M16.5 -10V-4A20.5 20.5 0 0 1 -4 16.5H-10";
+
+/** The arc a corner handle shows on hover. */
+function createResizeArc(doc: Document): Element {
+  const arc = createElement(doc, "div", "llm-resize-arc");
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 18 18");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2.5");
+  svg.setAttribute("stroke-linecap", "round");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", RESIZE_ARC_PATH);
+  svg.appendChild(path);
+  arc.appendChild(svg);
+  return arc;
 }
 
 function buildUI(body: Element, item?: Zotero.Item | null) {
@@ -83,7 +110,6 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
           ? Number(resolveConversationBaseItem(item)?.id || 0)
           : 0
       : 0;
-  const hasPaperContext = basePaperItemId > 0;
 
   // Disable CSS scroll anchoring on the Zotero-provided panel body so that
   // Gecko doesn't fight with our programmatic scroll management.
@@ -99,6 +125,9 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     // `auto`, making the host a scroll container that can paint a second
     // scrollbar beside the .llm-messages one.
     hostBody.style.overflowX = "clip";
+    // Room for the composer's corner arc, which reaches past the panel edge
+    // into the item pane's padding. The margin does not affect layout.
+    hostBody.style.overflowClipMargin = "8px";
     hostBody.style.boxSizing = "border-box";
   }
 
@@ -179,9 +208,9 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     isNoteSession: Boolean(activeNoteSession),
     isWebChat: false,
   });
-  // Runtime systems follow the history button, after a thin divider
-  // (Independent) or the mode chip in its place (Stacked). Both are built;
-  // CSS picks one from the root layout attribute.
+  // In the Stacked layout the mode chip follows the history button; CSS shows
+  // it from the root layout attribute. Runtimes are picked from the composer's
+  // runtime menu, not the header.
   const headerRuntimeControls = createElement(
     doc,
     "div",
@@ -190,12 +219,6 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
       id: "llm-header-runtime-controls",
     },
   );
-  const runtimeDivider = createElement(
-    doc,
-    "span",
-    "llm-header-runtime-divider",
-  );
-  runtimeDivider.setAttribute("aria-hidden", "true");
   const modeSwitch = createSidebarModeSwitch(
     doc,
     {
@@ -210,20 +233,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     },
   );
 
-  const runtimeSystemControls = createRuntimeSystemControls(doc, {
-    groupId: "llm-runtime-system-controls",
-    groupClassName: "llm-panel-runtime-system-controls",
-    buttonClassName: "llm-panel-runtime-system-toggle",
-    buttonIds: {
-      codex: "llm-codex-system-toggle",
-      claude_code: "llm-claude-system-toggle",
-    },
-  });
-  headerRuntimeControls.append(
-    runtimeDivider,
-    modeSwitch,
-    runtimeSystemControls.group,
-  );
+  headerRuntimeControls.append(modeSwitch);
 
   // Paper chat | Library chat, sharing the standalone window's segmented tabs.
   const chatModeTabs = createElement(
@@ -739,7 +749,25 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   slashSideChatBtn.disabled = true;
   slashSideChatBtn.setAttribute("aria-disabled", "true");
   slashSideChatBtn.style.display = "none";
-  slashList.append(slashSideChatSeparator, slashSideChatBtn);
+  // "/btw" asks the next message in a new side chat; shown with "Add side
+  // chat" (syncSideChatSlashItem).
+  const slashSideQuestionBtn = makeSlashItem(
+    SIDE_QUESTION_SLASH_ITEM_ID,
+    SIDE_QUESTION_COMMAND,
+    t("Ask a side question in a new side chat"),
+  );
+  slashSideQuestionBtn.classList.add("llm-action-picker-item-stacked");
+  slashSideQuestionBtn.append(
+    createElement(doc, "span", "llm-action-picker-hint", {
+      textContent: t("Ask a side question in a new side chat"),
+    }),
+  );
+  slashSideQuestionBtn.style.display = "none";
+  slashList.append(
+    slashSideChatSeparator,
+    slashSideQuestionBtn,
+    slashSideChatBtn,
+  );
   slashMenu.append(slashList);
   // slashMenu is appended to composeArea below (after composeArea is created)
 
@@ -786,7 +814,10 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
       textContent: t("Agent"),
     },
   );
-  runtimeModeBtn.append(runtimeModeLabel);
+  const runtimeModeIcon = createElement(doc, "span", "llm-runtime-icon", {});
+  runtimeModeIcon.dataset.system = "upstream";
+  runtimeModeIcon.setAttribute("aria-hidden", "true");
+  runtimeModeBtn.append(runtimeModeIcon, runtimeModeLabel);
   contextPreviews.appendChild(runtimeModeBtn);
   const selectedContextList = createElement(
     doc,
@@ -1013,23 +1044,21 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     disabled: !hasItem,
   });
   inputBox.rows = 1;
-  if (isStandaloneBody) {
-    const inputResizeWrap = createElement(
+  composeArea.appendChild(inputBox);
+
+  // The sidebar's corner handle wraps the composer section's outer
+  // bottom-right corner and resizes the chat area. The standalone window has
+  // none: users resize the window itself.
+  if (!isStandaloneBody) {
+    const shellResizeHandle = createElement(
       doc,
       "div",
-      "llm-standalone-input-resize-wrap",
+      "llm-chat-shell-resize-handle",
     );
-    const inputResizeHandle = createElement(
-      doc,
-      "div",
-      "llm-standalone-resize-handle",
-    );
-    inputResizeHandle.dataset.resizeTarget = "input";
-    inputResizeHandle.setAttribute("aria-hidden", "true");
-    inputResizeWrap.append(inputBox, inputResizeHandle);
-    composeArea.appendChild(inputResizeWrap);
-  } else {
-    composeArea.appendChild(inputBox);
+    shellResizeHandle.dataset.resizeTarget = "shell";
+    shellResizeHandle.setAttribute("aria-hidden", "true");
+    shellResizeHandle.appendChild(createResizeArc(doc));
+    inputSection.appendChild(shellResizeHandle);
   }
 
   // Actions row
@@ -1092,11 +1121,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   const uploadSlot = createElement(doc, "div", "llm-action-slot");
   uploadSlot.append(uploadBtn, uploadInput);
 
-  const {
-    slot: modelDropdown,
-    button: modelBtn,
-    menu: modelMenu,
-  } = createActionDropdown(doc, {
+  const { slot: modelDropdown } = createActionDropdown(doc, {
     slotId: "llm-model-dropdown",
     slotClassName: "llm-model-dropdown",
     buttonId: "llm-model-toggle",
@@ -1108,11 +1133,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     disabled: !hasItem,
   });
 
-  const {
-    slot: reasoningDropdown,
-    button: reasoningBtn,
-    menu: reasoningMenu,
-  } = createActionDropdown(doc, {
+  const { slot: reasoningDropdown } = createActionDropdown(doc, {
     slotId: "llm-reasoning-dropdown",
     slotClassName: "llm-reasoning-dropdown",
     buttonId: "llm-reasoning-toggle",
@@ -1148,6 +1169,29 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   cancelBtn.style.display = "none";
   const sendSlot = createElement(doc, "div", "llm-action-slot");
   sendSlot.append(sendBtn, cancelBtn);
+
+  // More: opens the Text size menu, as on the Inline Ask card. The action
+  // row's layout hides it first when the row runs out of room.
+  const textSizeBtn = createElement(
+    doc,
+    "button",
+    "llm-shortcut-btn llm-action-btn llm-text-size-btn",
+    {
+      id: "llm-text-size",
+      type: "button",
+      textContent: MORE_BUTTON_GLYPH,
+      title: t("More"),
+    },
+  );
+  textSizeBtn.setAttribute("aria-label", t("More"));
+  textSizeBtn.setAttribute("aria-haspopup", "menu");
+  textSizeBtn.setAttribute("aria-expanded", "false");
+  const textSizeSlot = createElement(
+    doc,
+    "div",
+    "llm-action-slot llm-text-size-slot",
+  );
+  textSizeSlot.appendChild(textSizeBtn);
 
   const statusBar = createElement(doc, "div", "llm-status-bar");
   const statusLine = createElement(doc, "div", "llm-status", {
@@ -1230,7 +1274,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     selectTextSlot.style.display = "none";
     screenshotSlot.style.display = "none";
   }
-  actionsRight.append(sendSlot);
+  actionsRight.append(textSizeSlot, sendSlot);
   actionsRow.append(actionsLeft, actionsRight);
   composeArea.appendChild(actionsRow);
   container.appendChild(inputSection);

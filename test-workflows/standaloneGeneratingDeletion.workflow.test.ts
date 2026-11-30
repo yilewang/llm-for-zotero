@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * The standalone sidebar's trash button refuses a conversation that is still
@@ -10,6 +11,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 const QUESTION = "Keep generating while I try to delete this chat";
 
 describe("workflow: standalone sidebar delete while generating", function () {
+  usePlainChatMode();
   this.timeout(60000);
   let api: WorkflowTestApi;
   let fixture: Awaited<

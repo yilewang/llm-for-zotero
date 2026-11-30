@@ -1,7 +1,19 @@
-declare const Zotero: any;
-
 import type { ConversationSystem } from "../../shared/types";
 import { getMaintenanceQueryOptions } from "../logging";
+import {
+  CONVERSATION_SYSTEMS,
+  isConversationSystem,
+} from "./conversationSystems";
+import { positiveIntOrZero } from "../values";
+import {
+  getZoteroDb,
+  isAlreadyExistingColumnError,
+  type ZoteroDb,
+} from "../zoteroDb";
+
+const CONVERSATION_SYSTEMS_SQL_LIST = CONVERSATION_SYSTEMS.map(
+  (system) => `'${system}'`,
+).join(", ");
 
 export type ConversationCleanupProviderScope = {
   scopeType: "paper" | "open";
@@ -32,7 +44,16 @@ export type ConversationCleanupJob = {
   nextAttemptAt: number;
   lastError?: string;
   providerCleanupState: "pending" | "attention_required";
+  /**
+   * Why the job exists. "resend_reset": a Retry or Edit had to drop this
+   * session before re-sending, so the chat's next send finishes it first
+   * (runtimeSessionReset.finishPendingRuntimeSessionResets). Unset: any
+   * other cleanup (a deleted chat, a replaced thread), the worker's alone.
+   */
+  purpose?: ConversationCleanupJobPurpose;
 };
+
+export type ConversationCleanupJobPurpose = "resend_reset";
 
 type CleanupJobRow = Record<string, unknown>;
 
@@ -85,31 +106,12 @@ export function scheduleConversationCleanupJobsChangedNotification(): void {
   maybeUnref.unref?.();
 }
 
-type CleanupDb = {
-  queryAsync: (
-    sql: string,
-    params?: unknown[],
-    options?: { debug?: boolean },
-  ) => Promise<unknown>;
-};
-
-function getDb(): CleanupDb | null {
-  const db = (globalThis as { Zotero?: { DB?: { queryAsync?: unknown } } })
-    .Zotero?.DB;
-  return typeof db?.queryAsync === "function" ? (db as CleanupDb) : null;
-}
-
 function queryCleanupDb(
-  db: CleanupDb,
+  db: ZoteroDb,
   sql: string,
   params?: unknown[],
 ): Promise<unknown> {
   return db.queryAsync(sql, params, getMaintenanceQueryOptions());
-}
-
-function normalizePositiveInt(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
 }
 
 function normalizeOperation(
@@ -121,21 +123,19 @@ function normalizeOperation(
 }
 
 function normalizeSystem(value: unknown): ConversationSystem | null {
-  return value === "upstream" || value === "claude_code" || value === "codex"
-    ? value
-    : null;
+  return isConversationSystem(value) ? value : null;
 }
 
 function rowToJob(row: CleanupJobRow): ConversationCleanupJob | null {
   const id = typeof row.id === "string" ? row.id.trim() : "";
   const operation = normalizeOperation(row.operation);
   const system = normalizeSystem(row.system);
-  const conversationKey = normalizePositiveInt(row.conversation_key);
+  const conversationKey = positiveIntOrZero(row.conversation_key);
   const instanceID =
     typeof row.instance_id === "string" ? row.instance_id.trim() : "";
   const conversationKind =
     row.conversation_kind === "paper" ? "paper" : "global";
-  const libraryID = normalizePositiveInt(row.library_id);
+  const libraryID = positiveIntOrZero(row.library_id);
   const providerSessionId =
     typeof row.provider_session_id === "string"
       ? row.provider_session_id.trim()
@@ -170,7 +170,7 @@ function rowToJob(row: CleanupJobRow): ConversationCleanupJob | null {
     instanceID,
     conversationKind,
     libraryID,
-    paperItemID: normalizePositiveInt(row.paper_item_id) || undefined,
+    paperItemID: positiveIntOrZero(row.paper_item_id) || undefined,
     providerScope:
       providerScopeType && providerScopeId
         ? {
@@ -194,25 +194,17 @@ function rowToJob(row: CleanupJobRow): ConversationCleanupJob | null {
       row.provider_cleanup_state === "attention_required"
         ? "attention_required"
         : "pending",
+    ...(row.purpose === "resend_reset"
+      ? { purpose: "resend_reset" as const }
+      : {}),
   };
 }
 
 let initPromise: Promise<void> | null = null;
 
-/** Forget the cached table init, for a test that swaps in a fresh database. */
-export function resetConversationCleanupJobsInitForTests(): void {
-  initPromise = null;
-}
-
-function isAlreadyExistingColumnError(error: unknown): boolean {
-  return /duplicate column|already exists/i.test(
-    String(error instanceof Error ? error.message : error || ""),
-  );
-}
-
 export async function initConversationCleanupJobs(): Promise<void> {
   if (initPromise) return initPromise;
-  const db = getDb();
+  const db = getZoteroDb();
   if (!db) return;
   initPromise = queryCleanupDb(
     db,
@@ -232,7 +224,8 @@ export async function initConversationCleanupJobs(): Promise<void> {
         attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at INTEGER NOT NULL,
         last_error TEXT,
-        provider_cleanup_state TEXT NOT NULL DEFAULT 'pending'
+        provider_cleanup_state TEXT NOT NULL DEFAULT 'pending',
+        purpose TEXT
       )`,
   )
     .then(async () => {
@@ -245,6 +238,7 @@ export async function initConversationCleanupJobs(): Promise<void> {
         "provider_scope_id TEXT",
         "provider_scope_label TEXT",
         "provider_cleanup_state TEXT NOT NULL DEFAULT 'pending'",
+        "purpose TEXT",
       ]) {
         try {
           await queryCleanupDb(
@@ -307,9 +301,11 @@ export async function enqueueConversationCleanupJob(params: {
   paperItemID?: number;
   providerScope?: ConversationCleanupProviderScope;
   providerSessionId: string;
+  /** Why the job exists (ConversationCleanupJob.purpose). */
+  purpose?: ConversationCleanupJobPurpose;
 }): Promise<ConversationCleanupJob | null> {
-  const db = getDb();
-  const conversationKey = normalizePositiveInt(params.conversationKey);
+  const db = getZoteroDb();
+  const conversationKey = positiveIntOrZero(params.conversationKey);
   const providerSessionId = String(params.providerSessionId || "").trim();
   const providerScope = params.providerScope;
   if (
@@ -334,6 +330,25 @@ export async function enqueueConversationCleanupJob(params: {
 }
 
 /**
+ * The same obligation, now also a reset a re-send waits for: an existing job
+ * (an ordinary archive of the same session, or a concurrent insert that won)
+ * takes the requested purpose.
+ */
+async function withRequestedPurpose(
+  db: NonNullable<ReturnType<typeof getZoteroDb>>,
+  job: ConversationCleanupJob,
+  purpose: ConversationCleanupJobPurpose | undefined,
+): Promise<ConversationCleanupJob> {
+  if (!purpose || job.purpose === purpose) return job;
+  await queryCleanupDb(
+    db,
+    `UPDATE ${CONVERSATION_CLEANUP_JOBS_TABLE} SET purpose = ? WHERE id = ?`,
+    [purpose, job.id],
+  );
+  return { ...job, purpose };
+}
+
+/**
  * Insert a provider cleanup job using the caller's active transaction. The
  * cleanup-jobs table must already have been initialized before the outer
  * transaction starts; this helper deliberately performs no DDL and opens no
@@ -351,9 +366,11 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
   paperItemID?: number;
   providerScope?: ConversationCleanupProviderScope;
   providerSessionId: string;
+  /** Why the job exists (ConversationCleanupJob.purpose). */
+  purpose?: ConversationCleanupJobPurpose;
 }): Promise<ConversationCleanupJob | null> {
-  const db = getDb();
-  const conversationKey = normalizePositiveInt(params.conversationKey);
+  const db = getZoteroDb();
+  const conversationKey = positiveIntOrZero(params.conversationKey);
   const providerSessionId = String(params.providerSessionId || "").trim();
   const providerScope = params.providerScope;
   if (
@@ -372,7 +389,7 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
     `SELECT id, operation, system, conversation_key, instance_id, provider_session_id,
             conversation_kind, library_id, paper_item_id,
             provider_scope_type, provider_scope_id, provider_scope_label,
-            attempts, next_attempt_at, last_error, provider_cleanup_state
+            attempts, next_attempt_at, last_error, provider_cleanup_state, purpose
      FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
      WHERE operation = ? AND system = ? AND conversation_key = ?
        AND provider_session_id = ? AND instance_id = ?
@@ -394,7 +411,7 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
     if (!requestedInstanceID && current.instanceID) {
       throw new Error("Provider cleanup job identity is required");
     }
-    return current;
+    return withRequestedPurpose(db, current, params.purpose);
   }
   const job: ConversationCleanupJob = {
     id: generateJobID(),
@@ -403,13 +420,14 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
     conversationKey,
     instanceID: String(params.instanceID || "").trim(),
     conversationKind: params.conversationKind || "global",
-    libraryID: normalizePositiveInt(params.libraryID) || 0,
-    paperItemID: normalizePositiveInt(params.paperItemID) || undefined,
+    libraryID: positiveIntOrZero(params.libraryID) || 0,
+    paperItemID: positiveIntOrZero(params.paperItemID) || undefined,
     providerScope: params.providerScope,
     providerSessionId,
     attempts: 0,
     nextAttemptAt: Date.now(),
     providerCleanupState: "pending",
+    ...(params.purpose ? { purpose: params.purpose } : {}),
   };
   try {
     await queryCleanupDb(
@@ -417,8 +435,8 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
       `INSERT INTO ${CONVERSATION_CLEANUP_JOBS_TABLE}
         (id, operation, system, conversation_key, instance_id, conversation_kind, library_id, paper_item_id,
          provider_scope_type, provider_scope_id, provider_scope_label,
-         provider_session_id, attempts, next_attempt_at, last_error, provider_cleanup_state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending')`,
+         provider_session_id, attempts, next_attempt_at, last_error, provider_cleanup_state, purpose)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?)`,
       [
         job.id,
         job.operation,
@@ -434,6 +452,7 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
         job.providerSessionId,
         job.attempts,
         job.nextAttemptAt,
+        job.purpose || null,
       ],
     );
   } catch (error) {
@@ -443,7 +462,7 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
       `SELECT id, operation, system, conversation_key, instance_id, provider_session_id,
               conversation_kind, library_id, paper_item_id,
               provider_scope_type, provider_scope_id, provider_scope_label,
-              attempts, next_attempt_at, last_error, provider_cleanup_state
+              attempts, next_attempt_at, last_error, provider_cleanup_state, purpose
        FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
        WHERE operation = ? AND system = ? AND conversation_key = ?
          AND provider_session_id = ? AND instance_id = ?
@@ -457,7 +476,8 @@ export async function enqueueConversationCleanupJobInTransaction(params: {
       ],
     )) as CleanupJobRow[] | undefined;
     if (!raced?.[0]) throw error;
-    return rowToJob(raced[0]);
+    const winner = rowToJob(raced[0]);
+    return winner ? withRequestedPurpose(db, winner, params.purpose) : null;
   }
   return job;
 }
@@ -471,8 +491,8 @@ export async function hasPendingEmptyClaudeCleanupJob(params: {
   conversationKey: number;
   instanceID?: string;
 }): Promise<boolean> {
-  const db = getDb();
-  const conversationKey = normalizePositiveInt(params.conversationKey);
+  const db = getZoteroDb();
+  const conversationKey = positiveIntOrZero(params.conversationKey);
   const instanceID = String(params.instanceID || "").trim();
   if (!db || !conversationKey) return false;
   try {
@@ -505,7 +525,7 @@ export async function listDueConversationCleanupJobs(
   now = Date.now(),
   options: { includeAttentionRequired?: boolean } = {},
 ): Promise<ConversationCleanupJob[]> {
-  const db = getDb();
+  const db = getZoteroDb();
   if (!db) return [];
   await initConversationCleanupJobs();
   const rows = (await queryCleanupDb(
@@ -513,7 +533,7 @@ export async function listDueConversationCleanupJobs(
     `SELECT id, operation, system, conversation_key, instance_id, provider_session_id,
             conversation_kind, library_id, paper_item_id,
             provider_scope_type, provider_scope_id, provider_scope_label,
-            attempts, next_attempt_at, last_error, provider_cleanup_state
+            attempts, next_attempt_at, last_error, provider_cleanup_state, purpose
      FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
      WHERE next_attempt_at <= ?
        AND (provider_cleanup_state = 'pending'
@@ -526,10 +546,72 @@ export async function listDueConversationCleanupJobs(
     .filter((job): job is ConversationCleanupJob => Boolean(job));
 }
 
+/**
+ * Whether a cleanup to drop exactly this session of the conversation is still
+ * pending, whatever its purpose (a reset, a deleted turn). Such a session is
+ * on its way out: it must not be offered to the provider to resume or keep
+ * warm, even while the chat still records it as the job's witness.
+ */
+export async function hasPendingSessionCleanupJob(params: {
+  conversationKey: number;
+  operation: "codex_archive" | "claude_invalidate";
+  providerSessionId: string;
+}): Promise<boolean> {
+  const db = getZoteroDb();
+  const conversationKey = positiveIntOrZero(params.conversationKey);
+  const sessionId = String(params.providerSessionId || "").trim();
+  if (!db || !conversationKey || !sessionId) return false;
+  await initConversationCleanupJobs();
+  const rows = (await queryCleanupDb(
+    db,
+    `SELECT 1 FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
+     WHERE operation = ? AND conversation_key = ? AND provider_session_id = ?
+       AND (provider_cleanup_state = 'pending'
+            OR provider_cleanup_state = 'attention_required')
+     LIMIT 1`,
+    [params.operation, conversationKey, sessionId],
+  )) as unknown[] | undefined;
+  return Boolean(rows?.length);
+}
+
+/**
+ * A conversation's pending resend resets (purpose "resend_reset": a Retry or
+ * Edit whose reset did not reach the provider), whatever their retry delay:
+ * the next turn of the conversation finishes them first
+ * (runtimeSessionReset.finishPendingRuntimeSessionResets).
+ */
+export async function listPendingSessionCleanupJobs(params: {
+  conversationKey: number;
+  operation: "codex_archive" | "claude_invalidate";
+}): Promise<ConversationCleanupJob[]> {
+  const db = getZoteroDb();
+  const conversationKey = positiveIntOrZero(params.conversationKey);
+  if (!db || !conversationKey) return [];
+  await initConversationCleanupJobs();
+  const rows = (await queryCleanupDb(
+    db,
+    `SELECT id, operation, system, conversation_key, instance_id, provider_session_id,
+            conversation_kind, library_id, paper_item_id,
+            provider_scope_type, provider_scope_id, provider_scope_label,
+            attempts, next_attempt_at, last_error, provider_cleanup_state, purpose
+     FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
+     WHERE operation = ? AND conversation_key = ?
+       AND provider_session_id != ''
+       AND purpose = 'resend_reset'
+       AND (provider_cleanup_state = 'pending'
+            OR provider_cleanup_state = 'attention_required')
+     ORDER BY id ASC`,
+    [params.operation, conversationKey],
+  )) as CleanupJobRow[] | undefined;
+  return (rows || [])
+    .map(rowToJob)
+    .filter((job): job is ConversationCleanupJob => Boolean(job));
+}
+
 export async function getNextConversationCleanupJobDueAt(
   options: { includeAttentionRequired?: boolean } = {},
 ): Promise<number | null> {
-  const db = getDb();
+  const db = getZoteroDb();
   if (!db) return null;
   await initConversationCleanupJobs();
   const rows = (await queryCleanupDb(
@@ -540,7 +622,7 @@ export async function getNextConversationCleanupJobDueAt(
             OR (? = 1 AND provider_cleanup_state = 'attention_required'))
        AND id <> ''
        AND operation IN ('codex_archive', 'claude_invalidate')
-       AND system IN ('upstream', 'claude_code', 'codex')
+       AND system IN (${CONVERSATION_SYSTEMS_SQL_LIST})
        AND conversation_key > 0
        AND (provider_session_id <> ''
             OR (operation = 'claude_invalidate' AND instance_id <> ''))`,
@@ -555,7 +637,7 @@ export async function getNextConversationCleanupJobDueAt(
 async function getConversationCleanupJobByID(
   id: string,
 ): Promise<ConversationCleanupJob | null> {
-  const db = getDb();
+  const db = getZoteroDb();
   if (!db || !id) return null;
   await initConversationCleanupJobs();
   const rows = (await queryCleanupDb(
@@ -563,7 +645,7 @@ async function getConversationCleanupJobByID(
     `SELECT id, operation, system, conversation_key, instance_id, provider_session_id,
             conversation_kind, library_id, paper_item_id,
             provider_scope_type, provider_scope_id, provider_scope_label,
-            attempts, next_attempt_at, last_error, provider_cleanup_state
+            attempts, next_attempt_at, last_error, provider_cleanup_state, purpose
      FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
      WHERE id = ?
      LIMIT 1`,
@@ -575,7 +657,7 @@ async function getConversationCleanupJobByID(
 export async function completeConversationCleanupJob(
   id: string,
 ): Promise<void> {
-  const db = getDb();
+  const db = getZoteroDb();
   if (!db || !id) return;
   await initConversationCleanupJobs();
   await queryCleanupDb(
@@ -591,7 +673,7 @@ export async function failConversationCleanupJob(
   error: unknown,
   now = Date.now(),
 ): Promise<void> {
-  const db = getDb();
+  const db = getZoteroDb();
   if (!db) return;
   await initConversationCleanupJobs();
   const attempts = Math.min(Number.MAX_SAFE_INTEGER - 1, job.attempts + 1);
@@ -632,6 +714,14 @@ export async function failConversationCleanupJob(
 export function performConversationCleanupJobAttempt(
   job: ConversationCleanupJob,
   operation: () => Promise<void>,
+  options: {
+    /**
+     * Attempts now even inside the retry delay a failed attempt set. For an
+     * attempt the user asked for (a Retry): the delay paces the background
+     * scheduler, and the user's action must not wait out a failure.
+     */
+    ignoreRetryDelay?: boolean;
+  } = {},
 ): Promise<ConversationCleanupJobAttemptResult> {
   const existing = cleanupJobAttempts.get(job.id);
   if (existing) return existing;
@@ -642,7 +732,7 @@ export function performConversationCleanupJobAttempt(
     // retry deadline with stale attempts/nextAttemptAt values.
     const current = await getConversationCleanupJobByID(job.id);
     if (!current) return { ok: true };
-    if (current.nextAttemptAt > Date.now()) {
+    if (!options.ignoreRetryDelay && current.nextAttemptAt > Date.now()) {
       return {
         ok: false,
         deferred: true,

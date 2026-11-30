@@ -3,6 +3,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestDiagnostics,
   WorkflowTestFixture,
+  WorkflowTestHistoryList,
   WorkflowTestSeededHistoryConversation,
 } from "../src/modules/contextPanel/workflowTestTypes";
 import type { ConversationSystem } from "../src/shared/types";
@@ -62,13 +63,13 @@ function message(value: unknown): string {
 }
 
 function activeHeaderSystems(diagnostics: {
-  runtimeSystemToggles?: Array<{
+  runtimeMenuEntries?: Array<{
     system: string;
     visible: boolean;
     active: boolean;
   }>;
 }): string[] {
-  return (diagnostics.runtimeSystemToggles || [])
+  return (diagnostics.runtimeMenuEntries || [])
     .filter((toggle) => toggle.visible && toggle.active)
     .map((toggle) => toggle.system);
 }
@@ -515,6 +516,65 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
     });
   });
 
+  it("7a: the window's library tab keeps its own chats when the paper tab's list arrives late", async function () {
+    await withPrefs(ALL_RUNTIME_PREFS, async () => {
+      const paper = await createPaper("Unified History Late List");
+      const claude = await seed({
+        system: "claude_code",
+        kind: "global",
+        userText: "Unified late list Claude chat",
+      });
+      await api.openStandaloneForItem(paper.parentItemId);
+      await api.clickStandaloneTab("open");
+      const doc = ((Zotero as any).LLMForZotero.data.standaloneWindow as Window)
+        .document;
+
+      // The user clicks the paper tab and straight back to the library tab.
+      // Only the paper tab's reads are slow, so its list arrives last.
+      const db = Zotero.DB as unknown as {
+        queryAsync: (...args: unknown[]) => Promise<unknown>;
+      };
+      const queryAsync = db.queryAsync;
+      let slowReads = 0;
+      let slowReadsPending = 0;
+      db.queryAsync = async function (this: unknown, ...args: unknown[]) {
+        slowReads += 1;
+        slowReadsPending += 1;
+        try {
+          await Zotero.Promise.delay(600);
+          return await queryAsync.apply(this, args);
+        } finally {
+          slowReadsPending -= 1;
+        }
+      };
+      try {
+        (
+          doc.querySelector(
+            ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+          ) as HTMLElement
+        ).click();
+        const deadline = Date.now() + 5000;
+        while (!slowReads && Date.now() < deadline)
+          await Zotero.Promise.delay(10);
+        await Zotero.Promise.delay(150);
+      } finally {
+        db.queryAsync = queryAsync;
+      }
+      assert.isAbove(slowReads, 0, "the paper tab's list is still loading");
+      await api.clickStandaloneTab("open");
+      const settled = Date.now() + 10000;
+      while (slowReadsPending && Date.now() < settled)
+        await Zotero.Promise.delay(25);
+      await Zotero.Promise.delay(500);
+
+      const rows = await api.listStandaloneSidebarHistory();
+      assert.isOk(
+        rows.find((row) => row.conversationKey === claude.conversationKey),
+        message(rows),
+      );
+    });
+  });
+
   it("7b: with WebChat on in the window, a searched Codex row leaves WebChat first", async function () {
     const apiEntry = "workflow-unified-api-model";
     const webChatEntry = "workflow-unified-webchat-model";
@@ -673,5 +733,147 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       );
       api.discardSidePanelConversation(side.conversationKey);
     });
+  });
+
+  it("9: the panel and the window reach an old chat behind more newer chats than one page holds", async function () {
+    const paper = await createPaper("Unified History Old Chats");
+    const YEAR_AGO = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    const oldPaperChat = await seed({
+      system: "upstream",
+      kind: "paper",
+      paperItemId: paper.parentItemId,
+      userText: "unified-old-paper-chat",
+    });
+    const oldLibraryChat = await seed({
+      system: "upstream",
+      kind: "global",
+      userText: "unified-old-library-chat",
+    });
+    await Zotero.DB.queryAsync(
+      `UPDATE llm_for_zotero_paper_conversations
+          SET last_activity_at = ?, created_at = ?
+        WHERE conversation_key = ?`,
+      [YEAR_AGO, YEAR_AGO, oldPaperChat.conversationKey],
+    );
+    await Zotero.DB.queryAsync(
+      `UPDATE llm_for_zotero_global_conversations
+          SET last_activity_at = ?, created_at = ?
+        WHERE conversation_key = ?`,
+      [YEAR_AGO, YEAR_AGO, oldLibraryChat.conversationKey],
+    );
+    for (let index = 0; index < 60; index++) {
+      await seed({
+        system: "upstream",
+        kind: "paper",
+        paperItemId: paper.parentItemId,
+        userText: `unified-newer-paper-${index}`,
+      });
+    }
+    for (let index = 0; index < 110; index++) {
+      await seed({
+        system: "upstream",
+        kind: "global",
+        userText: `unified-newer-library-${index}`,
+      });
+    }
+    const keysOf = (rows: Array<{ conversationKey: number }>) =>
+      rows.map((row) => row.conversationKey);
+    // A list shows one page; "Show older chats" adds the next until the
+    // chats are listed or the list has no more.
+    const reach = async (
+      target: WorkflowTestHistoryList,
+      read: () => Promise<Array<{ conversationKey: number }>>,
+      wanted: number[],
+    ) => {
+      let rows = await read();
+      for (
+        let page = 0;
+        page < 10 && !wanted.every((key) => keysOf(rows).includes(key));
+        page++
+      ) {
+        const more = await api.clickHistoryShowMore(target);
+        rows = await read();
+        if (!more) break;
+      }
+      return rows;
+    };
+
+    // The panel's History menu: the paper's chats, then the library's.
+    const panel = await api.renderPanelForItem(paper.parentItemId);
+    const panelMenu: WorkflowTestHistoryList = {
+      list: "panel-menu",
+      panelId: panel.panelId,
+    };
+    let state = await api.getDiagnostics(panel.panelId);
+    assert.equal(state.conversationKind, "paper", message(state));
+    const paperRows = await reach(
+      panelMenu,
+      () => api.listPanelHistory(panel.panelId),
+      [oldPaperChat.conversationKey],
+    );
+    assert.include(
+      keysOf(paperRows),
+      oldPaperChat.conversationKey,
+      `the panel's paper history reaches the old chat: ${paperRows.length} rows`,
+    );
+    state = await api.togglePanelConversationMode(panel.panelId);
+    assert.equal(state.conversationKind, "global", message(state));
+    await api.listPanelHistory(panel.panelId, { reopen: true });
+    const libraryRows = await reach(
+      panelMenu,
+      () => api.listPanelHistory(panel.panelId),
+      [oldLibraryChat.conversationKey],
+    );
+    assert.include(
+      keysOf(libraryRows),
+      oldLibraryChat.conversationKey,
+      `the panel's library history reaches the old chat: ${libraryRows.length} rows`,
+    );
+
+    // The panel's Search history popup, before anything is typed.
+    const popupRows = await reach(
+      { list: "panel-popup", panelId: panel.panelId },
+      () => api.listPanelHistorySearchPopup(panel.panelId),
+      [oldPaperChat.conversationKey, oldLibraryChat.conversationKey],
+    );
+    assert.includeMembers(
+      keysOf(popupRows),
+      [oldPaperChat.conversationKey, oldLibraryChat.conversationKey],
+      `the panel's search popup reaches both old chats: ${popupRows.length} rows`,
+    );
+
+    // The window's sidebar list, on its paper tab and its library tab. A tab
+    // switch redraws the list after a load, so read until it settles, then
+    // page the Agent section.
+    const windowRowsWith = async (key: number) => {
+      let rows = await api.listStandaloneSidebarHistory();
+      const deadline = Date.now() + 8000;
+      while (rows.length < 50 && Date.now() < deadline) {
+        await Zotero.Promise.delay(100);
+        rows = await api.listStandaloneSidebarHistory();
+      }
+      return await reach(
+        { list: "window-sidebar", section: "upstream" },
+        () => api.listStandaloneSidebarHistory(),
+        [key],
+      );
+    };
+    await api.openStandaloneForItem(paper.parentItemId);
+    await api.clickStandaloneTab("paper");
+    const windowPaperRows = await windowRowsWith(oldPaperChat.conversationKey);
+    assert.include(
+      keysOf(windowPaperRows),
+      oldPaperChat.conversationKey,
+      `the window's paper list has the old chat among ${windowPaperRows.length}`,
+    );
+    await api.clickStandaloneTab("open");
+    const windowLibraryRows = await windowRowsWith(
+      oldLibraryChat.conversationKey,
+    );
+    assert.include(
+      keysOf(windowLibraryRows),
+      oldLibraryChat.conversationKey,
+      `the window's library list has the old chat among ${windowLibraryRows.length}`,
+    );
   });
 });

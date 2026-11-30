@@ -249,7 +249,7 @@ export function resolvePanelContextLifecycleState(
   };
 }
 
-function getFirstPdfChildAttachment(
+export function getFirstPdfChildAttachment(
   item: Zotero.Item | null | undefined,
 ): Zotero.Item | null {
   if (!item || item.isAttachment()) return null;
@@ -620,25 +620,6 @@ export async function resolveContextSourceItemAsync(
   );
 }
 
-export function resolveContextSourceItemId(
-  panelItem: Zotero.Item | null | undefined,
-): number {
-  if (!panelItem) return 0;
-  const contextItem = resolveContextSourceItem(panelItem).contextItem;
-  const parsed = Number(contextItem?.id || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
-
-export async function resolveContextSourceItemIdAsync(
-  panelItem: Zotero.Item | null | undefined,
-): Promise<number> {
-  if (!panelItem) return 0;
-  const contextItem = (await resolveContextSourceItemAsync(panelItem))
-    .contextItem;
-  const parsed = Number(contextItem?.id || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
-
 export function getItemSelectionCacheKeys(
   item: Zotero.Item | null | undefined,
 ): number[] {
@@ -734,14 +715,6 @@ export function getSelectedTextContextEntries(
     composeContextStore.selectedTexts.set(itemId, deduped.contexts);
   }
   return deduped.contexts;
-}
-
-export function setSelectedTextContexts(itemId: number, texts: string[]): void {
-  const normalized = texts
-    .map((text) => normalizeSelectedText(text))
-    .filter(Boolean)
-    .map((text) => ({ text, source: "pdf" as const }));
-  setSelectedTextContextEntries(itemId, normalized);
 }
 
 function resolveNoteItemFromContext(
@@ -890,6 +863,7 @@ function buildSelectedTextContext(
   paperContext?: PaperContextRef | null,
   location?: SelectedTextPageLocation | null,
   noteContext?: NoteContextRef | null,
+  answerWords?: string,
 ): SelectedTextContext {
   const normalizedPaperContext = normalizePaperContextRefs([paperContext])[0];
   const normalizedLocation = normalizeSelectedTextPageLocation(location);
@@ -904,6 +878,7 @@ function buildSelectedTextContext(
     contextItemId: normalizedLocation?.contextItemId,
     pageIndex: normalizedLocation?.pageIndex,
     pageLabel: normalizedLocation?.pageLabel,
+    ...(answerWords ? { answerWords } : {}),
   };
 }
 
@@ -1047,6 +1022,7 @@ export function appendSelectedTextContextForItemDetailed(
   paperContext?: PaperContextRef | null,
   location?: SelectedTextPageLocation | null,
   noteContext?: NoteContextRef | null,
+  answerWords?: string,
 ): AppendSelectedTextOutcome {
   const normalizedText = normalizeSelectedText(text || "", source);
   if (!normalizedText) return "empty";
@@ -1057,6 +1033,7 @@ export function appendSelectedTextContextForItemDetailed(
     paperContext,
     location,
     noteContext,
+    answerWords,
   );
   const incomingNoteKey = getSelectedNoteContextIdentityKey(incomingEntry);
   if (
@@ -1335,6 +1312,8 @@ type AddSelectedTextContextOptions = {
   paperContext?: PaperContextRef | null;
   location?: SelectedTextPageLocation | null;
   noteContext?: NoteContextRef | null;
+  /** For text selected in a chat answer: see `SelectedTextContext`. */
+  answerWords?: string;
 };
 
 export function addSelectedTextContext(
@@ -1359,6 +1338,7 @@ export function addSelectedTextContext(
     options.paperContext,
     options.location,
     options.noteContext,
+    options.answerWords,
   );
   if (outcome === "duplicate") {
     if (status) setStatus(status, t("Selected text already included"), "ready");
@@ -1719,13 +1699,15 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
       (selectedContext.pageIndex as number) >= 0;
     previewMeta.title = isJumpablePdfContext
       ? `Jump to ${pageLabel || "page"}`
-      : selectedSource === "note-edit"
-        ? isExpanded
-          ? "Collapse editing focus"
-          : "Expand editing focus"
-        : isExpanded
-          ? "Collapse text context"
-          : "Expand text context";
+      : selectedSource === "model"
+        ? t("Show in answer")
+        : selectedSource === "note-edit"
+          ? isExpanded
+            ? "Collapse editing focus"
+            : "Expand editing focus"
+          : isExpanded
+            ? "Collapse text context"
+            : "Expand text context";
     previewMeta.setAttribute(
       "aria-expanded",
       isJumpablePdfContext ? "false" : isExpanded ? "true" : "false",

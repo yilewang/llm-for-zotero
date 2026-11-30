@@ -29,7 +29,11 @@ import type {
   AgentModelStep,
   AgentToolCall,
 } from "../../agent/types";
-import { scriptedJobTurn, stubPaperReadTool } from "./longJobReplay";
+import {
+  scriptedJobTurn,
+  stubPaperReadTool,
+  contentText,
+} from "./longJobReplay";
 
 export type StopRuleScenario =
   | "runaway_search"
@@ -38,7 +42,8 @@ export type StopRuleScenario =
   | "early_not_found"
   | "proper_not_found"
   | "network_retries"
-  | "long_job_clock"
+  | "long_job_limits"
+  | "long_turn_no_clock"
   | "anthropic_final_only"
   | "runaway_few_calls"
   | "checkpoint_then_lookalike"
@@ -56,14 +61,6 @@ export type StopRuleScenario =
 const CHECKPOINT_MARK = "Search checkpoint.";
 const FINAL_ONLY_MARK = "Answer now, without calling any tool.";
 const REFUSAL_MARK = "Not run: this step is for the answer";
-
-function contentText(message: AgentModelMessage): string {
-  return typeof message.content === "string"
-    ? message.content
-    : message.content
-        .map((part) => (part.type === "text" ? part.text : ""))
-        .join("\n");
-}
 
 const toolStep = (calls: AgentToolCall[]): AgentModelStep => ({
   kind: "tool_calls",
@@ -586,9 +583,9 @@ export async function exerciseAgentStopRules(
         };
       }
       // 7. A long job that keeps settling papers runs past every per-turn
-      // limit, the clock included, and never stops budget_reached; the same
-      // job stops once its papers stop settling.
-      case "long_job_clock": {
+      // limit and never stops budget_reached; the same job stops once its
+      // papers stop settling.
+      case "long_job_limits": {
         const papers = input.papers || [];
         const collection = input.collection!;
         const scope: TaskPaperScopeSet = {
@@ -652,12 +649,13 @@ export async function exerciseAgentStopRules(
           (steady.steps * 10 * 60_000) / 60_000,
         );
         // The same job whose model keeps reading the first paper again: no
-        // paper settles, so the clock reaches 30 minutes.
+        // paper settles, so the 4-call limit stops it.
         const stalled = await stopRuleTurn(panel, {
           question: `Read each paper in ${collection.name} again, one at a time`,
           collection,
           scope,
           now,
+          turnLimits: { modelCalls: 4 },
           step: (_messages, _params, index) => {
             clock += 10 * 60_000;
             if (index === 1) return declare("read-again");
@@ -673,6 +671,22 @@ export async function exerciseAgentStopRules(
           },
         });
         return { steady, steadyElapsedMinutes, stalled };
+      }
+      // A turn that is not a long job has no time limit: twenty minutes per
+      // model request, six requests, and it still ends with its answer.
+      case "long_turn_no_clock": {
+        let clock = Date.now();
+        const turn = await stopRuleTurn(panel, {
+          question: "Draft a long review of the method in my library.",
+          now: () => clock,
+          step: (_messages, _params, index) => {
+            clock += 20 * 60_000;
+            return index <= 5
+              ? searchRound(index)
+              : finalStep("The review, written slowly.");
+          },
+        });
+        return { turn };
       }
       // A runaway of one call a round, and of 1.4 calls a round: the
       // checkpoint, then the answer without tools; never a segment stop.

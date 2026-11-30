@@ -13,6 +13,7 @@ import {
   syncTaskAnswerCitations,
   taskTurnIndexFor,
 } from "../taskProgress/store";
+import { readPermissionModeWithdrawal } from "../../../agent/steering/livePermissionMode";
 /**
  * Agent mode execution engine.
  *
@@ -141,6 +142,10 @@ import type { ChatMessage } from "../../../utils/llmClient";
 import type { StoredChatMessage } from "../../../utils/chatStore";
 import type { Message } from "../types";
 import { isClaudeBlockStreamingEnabled } from "../../../claudeCode/prefs";
+import {
+  isRuntimeConversationSystem,
+  sendsLocalPdfFiles,
+} from "../../../core/conversations/conversationSystems";
 import { recordContextCacheTelemetry } from "../../../contextCache/manager";
 import {
   buildSelectedTextQuoteCitations,
@@ -596,10 +601,18 @@ export function createAgentTurnEventHandler(
         settledConfirmationIds.add(event.requestId);
         closeInlineConfirmationCard(body, ui, event.requestId);
         queueRefresh();
-        setStatusSafely(
-          event.approved ? "Approval sent" : "Action denied",
-          "sending",
-        );
+        {
+          // A card a mode change withdrew or allowed is no refusal.
+          const modeChange = readPermissionModeWithdrawal(event);
+          setStatusSafely(
+            modeChange
+              ? `Re-checking under ${modeChange.modeLabel}`
+              : event.approved
+                ? "Approval sent"
+                : "Action denied",
+            "sending",
+          );
+        }
         return;
       case "message_delta": {
         // The answer is streaming: the row says so and an open overlay
@@ -1211,9 +1224,6 @@ function extractPaperContextCandidatesFromToolContent(
   return out;
 }
 
-export const extractPaperContextCandidatesFromToolContentForTests =
-  extractPaperContextCandidatesFromToolContent;
-
 type LatestRetryPairShape = {
   userIndex: number;
   userMessage: Message;
@@ -1399,6 +1409,11 @@ export type AgentEngineDeps = {
     activePaperContext?: PaperContextRef;
   };
   findLatestRetryPair: (history: Message[]) => LatestRetryPairShape | null;
+  /**
+   * Detaches the conversation's runtime session before a retry re-sends the
+   * turn it holds (runtimeSessionReset.ts); false when it could not be.
+   */
+  detachRuntimeSessionForResend: (conversationKey: number) => Promise<boolean>;
   reconstructRetryPayload: (userMessage: Message) => ReconstructedRetryPayload;
   isReasoningExpandedByDefault: () => boolean;
   createQueuedRefresh: (refresh: () => void) => () => void;
@@ -2136,6 +2151,21 @@ export async function sendAgentTurn(
   }
 }
 
+/**
+ * Whether a retry sends the turn's PDFs as local files to its runtime, as
+ * the first send does (sendsLocalPdfFiles). A Codex conversation runs on
+ * the Codex runtime only through the app server.
+ */
+function runtimeUsesLocalPdfTransport(
+  conversationSystem: string,
+  authMode: string | undefined,
+): boolean {
+  if (!isRuntimeConversationSystem(conversationSystem)) return false;
+  if (conversationSystem === "codex" && authMode !== "codex_app_server")
+    return false;
+  return sendsLocalPdfFiles(conversationSystem);
+}
+
 // ---------------------------------------------------------------------------
 // retryAgentTurn — extracted from retryLatestAgentResponse in chat.ts
 // ---------------------------------------------------------------------------
@@ -2251,6 +2281,22 @@ export async function retryAgentTurn(
     releaseRequest();
     return;
   }
+  // The runtime's session holds the turn this retry replaces.
+  if (
+    isRuntimeConversationSystem(deps.getConversationSystem()) &&
+    !(await deps.detachRuntimeSessionForResend(conversationKey))
+  ) {
+    if (ui.status) {
+      ui.status.textContent =
+        "Could not reset the conversation's session for the retry.";
+    }
+    releaseRequest();
+    return;
+  }
+  if (!requestIsActive()) {
+    releaseRequest();
+    return;
+  }
   const reconstructedRetryPayload = deps.reconstructRetryPayload(
     retryPair.userMessage,
   );
@@ -2267,10 +2313,10 @@ export async function retryAgentTurn(
     advanced,
   });
   const conversationSystem = deps.getConversationSystem();
-  const usesLocalPdfTransport =
-    conversationSystem === "claude_code" ||
-    (conversationSystem === "codex" &&
-      effectiveRequestConfig.authMode === "codex_app_server");
+  const usesLocalPdfTransport = runtimeUsesLocalPdfTransport(
+    conversationSystem,
+    effectiveRequestConfig.authMode,
+  );
 
   let retryLocalDocuments: readonly LocalDocumentResource[] | undefined;
   try {

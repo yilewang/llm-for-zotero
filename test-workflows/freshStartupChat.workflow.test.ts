@@ -448,8 +448,8 @@ describe("workflow: startup chat restoration", function () {
       startupPanel.panelId,
       marker,
     );
-    // A note never borrows the library or a parent paper: it chats in its
-    // own individual-item conversation keyed to the note.
+    // A standalone note belongs to no paper, so it does not borrow the
+    // library chat: it chats in its own conversation, keyed to the note.
     assert.equal(
       activeNote.conversationKind,
       "paper",
@@ -514,7 +514,7 @@ describe("workflow: startup chat restoration", function () {
     );
   });
 
-  it("titles standalone item-note windows with the note itself, not its parent paper", async function () {
+  it("opens an item note's window on its parent paper's chat", async function () {
     const fixture = await api.createItemNoteFixture({
       title: "Workflow Standalone Item Note Parent",
       pdfTitle: "Workflow Standalone Item Note PDF",
@@ -524,24 +524,19 @@ describe("workflow: startup chat restoration", function () {
 
     const diagnostics = await api.openStandaloneForItem(fixture.noteItemId);
     assert.equal(
-      diagnostics.activeTab,
-      "paper",
-      diagnosticsMessage(diagnostics),
-    );
-    assert.equal(
       diagnostics.conversationKind,
       "paper",
       diagnosticsMessage(diagnostics),
     );
-    assert.equal(diagnostics.paperTabText, "Note chat");
+    assert.notEqual(diagnostics.paperTabText, "Note chat");
     assert.equal(
       diagnostics.titleText,
-      "Workflow item note title",
+      "Workflow Standalone Item Note Parent",
       diagnosticsMessage(diagnostics),
     );
   });
 
-  it("titles standalone standalone-note windows with the note itself, not library chat", async function () {
+  it("opens a standalone note's window on the note's own chat, titled with the note", async function () {
     const fixture = await api.createStandaloneNoteFixture({
       noteHtml: "<p>Workflow standalone note title</p><p>Body.</p>",
     });

@@ -68,6 +68,7 @@ function renderResponseMarkdownInto(params: {
     assistantMessage: buildAssistantMessage(params.target),
     pairedUserMessage: buildPairedUserMessage(params.target),
     webSourceAnchors: params.target.webSourceAnchors || [],
+    answerFigures: params.target.answerFigures,
   });
 }
 

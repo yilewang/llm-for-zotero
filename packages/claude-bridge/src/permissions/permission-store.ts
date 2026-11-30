@@ -129,10 +129,19 @@ export class PermissionStore {
         toolUseID: pending.toolUseID,
       });
     } else {
+      // A withdrawal (the plugin's mode change) tells Claude what to do
+      // instead: its data carries the message.
+      const message =
+        typeof result.data === "string"
+          ? result.data
+          : result.data &&
+              typeof result.data === "object" &&
+              typeof (result.data as { message?: unknown }).message === "string"
+            ? (result.data as { message: string }).message
+            : "User denied action";
       pending.resolve({
         behavior: "deny",
-        message:
-          typeof result.data === "string" ? result.data : "User denied action",
+        message,
         interrupt: false,
         toolUseID: pending.toolUseID,
       });

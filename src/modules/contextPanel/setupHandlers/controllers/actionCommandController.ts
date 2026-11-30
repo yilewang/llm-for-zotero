@@ -1,4 +1,8 @@
 import { t } from "../../../../utils/i18n";
+import {
+  usesExternalTurnHost,
+  type RuntimeConversationSystem,
+} from "../../../../core/conversations/conversationSystems";
 import { scheduleChatContentScroll } from "../../chatScrollSnapshots";
 import type { AgentSkill } from "../../../../agent/skills/skillLoader";
 import { getAgentApi, initAgentSubsystem } from "../../../../agent";
@@ -34,10 +38,6 @@ import {
   isPagedLibraryActionForMode,
   buildCommandDefaultInput,
 } from "./actionCommandParams";
-export {
-  isPagedLibraryActionForMode,
-  shouldExecuteAgentActionImmediatelyFromSlash,
-} from "./actionCommandParams";
 import {
   activateCommandRowState,
   clearCommandRowState,
@@ -46,20 +46,17 @@ import {
   createActionCommandLifecycle,
   type ActionCommandLifecycle,
 } from "./actionCommandLifecycle";
-export {
-  attachActionCompletionEscapeDismissal,
-  getPagedReviewTransitionText,
-  isPagedReviewNavigationResolution,
-  renderActionCompletionCard,
-  renderActionTransitionCard,
-} from "./actionCommandLifecycle";
 import { runAgentActionWithLifecycle } from "./actionExecutionRunner";
 import {
   renderAgentActionsInSlashMenu as renderAgentActionsSlashSection,
   renderSkillsInSlashMenu as renderSkillsSlashSection,
   type ActionCommandSlashMenuContext,
 } from "./actionCommandSlashMenu";
-import { syncSideChatSlashItem } from "../../sideChatSlashItem";
+import {
+  SIDE_QUESTION_COMMAND,
+  SIDE_QUESTION_SLASH_ITEM_ID,
+  syncSideChatSlashItem,
+} from "../../sideChatSlashItem";
 
 type StatusLevel = "ready" | "warning" | "error";
 type ActionPickerItem = {
@@ -100,7 +97,8 @@ type ActionCommandControllerDeps = {
   shouldRenderDynamicSlashMenu: () => boolean;
   shouldRenderSkillSlashMenu: () => boolean;
   isWebChatMode: () => boolean;
-  isClaudeConversationSystem: () => boolean;
+  /** The panel's runtime, or null for the plugin's own systems. */
+  getRuntimeConversationSystem: () => RuntimeConversationSystem | null;
   getCurrentRuntimeMode: () => string;
   setCurrentRuntimeMode: (mode: "chat" | "agent") => void;
   getCurrentLibraryID: () => number;
@@ -150,6 +148,8 @@ export function createActionCommandController(
   clearCommandChip: () => void;
   clearCommandRowSelection: () => boolean;
   getActiveCommandAction: () => { name: string } | null;
+  activateSideQuestion: () => void;
+  isSideQuestionActive: () => boolean;
   consumeForcedSkillIds: () => string[] | undefined;
   handleInlineCommand: (actionName: string, params: string) => Promise<void>;
   consumeActiveActionToken: () => boolean;
@@ -169,42 +169,13 @@ export function createActionCommandController(
   let actionPickerItems: ActionPickerItem[] = [];
   let actionPickerActiveIndex = 0;
   let forcedSkillId: string | null = null;
-  let forcedSkillBadge: HTMLElement | null = null;
   let activeCommandAction: ActionPickerItem | null = null;
-  let activeCommandBadge: HTMLElement | null = null;
+  // The "/btw" chip: the next send asks its question in a new side chat.
+  let sideQuestionActive = false;
 
   const setStatus = (message: string, level: StatusLevel) => {
     deps.setStatusMessage?.(message, level);
   };
-
-  const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-    Boolean(value && typeof value === "object" && !Array.isArray(value));
-
-  const getActionSchemaProperties = (
-    action: Pick<ActionPickerItem, "inputSchema">,
-  ): Record<string, unknown> => {
-    const schema = action.inputSchema;
-    if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return {};
-    return schema.properties;
-  };
-
-  const getActionScopeEnum = (
-    action: Pick<ActionPickerItem, "inputSchema">,
-  ): string[] => {
-    const scope = getActionSchemaProperties(action).scope;
-    if (!isPlainObject(scope) || !Array.isArray(scope.enum)) return [];
-    return scope.enum.filter(
-      (entry): entry is string => typeof entry === "string",
-    );
-  };
-
-  const actionSupportsCollectionScope = (action: ActionPickerItem): boolean =>
-    Boolean(action.paperScopeProfile?.allowedScopes.includes("collection")) ||
-    (Boolean(getActionSchemaProperties(action).collectionId) &&
-      getActionScopeEnum(action).includes("collection"));
-
-  const actionSupportsTagScope = (action: ActionPickerItem): boolean =>
-    Boolean(action.paperScopeProfile?.allowedScopes.includes("tag"));
 
   const consumeActiveActionToken = (): boolean => {
     const token = deps.getActiveActionToken();
@@ -452,8 +423,27 @@ export function createActionCommandController(
       openSlashMenuWithSelection();
     } else {
       slashMenuActiveIndex = 0;
-      updateSlashMenuSelection();
     }
+    preferSideQuestionItemForQuery(token.query, token.trigger);
+    updateSlashMenuSelection();
+  };
+
+  /**
+   * The base items are not filtered by the typed query, so "/bt" or "/btw"
+   * selects the "/btw" item when it shows: Enter then picks it. A lone "/b"
+   * may start another command and keeps the first item.
+   */
+  const preferSideQuestionItemForQuery = (
+    query: string,
+    trigger: ActionMenuTrigger,
+  ) => {
+    const typed = query.toLowerCase().trim();
+    if (trigger !== "/" || typed.length < 2) return;
+    if (!SIDE_QUESTION_COMMAND.slice(1).startsWith(typed)) return;
+    const index = getVisibleSlashItems().findIndex(
+      (element) => element.id === SIDE_QUESTION_SLASH_ITEM_ID,
+    );
+    if (index >= 0) slashMenuActiveIndex = index;
   };
 
   const syncHasActionCardAttr = () => {
@@ -789,28 +779,37 @@ export function createActionCommandController(
     });
   };
 
+  // The command row holds one chip (a skill, a command, or "/btw"), so
+  // clearing the row clears whichever it holds.
   const clearForcedSkill = (): void => {
     forcedSkillId = null;
-    forcedSkillBadge = null;
+    sideQuestionActive = false;
     clearCommandRowState({ body, inputBox });
   };
 
   const clearCommandChip = (): void => {
     activeCommandAction = null;
-    activeCommandBadge = null;
+    sideQuestionActive = false;
     clearCommandRowState({ body, inputBox });
+  };
+
+  const activateSideQuestion = (): void => {
+    clearForcedSkill();
+    clearCommandChip();
+    sideQuestionActive = true;
+    activateCommandRowState({
+      body,
+      inputBox,
+      label: SIDE_QUESTION_COMMAND,
+      kind: "command",
+      dispatchInput: dispatchComposerInput,
+    });
   };
 
   const dispatchComposerInput = (): void => {
     const EventCtor =
       (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
     inputBox.dispatchEvent(new EventCtor("input", { bubbles: true }));
-  };
-
-  const clearSubmittedActionDraft = (): void => {
-    inputBox.value = "";
-    dispatchComposerInput();
-    deps.persistDraftInputForCurrentConversation();
   };
 
   const handleSkillSelection = (skill: AgentSkill): void => {
@@ -826,7 +825,7 @@ export function createActionCommandController(
     ) {
       deps.setCurrentRuntimeMode("agent");
     }
-    forcedSkillBadge = activateCommandRowState({
+    activateCommandRowState({
       body,
       inputBox,
       label: `/${skill.id}`,
@@ -839,7 +838,7 @@ export function createActionCommandController(
     clearForcedSkill();
     clearCommandChip();
     activeCommandAction = action;
-    activeCommandBadge = activateCommandRowState({
+    activateCommandRowState({
       body,
       inputBox,
       label: `/${action.name}`,
@@ -913,7 +912,11 @@ export function createActionCommandController(
     actionName: string,
     params: string,
   ): Promise<void> => {
-    if (deps.isClaudeConversationSystem() || params.trim()) {
+    // A runtime on the external turn host takes the command as its own.
+    if (
+      usesExternalTurnHost(deps.getRuntimeConversationSystem()) ||
+      params.trim()
+    ) {
       deps.setCurrentRuntimeMode("agent");
       inputBox.value = params.trim()
         ? `/${actionName} ${params.trim()}`
@@ -993,7 +996,7 @@ export function createActionCommandController(
     slashMenu,
     getItem: deps.getItem,
     getSelectedProfile: deps.getSelectedProfile,
-    isClaudeConversationSystem: deps.isClaudeConversationSystem,
+    getRuntimeConversationSystem: deps.getRuntimeConversationSystem,
     clearAgentSlashItems,
     clearSkillSlashItems,
     consumeActiveActionToken,
@@ -1034,6 +1037,10 @@ export function createActionCommandController(
     clearForcedSkill,
     clearCommandChip,
     clearCommandRowSelection: () => {
+      if (sideQuestionActive) {
+        clearCommandChip();
+        return true;
+      }
       if (forcedSkillId) {
         clearForcedSkill();
         return true;
@@ -1045,6 +1052,8 @@ export function createActionCommandController(
       return false;
     },
     getActiveCommandAction: () => activeCommandAction,
+    activateSideQuestion,
+    isSideQuestionActive: () => sideQuestionActive,
     consumeForcedSkillIds: () => {
       if (!forcedSkillId) return undefined;
       const ids = [forcedSkillId];

@@ -10,11 +10,26 @@
  * in English until a Chinese translation is added to the map.
  */
 
-import { config } from "../../package.json";
-
 // ── Chinese (Simplified) translation map ────────────────────────────────────
 
 const zhCN: Record<string, string> = {
+  // Note editor inline writing popup
+  // Codex effort menu
+  Speed: "速度",
+  Fast: "快速",
+  "Faster output, billed as extra usage": "输出更快，按额外用量计费",
+  "Not used": "未使用",
+  Rewrite: "改写",
+  Expand: "扩写",
+  Proofread: "校对",
+  "Ask in sidebar": "在侧边栏提问",
+  "Tell AI what to do with this text…": "告诉 AI 如何处理这段文字…",
+  "Writing…": "正在撰写…",
+  Replace: "替换",
+  "Insert below": "插入到下方",
+  "Inline writing needs an API model.": "行内写作需要一个 API 模型。",
+  "Open the chat in the side pane first.": "请先在侧边栏打开对话。",
+  "The note editor is not open.": "笔记编辑器未打开。",
   "Not in library": "不在文献库中",
   "Web search provider": "网页搜索服务",
   "AnySearch API key (optional)": "AnySearch API 密钥（可选）",
@@ -229,8 +244,6 @@ const zhCN: Record<string, string> = {
   "Side panel tabs": "侧边面板标签页",
   "New tab": "新标签页",
   "Close tab": "关闭标签页",
-  "The side panel holds {count} tabs. Close one to open another.":
-    "侧边面板最多容纳 {count} 个标签页。请先关闭一个再打开新的。",
   "Close the side panel? 1 side chat is not saved, so its messages will be gone.":
     "关闭侧边面板？有 1 个侧边对话未保存，其消息将会消失。",
   "Close the side panel? {count} side chats are not saved, so their messages will be gone.":
@@ -249,6 +262,17 @@ const zhCN: Record<string, string> = {
     "此对话为只读。将其作为主对话打开即可继续。",
   Temporary: "临时",
   "Clear side chat": "清空侧边对话",
+  "Continue as main chat": "作为主对话继续",
+  "The main chat is answering. Try again when it finishes.":
+    "主对话正在回答，请在完成后重试。",
+  "A WebChat main chat cannot take a side chat.":
+    "WebChat 主对话无法接收侧边对话。",
+  "The main chat cannot take this side chat now.":
+    "主对话目前无法接收此侧边对话。",
+  "Could not save the side chat as a main chat.":
+    "无法将侧边对话保存为主对话。",
+  "Ask a side question in a new side chat": "在新的侧边对话中提问",
+  "Side chats are not available here": "此处无法使用侧边对话",
   "Send to main chat": "发送到主对话",
   "Ask in side chat": "在侧边对话中提问",
   "Ask a side question about this paper...": "就这篇文献提一个旁支问题…",
@@ -509,6 +533,10 @@ const zhCN: Record<string, string> = {
   "All Tagged": "有标签",
   Untagged: "无标签",
   "Filter Folders": "筛选文件夹",
+  "Open tabs": "已打开的标签页",
+  "Add all": "全部添加",
+  "All added": "已全部添加",
+  "Add every open paper as context": "将所有已打开的文献添加为上下文",
   "Filter Tags": "筛选标签",
   "Search Items": "搜索条目",
   "Clear item search": "清除条目搜索",
@@ -555,6 +583,10 @@ const zhCN: Record<string, string> = {
     '在阅读器选区弹出菜单中显示"划词提问"',
   "Disable this if you prefer not to show the Inline Ask option in Zotero's text selection popup menu.":
     '如果你不想在 Zotero 文本选区弹出菜单中显示"划词提问"选项，请禁用此项。',
+  "Include your prompt when saving a response as a note":
+    "将回复保存为笔记时包含你的提问",
+  "Turn this off to save only the AI response, without the question you asked.":
+    "关闭此项后，只保存 AI 回复，不包含你提出的问题。",
   "Enable Agent Mode (Beta)": "启用 Agent 模式（测试版）",
   'Shows the "Agent" runtime in the context bar, enabling the agentic multi-step assistant. Off by default — enable only if you want to experiment with the beta feature.':
     '在上下文栏显示"Agent"运行时，启用多步骤 Agent 助手。默认关闭 — 仅在你想体验测试版功能时启用。',
@@ -582,6 +614,14 @@ const zhCN: Record<string, string> = {
   "Search queries and requested URLs are sent to Tavily and are handled under Tavily's privacy, retention, and search-index policies. When displayed, favicons are loaded from public URLs supplied by Tavily. Do not include credentials or sensitive private text in web queries.":
     "搜索查询和所请求的 URL 会发送至 Tavily，并按照 Tavily 的隐私、数据保留和搜索索引政策进行处理。显示网站图标时，图标会从 Tavily 提供的公开 URL 加载。请勿在网页查询中包含登录凭据或敏感的私密文本。",
   "Enter a Tavily API key first.": "请先输入 Tavily API 密钥。",
+  "Enter an OpenAlex API key first.": "请先输入 OpenAlex API 密钥。",
+  "OpenAlex rejected this API key.": "OpenAlex 拒绝了该 API 密钥。",
+  "OpenAlex rate limit reached. Try again later.":
+    "已达到 OpenAlex 速率限制。请稍后重试。",
+  "Could not reach OpenAlex. Check the network connection.":
+    "无法连接 OpenAlex。请检查网络连接。",
+  "Optional. A free key raises OpenAlex rate limits for literature search and reading. The key stays in your local Zotero preferences.":
+    "可选。免费密钥可提高 OpenAlex 在文献搜索和阅读中的速率限制。API 密钥仅保存在本机的 Zotero 偏好设置中。",
   Connected: "已连接",
   "Could not reach Tavily. Check the network connection.":
     "无法连接 Tavily。请检查网络连接。",
@@ -904,6 +944,7 @@ const zhCN: Record<string, string> = {
   "Reset to detected": "恢复为检测值",
   "Text size": "文字大小",
   "Reset to 100%": "恢复为 100%",
+  "Reset to 120%": "恢复为 120%",
   "customized for this model": "已为该模型自定义",
   // Label / Auto / Yes / No are already defined above.
   "codex auth reuses local `codex login` credentials from ~/.codex/auth.json":
@@ -930,6 +971,8 @@ const zhCN: Record<string, string> = {
   "Couldn't fetch the model list.": "无法获取模型列表。",
   "The provider returned no models.": "该服务商未返回任何模型。",
   "Refresh models": "刷新模型列表",
+  "This provider did not return a model list; enter the model name manually.":
+    "该服务商未返回模型列表；请手动输入模型名称。",
   "API key is invalid or unauthorized (HTTP 401).":
     "API 密钥无效或未授权 (HTTP 401)。",
   "Access forbidden for this API key (HTTP 403).":
@@ -944,8 +987,11 @@ const zhCN: Record<string, string> = {
   "Invalid API URL for models endpoint.": "模型列表接口的 API URL 无效。",
   "Failed to fetch models. You can still enter a model ID manually.":
     "获取模型列表失败，你仍可手动输入模型 ID。",
-  "Select a model…": "请选择模型…",
-  "Customized…": "自定义…",
+  "Show models": "显示模型",
+  'Use "{text}"': "使用“{text}”",
+  "not in list": "不在列表中",
+  "{matched} of {total} models match": "{total} 个模型中有 {matched} 个匹配",
+  "{total} models": "{total} 个模型",
   "Loading Codex models…": "正在加载 Codex 模型…",
   "Refreshing Codex models…": "正在刷新 Codex 模型…",
   "Could not refresh Codex models. Showing the last known list.":
@@ -1018,6 +1064,10 @@ const zhCN: Record<string, string> = {
   "Index is off": "索引已关闭",
   "Indexed {indexed} of {eligible} papers":
     "已索引 {indexed}/{eligible} 篇论文",
+  "Show {count} older chats": "显示更早的 {count} 个对话",
+  "Show 1 older chat": "显示更早的 1 个对话",
+  "{count} more": "还有 {count} 个",
+  "Loading older chats…": "正在加载更早的对话…",
   "{count} queued": "{count} 篇待处理",
   "{count} could not be indexed": "{count} 篇无法索引",
   "{used} of {budget}": "{used} / {budget}",
@@ -1074,17 +1124,17 @@ const zhCN: Record<string, string> = {
     "可选。留空会自动检测。也可以输入绝对路径，例如 /usr/local/bin/codex 或 ~/.local/bin/codex。",
   "Test connection": "测试连接",
   "Zotero MCP tools": "Zotero MCP 工具",
-  "Lets native Codex and Claude Code use a curated local MCP server for Zotero library/PDF reading and guarded Zotero operations. Write and destructive tools still use Zotero confirmation or tool-specific safety checks.":
-    "允许原生 Codex 和 Claude Code 使用精选的本地 MCP 服务读取 Zotero 文献库/PDF，并执行受保护的 Zotero 操作。写入和破坏性工具仍会使用 Zotero 确认或工具专属安全检查。",
-  "Enable Zotero MCP tools for native Codex and Claude Code turns":
-    "为原生 Codex 和 Claude Code 回合启用 Zotero MCP 工具",
+  "Lets native Codex, Claude Code, and Antigravity use a curated local MCP server for Zotero library/PDF reading and guarded Zotero operations. Write and destructive tools still use Zotero confirmation or tool-specific safety checks.":
+    "允许原生 Codex、Claude Code 和 Antigravity 使用精选的本地 MCP 服务读取 Zotero 文献库/PDF，并执行受保护的 Zotero 操作。写入和破坏性工具仍会使用 Zotero 确认或工具专属安全检查。",
+  "Enable Zotero MCP tools for native Codex, Claude Code, and Antigravity turns":
+    "为原生 Codex、Claude Code 和 Antigravity 回合启用 Zotero MCP 工具",
   "Install/update Zotero MCP config": "安装/更新 Zotero MCP 配置",
-  "For Codex, Zotero writes a local bearer-token protected MCP entry into Codex config and asks app-server to reload MCP servers. Claude Code receives a scoped MCP server directly for each turn. User-level Codex skills, plugins, and other MCP setup remain owned by Codex.":
-    "对于 Codex，Zotero 会把受本地 bearer token 保护的 MCP 条目写入 Codex 配置，并请求 app-server 重新加载 MCP 服务。Claude Code 会在每个回合直接收到带作用域的 MCP 服务。用户级 Codex skills、插件和其他 MCP 设置仍由 Codex 管理。",
-  "Zotero MCP tools enabled for native Codex and Claude Code turns.":
-    "已为原生 Codex 和 Claude Code 回合启用 Zotero MCP 工具。",
-  "Zotero MCP tools disabled for native Codex and Claude Code turns.":
-    "已禁用原生 Codex 和 Claude Code 回合中的 Zotero MCP 工具。",
+  "For Codex, Zotero writes a local bearer-token protected MCP entry into Codex config and asks app-server to reload MCP servers. Claude Code and Antigravity receive a scoped MCP server directly for each turn. User-level Codex skills, plugins, and other MCP setup remain owned by Codex.":
+    "对于 Codex，Zotero 会把受本地 bearer token 保护的 MCP 条目写入 Codex 配置，并请求 app-server 重新加载 MCP 服务。Claude Code 和 Antigravity 会在每个回合直接收到带作用域的 MCP 服务。用户级 Codex skills、插件和其他 MCP 设置仍由 Codex 管理。",
+  "Zotero MCP tools enabled for native Codex, Claude Code, and Antigravity turns.":
+    "已为原生 Codex、Claude Code 和 Antigravity 回合启用 Zotero MCP 工具。",
+  "Zotero MCP tools disabled for native Codex, Claude Code, and Antigravity turns.":
+    "已禁用原生 Codex、Claude Code 和 Antigravity 回合中的 Zotero MCP 工具。",
   "Configuring Zotero MCP tools…": "正在配置 Zotero MCP 工具…",
   "Zotero MCP connected with %n tools.": "Zotero MCP 已连接 %n 个工具。",
   "Zotero MCP connection verified through Codex.":
@@ -1206,8 +1256,18 @@ const zhCN: Record<string, string> = {
   "Failed to update CLAUDE.md": "更新 CLAUDE.md 失败",
 
   // ── Agent tab: collapsible runtime rows ────────────────────────────
-  "Three runtimes can answer in the chat panel. Turn on the ones you want; the runtime you pick in the chat header answers a given turn.":
-    "聊天面板中可以有三种运行时来回答。开启你需要的运行时；实际回答的是你在聊天标题栏中选择的那一个。",
+  "The built-in Agent is always here. Add other runtimes with + Add runtime; the runtime you pick in the chat's runtime menu answers a given turn.":
+    "内置 Agent 始终可用。可通过“+ 添加运行时”加入其他运行时；实际回答的是你在聊天的运行时菜单中选择的那一个。",
+  "+ Add runtime": "+ 添加运行时",
+  Remove: "移除",
+  "+ Add runtime…": "+ 添加运行时…",
+  "Configure runtimes…": "配置运行时…",
+  "Runs the Codex CLI. Needs codex installed and signed in.":
+    "运行 Codex CLI。需要已安装并登录 codex。",
+  "Runs Claude Code through its bridge. Needs claude installed and signed in.":
+    "通过桥接运行 Claude Code。需要已安装并登录 claude。",
+  "Runs the Antigravity CLI. Needs agy installed and signed in.":
+    "运行 Antigravity CLI。需要已安装并登录 agy。",
   Runtimes: "运行时",
   "Original Agent": "原生 Agent",
   "Built in · Beta": "内置 · 测试版",
@@ -1681,6 +1741,8 @@ const zhCN: Record<string, string> = {
   "Couldn't find that sentence in the answer; showing the answer":
     "在回答中找不到这句话，已显示该回答",
   "Couldn't find that sentence in the chat": "在对话中找不到这句话",
+  "Showing the quoted text in the answer": "已在回答中显示引用的文字",
+  "Couldn't find the quoted text in the chat": "在对话中找不到引用的文字",
 
   // ── Language setting ────────────────────────────────────────────────────
   Language: "语言",
@@ -1762,6 +1824,8 @@ const zhCN: Record<string, string> = {
     "Claude Code 只在侧边栏中运行。划词提问使用此列表中的 API 模型。",
   "WebChat runs only in the sidebar. Inline Ask uses an API model from this list.":
     "WebChat 只在侧边栏中运行。划词提问使用此列表中的 API 模型。",
+  "Antigravity runs only in the sidebar. Inline Ask uses an API model from this list.":
+    "Antigravity 只在侧边栏中运行。划词提问使用此列表中的 API 模型。",
   "Quote selected text": "引用选中文字",
   "Quote in side chat": "在侧边对话中引用",
   "Quote selected text in a side chat": "在侧边对话中引用选中文字",
@@ -1783,6 +1847,7 @@ const zhCN: Record<string, string> = {
   "Copy HTML": "复制 HTML",
   "Save as image": "另存为图片",
   "Copy image": "复制图片",
+  "This figure's image is no longer available.": "此图的图像已不可用。",
   "Save image": "保存图片",
   "Go to page": "转到页面",
   "Copy table": "复制表格",
@@ -2112,39 +2177,6 @@ export function getWebChatWelcomeHtml(
       },
     ],
   );
-}
-
-export function getWelcomeHtml(): string {
-  if (getEffectiveLocale().startsWith("zh")) {
-    return `
-      <div class="llm-welcome">
-        <div class="llm-welcome-icon llm-context-svg-icon llm-context-icon-model-chip" aria-hidden="true"></div>
-        <div class="llm-welcome-text">
-          <div class="llm-welcome-title">开始对话 — 以下是你可以做的。</div>
-          <ul class="llm-welcome-list">
-            <li><strong>论文对话</strong>回答关于当前打开的 PDF 的问题。<strong>开放对话</strong>是一个自由形式的工作区，可跨多篇论文和文件提问。</li>
-            <li>输入 <strong>/</strong> 打开快捷操作：附加文件、添加参考文献、发送当前 PDF 页面或发送整个 PDF。输入 <strong>@</strong> 从文献库添加论文作为上下文。</li>
-            <li>在工具栏中启用 <strong>Agent 模式</strong>，让助手自主搜索文献库、查看论文并完成多步骤研究任务。</li>
-            <li>内联添加上下文：在 PDF 阅读器中选择文本作为<strong>文本上下文</strong>，使用截图按钮作为<strong>图片上下文</strong>，或使用 <strong>@</strong> 作为<strong>论文上下文</strong>。右键点击论文标签可强制发送全文；再次右键点击切换回检索模式。</li>
-          </ul>
-        </div>
-      </div>
-    `;
-  }
-  return `
-    <div class="llm-welcome">
-      <div class="llm-welcome-icon llm-context-svg-icon llm-context-icon-model-chip" aria-hidden="true"></div>
-      <div class="llm-welcome-text">
-        <div class="llm-welcome-title">Start chatting — here's what you can do.</div>
-        <ul class="llm-welcome-list">
-          <li><strong>Paper chat</strong> answers questions about the currently open PDF. <strong>Library chat</strong> is a free-form workspace for questions across multiple papers and files.</li>
-          <li>Type <strong>/</strong> to open quick actions: attach files, add a reference, send the current PDF page, or send the entire PDF. Type <strong>@</strong> to add a paper from your library as context.</li>
-          <li>Enable <strong>Agent mode</strong> with the toggle in the toolbar to let the assistant autonomously search your library, inspect papers, and complete multi-step research tasks.</li>
-          <li>Add context inline: select text in the PDF reader for <strong>text context</strong>, use the screenshot button for <strong>figure context</strong>, or use <strong>@</strong> for <strong>paper context</strong>. Right-click a paper chip to force sending its full text; right-click again to switch it back to retrieval mode.</li>
-        </ul>
-      </div>
-    </div>
-  `;
 }
 
 export function getPaperChatStartPageHtml(): string {

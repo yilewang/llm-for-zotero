@@ -34,6 +34,25 @@ describe("mapSdkMessageToProviderEvents", () => {
     });
   });
 
+  it("keeps a tool heartbeat as a provider event and sends no status for it", () => {
+    // As the SDK sent it for a Zotero paper_digest call running 30 seconds.
+    const events = mapSdkMessageToProviderEvents({
+      type: "tool_progress",
+      tool_use_id: "toolu_01MrvP61ZjYfBVX8gg2WMfbb-heartbeat-0",
+      tool_name: "mcp__llm_for_zotero_profile_b5672894__paper_digest",
+      parent_tool_use_id: "toolu_01MrvP61ZjYfBVX8gg2WMfbb",
+      elapsed_time_seconds: 30,
+      heartbeat: true,
+      session_id: "sess-heartbeat",
+    });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "provider_event",
+      payload: { providerType: "tool_progress", sessionId: "sess-heartbeat" },
+    });
+  });
+
   it("maps result to final event", () => {
     const events = mapSdkMessageToProviderEvents({
       type: "result",

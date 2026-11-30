@@ -40,10 +40,10 @@ function getWorkflowTestApi(): WorkflowTestApi {
 }
 
 function assertDualRuntimeControls(
-  diagnostics: Pick<WorkflowTestDiagnostics, "runtimeSystemToggles">,
+  diagnostics: Pick<WorkflowTestDiagnostics, "runtimeMenuEntries">,
   activeSystem?: "codex" | "claude_code",
 ): void {
-  const visible = diagnostics.runtimeSystemToggles.filter(
+  const visible = diagnostics.runtimeMenuEntries.filter(
     (toggle) => toggle.visible,
   );
   assert.deepEqual(
@@ -451,10 +451,7 @@ describe("workflow: note editing mode", function () {
         );
         assertDualRuntimeControls(initial);
 
-        const switched = await api.clickPanelSystemToggle(
-          panel.panelId,
-          "codex",
-        );
+        const switched = await api.togglePanelRuntime(panel.panelId, "codex");
         assert.equal(switched.conversationSystem, "codex");
         assert.equal(
           switched.panelConversationKey,
@@ -466,7 +463,7 @@ describe("workflow: note editing mode", function () {
         const codexMarker = "nonblank note-focused Codex chat";
         await api.seedPanelStoredUserMessage(panel.panelId, codexMarker);
 
-        const claude = await api.clickPanelSystemToggle(
+        const claude = await api.togglePanelRuntime(
           panel.panelId,
           "claude_code",
         );
@@ -474,7 +471,7 @@ describe("workflow: note editing mode", function () {
         assert.equal(claude.panelConversationKey, claude.conversationKey);
         assertDualRuntimeControls(claude, "claude_code");
 
-        const upstream = await api.clickPanelSystemToggle(
+        const upstream = await api.togglePanelRuntime(
           panel.panelId,
           "claude_code",
         );
@@ -482,10 +479,7 @@ describe("workflow: note editing mode", function () {
         assert.equal(upstream.panelConversationKey, upstream.conversationKey);
         assertDualRuntimeControls(upstream);
 
-        const freshCodex = await api.clickPanelSystemToggle(
-          panel.panelId,
-          "codex",
-        );
+        const freshCodex = await api.togglePanelRuntime(panel.panelId, "codex");
         assert.equal(freshCodex.conversationSystem, "codex");
         assert.notEqual(freshCodex.conversationKey, firstCodexKey);
         assert.notInclude(freshCodex.messageText || "", codexMarker);
@@ -514,7 +508,7 @@ describe("workflow: note editing mode", function () {
     }
   });
 
-  it("switches a standalone note directly between both toolbar runtimes", async function () {
+  it("keeps an item note's window on its paper chat across both toolbar runtimes", async function () {
     fixture = await api.createItemNoteFixture({
       title: "Workflow Standalone Runtime Parent",
       pdfTitle: "Workflow Standalone Runtime PDF",
@@ -532,12 +526,12 @@ describe("workflow: note editing mode", function () {
           (fixture as WorkflowTestNoteFixture).noteItemId,
         );
         assert.equal(initial.conversationSystem, "upstream");
-        assert.equal(initial.paperTabText, "Note chat");
+        assert.notEqual(initial.paperTabText, "Note chat");
         assertDualRuntimeControls(initial);
 
-        const codex = await api.clickStandaloneSystemToggle("codex");
+        const codex = await api.toggleStandaloneRuntime("codex");
         assert.equal(codex.conversationSystem, "codex");
-        assert.equal(codex.paperTabText, "Note chat");
+        assert.notEqual(codex.paperTabText, "Note chat");
         assert.isTrue(
           isConversationKeyForKind(
             "codex",
@@ -548,9 +542,9 @@ describe("workflow: note editing mode", function () {
         );
         assertDualRuntimeControls(codex, "codex");
 
-        const claude = await api.clickStandaloneSystemToggle("claude_code");
+        const claude = await api.toggleStandaloneRuntime("claude_code");
         assert.equal(claude.conversationSystem, "claude_code");
-        assert.equal(claude.paperTabText, "Note chat");
+        assert.notEqual(claude.paperTabText, "Note chat");
         assert.isTrue(
           isConversationKeyForKind(
             "claude_code",
@@ -560,16 +554,6 @@ describe("workflow: note editing mode", function () {
           JSON.stringify(claude, null, 2),
         );
         assertDualRuntimeControls(claude, "claude_code");
-
-        const send = await api.askStandalone(
-          "Route this standalone note through Claude Code",
-        );
-        assertNoteSendRouting({
-          send,
-          system: "claude_code",
-          noteItemId: (fixture as WorkflowTestNoteFixture).noteItemId,
-          conversationKind: "paper",
-        });
       },
     );
   });

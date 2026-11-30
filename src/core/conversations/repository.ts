@@ -1,4 +1,5 @@
 import { pendingDeletionStore } from "./pendingDeletionStore";
+import { antigravityConversationStore } from "../../antigravity/store";
 import {
   createClaudeGlobalConversation,
   createClaudePaperConversation,
@@ -9,7 +10,9 @@ import {
   ensureClaudePaperConversation,
   getClaudeConversationSummary,
   loadClaudeConversation,
+  loadClaudeConversationTexts,
   listAllClaudePaperConversationsByLibrary,
+  countClaudeConversations,
   listClaudeGlobalConversations,
   listClaudePaperConversations,
   preflightDeleteClaudeConversationLocalRows,
@@ -29,7 +32,9 @@ import {
   getLatestCodexForkableAssistantTimestamp,
   getCodexConversationSummary,
   loadCodexConversation,
+  loadCodexConversationTexts,
   listAllCodexPaperConversationsByLibrary,
+  countCodexConversations,
   listCodexGlobalConversations,
   listCodexPaperConversations,
   preflightDeleteCodexConversationLocalRows,
@@ -48,9 +53,11 @@ import {
 import type {
   ClaudeConversationSummary,
   CodexConversationSummary,
+  ConversationCatalogOrder,
   ConversationSystem,
   GlobalConversationSummary,
   PaperConversationSummary,
+  StoredMessageText,
 } from "../../shared/types";
 import {
   clearConversationTitle,
@@ -66,8 +73,12 @@ import {
   getGlobalConversation,
   getPaperConversation,
   loadConversation as loadUpstreamConversation,
+  loadConversationTexts as loadUpstreamConversationTexts,
   listAllPaperConversationsByLibrary,
   listGlobalConversations,
+  countAllPaperConversationsByLibrary,
+  countGlobalConversations,
+  countPaperConversations,
   listPaperConversations,
   preflightDeleteUpstreamConversationLocalRows,
   setGlobalConversationTitle,
@@ -101,6 +112,11 @@ import {
 } from "./conversationCleanupJobs";
 import { copyPlanDocumentOwnersForFork } from "../../agent/documents/store";
 import { notifyBackgroundCleanupNeeded } from "../maintenance/backgroundCleanupSignals";
+import {
+  isRuntimeConversationSystem,
+  type RuntimeConversationSystem,
+} from "./conversationSystems";
+import { positiveIntOrZero, trimmedStringOrUndefined } from "../values";
 
 export type ConversationCatalogKind = "global" | "paper";
 
@@ -136,19 +152,6 @@ export type ConversationCatalogIdentityWitness = {
   conversationID: string;
 };
 
-/** Immutable, scope-bound identity used by destructive conversation flows. */
-export type ConversationInstanceRef = {
-  instanceId: string;
-  conversationID: string;
-  conversationKey: number;
-  catalogCreatedAt: number;
-  system: ConversationSystem;
-  kind: ConversationCatalogKind;
-  profileSignature: string;
-  libraryID: number;
-  paperItemID?: number;
-};
-
 export type ConversationCatalogScope = {
   system: ConversationSystem;
   kind: ConversationCatalogKind;
@@ -157,7 +160,23 @@ export type ConversationCatalogScope = {
 };
 
 type ConversationCatalogListParams = ConversationCatalogScope & {
-  limit?: number;
+  /** Rows to read, newest first; null reads every row. */
+  limit?: number | null;
+  includeEmpty?: boolean;
+  /** Newest by latest activity (the default), or by when each was made. */
+  order?: ConversationCatalogOrder;
+};
+
+type ConversationCatalogCountParams = ConversationCatalogScope & {
+  includeEmpty?: boolean;
+};
+
+/**
+ * A library-wide read of one runtime (both kinds). `includeEmpty` keeps a
+ * runtime's empty library chats (drafts); the built-in runtime's
+ * library-wide read never lists drafts.
+ */
+type ConversationCatalogLibraryReadOptions = {
   includeEmpty?: boolean;
 };
 
@@ -179,7 +198,7 @@ type ConversationCatalogMutationTarget = {
    */
   additionalProviderCleanup?: Array<{
     operation: "codex_archive" | "claude_invalidate";
-    system: "codex" | "claude_code";
+    system: RuntimeConversationSystem;
     providerSessionId: string;
     providerScope?: ConversationCleanupProviderScope;
   }>;
@@ -250,31 +269,15 @@ export type ForkConversationResult = {
   forkLink: ConversationForkLink;
 };
 
-function normalizePositiveInt(value: unknown): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.floor(parsed);
-}
-
 function normalizeLimit(value: unknown, fallback = 50): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
   return Math.max(1, Math.floor(parsed));
 }
 
-function normalizeTitle(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
 function normalizeTimestamp(value: unknown, fallback = 0): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return Math.floor(parsed);
-}
-
-function normalizeUserTurnCount(value: unknown): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
   return Math.floor(parsed);
 }
 
@@ -301,8 +304,8 @@ function fromUpstreamGlobalSummary(
   summary: GlobalConversationSummary | null | undefined,
 ): ConversationCatalogEntry | null {
   if (!summary) return null;
-  const conversationKey = normalizePositiveInt(summary.conversationKey);
-  const libraryID = normalizePositiveInt(summary.libraryID);
+  const conversationKey = positiveIntOrZero(summary.conversationKey);
+  const libraryID = positiveIntOrZero(summary.libraryID);
   const createdAt = normalizeTimestamp(summary.createdAt);
   if (
     !conversationKey ||
@@ -321,8 +324,8 @@ function fromUpstreamGlobalSummary(
     libraryID,
     createdAt,
     lastActivityAt,
-    title: normalizeTitle(summary.title),
-    userTurnCount: normalizeUserTurnCount(summary.userTurnCount),
+    title: trimmedStringOrUndefined(summary.title),
+    userTurnCount: positiveIntOrZero(summary.userTurnCount),
     ...(summary.webchatSession === true ? { webchatSession: true } : {}),
   };
 }
@@ -331,10 +334,10 @@ function fromUpstreamPaperSummary(
   summary: PaperConversationSummary | null | undefined,
 ): ConversationCatalogEntry | null {
   if (!summary) return null;
-  const conversationKey = normalizePositiveInt(summary.conversationKey);
-  const libraryID = normalizePositiveInt(summary.libraryID);
-  const paperItemID = normalizePositiveInt(summary.paperItemID);
-  const sessionVersion = normalizePositiveInt(summary.sessionVersion);
+  const conversationKey = positiveIntOrZero(summary.conversationKey);
+  const libraryID = positiveIntOrZero(summary.libraryID);
+  const paperItemID = positiveIntOrZero(summary.paperItemID);
+  const sessionVersion = positiveIntOrZero(summary.sessionVersion);
   const createdAt = normalizeTimestamp(summary.createdAt);
   if (
     !conversationKey ||
@@ -357,80 +360,55 @@ function fromUpstreamPaperSummary(
     sessionVersion,
     createdAt,
     lastActivityAt,
-    title: normalizeTitle(summary.title),
-    userTurnCount: normalizeUserTurnCount(summary.userTurnCount),
+    title: trimmedStringOrUndefined(summary.title),
+    userTurnCount: positiveIntOrZero(summary.userTurnCount),
     ...(summary.webchatSession === true ? { webchatSession: true } : {}),
   };
 }
 
-function fromClaudeSummary(
-  summary: ClaudeConversationSummary | null | undefined,
+/** A runtime store summary as a catalog entry; null when it is incomplete. */
+function fromRuntimeSummary(
+  system: RuntimeConversationSystem,
+  summary:
+    | ClaudeConversationSummary
+    | CodexConversationSummary
+    | null
+    | undefined,
 ): ConversationCatalogEntry | null {
   if (!summary) return null;
-  const conversationKey = normalizePositiveInt(summary.conversationKey);
-  const libraryID = normalizePositiveInt(summary.libraryID);
+  const conversationKey = positiveIntOrZero(summary.conversationKey);
+  const libraryID = positiveIntOrZero(summary.libraryID);
   const createdAt = normalizeTimestamp(summary.createdAt);
-  const paperItemID = normalizePositiveInt(summary.paperItemID);
+  const paperItemID = positiveIntOrZero(summary.paperItemID);
   if (!conversationKey || !libraryID || !createdAt) return null;
   if (summary.kind === "paper" && !paperItemID) return null;
   return {
     instanceID: summary.instanceID,
     conversationID: summary.conversationID,
     conversationKey,
-    system: "claude_code",
+    system,
     kind: summary.kind,
     libraryID,
     paperItemID: summary.kind === "paper" ? paperItemID : undefined,
     createdAt,
     lastActivityAt: normalizeTimestamp(summary.updatedAt, createdAt),
-    title: normalizeTitle(summary.title),
-    userTurnCount: normalizeUserTurnCount(summary.userTurnCount),
-    providerSessionId: normalizeTitle(summary.providerSessionId),
-    scopedConversationKey: normalizeTitle(summary.scopedConversationKey),
-    scopeType: normalizeTitle(summary.scopeType),
-    scopeId: normalizeTitle(summary.scopeId),
-    scopeLabel: normalizeTitle(summary.scopeLabel),
-    cwd: normalizeTitle(summary.cwd),
-    model: normalizeTitle(summary.model),
-    effort: normalizeTitle(summary.effort),
-  };
-}
-
-function fromCodexSummary(
-  summary: CodexConversationSummary | null | undefined,
-): ConversationCatalogEntry | null {
-  if (!summary) return null;
-  const conversationKey = normalizePositiveInt(summary.conversationKey);
-  const libraryID = normalizePositiveInt(summary.libraryID);
-  const createdAt = normalizeTimestamp(summary.createdAt);
-  const paperItemID = normalizePositiveInt(summary.paperItemID);
-  if (!conversationKey || !libraryID || !createdAt) return null;
-  if (summary.kind === "paper" && !paperItemID) return null;
-  return {
-    instanceID: summary.instanceID,
-    conversationID: summary.conversationID,
-    conversationKey,
-    system: "codex",
-    kind: summary.kind,
-    libraryID,
-    paperItemID: summary.kind === "paper" ? paperItemID : undefined,
-    createdAt,
-    lastActivityAt: normalizeTimestamp(summary.updatedAt, createdAt),
-    title: normalizeTitle(summary.title),
-    userTurnCount: normalizeUserTurnCount(summary.userTurnCount),
-    providerSessionId: normalizeTitle(summary.providerSessionId),
-    scopedConversationKey: normalizeTitle(summary.scopedConversationKey),
-    scopeType: normalizeTitle(summary.scopeType),
-    scopeId: normalizeTitle(summary.scopeId),
-    scopeLabel: normalizeTitle(summary.scopeLabel),
-    cwd: normalizeTitle(summary.cwd),
-    model: normalizeTitle(summary.model),
-    effort: normalizeTitle(summary.effort),
+    title: trimmedStringOrUndefined(summary.title),
+    userTurnCount: positiveIntOrZero(summary.userTurnCount),
+    providerSessionId: trimmedStringOrUndefined(summary.providerSessionId),
+    scopedConversationKey: trimmedStringOrUndefined(
+      summary.scopedConversationKey,
+    ),
+    scopeType: trimmedStringOrUndefined(summary.scopeType),
+    scopeId: trimmedStringOrUndefined(summary.scopeId),
+    scopeLabel: trimmedStringOrUndefined(summary.scopeLabel),
+    cwd: trimmedStringOrUndefined(summary.cwd),
+    model: trimmedStringOrUndefined(summary.model),
+    effort: trimmedStringOrUndefined(summary.effort),
   };
 }
 
 async function repairRuntimeRegistryFromSummary(
-  system: "claude_code" | "codex",
+  system: RuntimeConversationSystem,
   summary: ClaudeConversationSummary | CodexConversationSummary,
 ): Promise<void> {
   const existing = await getRegisteredConversationScope(
@@ -501,11 +479,11 @@ function catalogEntryMatchesScope(
   if (!entry) return false;
   if (entry.system !== scope.system) return false;
   if (entry.kind !== scope.kind) return false;
-  if (entry.libraryID !== normalizePositiveInt(scope.libraryID)) return false;
+  if (entry.libraryID !== positiveIntOrZero(scope.libraryID)) return false;
   if (scope.kind === "paper") {
     return (
-      normalizePositiveInt(entry.paperItemID) ===
-      normalizePositiveInt(scope.paperItemID)
+      positiveIntOrZero(entry.paperItemID) ===
+      positiveIntOrZero(scope.paperItemID)
     );
   }
   return true;
@@ -589,6 +567,11 @@ type ConversationStoreAdapter = {
     conversationKey: number,
     limit: number,
   ): Promise<StoredChatMessage[]>;
+  /** Every message as text, oldest first, before `beforeTimestamp`. */
+  loadMessageTexts(
+    conversationKey: number,
+    beforeTimestamp?: number,
+  ): Promise<StoredMessageText[]>;
   deleteTurnMessages(
     conversationKey: number,
     userTimestamp: number,
@@ -620,12 +603,27 @@ type ConversationStoreAdapter = {
   };
   listCatalogEntries(
     params: ConversationCatalogListParams,
-    normalized: { libraryID: number; paperItemID: number; limit: number },
+    normalized: {
+      libraryID: number;
+      paperItemID: number;
+      limit: number | null;
+    },
   ): Promise<ConversationCatalogEntry[]>;
   listAllCatalogEntries(
     libraryID: number,
     limit: number | null,
+    options: ConversationCatalogLibraryReadOptions,
   ): Promise<ConversationCatalogEntry[]>;
+  /** How many rows listCatalogEntries reads with no limit. */
+  countCatalogEntries(
+    params: ConversationCatalogCountParams,
+    normalized: { libraryID: number; paperItemID: number },
+  ): Promise<number>;
+  /** How many rows listAllCatalogEntries reads with no limit. */
+  countAllCatalogEntries(
+    libraryID: number,
+    options: ConversationCatalogLibraryReadOptions,
+  ): Promise<number>;
   setCatalogTitle(
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
@@ -662,7 +660,7 @@ type ConversationStoreAdapter = {
   /** The provider job a deleted conversation queues (runtime stores only). */
   providerCleanup?: {
     operation: "codex_archive" | "claude_invalidate";
-    system: "codex" | "claude_code";
+    system: RuntimeConversationSystem;
     /** A Claude scope alone (without a session) witnesses a provider session. */
     scopeIsSessionWitness: boolean;
   };
@@ -685,6 +683,10 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
 
   loadMessages(conversationKey, limit) {
     return loadUpstreamConversation(conversationKey, limit);
+  },
+
+  loadMessageTexts(conversationKey, beforeTimestamp) {
+    return loadUpstreamConversationTexts(conversationKey, beforeTimestamp);
   },
 
   async deleteTurnMessages(
@@ -772,11 +774,13 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
             paperItemID,
             limit,
             Boolean(params.includeEmpty),
+            params.order,
           )
         : await listGlobalConversations(
             libraryID,
             limit,
             Boolean(params.includeEmpty),
+            params.order,
           );
     return rows
       .map((row) =>
@@ -785,6 +789,24 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
           : fromUpstreamGlobalSummary(row as GlobalConversationSummary),
       )
       .filter((row): row is ConversationCatalogEntry => Boolean(row));
+  },
+
+  async countCatalogEntries(params, { libraryID, paperItemID }) {
+    return params.kind === "paper"
+      ? await countPaperConversations(
+          libraryID,
+          paperItemID,
+          Boolean(params.includeEmpty),
+        )
+      : await countGlobalConversations(libraryID, Boolean(params.includeEmpty));
+  },
+
+  async countAllCatalogEntries(libraryID) {
+    const [paperCount, globalCount] = await Promise.all([
+      countAllPaperConversationsByLibrary(libraryID),
+      countGlobalConversations(libraryID, false),
+    ]);
+    return paperCount + globalCount;
   },
 
   async listAllCatalogEntries(libraryID, limit) {
@@ -879,12 +901,13 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
 
 /** The store functions a runtime backend (Claude Code, Codex) exports. */
 type RuntimeStoreFunctions = {
-  system: "claude_code" | "codex";
+  system: RuntimeConversationSystem;
   fromSummary(
     summary: ClaudeConversationSummary | null | undefined,
   ): ConversationCatalogEntry | null;
   getSummary: typeof getClaudeConversationSummary;
   loadConversation: typeof loadClaudeConversation;
+  loadConversationTexts: typeof loadClaudeConversationTexts;
   deleteTurnMessages: typeof deleteClaudeTurnMessages;
   ensureGlobalConversation: typeof ensureClaudeGlobalConversation;
   ensurePaperConversation: typeof ensureClaudePaperConversation;
@@ -893,6 +916,7 @@ type RuntimeStoreFunctions = {
   listGlobalConversations: typeof listClaudeGlobalConversations;
   listPaperConversations: typeof listClaudePaperConversations;
   listAllPaperConversationsByLibrary: typeof listAllClaudePaperConversationsByLibrary;
+  countConversations: typeof countClaudeConversations;
   setConversationTitle: typeof setClaudeConversationTitle;
   touchConversationTitle: typeof touchClaudeConversationTitle;
   upsertSummary: typeof upsertClaudeConversationSummary;
@@ -920,6 +944,10 @@ function createRuntimeStoreAdapter(
 
     loadMessages(conversationKey, limit) {
       return store.loadConversation(conversationKey, limit);
+    },
+
+    loadMessageTexts(conversationKey, beforeTimestamp) {
+      return store.loadConversationTexts(conversationKey, beforeTimestamp);
     },
 
     async deleteTurnMessages(
@@ -982,17 +1010,52 @@ function createRuntimeStoreAdapter(
     async listCatalogEntries(params, { libraryID, paperItemID, limit }) {
       const rows =
         params.kind === "paper"
-          ? await store.listPaperConversations(libraryID, paperItemID, limit)
-          : await store.listGlobalConversations(libraryID, limit);
+          ? await store.listPaperConversations(libraryID, paperItemID, limit, {
+              includeEmpty: params.includeEmpty,
+              order: params.order,
+            })
+          : await store.listGlobalConversations(libraryID, limit, {
+              includeEmpty: params.includeEmpty,
+              order: params.order,
+            });
       return rows
         .map((row) => store.fromSummary(row))
         .filter((row): row is ConversationCatalogEntry => Boolean(row));
     },
 
-    async listAllCatalogEntries(libraryID, limit) {
+    async countCatalogEntries(params, { libraryID, paperItemID }) {
+      return params.kind === "paper"
+        ? await store.countConversations(
+            { libraryID, kind: "paper", paperItemID },
+            { includeEmpty: params.includeEmpty },
+          )
+        : await store.countConversations(
+            { libraryID, kind: "global" },
+            { includeEmpty: params.includeEmpty },
+          );
+    },
+
+    async countAllCatalogEntries(libraryID, options) {
+      const [paperCount, globalCount] = await Promise.all([
+        store.countConversations({
+          libraryID,
+          kind: "paper",
+          allPapers: true,
+        }),
+        store.countConversations(
+          { libraryID, kind: "global" },
+          { includeEmpty: options.includeEmpty },
+        ),
+      ]);
+      return paperCount + globalCount;
+    },
+
+    async listAllCatalogEntries(libraryID, limit, options) {
       const [paperRows, globalRows] = await Promise.all([
         store.listAllPaperConversationsByLibrary(libraryID, limit),
-        store.listGlobalConversations(libraryID, limit),
+        store.listGlobalConversations(libraryID, limit, {
+          includeEmpty: options.includeEmpty,
+        }),
       ]);
       return sortCatalogEntries(
         [...paperRows, ...globalRows]
@@ -1063,9 +1126,10 @@ function createRuntimeStoreAdapter(
 const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
   {
     system: "claude_code",
-    fromSummary: fromClaudeSummary,
+    fromSummary: (summary) => fromRuntimeSummary("claude_code", summary),
     getSummary: getClaudeConversationSummary,
     loadConversation: loadClaudeConversation,
+    loadConversationTexts: loadClaudeConversationTexts,
     deleteTurnMessages: deleteClaudeTurnMessages,
     ensureGlobalConversation: ensureClaudeGlobalConversation,
     ensurePaperConversation: ensureClaudePaperConversation,
@@ -1075,6 +1139,7 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     listPaperConversations: listClaudePaperConversations,
     listAllPaperConversationsByLibrary:
       listAllClaudePaperConversationsByLibrary,
+    countConversations: countClaudeConversations,
     setConversationTitle: setClaudeConversationTitle,
     touchConversationTitle: touchClaudeConversationTitle,
     upsertSummary: upsertClaudeConversationSummary,
@@ -1095,9 +1160,10 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
 const CODEX_STORE = createRuntimeStoreAdapter(
   {
     system: "codex",
-    fromSummary: fromCodexSummary,
+    fromSummary: (summary) => fromRuntimeSummary("codex", summary),
     getSummary: getCodexConversationSummary,
     loadConversation: loadCodexConversation,
+    loadConversationTexts: loadCodexConversationTexts,
     deleteTurnMessages: deleteCodexTurnMessages,
     ensureGlobalConversation: ensureCodexGlobalConversation,
     ensurePaperConversation: ensureCodexPaperConversation,
@@ -1106,6 +1172,7 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     listGlobalConversations: listCodexGlobalConversations,
     listPaperConversations: listCodexPaperConversations,
     listAllPaperConversationsByLibrary: listAllCodexPaperConversationsByLibrary,
+    countConversations: countCodexConversations,
     setConversationTitle: setCodexConversationTitle,
     touchConversationTitle: touchCodexConversationTitle,
     upsertSummary: upsertCodexConversationSummary,
@@ -1139,24 +1206,59 @@ const CODEX_STORE = createRuntimeStoreAdapter(
  * The conversation stores, by system.  A value that names neither runtime
  * store is served by the upstream store, as the repository always did.
  */
+const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
+  {
+    system: "antigravity",
+    fromSummary: (summary) => fromRuntimeSummary("antigravity", summary),
+    getSummary: antigravityConversationStore.getSummary,
+    loadConversation: antigravityConversationStore.loadConversation,
+    loadConversationTexts: antigravityConversationStore.loadConversationTexts,
+    deleteTurnMessages: antigravityConversationStore.deleteTurnMessages,
+    ensureGlobalConversation:
+      antigravityConversationStore.ensureGlobalConversation,
+    ensurePaperConversation:
+      antigravityConversationStore.ensurePaperConversation,
+    createGlobalConversation:
+      antigravityConversationStore.createGlobalConversation,
+    createPaperConversation:
+      antigravityConversationStore.createPaperConversation,
+    listGlobalConversations:
+      antigravityConversationStore.listGlobalConversations,
+    listPaperConversations: antigravityConversationStore.listPaperConversations,
+    listAllPaperConversationsByLibrary:
+      antigravityConversationStore.listAllPaperConversationsByLibrary,
+    countConversations: antigravityConversationStore.countConversations,
+    setConversationTitle: antigravityConversationStore.setConversationTitle,
+    touchConversationTitle: antigravityConversationStore.touchConversationTitle,
+    upsertSummary: antigravityConversationStore.upsertSummary,
+    deleteConversation: antigravityConversationStore.deleteConversation,
+    deleteConversationLocalRows:
+      antigravityConversationStore.deleteConversationLocalRows,
+    preflightDeleteConversationLocalRows:
+      antigravityConversationStore.preflightDeleteConversationLocalRows,
+  },
+  // No fork (ACP has none) and no provider cleanup (ACP cannot delete a
+  // session; it stays in the agy data folder the plugin runs agy on).
+  {},
+);
+
 const STORES: Readonly<
-  Record<"claude_code" | "codex", ConversationStoreAdapter>
+  Record<RuntimeConversationSystem, ConversationStoreAdapter>
 > = {
   claude_code: CLAUDE_CODE_STORE,
   codex: CODEX_STORE,
+  antigravity: ANTIGRAVITY_STORE,
 };
 
 function storeFor(system: ConversationSystem): ConversationStoreAdapter {
-  return system === "claude_code" || system === "codex"
-    ? STORES[system]
-    : UPSTREAM_STORE;
+  return isRuntimeConversationSystem(system) ? STORES[system] : UPSTREAM_STORE;
 }
 
 export const conversationRepository = {
   async getCatalogEntry(
     target: ConversationCatalogMutationTarget,
   ): Promise<ConversationCatalogEntry | null> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return null;
     const entry = await storeFor(target.system).getCatalogEntry(
       conversationKey,
@@ -1232,14 +1334,30 @@ export const conversationRepository = {
   async loadMessages(
     target: ConversationMessageTarget & { limit?: number },
   ): Promise<StoredChatMessage[]> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return [];
     const limit = normalizeLimit(target.limit, 200);
     return storeFor(target.system).loadMessages(conversationKey, limit);
   },
 
+  /**
+   * Every message of a conversation as text, oldest first, before
+   * `beforeTimestamp` when given: what a past-chat reader needs, without
+   * the screenshot, attachment and context data of loadMessages.
+   */
+  async loadMessageTexts(
+    target: ConversationMessageTarget & { beforeTimestamp?: number },
+  ): Promise<StoredMessageText[]> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return [];
+    return storeFor(target.system).loadMessageTexts(
+      conversationKey,
+      target.beforeTimestamp,
+    );
+  },
+
   async deleteTurnMessages(target: DeleteTurnMessagesParams): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     const userTimestamp = normalizeTimestamp(target.userTimestamp);
     const assistantTimestamp = normalizeTimestamp(target.assistantTimestamp);
@@ -1256,9 +1374,9 @@ export const conversationRepository = {
   async ensureCatalogEntry(
     params: EnsureCatalogEntryParams,
   ): Promise<ConversationCatalogEntry | null> {
-    const libraryID = normalizePositiveInt(params.libraryID);
-    const paperItemID = normalizePositiveInt(params.paperItemID);
-    const conversationKey = normalizePositiveInt(params.conversationKey);
+    const libraryID = positiveIntOrZero(params.libraryID);
+    const paperItemID = positiveIntOrZero(params.paperItemID);
+    const conversationKey = positiveIntOrZero(params.conversationKey);
     if (!libraryID) return null;
     return storeFor(params.system).ensureCatalogEntry(params, {
       libraryID,
@@ -1270,8 +1388,8 @@ export const conversationRepository = {
   async createCatalogEntry(
     params: CreateCatalogEntryParams,
   ): Promise<ConversationCatalogEntry | null> {
-    const libraryID = normalizePositiveInt(params.libraryID);
-    const paperItemID = normalizePositiveInt(params.paperItemID);
+    const libraryID = positiveIntOrZero(params.libraryID);
+    const paperItemID = positiveIntOrZero(params.paperItemID);
     if (!libraryID) return null;
     return storeFor(params.system).createCatalogEntry(params, {
       libraryID,
@@ -1287,9 +1405,9 @@ export const conversationRepository = {
     }
     const fork = storeFor(params.system).fork;
     if (!fork) return null;
-    const libraryID = normalizePositiveInt(params.libraryID);
-    const paperItemID = normalizePositiveInt(params.paperItemID);
-    const sourceConversationKey = normalizePositiveInt(
+    const libraryID = positiveIntOrZero(params.libraryID);
+    const paperItemID = positiveIntOrZero(params.paperItemID);
+    const sourceConversationKey = positiveIntOrZero(
       params.sourceConversationKey,
     );
     const throughAssistantTimestamp = normalizeTimestamp(
@@ -1313,7 +1431,7 @@ export const conversationRepository = {
       });
       if (!catalogEntryMatchesScope(sourceEntry, params)) return null;
       const sourceProviderSessionId =
-        normalizeTitle(sourceEntry.providerSessionId) || "";
+        trimmedStringOrUndefined(sourceEntry.providerSessionId) || "";
 
       if (fork.getLatestForkableAssistantTimestamp) {
         const latestForkableAssistantTimestamp =
@@ -1465,8 +1583,8 @@ export const conversationRepository = {
       });
 
       const titleSeed =
-        normalizeTitle(params.title) ||
-        normalizeTitle(sourceEntry?.title) ||
+        trimmedStringOrUndefined(params.title) ||
+        trimmedStringOrUndefined(sourceEntry?.title) ||
         "Forked chat";
       await conversationRepository.setCatalogTitle({
         system: params.system,
@@ -1513,9 +1631,9 @@ export const conversationRepository = {
   async listCatalogEntries(
     params: ConversationCatalogListParams,
   ): Promise<ConversationCatalogEntry[]> {
-    const libraryID = normalizePositiveInt(params.libraryID);
-    const paperItemID = normalizePositiveInt(params.paperItemID);
-    const limit = normalizeLimit(params.limit);
+    const libraryID = positiveIntOrZero(params.libraryID);
+    const paperItemID = positiveIntOrZero(params.paperItemID);
+    const limit = params.limit === null ? null : normalizeLimit(params.limit);
     if (!libraryID) return [];
     return storeFor(params.system).listCatalogEntries(params, {
       libraryID,
@@ -1524,22 +1642,56 @@ export const conversationRepository = {
     });
   },
 
+  /** How many rows listCatalogEntries reads for this scope with no limit. */
+  async countCatalogEntries(
+    params: ConversationCatalogCountParams,
+  ): Promise<number> {
+    const libraryID = positiveIntOrZero(params.libraryID);
+    const paperItemID = positiveIntOrZero(params.paperItemID);
+    if (!libraryID) return 0;
+    return storeFor(params.system).countCatalogEntries(params, {
+      libraryID,
+      paperItemID,
+    });
+  },
+
+  /**
+   * One runtime's chats of a library, both kinds, newest first.
+   * `includeEmpty` (default true) keeps a runtime's empty library chats; the
+   * built-in runtime never lists them here.
+   */
   async listAllCatalogEntries(params: {
     system: ConversationSystem;
     libraryID: number;
     limit?: number | null;
+    includeEmpty?: boolean;
   }): Promise<ConversationCatalogEntry[]> {
-    const libraryID = normalizePositiveInt(params.libraryID);
+    const libraryID = positiveIntOrZero(params.libraryID);
     const limit =
       params.limit === null ? null : normalizeLimit(params.limit, 100);
     if (!libraryID) return [];
-    return storeFor(params.system).listAllCatalogEntries(libraryID, limit);
+    return storeFor(params.system).listAllCatalogEntries(libraryID, limit, {
+      includeEmpty: params.includeEmpty !== false,
+    });
+  },
+
+  /** How many rows listAllCatalogEntries reads with no limit. */
+  async countAllCatalogEntries(params: {
+    system: ConversationSystem;
+    libraryID: number;
+    includeEmpty?: boolean;
+  }): Promise<number> {
+    const libraryID = positiveIntOrZero(params.libraryID);
+    if (!libraryID) return 0;
+    return storeFor(params.system).countAllCatalogEntries(libraryID, {
+      includeEmpty: params.includeEmpty !== false,
+    });
   },
 
   async setCatalogTitle(
     target: ConversationCatalogMutationTarget & { title: string },
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     await withConversationWriteLock(conversationKey, async () => {
       if (areConversationWritesFrozen(conversationKey)) return;
@@ -1563,7 +1715,7 @@ export const conversationRepository = {
   async clearCatalogTitle(
     target: ConversationCatalogMutationTarget,
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     await storeFor(target.system).clearCatalogTitle(conversationKey, {
       instanceID: target.instanceID,
@@ -1575,7 +1727,7 @@ export const conversationRepository = {
   async touchCatalogTitle(
     target: ConversationCatalogMutationTarget & { title: string },
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     await storeFor(target.system).touchCatalogTitle(
       conversationKey,
@@ -1587,7 +1739,7 @@ export const conversationRepository = {
   async touchEmptyCatalogActivity(
     target: ConversationCatalogMutationTarget & { timestamp?: number },
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     const expectedGeneration =
       target.expectedGeneration ??
@@ -1613,7 +1765,7 @@ export const conversationRepository = {
   async deleteCatalogEntry(
     target: ConversationCatalogMutationTarget,
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     // Once the permanent ledger is active, even internal rollback paths must
     // use the same identity-bound local deletion primitive as user deletion.
@@ -1636,7 +1788,7 @@ export const conversationRepository = {
   async deleteLocalConversationRows(
     target: ConversationCatalogMutationTarget,
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     const store = storeFor(target.system);
     const providerCleanup = store.providerCleanup;
@@ -1719,7 +1871,7 @@ export const conversationRepository = {
   async preflightDeleteLocalConversationRows(
     target: ConversationCatalogMutationTarget,
   ): Promise<void> {
-    const conversationKey = normalizePositiveInt(target.conversationKey);
+    const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
     await storeFor(target.system).preflightDeleteLocalConversationRows(
       conversationKey,

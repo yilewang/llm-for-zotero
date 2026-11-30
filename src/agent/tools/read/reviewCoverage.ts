@@ -19,11 +19,12 @@ import {
   TASK_PAPER_STATES,
   type TaskPaperState,
 } from "../../context/taskPaperLedger";
-import {
-  PAST_CHAT_LOAD_MESSAGE_LIMIT,
-  defaultPastConversationSource,
-} from "../../../services/pastConversations/pastConversationLoader";
+import { defaultPastConversationSource } from "../../../services/pastConversations/pastConversationLoader";
+
+/** Most stored messages review coverage reads (the newest ones). */
+const REVIEW_COVERAGE_MESSAGE_LIMIT = 400;
 import { listAgentRunEventsForRuns } from "../../store/traceStore";
+import { recordOrEmpty } from "../../../core/values";
 
 /**
  * review_coverage: this conversation's reads and decisions so far, as one
@@ -154,7 +155,7 @@ async function executeReviewCoverage(
     const messages = await source.loadMessages({
       system: context.conversationSystem || "upstream",
       conversationKey,
-      limit: PAST_CHAT_LOAD_MESSAGE_LIMIT,
+      limit: REVIEW_COVERAGE_MESSAGE_LIMIT,
     });
     const runs = taskPaperCoverageRunsFromMessages(messages, {
       excludeRunIds: [context.runId],
@@ -184,12 +185,6 @@ async function executeReviewCoverage(
   } catch {
     return { ok: false, error: FAILED };
   }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 export function createReviewCoverageTool(
@@ -241,9 +236,9 @@ export function createReviewCoverageTool(
       summaries: {
         onCall: "Reviewing coverage",
         onSuccess: ({ content }) => {
-          const result = record(content);
+          const result = recordOrEmpty(content);
           if (result.ok !== true) return "Could not review coverage";
-          const total = Number(record(result.counts).total) || 0;
+          const total = Number(recordOrEmpty(result.counts).total) || 0;
           return total === 1
             ? "Coverage so far: 1 paper"
             : `Coverage so far: ${total} papers`;

@@ -1,9 +1,7 @@
 declare const Zotero: any;
 
-import {
-  CODEX_GLOBAL_CONVERSATION_KEY_BASE,
-  RUNTIME_CONVERSATION_KEY_END,
-} from "../shared/conversationKeySpace";
+import { getRuntimeConversationKeySpan } from "../shared/conversationKeySpace";
+import { clearCodexNativeReadLedgerForConversation } from "./nativeContextLedger";
 import { cleanupRememberedConversationKeyPrefs } from "../shared/conversationKeyPrefCleanup";
 import {
   CODEX_HISTORY_LIMIT,
@@ -34,6 +32,8 @@ import {
   createRuntimeConversationStore,
   ensureColumn,
 } from "../services/providers/runtimeConversationStore";
+
+const CODEX_KEY_SPAN = getRuntimeConversationKeySpan("codex");
 
 /**
  * The Codex conversation store: the shared runtime store over the Codex
@@ -292,10 +292,10 @@ async function findMisroutedCodexConversationKeys(): Promise<number[]> {
      )
      ORDER BY conversation_key ASC`,
     [
-      CODEX_GLOBAL_CONVERSATION_KEY_BASE,
-      RUNTIME_CONVERSATION_KEY_END,
-      CODEX_GLOBAL_CONVERSATION_KEY_BASE,
-      RUNTIME_CONVERSATION_KEY_END,
+      CODEX_KEY_SPAN.start,
+      CODEX_KEY_SPAN.endExclusive,
+      CODEX_KEY_SPAN.start,
+      CODEX_KEY_SPAN.endExclusive,
     ],
   )) as Array<{ conversationKey?: unknown }> | undefined;
   return (rows || [])
@@ -457,21 +457,11 @@ export async function repairMisroutedCodexConversationRows(): Promise<void> {
   }
 }
 
-export async function repairCodexConversationIdentityRegistry(
-  ...args: Parameters<typeof store.repairConversationIdentityRegistry>
-) {
-  return store.repairConversationIdentityRegistry(...args);
-}
-
-export const CODEX_STORE_STARTUP_MIGRATION_IDS = store.startupMigrationIDs;
-
 export async function initCodexAppServerStore(
   ...args: Parameters<typeof store.initStore>
 ) {
   return store.initStore(...args);
 }
-
-export const initCodexCodeStore = initCodexAppServerStore;
 
 export async function appendCodexMessage(
   ...args: Parameters<typeof store.appendMessage>
@@ -497,10 +487,10 @@ export async function loadCodexConversation(
   return store.loadConversation(...args);
 }
 
-export async function clearCodexConversation(
-  ...args: Parameters<typeof store.clearConversation>
+export async function loadCodexConversationTexts(
+  ...args: Parameters<typeof store.loadConversationTexts>
 ) {
-  return store.clearConversation(...args);
+  return store.loadConversationTexts(...args);
 }
 
 export async function deleteCodexTurnMessages(
@@ -563,6 +553,12 @@ export async function listAllCodexPaperConversationsByLibrary(
   return store.listAllPaperConversationsByLibrary(...args);
 }
 
+export async function countCodexConversations(
+  ...args: Parameters<typeof store.countConversations>
+) {
+  return store.countConversations(...args);
+}
+
 export async function ensureCodexGlobalConversation(
   ...args: Parameters<typeof store.ensureGlobalConversation>
 ) {
@@ -621,4 +617,30 @@ export async function deleteCodexConversationLocalRows(
   ...args: Parameters<typeof store.deleteConversationLocalRows>
 ) {
   return store.deleteConversationLocalRows(...args);
+}
+
+/**
+ * The chat forgets a Codex thread it is done with (archived by a reset or
+ * the cleanup worker, or abandoned by a recovery that could not replace it),
+ * if it still names that thread: its saved thread id, and what the thread
+ * had already read (the native read ledger). A chat that moved on to another
+ * thread keeps it. The caller holds the conversation's write lock.
+ */
+export async function forgetCodexThread(params: {
+  conversationKey: number;
+  threadId: string;
+  instanceID?: string;
+}): Promise<void> {
+  const summary = await store.getSummary(params.conversationKey);
+  if (String(summary?.providerSessionId || "").trim() !== params.threadId)
+    return;
+  await store.clearConversationSessionMetadata(
+    params.conversationKey,
+    params.threadId,
+    params.instanceID,
+  );
+  clearCodexNativeReadLedgerForConversation({
+    conversationKey: params.conversationKey,
+    instanceID: params.instanceID,
+  });
 }
