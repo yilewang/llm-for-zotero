@@ -83,13 +83,17 @@ import {
 } from "../../codexAuth/reasoningPrefs";
 import {
   getReaderChoicePref,
+  getReaderLevelPref,
   setReaderChoicePref,
+  setReaderLevelPref,
 } from "../../utils/readerChoicePrefs";
 import {
   decodeReaderSelection,
   isReaderRuntimeKey,
+  normalizeReaderLevel,
   normalizeStoredReaderSelection,
   READER_RUNTIME_KEYS,
+  type ReaderLevel,
   type ReaderRuntimeKey,
   type ReaderSelection,
   encodeReaderSelection,
@@ -566,9 +570,32 @@ const readerChoice = keyedSurfaceChoice<string>({
   normalize: normalizeStoredReaderSelection,
 });
 
+/**
+ * How hard each runtime's reader thinks: one level per runtime, Low by
+ * default, kept like the reader model it goes with.
+ */
+const readerLevel = keyedSurfaceChoice<string>({
+  name: "readerLevel",
+  normalizeKey: (key) => (isReaderRuntimeKey(key) ? key : null),
+  getPref: (key) =>
+    isReaderRuntimeKey(key)
+      ? getReaderLevelPref(key)
+      : normalizeReaderLevel(""),
+  getAllPrefs: () =>
+    Object.fromEntries(
+      READER_RUNTIME_KEYS.map((key) => [key, getReaderLevelPref(key)]),
+    ),
+  unset: normalizeReaderLevel(""),
+  setPref: (key, value) => {
+    if (isReaderRuntimeKey(key)) setReaderLevelPref(key, value);
+  },
+  normalize: normalizeReaderLevel,
+});
+
 export const surfaceChoices = {
   modelEntryId,
   readerChoice,
+  readerLevel,
   conversationSystem,
   claudeRuntimeModel,
   claudeReasoningMode,
@@ -606,6 +633,14 @@ export function getReaderSelectionForSurface(
   surface?: SelectionSurface,
 ): ReaderSelection | null {
   return decodeReaderSelection(readerChoice.get(runtime, surface));
+}
+
+/** The reader's thinking level the surface has for `runtime`. */
+export function getReaderLevelForSurface(
+  runtime: ReaderRuntimeKey,
+  surface?: SelectionSurface,
+): ReaderLevel {
+  return normalizeReaderLevel(readerLevel.get(runtime, surface));
 }
 
 export function setSelectedModelEntryForSurface(
@@ -752,6 +787,10 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
         encodeReaderSelection(selection),
         resolveSurface(),
       ),
+    getReaderLevel: (runtime: ReaderRuntimeKey): ReaderLevel =>
+      getReaderLevelForSurface(runtime, resolveSurface()),
+    setReaderLevel: (runtime: ReaderRuntimeKey, level: ReaderLevel) =>
+      readerLevel.set(runtime, level, resolveSurface()),
     getLastUsedRuntimeMode: () => lastUsedRuntimeMode.get(resolveSurface()),
     setLastUsedRuntimeMode: (mode: ChatRuntimeMode) =>
       lastUsedRuntimeMode.set(mode, resolveSurface()),

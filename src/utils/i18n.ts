@@ -1003,6 +1003,9 @@ const zhCN: Record<string, string> = {
   "Main Agent": "主代理",
   "Same as main agent": "与主代理相同",
   "Back to main agent": "返回主代理",
+  Thinking: "思考",
+  "Subagent thinking level": "子代理思考级别",
+  "This model has no thinking levels.": "此模型没有思考级别。",
   "Reads many papers in parallel for the main agent, for library-wide questions and full-paper reads. Pick a fast, low-cost model.":
     "为主代理并行阅读多篇论文，用于全库问题和整篇精读。建议选择快速、低成本的模型。",
   "Codex did not return any available models.": "Codex 未返回任何可用模型。",

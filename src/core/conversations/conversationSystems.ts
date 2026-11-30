@@ -112,6 +112,17 @@ export type RuntimeConversationSystemDescriptor = {
    * file, which the runtime reads itself, on the first send and on a retry.
    */
   localPdfFiles: boolean;
+  /**
+   * The most tokens of one tool result the runtime shows its model before it
+   * cuts the result or saves it to a file the model must read back; null
+   * when the runtime shows a long result whole. A sized tool view stays
+   * under it (`modelViewRoomTokens`).
+   * - Claude Code: its MCP output limit (`MAX_MCP_OUTPUT_TOKENS`, 25,000 by
+   *   default); a longer result goes to a file.
+   * - Codex: what its code mode prints of a value by default (10,000); the
+   *   model must print a longer value again in parts.
+   */
+  toolResultTokens: number | null;
 };
 
 export const RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS: Readonly<
@@ -131,6 +142,7 @@ export const RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS: Readonly<
     usageSource: "claude-code",
     engine: "external_turn_host",
     localPdfFiles: true,
+    toolResultTokens: 25_000,
   },
   codex: {
     system: "codex",
@@ -146,6 +158,7 @@ export const RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS: Readonly<
     usageSource: "codex",
     engine: "codex_app_server",
     localPdfFiles: true,
+    toolResultTokens: 10_000,
   },
   antigravity: {
     system: "antigravity",
@@ -162,6 +175,7 @@ export const RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS: Readonly<
     usageSource: "antigravity",
     engine: "external_turn_host",
     localPdfFiles: true,
+    toolResultTokens: null,
   },
 };
 

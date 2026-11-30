@@ -84,10 +84,11 @@ import {
   type FullReadPaperResult,
 } from "../../../shared/exhaustiveDocumentReader";
 import { getTurnPapersWithRoles } from "../../context/requestTurnPaperScope";
-import { createCodexAppServerExhaustiveReaderSession } from "../../../codexAppServer/exhaustiveReader";
-import { createClaudeBridgeExhaustiveReaderSession } from "../../../claudeCode/exhaustiveReader";
-import { createClaudeBridgeCompletion } from "../../../claudeCode/structuredCompletion";
-import { createCodexResponsesCompletion } from "../../../codexAppServer/readerCompletion";
+import {
+  buildFullReadModelView,
+  type PaperReadFullResult,
+} from "./fullReadModelView";
+import { modelViewRoomTokens } from "./modelViewRoom";
 import {
   ReaderCompletionError,
   limitReaderCompletion,
@@ -206,25 +207,6 @@ export type PaperReadFigureExtractionResult = {
   figures?: Array<Record<string, unknown>>;
   artifacts?: AgentToolArtifact[];
   warnings?: string[];
-};
-
-export type PaperReadFullResult = {
-  mode: "full";
-  status: "complete" | "partial" | "unreadable";
-  papers: (Omit<FullReadPaperResult, "exactEvidence"> & {
-    /** Each chunk with the citation id the host minted from its text. */
-    exactEvidence: (ExhaustiveSourceChunk & { quoteCitationId?: string })[];
-    displayLabel: string;
-  })[];
-  /** The records of those ids; the model sees the ids only. */
-  quoteCitations: QuoteCitation[];
-  coverageReceipt: FullReadCoverageReceipt;
-  synthesisContext: string;
-  warnings: string[];
-  /** The chosen reader failed for a configuration reason; main model read. */
-  readerFallback?: ReaderFallbackNote;
-  /** The model that read, when the user picked a reader model. */
-  reader?: { route: string; model: string };
 };
 
 /** Test seams for the reader a full read uses. */
@@ -2152,6 +2134,14 @@ function isDocumentMapOverview(result: Record<string, unknown>): boolean {
   );
 }
 
+function isFullReadResult(result: unknown): result is PaperReadFullResult {
+  return (
+    validateObject<Record<string, unknown>>(result) &&
+    result.mode === "full" &&
+    Array.isArray(result.papers)
+  );
+}
+
 function hidesQuoteCitationRecords(result: unknown): boolean {
   return (
     validateObject<Record<string, unknown>>(result) &&
@@ -2163,8 +2153,8 @@ function hidesQuoteCitationRecords(result: unknown): boolean {
 }
 
 /**
- * A targeted query read without its retrieval rows: `papers` lists the same
- * passages, grouped by paper, with their quote ids.
+ * A targeted read (query, pages or whole sections) without its flat rows:
+ * `papers` lists the same passages, grouped by paper, with their quote ids.
  */
 function withoutGroupedRetrievalRows(result: unknown): unknown {
   if (
@@ -3269,16 +3259,29 @@ export function createPaperReadTool(
       exposure: "model",
     },
     guidance: PAPER_READ_GUIDANCE,
+    // A full read is sized to the room the call has (the model's share of
+    // its input, and the calling runtime's tool-result limit); the whole
+    // result is stored for context_read to page.
+    buildModelView: (input, result, context) =>
+      input.mode === "full" && isFullReadResult(result)
+        ? buildFullReadModelView({
+            result,
+            roomTokens: modelViewRoomTokens(context),
+          })
+        : null,
     // A whole-sections, page or full read shows the model each passage's
     // citation id, not the citation records: they would repeat every
-    // passage's quote. Other reads show the records' model fields. A query
-    // read shows its passages once, grouped by paper with their quote ids,
-    // not also as the retrieval rows they were grouped from. The run's
-    // collector, the read observations and the panel read the whole result.
-    modelContent: (result) =>
-      hidesQuoteCitationRecords(result)
-        ? withoutDigestQuoteCitations(result)
-        : withModelQuoteCitations(withoutGroupedRetrievalRows(result)),
+    // passage's quote. Other reads show the records' model fields. A
+    // targeted read (query, pages or whole sections) shows its passages
+    // once, grouped by paper with their quote ids, not also as the rows they
+    // were grouped from. The run's collector, the read observations and the
+    // panel read the whole result.
+    modelContent: (result) => {
+      const grouped = withoutGroupedRetrievalRows(result);
+      return hidesQuoteCitationRecords(result)
+        ? withoutDigestQuoteCitations(grouped)
+        : withModelQuoteCitations(grouped);
+    },
     presentation: {
       label: "Read Paper",
       traceIcon: "library",
@@ -3655,10 +3658,9 @@ export function createPaperReadTool(
             "Exhaustive paper reading cannot run because a tool-free full-read backend is unavailable for this MCP scope. Use mode:'targeted', or start the request from a provider-backed chat that supports exhaustive reading.",
           );
         }
-        const nativeFullReadModel = `${context.request.model || ""}`.trim();
-        // The reader the user picked, if any. The plugin Agent always reads
-        // through the resolver; Codex and Claude Code keep their native
-        // sessions for the main model and use it only for a picked reader.
+        // The reader the user picked, if any; otherwise the resolver reads
+        // with the main model of the turn's runtime, through its own
+        // tool-free route and at the reader's reasoning level.
         const readerChoice = fullReadAnalyzer
           ? undefined
           : readerOptions.readerChoice
@@ -3671,35 +3673,14 @@ export function createPaperReadTool(
         const isNativeRuntime =
           context.request.authMode === "codex_app_server" ||
           context.request.exhaustiveReadBackend === "claude_bridge";
-        const useResolver =
-          !fullReadAnalyzer && (readerChoice !== undefined || !isNativeRuntime);
-        if (
-          !fullReadAnalyzer &&
-          !readerChoice &&
-          context.request.authMode === "codex_app_server" &&
-          (!nativeFullReadModel || nativeFullReadModel === "codex-app-server")
-        ) {
-          throw new Error(
-            "Exhaustive paper reading cannot run because the Codex tool-free full-read backend has no selected model.",
-          );
-        }
-        const useClaudeBridgeReader =
-          !fullReadAnalyzer &&
-          !useResolver &&
-          context.request.exhaustiveReadBackend === "claude_bridge";
-        if (useClaudeBridgeReader && !nativeFullReadModel) {
-          throw new Error(
-            "Exhaustive paper reading cannot run because the Claude tool-free full-read backend has no selected model.",
-          );
-        }
-        const resolvedReader = useResolver
-          ? resolveReaderWithFallback({
+        const resolvedReader = fullReadAnalyzer
+          ? null
+          : resolveReaderWithFallback({
               request: context.request,
               choice: readerChoice,
               llmCall: readerOptions.llmCall,
               factories: readerOptions.readerFactories,
-            })
-          : null;
+            });
         if (resolvedReader && !resolvedReader.resolution.ok) {
           throw new Error(
             `Exhaustive paper reading cannot run: ${resolvedReader.resolution.detail}`,
@@ -3712,10 +3693,6 @@ export function createPaperReadTool(
             pdfContext: await pdfService.ensurePaperContext(paperContext),
           });
         }
-        const inputTokenCap = Math.max(
-          2048,
-          Math.floor(Number(context.request.advanced?.inputTokenCap || 12000)),
-        );
         const resolverReader =
           resolvedReader && resolvedReader.resolution.ok
             ? resolvedReader.resolution.reader
@@ -3724,10 +3701,10 @@ export function createPaperReadTool(
         // ceiling; the synthesis that returns to the agent stays sized from
         // the agent's cap, so a large window does not grow it.
         const readerWindowTokens =
-          readerChoice && resolverReader
+          (readerChoice || isNativeRuntime) && resolverReader
             ? resolverReader.windowTokens
             : resolveModelInputTokenLimit(
-                nativeFullReadModel,
+                `${context.request.model || ""}`.trim(),
                 context.request.advanced?.inputTokenCap,
                 {
                   apiBase: context.request.apiBase,
@@ -3749,62 +3726,17 @@ export function createPaperReadTool(
                 : resolverReader,
             )
           : null;
-        const nativeReaderSession = useClaudeBridgeReader
-          ? createClaudeBridgeExhaustiveReaderSession({
-              model: nativeFullReadModel,
-              reasoning: context.request.reasoning,
-              complete: limitReaderCompletion(
-                createClaudeBridgeCompletion(),
-                hostReaderCallLimiter,
-              ),
-            })
-          : !fullReadAnalyzer &&
-              !useResolver &&
-              context.request.authMode === "codex_app_server"
-            ? createCodexAppServerExhaustiveReaderSession({
-                model: nativeFullReadModel,
-                reasoning: context.request.reasoning,
-                profileOverride: context.request.advanced?.profileOverride,
-                complete: limitReaderCompletion(
-                  createCodexResponsesCompletion({
-                    profileOverride: context.request.advanced?.profileOverride,
-                  }),
-                  hostReaderCallLimiter,
-                ),
-              })
-            : null;
-        const result = await (async () => {
-          try {
-            return await readDocumentsExhaustively({
-              papers: paperInputs,
-              question:
-                input.query ||
-                context.request.userText ||
-                "Read the full text.",
-              batchTokenBudget,
-              finalTokenBudget: Math.max(
-                1024,
-                Math.floor(inputTokenCap * 0.45),
-              ),
-              analyzeBatch:
-                fullReadAnalyzer ||
-                resolverAnalyzer ||
-                nativeReaderSession?.analyzeBatch,
-              signal: context.signal,
-              llm: {
-                model: context.request.model,
-                apiBase: context.request.apiBase,
-                apiKey: context.request.apiKey,
-                authMode: context.request.authMode,
-                providerProtocol: context.request.providerProtocol,
-                reasoning: context.request.reasoning,
-                profileOverride: context.request.advanced?.profileOverride,
-              },
-            });
-          } finally {
-            nativeReaderSession?.dispose();
-          }
-        })();
+        const result = await readDocumentsExhaustively({
+          papers: paperInputs,
+          question:
+            input.query || context.request.userText || "Read the full text.",
+          batchTokenBudget,
+          // paper_read shows the model the digests and chunks themselves
+          // (fullReadModelView.ts), not the reader's synthesis text.
+          finalTokenBudget: 256,
+          analyzeBatch: fullReadAnalyzer || resolverAnalyzer || undefined,
+          signal: context.signal,
+        });
         const fallbackNote = resolvedReader?.fallbackNote();
         const fullQuoteCitations: QuoteCitation[] = [];
         const output: PaperReadFullResult = {
@@ -3820,7 +3752,6 @@ export function createPaperReadTool(
           })),
           quoteCitations: mergeQuoteCitations(fullQuoteCitations),
           coverageReceipt: result.receipt,
-          synthesisContext: result.contextText,
           warnings: result.warnings,
           // The trace names who read when the user picked the reader.
           ...(readerChoice && resolverReader

@@ -119,9 +119,26 @@ export interface RuntimePermissionModeCatalog {
   configuredDefaultMode?: string;
 }
 
+/** A Claude Code reasoning effort level, lowest first. */
+export type RuntimeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+export function isRuntimeEffortLevel(
+  value: unknown,
+): value is RuntimeEffortLevel {
+  return (
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
+  );
+}
+
 export type StructuredCompletionRequest = {
   prompt: string;
   model?: string;
+  /** The effort the completion runs at; omitted: Claude Code's own default. */
+  effort?: RuntimeEffortLevel;
   timeoutMs: number;
   signal?: AbortSignal;
 };

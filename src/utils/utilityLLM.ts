@@ -21,6 +21,7 @@ import {
 } from "../modelCapabilities";
 import type { ReasoningLevel, ReasoningProvider } from "./reasoningProfiles";
 import type { ModelTurnOutcome } from "../shared/llm";
+import type { ReaderLevel } from "../shared/readerSelection";
 import {
   getAnthropicReasoningProfileForModel,
   getGeminiReasoningProfileForModel,
@@ -269,6 +270,12 @@ function buildReasoningPlan(params: {
   providerProtocol?: ProviderProtocol;
   profileOverride?: ModelProfileOverride;
   reasoning?: ReasoningConfig;
+  /**
+   * Levels to use, in order of preference, when no `reasoning` is
+   * configured: the first the model has wins; with none of them, the
+   * provider-safe level below.
+   */
+  preferredLevels?: readonly string[];
 }): UtilityReasoningPlan | null {
   const capabilities = getModelCapabilities({
     model: params.model,
@@ -314,6 +321,20 @@ function buildReasoningPlan(params: {
         )
       : undefined;
   if (configured && provider) return planForOption(configured, provider);
+  const preferred =
+    provider && !params.reasoning
+      ? params.preferredLevels
+          ?.map((level) =>
+            reasoning.options.find(
+              (option) =>
+                option.enabled !== false &&
+                !isDisabledOption(option) &&
+                normalize(option.id) === level,
+            ),
+          )
+          .find(Boolean)
+      : undefined;
+  if (preferred && provider) return planForOption(preferred, provider);
 
   // Anthropic's bounded utility requests never inherit a manual thinking
   // budget. Models that think when `thinking` is omitted get thinking off, or
@@ -523,3 +544,56 @@ export async function callUtilityLLM(
 }
 
 export { buildReasoningPlan as resolveUtilityReasoningPlan };
+
+/**
+ * The plan for a reader at `level` (the subagent's thinking level): Low is
+ * the provider-safe level (`buildReasoningPlan`'s own choice); Medium and
+ * High are that level, else the nearest lower one the model has, else the
+ * provider-safe level.
+ */
+export function resolveReaderReasoningPlan(
+  params: Omit<Parameters<typeof buildReasoningPlan>[0], "reasoning">,
+  level: ReaderLevel,
+): UtilityReasoningPlan | null {
+  const preferredLevels =
+    level === "high"
+      ? ["high", "medium", "low"]
+      : level === "medium"
+        ? ["medium", "low"]
+        : undefined;
+  return buildReasoningPlan({ ...params, preferredLevels });
+}
+
+/**
+ * Whether a reader on this model can think at a level the user picks: the
+ * model has a level besides off and a provider to send it to. A model whose
+ * levels are unknown has none, as a read sends it no level.
+ */
+export function modelHasReaderLevels(params: {
+  model: string;
+  apiBase?: string;
+  authMode?: ModelProviderAuthMode;
+  providerProtocol?: ProviderProtocol;
+  profileOverride?: ModelProfileOverride;
+}): boolean {
+  const capabilities = getModelCapabilities({
+    model: params.model,
+    apiBase: params.apiBase,
+    protocol:
+      params.providerProtocol ||
+      inferLegacyProviderProtocol({
+        authMode: params.authMode,
+        apiBase: params.apiBase,
+      }),
+    authMode: params.authMode,
+    profileOverride: params.profileOverride,
+  });
+  return (
+    Boolean(
+      providerForReasoning(capabilities.provider, params.providerProtocol),
+    ) &&
+    capabilities.reasoning.options.some(
+      (option) => option.enabled !== false && !isDisabledOption(option),
+    )
+  );
+}

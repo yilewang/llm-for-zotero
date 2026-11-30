@@ -13,6 +13,15 @@
  *
  * An explicit `choice` overrides the default; it is the seam a reader picker
  * plugs into. Nothing here reads preferences.
+ *
+ * A reader thinks at the level the user picked for it next to its model
+ * (`request.readerLevel`, Low when unset), never at the chat's: reading is
+ * bounded extraction for a later answer, and at the chat's level a chat set
+ * high spends most of a full read thinking. Low is the lowest level each
+ * route is known to accept: the turn model's and Codex's provider-safe level
+ * (none for a model whose levels are unknown), Claude Code's lowest effort,
+ * agy's lowest thinking level. Medium and High are that level, or the
+ * nearest lower one the model has.
  */
 import type {
   ReaderCompletion,
@@ -24,6 +33,13 @@ import {
   type UtilityReaderConfig,
 } from "../../utils/utilityReaderCompletion";
 import { createCodexResponsesCompletion } from "../../codexAppServer/readerCompletion";
+import { resolveReaderReasoningPlan } from "../../utils/utilityLLM";
+import {
+  normalizeReaderLevel,
+  type ReaderLevel,
+} from "../../shared/readerSelection";
+import { DEFAULT_CODEX_API_BASE } from "../../utils/llmClient";
+import type { ReasoningConfig } from "../../shared/llm";
 import { createClaudeBridgeCompletion } from "../../claudeCode/structuredCompletion";
 import {
   ANTIGRAVITY_DEFAULT_READER_MODEL,
@@ -35,6 +51,17 @@ import type { AgentRuntimeRequest } from "../types";
 
 /** The placeholder model name of a Codex chat with no model picked. */
 const CODEX_PLACEHOLDER_MODEL = "codex-app-server";
+
+/**
+ * `complete` at the reader's reasoning level, whatever level a caller asks
+ * for; `undefined` sends none, so the route reads at its own default.
+ */
+function atReaderReasoning(
+  complete: ReaderCompletion,
+  reasoning: ReasoningConfig | undefined,
+): ReaderCompletion {
+  return (prompt, options) => complete(prompt, { ...options, reasoning });
+}
 
 /** An explicit reader, as a picker would name it. */
 export type ReaderChoice =
@@ -79,6 +106,7 @@ export type ReaderRequest = Pick<
   | "advanced"
   | "runtimeContextBudget"
   | "exhaustiveReadBackend"
+  | "readerLevel"
 >;
 
 /** Test seams: each route's adapter factory. */
@@ -155,8 +183,12 @@ export function resolveReaderCompletion(params: {
   }
   const route = choice?.route || defaultReaderRoute(request);
   const model = `${choice?.model ?? request.model ?? ""}`.trim();
+  const level: ReaderLevel = normalizeReaderLevel(request.readerLevel);
 
   if (route === "codex_responses") {
+    const profileOverride = choice
+      ? undefined
+      : request.advanced?.profileOverride;
     if (!model || model === CODEX_PLACEHOLDER_MODEL) {
       return {
         ok: false,
@@ -168,13 +200,21 @@ export function resolveReaderCompletion(params: {
       reader: {
         route,
         model,
-        complete: factories.codexResponses
-          ? factories.codexResponses()
-          : createCodexResponsesCompletion({
-              profileOverride: choice
-                ? undefined
-                : request.advanced?.profileOverride,
-            }),
+        complete: atReaderReasoning(
+          factories.codexResponses
+            ? factories.codexResponses()
+            : createCodexResponsesCompletion({ profileOverride }),
+          resolveReaderReasoningPlan(
+            {
+              model,
+              apiBase: DEFAULT_CODEX_API_BASE,
+              authMode: "codex_auth",
+              providerProtocol: "codex_responses",
+              profileOverride,
+            },
+            level,
+          )?.reasoning,
+        ),
         windowTokens: choice
           ? registryWindowTokens(model, {
               authMode: "codex_auth",
@@ -198,9 +238,13 @@ export function resolveReaderCompletion(params: {
       reader: {
         route,
         model,
-        complete: factories.claudeBridge
-          ? factories.claudeBridge()
-          : createClaudeBridgeCompletion(),
+        complete: atReaderReasoning(
+          factories.claudeBridge
+            ? factories.claudeBridge()
+            : createClaudeBridgeCompletion(),
+          // Every Claude model Claude Code lists accepts these efforts.
+          { provider: "anthropic", level },
+        ),
         windowTokens: choice
           ? registryWindowTokens(model, { protocol: "anthropic_messages" })
           : registryWindowTokens(
@@ -220,9 +264,14 @@ export function resolveReaderCompletion(params: {
       reader: {
         route,
         model: agyModel,
-        complete: factories.antigravity
-          ? factories.antigravity()
-          : createAntigravityReaderCompletion(),
+        // agy reads the level as its thinking level, the nearest the model
+        // has (`readerCompletion.ts`).
+        complete: atReaderReasoning(
+          factories.antigravity
+            ? factories.antigravity()
+            : createAntigravityReaderCompletion(),
+          { provider: "gemini", level },
+        ),
         windowTokens: registryWindowTokens(
           agyModel,
           requestIdentity(request),
@@ -261,8 +310,25 @@ export function resolveReaderCompletion(params: {
     : request.runtimeContextBudget?.contextWindowTokens ||
       DEFAULT_INPUT_TOKEN_CAP;
   const maxOutputTokens = model
-    ? utilityReaderOutputCeiling({ ...config, model })
+    ? utilityReaderOutputCeiling({ ...config, model }, level)
     : undefined;
+  // Low leaves the level to the utility layer's provider-safe choice.
+  const reasoning =
+    level !== "low" && model
+      ? resolveReaderReasoningPlan(
+          {
+            model,
+            apiBase: config.apiBase,
+            authMode: config.authMode,
+            providerProtocol: config.providerProtocol,
+            profileOverride: config.profileOverride,
+          },
+          level,
+        )?.reasoning
+      : undefined;
+  const turnComplete = factories.turnModel
+    ? factories.turnModel(config)
+    : createUtilityReaderCompletion(config);
   // An unconfigured turn model still resolves: the utility layer reports it
   // as not configured on the first call, as digests always have.
   return {
@@ -270,9 +336,9 @@ export function resolveReaderCompletion(params: {
     reader: {
       route: "turn_model",
       model,
-      complete: factories.turnModel
-        ? factories.turnModel(config)
-        : createUtilityReaderCompletion(config),
+      complete: reasoning
+        ? atReaderReasoning(turnComplete, reasoning)
+        : turnComplete,
       windowTokens,
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     },

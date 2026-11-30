@@ -1075,6 +1075,11 @@ export type AgentRuntimeRequestInput = AgentRequest & {
    * model reads. Host-set; never decoded from tool arguments.
    */
   readerSelection?: import("../shared/readerSelection").ReaderSelection;
+  /**
+   * How hard the reader thinks, picked next to the reader model; absent
+   * reads as Low. Host-set; never decoded from tool arguments.
+   */
+  readerLevel?: import("../shared/readerSelection").ReaderLevel;
 };
 
 export type LegacyPaperContextField =

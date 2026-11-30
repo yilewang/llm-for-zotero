@@ -22,7 +22,11 @@ import type {
   RuntimeTurnStream,
   StructuredCompletionUsage,
 } from "../runtime.js";
-import { StructuredCompletionError } from "../runtime.js";
+import {
+  isRuntimeEffortLevel,
+  StructuredCompletionError,
+  type RuntimeEffortLevel,
+} from "../runtime.js";
 import { mapSdkMessageToProviderEvents } from "../event-mapper/map-sdk-message.js";
 import { createClaudeStepTracker } from "../event-mapper/claude-step-tracker.js";
 import { globalPermissionStore } from "../permissions/permission-store.js";
@@ -104,7 +108,6 @@ type ContextUsageSnapshot = {
   contextWindow?: number;
 };
 
-type RuntimeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 type EffortCapabilitySource = "sdk_explicit" | "heuristic" | "unknown";
 type PermissionEventSink = (event: ProviderEvent) => void;
 
@@ -962,15 +965,6 @@ function buildSubagentForegroundHooks(): {
   };
 }
 
-function isRuntimeEffortLevel(value: unknown): value is RuntimeEffortLevel {
-  return (
-    value === "low" ||
-    value === "medium" ||
-    value === "high" ||
-    value === "xhigh" ||
-    value === "max"
-  );
-}
 function effortRank(effort: RuntimeEffortLevel): number {
   return RUNTIME_EFFORT_ASCENDING.indexOf(effort);
 }
@@ -1489,6 +1483,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
             prompt: request.prompt,
             options: {
               model: request.model,
+              ...(request.effort ? { effort: request.effort } : {}),
               tools: [],
               mcpServers: {},
               strictMcpConfig: true,

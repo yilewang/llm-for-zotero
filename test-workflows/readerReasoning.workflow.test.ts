@@ -1,0 +1,327 @@
+/**
+ * paper_read mode:'full' reads a paper through the one host reader
+ * (`resolveReader.ts`) on every runtime, at the subagent's thinking level
+ * (`readerLevel`, picked next to the subagent model, Low by default), never
+ * at the chat's.
+ *
+ * - Low: the lowest level each route accepts: the provider-safe level the
+ *   model registry names (none for a model it does not know), Claude Code's
+ *   lowest effort, agy's lowest thinking level.
+ * - Medium and High: that level, or the nearest lower one the model has.
+ * - Claude Code's bridge receives the level as `effort`; agy as the model id
+ *   with its level (`gemini-4-neon-low`).
+ *
+ * The chat asks for xhigh in every case. Real Zotero items, PDFs and text
+ * extraction; the reader route is a scripted stub behind the resolver's own
+ * test seam, and the bridge is a scripted fetch.
+ */
+import { assert } from "chai";
+import { resolvedAgentRequest } from "../test/helpers/resolvedAgentRequest";
+import { ZoteroGateway } from "../src/agent/services/zoteroGateway";
+import { PdfService } from "../src/agent/services/pdfService";
+import { createPaperReadTool } from "../src/agent/tools/read/paperRead";
+import { createClaudeBridgeCompletion } from "../src/claudeCode/structuredCompletion";
+import type { ReaderAdapterFactories } from "../src/agent/reader/resolveReader";
+import { antigravityReaderModelId } from "../src/antigravity/readerCompletion";
+import type { AntigravityModelCatalog } from "../src/antigravity/modelCatalog";
+import type {
+  ReaderCompletion,
+  ReaderCompletionOptions,
+} from "../src/shared/readerCompletion";
+import type { AgentToolContext } from "../src/agent/types";
+import type {
+  WorkflowTestApi,
+  WorkflowTestFixture,
+} from "../src/modules/contextPanel/workflowTestTypes";
+
+declare const Zotero: any;
+
+const page = (topic: string) =>
+  Array.from(
+    { length: 20 },
+    (_, index) =>
+      `Sentence ${index + 1} reports the ${topic} of the head-direction recordings in plain detail.`,
+  ).join(" ");
+
+describe("workflow: the host reader reads at the reader's reasoning level", function () {
+  this.timeout(180000);
+  let api: WorkflowTestApi;
+  let fixture: WorkflowTestFixture;
+
+  before(async function () {
+    api = Zotero.LLMForZotero.api.workflowTest;
+    await api.reset();
+    fixture = await api.createPaperWithPdfFixture({
+      title: `Reader reasoning ${Date.now()}`,
+      pages: [`Abstract. ${page("aim")}`, `Results. ${page("results")}`],
+    });
+  });
+
+  after(async function () {
+    if (fixture) await api.cleanupFixture(fixture);
+    await api.reset();
+  });
+
+  /** A route stub that records each call's options and answers a digest. */
+  function recordingFactories() {
+    const calls: ReaderCompletionOptions[] = [];
+    const complete: ReaderCompletion = async (prompt, options) => {
+      calls.push(options);
+      const ids = Array.from(prompt.matchAll(/\[chunk (\d+)/g)).map((match) =>
+        Number(match[1]),
+      );
+      return {
+        text: JSON.stringify({
+          digest: "The recordings stayed stable for weeks.",
+          relevantChunkIds: ids,
+        }),
+      };
+    };
+    const factories: ReaderAdapterFactories = {
+      turnModel: () => complete,
+      codexResponses: () => complete,
+      claudeBridge: () => complete,
+      antigravity: () => complete,
+    };
+    return { calls, factories };
+  }
+
+  async function fullRead(
+    factories: ReaderAdapterFactories,
+    request: Record<string, unknown>,
+  ): Promise<any> {
+    const tool = createPaperReadTool(
+      new PdfService(),
+      {} as never,
+      {} as never,
+      new ZoteroGateway(),
+      undefined,
+      undefined,
+      { readerFactories: factories },
+    );
+    const validated = tool.validate!({
+      mode: "full",
+      targets: [{ itemId: fixture.parentItemId }],
+    });
+    assert.isTrue(validated.ok, JSON.stringify(validated));
+    if (!validated.ok) throw new Error("invalid input");
+    const resolved = resolvedAgentRequest({
+      conversationKey: 0,
+      mode: "agent",
+      userText: "Summarize this paper.",
+      libraryID: Zotero.Libraries.userLibraryID,
+    });
+    Object.assign(resolved, {
+      executionContext: { permissionOwner: "external_runtime" },
+      ...request,
+    });
+    return tool.execute(validated.value, {
+      request: resolved,
+      item: null,
+      currentAnswerText: "",
+      modelName: "workflow",
+    } as unknown as AgentToolContext);
+  }
+
+  const codexRequest = (model: string) => ({
+    model,
+    authMode: "codex_app_server",
+    providerProtocol: "codex_responses",
+    exhaustiveReadBackend: "codex_responses",
+    reasoning: { provider: "openai", level: "xhigh" },
+  });
+
+  it("Codex reads at the registry's level for the Codex login, not the chat's xhigh", async function () {
+    const { calls, factories } = recordingFactories();
+    const result = await fullRead(factories, codexRequest("gpt-6-astra"));
+    assert.equal(result.status, "complete", JSON.stringify(result.warnings));
+    assert.isNotEmpty(calls, "the full read went through the host reader");
+    for (const call of calls) {
+      assert.equal(call.model, "gpt-6-astra");
+      assert.deepEqual(call.reasoning, { provider: "openai", level: "low" });
+    }
+  });
+
+  it("Codex sends no level for a model the registry does not know", async function () {
+    const { calls, factories } = recordingFactories();
+    const result = await fullRead(factories, codexRequest("gpt-workflow"));
+    assert.equal(result.status, "complete", JSON.stringify(result.warnings));
+    assert.isNotEmpty(calls);
+    for (const call of calls) assert.isUndefined(call.reasoning);
+  });
+
+  it("Claude Code reads at its lowest effort, not the chat's xhigh", async function () {
+    const { calls, factories } = recordingFactories();
+    const result = await fullRead(factories, {
+      model: "opus",
+      authMode: "api_key",
+      providerProtocol: "anthropic_messages",
+      exhaustiveReadBackend: "claude_bridge",
+      reasoning: { provider: "anthropic", level: "xhigh" },
+    });
+    assert.equal(result.status, "complete", JSON.stringify(result.warnings));
+    assert.isNotEmpty(calls);
+    for (const call of calls) {
+      assert.equal(call.model, "opus");
+      assert.deepEqual(call.reasoning, { provider: "anthropic", level: "low" });
+    }
+  });
+
+  it("Codex and Claude Code read at the subagent level the user picked", async function () {
+    const codex = recordingFactories();
+    await fullRead(codex.factories, {
+      ...codexRequest("gpt-6-astra"),
+      readerLevel: "high",
+    });
+    assert.isNotEmpty(codex.calls);
+    for (const call of codex.calls)
+      assert.deepEqual(call.reasoning, { provider: "openai", level: "high" });
+
+    const claude = recordingFactories();
+    await fullRead(claude.factories, {
+      model: "opus",
+      authMode: "api_key",
+      providerProtocol: "anthropic_messages",
+      exhaustiveReadBackend: "claude_bridge",
+      reasoning: { provider: "anthropic", level: "xhigh" },
+      readerLevel: "medium",
+    });
+    assert.isNotEmpty(claude.calls);
+    for (const call of claude.calls)
+      assert.deepEqual(call.reasoning, {
+        provider: "anthropic",
+        level: "medium",
+      });
+  });
+
+  it("Antigravity reads at the subagent level, Low by default", async function () {
+    const request = {
+      model: "gemini-4-neon",
+      exhaustiveReadBackend: "antigravity_session",
+      reasoning: { provider: "gemini", level: "xhigh" },
+    };
+    for (const [level, expected] of [
+      [undefined, "low"],
+      ["high", "high"],
+    ] as const) {
+      const { calls, factories } = recordingFactories();
+      const result = await fullRead(factories, {
+        ...request,
+        ...(level ? { readerLevel: level } : {}),
+      });
+      assert.equal(result.status, "complete", JSON.stringify(result.warnings));
+      assert.isNotEmpty(calls);
+      for (const call of calls)
+        assert.equal(call.reasoning?.level, expected, String(level));
+    }
+  });
+
+  it("the plugin Agent's reader reads at the picked level, and Low leaves it to the provider-safe level", async function () {
+    const request = {
+      model: "gpt-5",
+      apiBase: "https://api.openai.com/v1",
+      apiKey: "workflow-key",
+      authMode: "api_key",
+      providerProtocol: "openai_responses",
+      reasoning: { provider: "openai", level: "xhigh" },
+    };
+    const high = recordingFactories();
+    await fullRead(high.factories, { ...request, readerLevel: "high" });
+    assert.isNotEmpty(high.calls);
+    for (const call of high.calls)
+      assert.deepEqual(call.reasoning, { provider: "openai", level: "high" });
+    const low = recordingFactories();
+    await fullRead(low.factories, request);
+    assert.isNotEmpty(low.calls);
+    for (const call of low.calls) assert.isUndefined(call.reasoning);
+  });
+
+  it("agy reads at its lowest level for Low, and at the nearest lower level it has", function () {
+    const catalog: AntigravityModelCatalog = {
+      models: [
+        {
+          id: "gemini-4-neon",
+          name: "Neon",
+          thoughtLevels: ["low", "medium", "high", "xhigh"].map((value) => ({
+            value,
+            name: value,
+          })),
+        },
+        {
+          id: "gemini-two",
+          name: "Two",
+          thoughtLevels: ["low", "medium"].map((value) => ({
+            value,
+            name: value,
+          })),
+        },
+        { id: "orchestrator", name: "Orchestrator", thoughtLevels: [] },
+      ],
+      modelIds: [
+        "gemini-4-neon-low",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh",
+        "gemini-two-low",
+        "gemini-two-medium",
+        "orchestrator",
+      ],
+      defaultModel: "gemini-4-neon",
+      defaultThoughtLevel: "high",
+    };
+    assert.equal(
+      antigravityReaderModelId(catalog, "gemini-4-neon", "low"),
+      "gemini-4-neon-low",
+    );
+    assert.equal(
+      antigravityReaderModelId(catalog, "gemini-4-neon", "medium"),
+      "gemini-4-neon-medium",
+    );
+    assert.equal(
+      antigravityReaderModelId(catalog, "gemini-two", "high"),
+      "gemini-two-medium",
+      "the nearest lower level",
+    );
+    assert.equal(
+      antigravityReaderModelId(catalog, "", "low"),
+      "gemini-4-neon-low",
+      "agy's own model when the chat names none",
+    );
+    assert.equal(
+      antigravityReaderModelId(catalog, "orchestrator", "high"),
+      "",
+      "a model with no levels keeps its own",
+    );
+    assert.equal(antigravityReaderModelId(null, "gemini-4-neon", "low"), "");
+  });
+
+  it("the Claude bridge completion sends an effort Claude Code has, and none for another level", async function () {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = (async (url: string, init?: { body?: string }) => {
+      if (url.endsWith("/healthz")) {
+        return new Response(
+          JSON.stringify({ capabilities: ["structured_completion_v1"] }),
+        );
+      }
+      bodies.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(JSON.stringify({ text: "{}" }));
+    }) as unknown as typeof fetch;
+    const complete = createClaudeBridgeCompletion({
+      bridgeUrl: () => "http://127.0.0.1:1",
+      fetchImpl,
+    });
+    await complete("Read", {
+      model: "opus",
+      reasoning: { provider: "anthropic", level: "low" },
+    });
+    await complete("Read", {
+      model: "opus",
+      reasoning: { provider: "anthropic", level: "minimal" },
+    });
+    await complete("Read", { model: "opus" });
+    assert.deepEqual(
+      bodies.map((body) => body.effort),
+      ["low", undefined, undefined],
+    );
+  });
+});

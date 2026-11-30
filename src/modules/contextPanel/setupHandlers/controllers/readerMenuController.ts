@@ -1,15 +1,16 @@
 /**
  * The subagent half of the composer's model menu.
  *
- * The menu opens on two cards: a small card on top naming the subagent, and
- * below it the chat model list. The subagent is the model that reads papers
- * for the chat model (digests and full reads; the code calls it the reader).
- * Clicking that
- * card turns the menu into one card for the subagent: a back row in its own
- * header, a short explanation, then "Same as main agent", the runtime's own
- * models (Codex, Claude Code) and the configured API models grouped by
- * provider. One subagent is kept per runtime; picking one goes back to the
- * first page.
+ * The menu opens on two cards: a small card on top naming the subagent and
+ * its thinking level, and below it the chat model list. The subagent is the
+ * model that reads papers for the chat model (digests and full reads; the
+ * code calls it the reader). Clicking that card turns the menu into one card
+ * for the subagent: a back row in its own header, a short explanation, the
+ * thinking level (Low, Medium, High; greyed out for a model without levels),
+ * then "Same as main agent", the runtime's own models (Codex, Claude Code)
+ * and the configured API models grouped by provider. One subagent and one
+ * level are kept per runtime; picking a model goes back to the first page,
+ * picking a level stays on the subagent page.
  *
  * This module only builds the DOM and reads or writes the selection through
  * its dependencies. The button itself never shows the subagent; only its
@@ -19,7 +20,9 @@ import { t } from "../../../../utils/i18n";
 import { createElement } from "../../../../utils/domHelpers";
 import type { RuntimeModelEntry } from "../../../../utils/modelProviders";
 import {
+  READER_LEVELS,
   sameReaderSelection,
+  type ReaderLevel,
   type ReaderRuntimeKey,
   type ReaderSelection,
 } from "../../../../shared/readerSelection";
@@ -89,6 +92,12 @@ export function describeReaderSelection(params: {
   };
 }
 
+const READER_LEVEL_LABELS: Record<ReaderLevel, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+};
+
 /** The tooltip line, e.g. "Subagent: Codex · gpt-6.1-sol". */
 export function formatReaderTooltipLine(
   description: ReaderDescription | null,
@@ -120,6 +129,16 @@ export type ReaderMenuDeps = {
   onPageChange: (page: ReaderMenuPage) => void;
   /** Called after a subagent was picked; refreshes the button tooltip. */
   onPick: () => void;
+  /** The subagent's thinking level for a runtime. */
+  getLevel: (runtime: ReaderRuntimeKey) => ReaderLevel;
+  setLevel: (runtime: ReaderRuntimeKey, level: ReaderLevel) => void;
+  /** Whether the subagent (null: the main agent's model) has levels. */
+  hasLevels: (
+    runtime: ReaderRuntimeKey,
+    selection: ReaderSelection | null,
+  ) => boolean;
+  /** Called after a level was picked; rebuilds the menu in place. */
+  onLevelChange: () => void;
 };
 
 export function createReaderMenuController(deps: ReaderMenuDeps) {
@@ -138,6 +157,65 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
       !deps.getApiEntries().some((entry) => entry.entryId === stored.entryId)
       ? null
       : stored;
+  };
+
+  /** The level as the menu shows it; a dash for a model without levels. */
+  const levelLabel = (): string => {
+    const runtime = deps.getRuntime();
+    return deps.hasLevels(runtime, shownSelection())
+      ? t(READER_LEVEL_LABELS[deps.getLevel(runtime)])
+      : "—";
+  };
+
+  /**
+   * The thinking level: a small grey label over a Low / Medium / High
+   * switch, greyed out with a note for a model without levels.
+   */
+  const appendLevelSwitch = (menu: HTMLDivElement) => {
+    const doc = deps.doc;
+    const runtime = deps.getRuntime();
+    const enabled = deps.hasLevels(runtime, shownSelection());
+    const current = deps.getLevel(runtime);
+    const wrap = createElement(doc, "div", "llm-model-menu-level");
+    wrap.appendChild(
+      createElement(doc, "span", "llm-model-menu-level-label", {
+        textContent: t("Thinking"),
+      }),
+    );
+    const group = createElement(doc, "div", "llm-model-menu-level-switch");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", t("Subagent thinking level"));
+    for (const level of READER_LEVELS) {
+      const on = enabled && level === current;
+      const button = createElement(
+        doc,
+        "button",
+        "llm-model-menu-level-option",
+        { type: "button", textContent: t(READER_LEVEL_LABELS[level]) },
+      ) as HTMLButtonElement;
+      button.dataset.readerLevel = level;
+      button.disabled = !enabled;
+      button.setAttribute("aria-pressed", on ? "true" : "false");
+      button.classList.toggle("llm-model-menu-level-option-on", on);
+      button.addEventListener("click", (event: Event) => {
+        if (!deps.isPrimaryPointerEvent(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (level === deps.getLevel(runtime)) return;
+        deps.setLevel(runtime, level);
+        deps.onLevelChange();
+      });
+      group.appendChild(button);
+    }
+    wrap.appendChild(group);
+    if (!enabled)
+      wrap.appendChild(
+        createElement(doc, "span", "llm-model-menu-level-note", {
+          textContent: t("This model has no thinking levels."),
+        }),
+      );
+    menu.appendChild(wrap);
+    menu.appendChild(createElement(doc, "div", "llm-model-menu-divider"));
   };
 
   /** A menu card: the bordered, rounded box the menu's parts sit in. */
@@ -171,15 +249,21 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
       runtimeEntries: deps.getRuntimeEntries(),
     });
     const text = createElement(doc, "span", "llm-model-menu-subagent-text");
+    const value = createElement(doc, "span", "llm-model-menu-subagent-value", {
+      textContent: description
+        ? description.modelLabel
+        : t("Same as main agent"),
+    });
+    value.appendChild(
+      createElement(doc, "span", "llm-model-menu-subagent-level", {
+        textContent: ` · ${levelLabel()}`,
+      }),
+    );
     text.append(
       createElement(doc, "span", "llm-model-menu-subagent-label", {
         textContent: t("Subagent"),
       }),
-      createElement(doc, "span", "llm-model-menu-subagent-value", {
-        textContent: description
-          ? description.modelLabel
-          : t("Same as main agent"),
-      }),
+      value,
     );
     const chevron = createElement(
       doc,
@@ -280,6 +364,7 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
         ),
       }),
     );
+    appendLevelSwitch(menu);
     appendOption(menu, {
       label: t("Same as main agent"),
       selected: !selection,

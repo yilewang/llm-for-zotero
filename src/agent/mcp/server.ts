@@ -1,5 +1,8 @@
 import { resolveAgentToolPresentationLabel } from "../toolPresentation";
-import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import {
+  getRuntimeConversationSystemDescriptor,
+  type RuntimeConversationSystem,
+} from "../../core/conversations/conversationSystems";
 import { noteHtmlToModelText } from "../../services/notes/noteRendering";
 import { NOTE_EMBED_PLACEHOLDER_GUIDANCE } from "../../utils/noteEmbeds";
 import { createJournalId } from "../store/changeJournal";
@@ -28,6 +31,8 @@ import type { ReasoningConfig } from "../../shared/llm";
 import {
   decodeReaderSelection,
   encodeReaderSelection,
+  normalizeReaderLevel,
+  type ReaderLevel,
   type ReaderSelection,
 } from "../../shared/readerSelection";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
@@ -262,6 +267,33 @@ const MCP_GUIDANCE_TOOL_NAMES = new Set<string>([
 ]);
 const CURATED_WRITE_TOOL_NAMES = new Set<string>(ZOTERO_MCP_WRITE_TOOL_NAMES);
 /**
+ * Tools a client should load up front. Claude Code otherwise defers every
+ * MCP tool behind its tool search, so a paper question spends one model
+ * round loading paper_read before it can read anything.
+ */
+const MCP_ALWAYS_LOADED_TOOL_NAMES = new Set<string>(["paper_read"]);
+/**
+ * The characters of one result Claude Code keeps in its model's context for
+ * a tool whose results are sized to Claude Code's tool-result limit
+ * (`toolResultTokens`, at about 4 characters a token). Claude Code saves a
+ * longer MCP result to a file the model must read back in another round,
+ * and for a tool that names no size, a result over 50,000 characters: a
+ * sized view under the token limit could still cross that.
+ */
+const CLAUDE_CODE_SIZED_RESULT_CHARS =
+  (getRuntimeConversationSystemDescriptor("claude_code").toolResultTokens ??
+    0) * 4;
+/** Tools that page what their sized view leaves out. */
+function sizesMcpResults(
+  toolRegistry: AgentToolRegistry,
+  name: string,
+): boolean {
+  return (
+    name === "context_read" ||
+    Boolean(toolRegistry.getTool(name)?.buildModelView)
+  );
+}
+/**
  * MCP-only descriptions for tools whose in-plugin description routes through
  * a tool the MCP catalog excludes (see the note above), or
  * promises a review MCP has no channel for (MCP_REFUSED_TOOL_ARGUMENTS).
@@ -487,6 +519,8 @@ type ZoteroMcpScopeMetadata = {
    * builders; absent means the main model reads.
    */
   readerSelection?: ReaderSelection;
+  /** The reader's thinking level for this runtime; absent reads as Low. */
+  readerLevel?: ReaderLevel;
 };
 
 export type ZoteroMcpPaperScopeInput =
@@ -1104,6 +1138,9 @@ function normalizeActiveScope(
     readerSelection:
       decodeReaderSelection(encodeReaderSelection(scope.readerSelection)) ||
       undefined,
+    readerLevel: scope.readerLevel
+      ? normalizeReaderLevel(scope.readerLevel)
+      : undefined,
   };
   if (scope.turnPaperScope) {
     return {
@@ -1776,6 +1813,22 @@ function withoutFullPaperReadMode(schema: object): object {
   };
 }
 
+/** The client hints of a listed tool, if it has any. */
+function mcpToolMeta(
+  toolRegistry: AgentToolRegistry,
+  name: string,
+): Pick<McpToolDefinition, "_meta"> {
+  const meta: NonNullable<McpToolDefinition["_meta"]> = {
+    ...(MCP_ALWAYS_LOADED_TOOL_NAMES.has(name)
+      ? { "anthropic/alwaysLoad": true }
+      : {}),
+    ...(sizesMcpResults(toolRegistry, name)
+      ? { "anthropic/maxResultSizeChars": CLAUDE_CODE_SIZED_RESULT_CHARS }
+      : {}),
+  };
+  return Object.keys(meta).length ? { _meta: meta } : {};
+}
+
 function handleToolsList(
   toolRegistry: AgentToolRegistry,
   scope: ZoteroMcpActiveScope | null,
@@ -1824,6 +1877,7 @@ function handleToolsList(
         ),
         inputSchema: schema,
         annotations: getMcpToolAnnotations(name, executionClass),
+        ...mcpToolMeta(toolRegistry, name),
       };
     });
   return { tools };
@@ -2269,6 +2323,7 @@ function createToolContext(
       ? [...scope.attachedConversationScope]
       : undefined,
     exhaustiveReadBackend,
+    ...(scope?.readerLevel ? { readerLevel: scope.readerLevel } : {}),
     ...(scope?.readerSelection
       ? { readerSelection: scope.readerSelection }
       : {}),

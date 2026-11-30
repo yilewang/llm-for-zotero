@@ -54,6 +54,16 @@ export type McpToolDefinition = {
     openWorldHint?: boolean;
     destructiveHint?: boolean;
   };
+  /**
+   * Client hints. `anthropic/alwaysLoad`: Claude Code puts the tool in the
+   * prompt at once instead of behind its tool search.
+   * `anthropic/maxResultSizeChars`: the longest result Claude Code keeps in
+   * its model's context before saving it to a file.
+   */
+  _meta?: {
+    "anthropic/alwaysLoad"?: boolean;
+    "anthropic/maxResultSizeChars"?: number;
+  };
 };
 
 export type McpToolsListResult = {

@@ -40,6 +40,32 @@ describe("isolated semantic completion", () => {
     expect(options.resume).toBeUndefined();
     expect(closed).toBe(true);
   });
+  it("reads at the effort the host asked for, and at Claude Code's own when it asked for none", async () => {
+    const seen: unknown[] = [];
+    const client = new ClaudeAgentSdkRuntimeClient({
+      queryImpl: ((input: any) => {
+        seen.push(input.options.effort);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "result", subtype: "success", result: "{}" };
+          },
+          close() {},
+        };
+      }) as any,
+    });
+    await client.completeStructured({
+      prompt: "Read",
+      model: "opus",
+      effort: "low",
+      timeoutMs: 1000,
+    });
+    await client.completeStructured({
+      prompt: "Read",
+      model: "opus",
+      timeoutMs: 1000,
+    });
+    expect(seen).toEqual(["low", undefined]);
+  });
   it("cancels promptly even when the SDK iterator stops responding", async () => {
     const controller = new AbortController();
     let closed = false;

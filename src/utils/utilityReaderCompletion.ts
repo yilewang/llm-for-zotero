@@ -4,9 +4,10 @@ import {
 } from "../shared/readerCompletion";
 import {
   callUtilityLLM,
-  resolveUtilityReasoningPlan,
+  resolveReaderReasoningPlan,
   type UtilityLLMParams,
 } from "./utilityLLM";
+import type { ReaderLevel } from "../shared/readerSelection";
 import { getModelOutputTokenLimit } from "../modelCapabilities";
 
 /** The provider a turn-model reader calls: the chat's own connection. */
@@ -82,14 +83,18 @@ export function createUtilityReaderCompletion(
  */
 export function utilityReaderOutputCeiling(
   config: Omit<UtilityReaderConfig, "llmCall" | "apiKey"> & { model: string },
+  level: ReaderLevel = "low",
 ): number | undefined {
-  const plan = resolveUtilityReasoningPlan({
-    model: config.model,
-    apiBase: config.apiBase,
-    authMode: config.authMode,
-    providerProtocol: config.providerProtocol,
-    profileOverride: config.profileOverride,
-  });
+  const plan = resolveReaderReasoningPlan(
+    {
+      model: config.model,
+      apiBase: config.apiBase,
+      authMode: config.authMode,
+      providerProtocol: config.providerProtocol,
+      profileOverride: config.profileOverride,
+    },
+    level,
+  );
   if (!plan) return undefined;
   const limit = getModelOutputTokenLimit(config.model, {
     apiBase: config.apiBase,

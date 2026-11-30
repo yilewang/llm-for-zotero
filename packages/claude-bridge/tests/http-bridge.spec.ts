@@ -136,6 +136,40 @@ describe("http bridge server", () => {
     }
   });
 
+  it("passes the host's reader effort through, and refuses an effort Claude Code has no level for", async () => {
+    const efforts: unknown[] = [];
+    const runtimeClient: ClaudeCodeRuntimeClient = {
+      async startTurn() {
+        return { runId: "fixture", events: providerEvents([]) };
+      },
+      async completeStructured(request) {
+        efforts.push(request.effort);
+        return { text: "{}" };
+      },
+    };
+    const base = new ClaudeCodeRuntimeAdapter({
+      runtimeClient,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    const server = await startHttpBridgeServer({
+      adapter: new Llm4ZoteroAgentBackendAdapter({ adapter: base }),
+    });
+    const post = (body: Record<string, unknown>) =>
+      fetch(`http://${server.host}:${server.port}/structured-completion`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Read", ...body }),
+      });
+    try {
+      expect((await post({ effort: "low" })).status).toBe(200);
+      expect((await post({})).status).toBe(200);
+      expect((await post({ effort: "lowest" })).status).toBe(400);
+      expect(efforts).toEqual(["low", undefined]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("answers a provider rate limit with 429 and other failures with 500, and passes usage through", async () => {
     let mode: "usage" | "rate" | "fail" = "usage";
     const runtimeClient: ClaudeCodeRuntimeClient = {

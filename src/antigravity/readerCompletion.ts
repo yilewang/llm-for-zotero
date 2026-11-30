@@ -12,9 +12,16 @@
  * runs a failed paper again later). One agy process serves parallel reads,
  * each in its own session.
  *
+ * The read runs at the reader's thinking level (`options.reasoning.level`,
+ * the subagent level the user picked): Low is the model's lowest thinking
+ * level, Medium and High that level or the nearest lower one it has. agy's
+ * own default is High, which a read does not need.
+ *
  * Measured on agy 1.5.17 (2026-11-28): a session opens in about 0.6 s and a
  * 100,000-character paper reads in 4 to 9 s, four in parallel, with no tool
- * requests.
+ * requests. Measured 2026-11-30 on a 90,000-character paper: gemini-4-neon
+ * read it in 49 to 64 s at agy's default level and 32 s at Low;
+ * gemini-3.8-flash in 8 s at Low.
  */
 import type {
   ReaderCompletion,
@@ -32,7 +39,11 @@ import {
   holdAgyProcess,
   type AgyLaunchOptions,
 } from "./agyProcess";
-import { ANTIGRAVITY_MODEL_OPTION_ID } from "./modelCatalog";
+import {
+  ANTIGRAVITY_MODEL_OPTION_ID,
+  buildAntigravityModelCatalog,
+  type AntigravityModelCatalog,
+} from "./modelCatalog";
 import { getAntigravityBinaryPathPref } from "./prefs";
 
 /**
@@ -136,7 +147,14 @@ async function readOnce(
   options.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const model = options.model.trim();
-    if (model && model !== ANTIGRAVITY_DEFAULT_READER_MODEL)
+    const picked = model && model !== ANTIGRAVITY_DEFAULT_READER_MODEL;
+    const levelled = antigravityReaderModelId(
+      buildAntigravityModelCatalog(session),
+      picked ? model : "",
+      String(options.reasoning?.level || "low"),
+    );
+    if (levelled) await client.setModel(sessionId, levelled);
+    else if (picked)
       await client.setConfigOption(
         sessionId,
         ANTIGRAVITY_MODEL_OPTION_ID,
@@ -167,4 +185,35 @@ async function readOnce(
     stopUpdates();
     await client.closeSession(sessionId).catch(() => undefined);
   }
+}
+
+const READER_LEVEL_ORDER = ["low", "medium", "high"];
+
+/**
+ * The model id, level included (`gemini-4-neon-low`), a read at `level` asks
+ * agy for: `model` (agy's own default when empty) at its lowest thinking
+ * level for Low, else at `level` or the nearest lower level it has. Empty
+ * when agy lists no levels for the model: the read keeps the model's own.
+ */
+export function antigravityReaderModelId(
+  catalog: AntigravityModelCatalog | null,
+  model: string,
+  level: string,
+): string {
+  if (!catalog) return "";
+  const id = model || catalog.defaultModel;
+  const levels =
+    catalog.models
+      .find((entry) => entry.id === id)
+      ?.thoughtLevels.map((entry) => entry.value) || [];
+  if (!levels.length) return "";
+  const wanted = READER_LEVEL_ORDER.indexOf(level);
+  const chosen =
+    wanted <= 0
+      ? levels[0]
+      : READER_LEVEL_ORDER.slice(0, wanted + 1)
+          .reverse()
+          .find((candidate) => levels.includes(candidate)) || levels[0];
+  const levelled = `${id}-${chosen}`;
+  return catalog.modelIds.includes(levelled) ? levelled : "";
 }

@@ -27,6 +27,10 @@ declare namespace _ZoteroTypes {
       "readerChoiceCodex": string;
       "readerChoiceClaude": string;
       "readerChoiceAntigravity": string;
+      "readerLevelAgent": string;
+      "readerLevelCodex": string;
+      "readerLevelClaude": string;
+      "readerLevelAntigravity": string;
       "systemPrompt": string;
       "showPopupAddText": boolean;
       "showPopupInlineAsk": boolean;

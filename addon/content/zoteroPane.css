@@ -18316,6 +18316,76 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   white-space: normal;
   user-select: none;
 }
+/* The subagent's thinking level on the first page, after its model. */
+.llm-model-menu-subagent-level {
+  color: var(--fill-secondary);
+}
+/* The subagent page's thinking level: a small grey label over a Low /
+ * Medium / High switch, then a line before the models. */
+.llm-model-menu-level {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 10px 8px;
+}
+.llm-model-menu-level-label {
+  font-size: calc(9.5px * var(--llm-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--fill-secondary);
+  user-select: none;
+}
+.llm-model-menu-level-switch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+  border-radius: 8px;
+  background: var(--fill-quinary);
+}
+/* The id outranks `.llm-actions button` (width: auto; line-height: 1). */
+#llm-model-menu .llm-model-menu-level-option {
+  appearance: none;
+  -moz-appearance: none;
+  min-width: 0;
+  margin: 0;
+  padding: 5px 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--fill-secondary);
+  font: inherit;
+  font-size: calc(10.5px * var(--llm-font-scale, 1));
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+}
+#llm-model-menu .llm-model-menu-level-option:hover:not(:disabled) {
+  color: var(--fill-primary);
+}
+#llm-model-menu .llm-model-menu-level-option-on {
+  border-color: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+  background: var(--material-background, #fff);
+  color: var(--fill-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+#llm-model-menu .llm-model-menu-level-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#llm-model-menu .llm-model-menu-level-note {
+  contain: inline-size;
+  white-space: normal;
+  font-size: calc(9.5px * var(--llm-font-scale, 1));
+  line-height: 1.35;
+  color: var(--fill-tertiary);
+}
+.llm-model-menu-divider {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+}
 
 .llm-model-option:hover:not(:disabled),
 .llm-reasoning-option:hover:not(:disabled) {

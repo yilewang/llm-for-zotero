@@ -5,7 +5,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Llm4ZoteroAgentBackendAdapter } from "../bridge/llm4zotero-agent-backend-adapter.js";
-import { StructuredCompletionError } from "../runtime.js";
+import { isRuntimeEffortLevel, StructuredCompletionError } from "../runtime.js";
 import type {
   Llm4ZoteroAgentEvent,
   Llm4ZoteroRunActionRequest,
@@ -471,10 +471,12 @@ export async function startHttpBridgeServer(
           !body ||
           typeof body.prompt !== "string" ||
           !body.prompt.trim() ||
-          (body.model !== undefined && typeof body.model !== "string")
+          (body.model !== undefined && typeof body.model !== "string") ||
+          (body.effort !== undefined && !isRuntimeEffortLevel(body.effort))
         ) {
           sendJson(res, 400, {
-            error: "A prompt and optional model are required",
+            error:
+              "A prompt, an optional model and an optional effort are required",
           });
           return;
         }
@@ -485,6 +487,9 @@ export async function startHttpBridgeServer(
           const result = await options.adapter.completeStructured({
             prompt: body.prompt,
             model: body.model as string | undefined,
+            ...(isRuntimeEffortLevel(body.effort)
+              ? { effort: body.effort }
+              : {}),
             timeoutMs: Math.min(
               300000,
               Math.max(1000, Number(body.timeoutMs) || 20000),
