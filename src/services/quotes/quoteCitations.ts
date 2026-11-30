@@ -92,8 +92,12 @@ const MAX_ADJACENT_PAGE_EDGE_GAP_TOKENS = 600;
 const MARKDOWN_IMAGE_PATTERN = /!\[[^\]\n]*\]\([^)\n]+\)/g;
 const COMPLETE_TRAILING_SOURCE_LOCATOR_PATTERN =
   /(\((?:(?:supplementary|supp\.?)\s+)?(?:fig(?:ure)?|table|eq(?:uation)?|appendix)\b[^()\n]{0,120}\)[.!?。！？]+["'”’]?)$/iu;
-const TRAILING_PARTIAL_TOKEN_ELLIPSIS_PATTERN =
-  /([\p{L}\p{M}]{3,})(?:\.{3,}|\u2026)$/u;
+/**
+ * A quote that stops partway into its last word: either a word cut by an
+ * ellipsis ("relationsh…") or a bare fragment, as when a reader selection
+ * ends one letter into the next sentence ("between them. T").
+ */
+const TRAILING_PARTIAL_TOKEN_PATTERN = /([\p{L}\p{M}]+)(?:\.{3,}|\u2026)?$/u;
 
 function isInvalidTextControlCode(code: number): boolean {
   return (
@@ -3662,9 +3666,7 @@ function resolveTrailingPartialTokenQuoteCitation(params: {
   const displayedQuoteText = stripOuterQuoteDelimiters(
     normalizeMultilineText(params.quoteText),
   );
-  const partialMatch = displayedQuoteText.match(
-    TRAILING_PARTIAL_TOKEN_ELLIPSIS_PATTERN,
-  );
+  const partialMatch = displayedQuoteText.match(TRAILING_PARTIAL_TOKEN_PATTERN);
   if (!partialMatch || partialMatch.index === undefined) return undefined;
 
   const partialIndex = buildQuoteTextIndex(partialMatch[1] || "");

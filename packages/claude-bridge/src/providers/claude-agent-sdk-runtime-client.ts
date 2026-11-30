@@ -1116,6 +1116,31 @@ function withSignaturePermissionMode(
   }
 }
 
+/**
+ * The system prompt of a plugin turn: Claude Code's own prompt with the
+ * plugin's standing instructions appended. The SDK reads instructions only
+ * from `systemPrompt`; without one it starts Claude with an empty prompt.
+ */
+function buildClaudeCodeSystemPrompt(append: string | undefined): {
+  type: "preset";
+  preset: "claude_code";
+  append?: string;
+} {
+  return append
+    ? { type: "preset", preset: "claude_code", append }
+    : { type: "preset", preset: "claude_code" };
+}
+
+/** The standing instructions appended to the Claude Code system prompt. */
+function readSystemPromptAppend(
+  queryOptions: Record<string, unknown>,
+): string | null {
+  const systemPrompt = queryOptions.systemPrompt;
+  if (!systemPrompt || typeof systemPrompt !== "object") return null;
+  const append = (systemPrompt as Record<string, unknown>).append;
+  return typeof append === "string" && append.trim() ? append : null;
+}
+
 /** Whether the query options turn fast mode on (`settings.fastMode`). */
 function readFastModeSetting(queryOptions: Record<string, unknown>): boolean {
   const settings = queryOptions.settings;
@@ -1162,11 +1187,7 @@ function buildHotRuntimeSignature(
       queryOptions.permissionMode.trim()
         ? queryOptions.permissionMode
         : null,
-    appendSystemPrompt:
-      typeof queryOptions.appendSystemPrompt === "string" &&
-      queryOptions.appendSystemPrompt.trim()
-        ? queryOptions.appendSystemPrompt
-        : null,
+    systemPromptAppend: readSystemPromptAppend(queryOptions),
     mcpServers: normalizeMcpServers(queryOptions.mcpServers) ?? null,
     allowedTools: toStableStringList(queryOptions.allowedTools, true),
     agents: queryOptions.agents ?? null,
@@ -1187,6 +1208,7 @@ export interface ClaudeAgentSdkRuntimeClientOptions {
   includePartialMessages?: boolean;
   maxTurns?: number;
   continue?: boolean;
+  /** Text appended to Claude Code's system prompt on every turn. */
   appendSystemPrompt?: string;
   forwardFrontendModel?: boolean;
   blockedMetadataKeys?: string[];
@@ -3168,7 +3190,14 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         effortSuccessKey,
         effortFallbackNotice,
         effort: resolvedEffort,
-        settings: fastMode ? { fastMode: true } : undefined,
+        // Flag settings. Auto-memory stays off: the plugin keeps each
+        // conversation's state itself, and Claude Code's preset prompt
+        // would otherwise have Claude write hidden memory files into
+        // every conversation's runtime folder.
+        settings: {
+          autoMemoryEnabled: false,
+          ...(fastMode ? { fastMode: true } : {}),
+        },
         cwd: effectiveCwd,
         additionalDirectories: additionalDirectories.length
           ? additionalDirectories
@@ -3195,7 +3224,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         maxTurns: this.options.maxTurns,
         continue: localPdfs.length ? false : this.options.continue,
         persistSession: localPdfs.length ? false : undefined,
-        appendSystemPrompt:
+        systemPrompt: buildClaudeCodeSystemPrompt(
           [
             this.options.appendSystemPrompt,
             customInstruction,
@@ -3209,6 +3238,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
           ]
             .filter((entry): entry is string => Boolean(entry && entry.trim()))
             .join("\n\n") || undefined,
+        ),
         resume: localPdfs.length ? undefined : providerSessionId,
         abortController: request.signal
           ? this.createAbortController(request.signal)
