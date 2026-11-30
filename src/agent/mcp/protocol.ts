@@ -42,6 +42,8 @@ export type McpServerInfo = {
   capabilities: {
     tools: Record<string, never>;
   };
+  /** Guidance for the whole server, which a client reads once. */
+  instructions?: string;
 };
 
 export type McpToolDefinition = {

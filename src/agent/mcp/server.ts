@@ -1876,6 +1876,7 @@ async function handleInitialize(
     capabilities: {
       tools: {},
     },
+    instructions: ZOTERO_MCP_SERVER_INSTRUCTIONS,
   };
 }
 
@@ -2045,12 +2046,6 @@ function handleToolsList(
             name === "paper_read" && noFullRead
               ? PAPER_READ_NO_FULL_MODE_NOTE
               : undefined,
-            // Codex code-mode discovery renders deeply nested input types as
-            // `unknown`. Keep the complete contract discoverable there too;
-            // otherwise the agent has to guess evidence and scope shapes.
-            CURATED_PLAN_TOOL_NAMES.has(name)
-              ? `Complete input JSON Schema (including nested fields): ${JSON.stringify(schema)}`
-              : undefined,
           ]
             .filter(Boolean)
             .join("\n\n"),
@@ -2184,22 +2179,46 @@ function resolveMcpCallScope(params: {
   };
 }
 
+/**
+ * How a client scopes and routes its Zotero calls. A client reads it once,
+ * in the server instructions (`initialize`), and on library_search, the
+ * discovery tool every client lists; every tool's schema says how to omit
+ * the scope arguments. A plugin turn's own instructions also route its
+ * agent. Repeating it on every tool cost each client about 13,000 tokens.
+ */
+const MCP_SCOPE_GUIDANCE =
+  "Zotero MCP scope: omit libraryID to use the exact turn-scoped chat library when a scope header is present, or the library currently selected in Zotero for a standalone MCP client. Omit activeItemId and activeContextItemId to use the current turn-scoped chat item when available. Use library_search with explicit entity and mode, for example library_search({ entity:'items', mode:'search', text:'...' }) or library_search({ entity:'collections', mode:'list', view:'tree' }), to discover Zotero items. Use library_retrieve for broad folder/library evidence search across a scoped resource pool: intent:'enumerate' for comprehensive quality-first local evidence search including which/all/how-many/list questions, intent:'summarize' for taxonomy/theme/commonality/comparison synthesis with body-evidence coverage in bounded selected pools, and intent:'verify' for exact presence/absence. Use library_read for structured item state, and paper_read for close reading one known paper: mode:'overview' for summaries/main message, mode:'outline' for the section list with ids and chunk ranges, then mode:'targeted' with sectionIds to read a named section, mode:'targeted' for textual evidence/sections/pages, mode:'figures' for precise extracted PDF figures from Zotero library PDFs, mode:'visual' for rendered PDF pages/layout, and mode:'capture' for the currently visible reader page. Use literature_search for scholarly sources outside the library: workflow:'answer' returns scholarly results for source-cited answers, and workflow:'review' with mode:'metadata' proposes metadata changes for the user to approve. No general web-search MCP tool is available. For counting questions, prefer library_search totalCount/returnedCount/limited metadata or library_retrieve intent:'enumerate' coverage instead of hand-counting listed results.";
+
+/** Who approves a write, for the server instructions. */
+const MCP_WRITE_GUIDANCE =
+  "Writes: the calling agent owns write approval through its native runtime permission profile or external client settings; Original Agent permission modes do not apply. Zotero validates and verifies operations before reporting success. For Zotero note requests, call note_write instead of returning note-ready text in chat.";
+
+/** The part of MCP_WRITE_GUIDANCE each write tool needs on its own. */
+const MCP_WRITE_TOOL_NOTE =
+  "Your client's own approval covers this write; Zotero validates and verifies it before reporting success.";
+
+/** What the server tells a client once, when it connects. */
+export const ZOTERO_MCP_SERVER_INSTRUCTIONS = [
+  MCP_SCOPE_GUIDANCE,
+  MCP_WRITE_GUIDANCE,
+].join("\n\n");
+
 function decorateMcpToolDescription(
   toolName: string,
   description: string,
   mutability: "read" | "write",
 ): string {
-  const scopeGuidance =
-    "Zotero MCP scope: omit libraryID to use the exact turn-scoped chat library when a scope header is present, or the library currently selected in Zotero for a standalone MCP client. Omit activeItemId and activeContextItemId to use the current turn-scoped chat item when available. Use library_search with explicit entity and mode, for example library_search({ entity:'items', mode:'search', text:'...' }) or library_search({ entity:'collections', mode:'list', view:'tree' }), to discover Zotero items. Use library_retrieve for broad folder/library evidence search across a scoped resource pool: intent:'enumerate' for comprehensive quality-first local evidence search including which/all/how-many/list questions, intent:'summarize' for taxonomy/theme/commonality/comparison synthesis with body-evidence coverage in bounded selected pools, and intent:'verify' for exact presence/absence. Use library_read for structured item state, and paper_read for close reading one known paper: mode:'overview' for summaries/main message, mode:'outline' for the section list with ids and chunk ranges, then mode:'targeted' with sectionIds to read a named section, mode:'targeted' for textual evidence/sections/pages, mode:'figures' for precise extracted PDF figures from Zotero library PDFs, mode:'visual' for rendered PDF pages/layout, and mode:'capture' for the currently visible reader page. Use literature_search for scholarly sources outside the library: workflow:'answer' returns scholarly results for source-cited answers, and workflow:'review' with mode:'metadata' proposes metadata changes for the user to approve. No general web-search MCP tool is available. For counting questions, prefer library_search totalCount/returnedCount/limited metadata or library_retrieve intent:'enumerate' coverage instead of hand-counting listed results.";
   const writeGuidance =
     toolName === "zotero_script"
       ? "The calling agent owns approval for zotero_script. Zotero applies its facade, integrity, and recovery checks. Write scripts must call env.snapshot(item) before mutating existing items, env.recordCreatedItem(item) after creating items, or env.addInverse(data) for supported custom changes so durable recovery can describe the operation."
       : mutability === "write"
-        ? "The calling agent owns write approval through its native runtime permission profile or external client settings; Original Agent permission modes do not apply. Zotero validates and verifies operations before reporting success. For Zotero note requests, call note_write instead of returning note-ready text in chat."
+        ? MCP_WRITE_TOOL_NOTE
         : "";
   return [
     description,
-    scopeGuidance,
+    // The discovery tool every client lists carries the scope guidance the
+    // server instructions also give; the schemas say how to omit scope.
+    toolName === "library_search" ? MCP_SCOPE_GUIDANCE : "",
     writeGuidance,
     toolName === "undo"
       ? "Standalone clients must supply explicit actionId/actionIds from write receipts; there is no shared external conversation history for relative undo."
