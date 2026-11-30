@@ -1066,10 +1066,6 @@ export class AgentRuntime {
             ? params.onWaiting?.("Waiting for the stopped run to finish")
             : undefined,
       });
-      // The turn's own clock starts here, once a stopped run before it has
-      // settled: the safety limits count from this moment (turnBoundary.ts,
-      // Rule 3).
-      const turnStartedAt = this.now();
       const interruptedPriorRun =
         latestPriorRun?.status === "failed" &&
         latestPriorRun.finalText === INTERRUPTED_AGENT_RUN_MARKER
@@ -2096,7 +2092,6 @@ export class AgentRuntime {
       // retry policy. Rejected input never ran, so it is a repair
       // opportunity, not a failing tool, with its own, more forgiving cap.
       const turnBoundary = new TurnBoundary({
-        now: turnStartedAt,
         maxRounds,
         settledTargets: settledTargetCount(request.executionCheckpoint),
         limits: this.turnLimits,
@@ -2851,10 +2846,7 @@ export class AgentRuntime {
           requestId,
           action,
         });
-        // Time spent waiting on the user is not the turn's own.
-        const waitStarted = this.now();
         const settled = await resolution;
-        turnBoundary.excludeWait(this.now() - waitStarted);
         await emit({
           type: "confirmation_resolved",
           requestId,
@@ -3274,7 +3266,7 @@ export class AgentRuntime {
           rule,
           calls: toolExecutionRecords,
           parts: partsProgress(),
-          usage: turnBoundary.usage(this.now()),
+          usage: turnBoundary.usage(),
           detail,
         });
         return streamed ? `${streamed}\n\n${text}` : text;
@@ -3315,7 +3307,6 @@ export class AgentRuntime {
           if (
             !params.signal?.aborted &&
             turnBoundary.beforeModelCall({
-              now: this.now(),
               settledTargets: settledTargetCount(request.executionCheckpoint),
             }).kind === "stop"
           ) {
@@ -3784,7 +3775,6 @@ export class AgentRuntime {
               round,
               calls: [],
               settledTargets: settledTargetCount(request.executionCheckpoint),
-              now: this.now(),
             });
             await publishRoundProgress(report);
             if (decision.kind === "stop")
@@ -3978,7 +3968,6 @@ export class AgentRuntime {
             round,
             calls: toolExecutionRecords.slice(roundRecordStart),
             settledTargets: settledTargetCount(request.executionCheckpoint),
-            now: this.now(),
           });
           await publishRoundProgress(report);
           if (decision.kind === "stop") {

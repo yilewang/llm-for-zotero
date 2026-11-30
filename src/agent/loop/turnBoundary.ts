@@ -16,8 +16,10 @@
  * 2. Checkpoint, one more window, then a final answer without tools
  *    (`search_exhausted`). A claim that a paper is absent from the library
  *    is sent back once unless the host's record shows the lookups behind it.
- * 3. Safety limits per turn (model calls, input tokens, wall clock), which a
- *    long job restarts each time it settles a paper (`budget_reached`).
+ * 3. Safety limits per turn (model calls, input tokens), which a long job
+ *    restarts each time it settles a paper (`budget_reached`). There is no
+ *    time limit: a slow model doing normal work must not be stopped, and the
+ *    two counts already bound a runaway turn's cost.
  * 4. Incidents: one retry policy for every adapter (`connection_lost` after
  *    it), one compaction for a prompt the provider calls too long.
  *
@@ -38,9 +40,7 @@
  *   in llm4zotero_docs/experiments/benchmarks-2026-10/ (completed turns
  *   without error, CiteME absent excerpts excluded): 50 model calls (CiteME
  *   69) → 100; 3.37 million input tokens (DeepScholar 2505.07166v1) → 6.7
- *   million; 6.1 minutes (CiteME 69) → 12 minutes, floored at 30 minutes
- *   pending the user's decision (a slow local model can reach 12 minutes on
- *   normal work).
+ *   million.
  * - Known leak: the CiteME present-paper excerpts are both this calibration
  *   set and the benchmark's P set.
  */
@@ -60,14 +60,12 @@ export const NAVIGATION_CALLS_TRIGGER = 18;
 export type TurnSafetyLimits = {
   modelCalls: number;
   inputTokens: number;
-  wallClockMs: number;
 };
 
 /** Rule 3: per-turn safety limits; a long job restarts them as it settles. */
 export const TURN_SAFETY_LIMITS: Readonly<TurnSafetyLimits> = Object.freeze({
   modelCalls: 100,
   inputTokens: 6_700_000,
-  wallClockMs: 30 * 60_000,
 });
 
 /** Rule 4: retries of one failed model step, network or stream or HTTP. */
@@ -730,14 +728,14 @@ export function renderStoppedTurnText(params: {
   >;
   calls: readonly BoundaryToolRecord[];
   parts: { done: number; total: number };
-  usage?: { modelCalls: number; elapsedMs: number };
+  usage?: { modelCalls: number; inputTokens: number };
   detail?: string;
 }): string {
   const reason =
     params.rule === "budget_reached"
       ? `This turn stopped before it finished: it reached its safety limit${
           params.usage
-            ? ` (${params.usage.modelCalls} model requests, ${Math.max(1, Math.round(params.usage.elapsedMs / 60_000))} min)`
+            ? ` (${params.usage.modelCalls} model requests${params.usage.inputTokens > 0 ? `, ${params.usage.inputTokens.toLocaleString("en-US")} input tokens` : ""})`
             : ""
         }.`
       : params.rule === "connection_lost"
@@ -804,8 +802,6 @@ export class TurnBoundary {
   private readonly onSettled?: () => void;
 
   // Rule 3.
-  private windowStart: number;
-  private waitedMs = 0;
   private modelCalls = 0;
   private inputTokens = 0;
   private settledTargets: number;
@@ -829,7 +825,6 @@ export class TurnBoundary {
   private failedInARowLimit = 0;
 
   constructor(params: {
-    now: number;
     /** Rounds per segment: the fingerprint rule's span (24, or 32 bulk). */
     maxRounds: number;
     settledTargets: number;
@@ -843,7 +838,6 @@ export class TurnBoundary {
     onSettled?: () => void;
   }) {
     this.onSettled = params.onSettled;
-    this.windowStart = params.now;
     this.maxRounds = params.maxRounds;
     this.settledTargets = params.settledTargets;
     this.limits = { ...TURN_SAFETY_LIMITS, ...(params.limits || {}) };
@@ -869,21 +863,14 @@ export class TurnBoundary {
    * A long job that settled a paper since the last look restarts every
    * safety counter: a job that keeps finishing papers never reaches a limit.
    */
-  private noteSettled(settledTargets: number, now: number): boolean {
+  private noteSettled(settledTargets: number): boolean {
     if (settledTargets <= this.settledTargets) return false;
     this.settledTargets = settledTargets;
-    this.windowStart = now;
-    this.waitedMs = 0;
     this.modelCalls = 0;
     this.inputTokens = 0;
     this.compacted = false;
     this.onSettled?.();
     return true;
-  }
-
-  /** Time the turn waited on the user (a review card) is not its own. */
-  excludeWait(ms: number): void {
-    if (ms > 0) this.waitedMs += ms;
   }
 
   /** One provider request, with the input tokens it reported. */
@@ -894,30 +881,17 @@ export class TurnBoundary {
   }
 
   /** Before a model step: whether a safety limit stops the turn. */
-  beforeModelCall(params: {
-    now: number;
-    settledTargets: number;
-  }): TurnBoundaryDecision {
-    this.noteSettled(params.settledTargets, params.now);
-    const elapsed = params.now - this.windowStart - this.waitedMs;
+  beforeModelCall(params: { settledTargets: number }): TurnBoundaryDecision {
+    this.noteSettled(params.settledTargets);
     return this.modelCalls >= this.limits.modelCalls ||
-      this.inputTokens >= this.limits.inputTokens ||
-      elapsed >= this.limits.wallClockMs
+      this.inputTokens >= this.limits.inputTokens
       ? { kind: "stop", rule: "budget_reached" }
       : { kind: "continue" };
   }
 
   /** The counters of the current safety window, for the stop text. */
-  usage(now: number): {
-    modelCalls: number;
-    inputTokens: number;
-    elapsedMs: number;
-  } {
-    return {
-      modelCalls: this.modelCalls,
-      inputTokens: this.inputTokens,
-      elapsedMs: Math.max(0, now - this.windowStart - this.waitedMs),
-    };
+  usage(): { modelCalls: number; inputTokens: number } {
+    return { modelCalls: this.modelCalls, inputTokens: this.inputTokens };
   }
 
   // Rules 1 and 2 ───────────────────────────────────────────────────────────
@@ -935,9 +909,8 @@ export class TurnBoundary {
     round: number;
     calls: readonly BoundaryToolRecord[];
     settledTargets: number;
-    now: number;
   }): { decision: TurnBoundaryDecision; report: RoundProgressReport } {
-    const settledRose = this.noteSettled(params.settledTargets, params.now);
+    const settledRose = this.noteSettled(params.settledTargets);
     const classified = classifyToolRound(
       params.calls,
       this.seenFingerprints,
