@@ -725,6 +725,60 @@ export async function searchAllItemCandidates(
 
 export { ZOTERO_NOTE_CONTENT_TYPE };
 
+/** A paper open in a reader tab, with the attachment that tab shows. */
+export type OpenTabPaperCandidate = {
+  group: PaperSearchGroupCandidate;
+  attachmentIndex: number;
+};
+
+/**
+ * The papers behind open reader tabs, one per paper, in tab order.
+ *
+ * `attachmentIds` are the tabs' attachment ids in tab-bar order. A paper open
+ * in two tabs (say its PDF and its EPUB) is listed once, with its first tab's
+ * attachment. Tabs whose attachment has no parent item in this library are
+ * skipped, as the rest of the picker skips standalone attachments. With a
+ * query, only papers matching every query word are kept.
+ */
+export async function listOpenTabPaperCandidates(
+  libraryID: number,
+  attachmentIds: readonly number[],
+  query = "",
+): Promise<OpenTabPaperCandidate[]> {
+  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
+  if (!attachmentIds.length) return [];
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
+  const normalizedQuery = normalizePaperSearchText(query);
+  const queryTokens = normalizedQuery ? getSearchTokens(normalizedQuery) : [];
+  const seenItemIds = new Set<number>();
+  const results: OpenTabPaperCandidate[] = [];
+  for (const attachmentId of attachmentIds) {
+    const parentItemId = snapshot.parentItemIdByChildId.get(attachmentId);
+    if (!parentItemId || seenItemIds.has(parentItemId)) continue;
+    const item = snapshot.itemById.get(parentItemId);
+    if (!item) continue;
+    const indexed = indexedCandidateFromLibraryItem(snapshot, item, false);
+    if (!indexed) continue;
+    const group = buildVisibleItemCandidate(indexed);
+    const attachmentIndex = group.attachments.findIndex(
+      (attachment) => attachment.contextItemId === attachmentId,
+    );
+    if (attachmentIndex < 0) continue;
+    if (queryTokens.length) {
+      const scored = scoreCandidate(
+        indexed,
+        group,
+        normalizedQuery,
+        queryTokens,
+      );
+      if (!scored || scored.matchedTokenCount < queryTokens.length) continue;
+    }
+    seenItemIds.add(parentItemId);
+    results.push({ group, attachmentIndex });
+  }
+  return results;
+}
+
 const DEFAULT_COLLECTION_SEARCH_LIMIT = 5;
 const DEFAULT_TAG_SEARCH_LIMIT = 5;
 

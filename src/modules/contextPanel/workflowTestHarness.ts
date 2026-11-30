@@ -196,6 +196,7 @@ import type {
   WorkflowTestStandaloneSlashMenuState,
   WorkflowTestStandalonePinnedPapers,
   WorkflowTestComposerMetrics,
+  WorkflowTestAtPickerSnapshot,
   WorkflowTestSegmentedTabMetrics,
   WorkflowTestHistoryChipColors,
   WorkflowTestCrossPaperHistoryIsolationResult,
@@ -5854,6 +5855,180 @@ async function pickPastConversationInPanel(
     rowRuntimeLabels,
     picked,
   };
+}
+
+/** Reads the @ picker as drawn: its Open tabs section and the active row. */
+function readAtPickerSnapshot(body: HTMLElement): WorkflowTestAtPickerSnapshot {
+  const picker = body.querySelector("#llm-paper-picker") as HTMLElement | null;
+  const list = body.querySelector(
+    "#llm-paper-picker-list",
+  ) as HTMLElement | null;
+  const open = !!picker && picker.style.display !== "none";
+  const root = list?.firstElementChild as HTMLElement | null;
+  const section = list?.querySelector(
+    ".llm-paper-picker-open-tabs-panel",
+  ) as HTMLElement | null;
+  const textOf = (node: Element | null | undefined) =>
+    (node?.textContent || "").trim();
+  const addAll = section?.querySelector(
+    ".llm-paper-picker-open-tabs-add-all",
+  ) as HTMLButtonElement | null;
+  const activeRow = list?.querySelector(
+    '.llm-paper-picker-item[aria-selected="true"]',
+  );
+  const foldedSections = (
+    [
+      ["folders", ".llm-paper-picker-folder-panel"],
+      ["items", ".llm-paper-picker-main"],
+      ["tags", ".llm-paper-picker-tag-panel"],
+    ] as const
+  )
+    .filter(([, selector]) =>
+      list
+        ?.querySelector(selector)
+        ?.classList.contains("llm-paper-picker-panel-collapsed"),
+    )
+    .map(([name]) => name);
+  return {
+    open,
+    foldedSections,
+    openTabs: section
+      ? {
+          isFirstPanel: root?.firstElementChild === section,
+          collapsed: section.classList.contains(
+            "llm-paper-picker-panel-collapsed",
+          ),
+          count: textOf(
+            section.querySelector(".llm-paper-picker-open-tabs-count"),
+          ),
+          addAllLabel: addAll ? textOf(addAll) : null,
+          addAllDisabled: !!addAll?.disabled,
+          rows: (
+            Array.from(
+              section.querySelectorAll(".llm-paper-picker-open-tab-row"),
+            ) as HTMLElement[]
+          ).map((row) => ({
+            title: textOf(row.querySelector(".llm-paper-picker-title")),
+            meta: textOf(row.querySelector(".llm-paper-picker-row-meta-line")),
+            selected: row.classList.contains("llm-paper-picker-selected"),
+          })),
+        }
+      : null,
+    activeRowTitle: activeRow
+      ? textOf(activeRow.querySelector(".llm-paper-picker-title"))
+      : null,
+    activeRowIsOpenTab: !!activeRow?.classList.contains(
+      "llm-paper-picker-open-tab-row",
+    ),
+  };
+}
+
+/**
+ * Types "@" (plus an optional query) into the panel's composer, waits for the
+ * picker, then optionally presses Add all or one open-tab row the way a mouse
+ * does (the picker acts on mousedown). Returns the picker before and after.
+ */
+async function openAtPickerInPanel(
+  panelId: string,
+  input: {
+    query?: string;
+    addAllOpenTabs?: boolean;
+    pressOpenTabTitle?: string;
+    toggleOpenTabsSection?: boolean;
+    arrowDownPresses?: number;
+  } = {},
+): Promise<{
+  before: WorkflowTestAtPickerSnapshot;
+  after: WorkflowTestAtPickerSnapshot;
+}> {
+  assertWorkflowTestEnabled();
+  const body = getPanel(panelId).body as HTMLElement;
+  const composer = body.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!composer) throw new Error("Workflow panel composer was not rendered");
+  const win = body.ownerDocument.defaultView;
+  composer.focus();
+  composer.value = `@${input.query || ""}`;
+  composer.setSelectionRange(composer.value.length, composer.value.length);
+  composer.dispatchEvent(new (win?.Event ?? Event)("input", { bubbles: true }));
+  // The search is debounced (120 ms) and reads the library index.
+  await Zotero.Promise.delay(200);
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < 5000) {
+    const list = body.querySelector("#llm-paper-picker-list");
+    if (list?.firstElementChild) break;
+    await Zotero.Promise.delay(25);
+  }
+  const before = readAtPickerSnapshot(body);
+  const press = (target: Element | null, label: string) => {
+    if (!target) throw new Error(`${label} was not rendered`);
+    target.dispatchEvent(
+      new (win?.MouseEvent ?? MouseEvent)("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      }),
+    );
+  };
+  const section = body.querySelector(".llm-paper-picker-open-tabs-panel");
+  if (input.addAllOpenTabs) {
+    press(
+      section?.querySelector(".llm-paper-picker-open-tabs-add-all") || null,
+      "Open tabs Add all",
+    );
+  } else if (input.pressOpenTabTitle) {
+    const row = (
+      Array.from(
+        section?.querySelectorAll(".llm-paper-picker-open-tab-row") || [],
+      ) as HTMLElement[]
+    ).find((candidate) =>
+      (
+        candidate.querySelector(".llm-paper-picker-title")?.textContent || ""
+      ).includes(input.pressOpenTabTitle as string),
+    );
+    press(row || null, `Open tab row "${input.pressOpenTabTitle}"`);
+  } else if (input.toggleOpenTabsSection) {
+    press(
+      section?.querySelector(".llm-paper-picker-open-tabs-header") || null,
+      "Open tabs header",
+    );
+  }
+  for (let index = 0; index < (input.arrowDownPresses || 0); index += 1) {
+    composer.dispatchEvent(
+      new (win?.KeyboardEvent ?? KeyboardEvent)("keydown", {
+        key: "ArrowDown",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }
+  if (
+    input.addAllOpenTabs ||
+    input.pressOpenTabTitle ||
+    input.toggleOpenTabsSection ||
+    input.arrowDownPresses
+  ) {
+    await Zotero.Promise.delay(250);
+  }
+  return { before, after: readAtPickerSnapshot(body) };
+}
+
+/** Clears the composer so the @ picker closes. */
+async function closeAtPickerInPanel(panelId: string): Promise<void> {
+  assertWorkflowTestEnabled();
+  const body = getPanel(panelId).body as HTMLElement;
+  const composer = body.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!composer) return;
+  composer.value = "";
+  composer.dispatchEvent(
+    new (body.ownerDocument.defaultView?.Event ?? Event)("input", {
+      bubbles: true,
+    }),
+  );
+  await Zotero.Promise.delay(150);
 }
 
 /**
@@ -13239,6 +13414,8 @@ export function installWorkflowTestHarness(targetAddon: {
     readChatTurnLifecycle,
     seedPanelStoredUserMessage,
     pickPastConversationInPanel,
+    openAtPickerInPanel,
+    closeAtPickerInPanel,
     attachPastChatAsAgentInPanel,
     togglePanelRuntime,
     pickPanelRuntimesRapidly,
