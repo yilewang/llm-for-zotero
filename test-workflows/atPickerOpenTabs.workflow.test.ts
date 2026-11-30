@@ -161,6 +161,41 @@ describe("workflow: @ picker open tabs", function () {
     assert.equal(after.activeRowTitle, titleOf("Alpha"));
   });
 
+  it("the top edge drags the picker taller with Open tabs unfolded", async function () {
+    const alpha = await createPaper("Alpha", "Kriegeskorte");
+    const gamma = await createPaper("Gamma", "Bernardi");
+    await openReaderTab(alpha.pdfAttachmentId);
+    const panel = await api.renderPanelForItem(gamma.parentItemId);
+
+    const { before, after } = await api.openAtPickerInPanel(panel.panelId, {
+      dragTopEdgeBy: 120,
+    });
+    assert.isFalse(before.openTabs!.collapsed, diagnosticsMessage(before));
+    assert.isTrue(before.topEdgeHandle, diagnosticsMessage(before));
+    assert.isAtLeast(
+      after.pickerHeight - before.pickerHeight,
+      100,
+      diagnosticsMessage({ before, after }),
+    );
+  });
+
+  it("the top edge still resizes the picker with Open tabs folded", async function () {
+    const alpha = await createPaper("Alpha", "Kriegeskorte");
+    await openReaderTab(alpha.pdfAttachmentId);
+    const panel = await api.renderPanelForItem(alpha.parentItemId);
+
+    // The library layout may already fill the picker's height, so how far it
+    // moves depends on the window; the drag must resize Folders, the first
+    // unfolded panel, through the folded Open tabs header on top.
+    const { before, draggedPanels } = await api.openAtPickerInPanel(
+      panel.panelId,
+      { dragTopEdgeBy: 60 },
+    );
+    assert.isTrue(before.openTabs!.collapsed, diagnosticsMessage(before));
+    assert.isTrue(before.topEdgeHandle, diagnosticsMessage(before));
+    assert.deepEqual(draggedPanels, ["folders"]);
+  });
+
   it("a query filters the section and pressing a row adds only that paper", async function () {
     const alpha = await createPaper("Alpha", "Kriegeskorte");
     const beta = await createPaper("Beta", "Chung");

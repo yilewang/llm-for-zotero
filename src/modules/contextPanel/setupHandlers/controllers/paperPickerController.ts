@@ -1725,7 +1725,7 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         collapsed ? " llm-paper-picker-panel-collapsed" : ""
       }`,
     );
-    panelLayout.applyOpenTabsHeight(section);
+    applyPaperPickerPanelHeight(section, "openTabs");
     const header = createElement(
       ownerDoc,
       "div",
@@ -1783,6 +1783,11 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         event.preventDefault();
         event.stopPropagation();
       });
+    }
+    if (!collapsed) {
+      section.appendChild(
+        createPaperPickerPanelSeparator(ownerDoc, "openTabs", section),
+      );
     }
     section.appendChild(header);
     if (!collapsed) {
@@ -1879,6 +1884,8 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
         }`,
       );
       applyPaperPickerPanelHeight(main, "references");
+      const topEdgeHandle = panelLayout.createTopEdgeHandle(ownerDoc);
+      if (topEdgeHandle) shell.append(topEdgeHandle);
       if (openTabsSection) shell.append(openTabsSection);
       shell.append(
         renderPaperPickerFolderPanel(ownerDoc, viewModel.allBrowseGroups),
