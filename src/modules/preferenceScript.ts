@@ -335,8 +335,8 @@ import {
 import { applyClaudeCodeModePreferenceChange } from "../claudeCode/bootstrapGate";
 import {
   getOrCreateZoteroMcpBearerToken,
+  getZoteroMcpServerUrl,
   resetZoteroMcpBearerToken,
-  ZOTERO_MCP_ENDPOINT_PATH,
 } from "../agent/mcp/server";
 import {
   getTavilyApiKey,
@@ -5197,97 +5197,81 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     }
   };
 
-  // ── External MCP clients: config generation and tool groups ──
-  const mcpPresetSelect = doc.querySelector(
-    `#${config.addonRef}-mcp-client-preset`,
-  ) as HTMLSelectElement | null;
-  const mcpCopyConfigButton = doc.querySelector(
-    `#${config.addonRef}-mcp-copy-config`,
-  ) as HTMLButtonElement | null;
-  const mcpRegenerateButton = doc.querySelector(
-    `#${config.addonRef}-mcp-regenerate-token`,
-  ) as HTMLButtonElement | null;
-  const mcpStatusLine = doc.querySelector(
-    `#${config.addonRef}-mcp-status`,
-  ) as HTMLSpanElement | null;
-  const mcpGroupBoxes: Array<[string, HTMLInputElement | null]> = [
-    [
-      "write",
-      doc.querySelector(
-        `#${config.addonRef}-mcp-group-write`,
-      ) as HTMLInputElement | null,
-    ],
-    [
-      "literature",
-      doc.querySelector(
-        `#${config.addonRef}-mcp-group-literature`,
-      ) as HTMLInputElement | null,
-    ],
-    [
-      "agent",
-      doc.querySelector(
-        `#${config.addonRef}-mcp-group-agent`,
-      ) as HTMLInputElement | null,
-    ],
+  // ── Other AI apps: connection settings, token, and tool groups ──
+  const mcpById = <T extends Element>(suffix: string) =>
+    doc.querySelector(`#${config.addonRef}-${suffix}`) as T | null;
+  const mcpPresetSelect = mcpById<HTMLSelectElement>("mcp-client-preset");
+  const mcpConfigPreview = mcpById<HTMLPreElement>("mcp-config-preview");
+  const mcpCopyConfigButton = mcpById<HTMLButtonElement>("mcp-copy-config");
+  const mcpRegenerateButton = mcpById<HTMLButtonElement>(
+    "mcp-regenerate-token",
+  );
+  const mcpRegenerateConfirm = mcpById<HTMLElement>("mcp-regenerate-confirm");
+  const mcpStatusLine = mcpById<HTMLSpanElement>("mcp-status");
+  const mcpGroupSwitches: Array<[string, HTMLInputElement | null]> = [
+    ["literature", mcpById<HTMLInputElement>("mcp-group-literature")],
+    ["write", mcpById<HTMLInputElement>("mcp-group-write")],
+    ["agent", mcpById<HTMLInputElement>("mcp-group-agent")],
   ];
   const mcpToolGroupsPrefKey = `${config.prefsPrefix}.mcpToolGroups`;
 
-  const getMcpEndpointUrl = () => {
-    const port = Number(Zotero.Prefs?.get("httpServer.port", true)) || 23119;
-    return `http://127.0.0.1:${port}${ZOTERO_MCP_ENDPOINT_PATH}`;
-  };
-
-  const setMcpStatus = (
-    message: string,
-    color = "var(--fill-secondary, #888)",
-  ) => {
+  const setMcpStatus = (message: string, color = "green") => {
     if (!mcpStatusLine) return;
     mcpStatusLine.textContent = message;
     mcpStatusLine.style.color = color;
   };
 
-  const readMcpToolGroups = (): string[] => {
-    const raw = String(
-      Zotero.Prefs.get(mcpToolGroupsPrefKey, true) || "core,literature",
-    );
-    return raw
+  const readMcpToolGroups = (): string[] =>
+    String(Zotero.Prefs.get(mcpToolGroupsPrefKey, true) || "core,literature")
       .split(",")
       .map((part) => part.trim())
       .filter(Boolean);
-  };
 
-  const writeMcpToolGroups = (groups: string[]) => {
-    const unique = ["core", ...groups.filter((name) => name !== "core")];
-    Zotero.Prefs.set(mcpToolGroupsPrefKey, unique.join(","), true);
-  };
-
-  for (const [groupName, box] of mcpGroupBoxes) {
-    if (!box) continue;
-    box.checked = readMcpToolGroups().includes(groupName);
-    box.addEventListener("change", () => {
-      const groups = readMcpToolGroups().filter((name) => name !== groupName);
-      if (box.checked) groups.push(groupName);
-      writeMcpToolGroups(groups);
-      setMcpStatus(
-        `MCP tool groups: ${readMcpToolGroups().join(", ")}`,
-        "green",
+  for (const [groupName, toggle] of mcpGroupSwitches) {
+    if (!toggle) continue;
+    toggle.checked = readMcpToolGroups().includes(groupName);
+    toggle.addEventListener("change", () => {
+      const groups = readMcpToolGroups().filter(
+        (name) => name !== groupName && name !== "core",
       );
+      if (toggle.checked) groups.push(groupName);
+      Zotero.Prefs.set(
+        mcpToolGroupsPrefKey,
+        ["core", ...groups].join(","),
+        true,
+      );
+      if (groupName === "write") {
+        setMcpStatus(
+          toggle.checked
+            ? t(
+                "Other apps can now change your library. Zotero keeps undo data for each change.",
+              )
+            : t("Other apps can no longer change your library."),
+          toggle.checked ? "#b45309" : "green",
+        );
+      } else {
+        setMcpStatus(t("Saved."));
+      }
     });
   }
 
-  const buildMcpClientConfig = (preset: string): string => {
-    const token = getOrCreateZoteroMcpBearerToken();
-    const url = getMcpEndpointUrl();
+  // The token appears only in what is copied; the preview masks it.
+  const buildMcpClientConfig = (preset: string, maskToken: boolean) => {
+    const fullToken = getOrCreateZoteroMcpBearerToken();
+    const token = maskToken
+      ? `${fullToken.slice(0, 4)}${"•".repeat(12)}`
+      : fullToken;
+    const url = getZoteroMcpServerUrl();
     if (preset === "dsh") {
       return [
-        "    - id: panel-mcp-zotero",
-        '      name: "@deepseek-ai/dsh-mcp-client"',
-        "      config:",
-        "        serverName: zotero",
-        "        transport: streamable-http",
-        `        url: ${url}`,
-        "        headers:",
-        `          Authorization: Bearer ${token}`,
+        "- id: panel-mcp-zotero",
+        '  name: "@deepseek-ai/dsh-mcp-client"',
+        "  config:",
+        "    serverName: zotero",
+        "    transport: streamable-http",
+        `    url: ${url}`,
+        "    headers:",
+        `      Authorization: Bearer ${token}`,
       ].join("\n");
     }
     return JSON.stringify(
@@ -5304,24 +5288,45 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       2,
     );
   };
+  const renderMcpConfigPreview = () => {
+    if (!mcpConfigPreview) return;
+    mcpConfigPreview.textContent = buildMcpClientConfig(
+      mcpPresetSelect?.value || "http",
+      true,
+    );
+  };
+  renderMcpConfigPreview();
+  mcpPresetSelect?.addEventListener("change", renderMcpConfigPreview);
 
-  if (mcpCopyConfigButton) {
-    mcpCopyConfigButton.addEventListener("click", async () => {
-      const preset = mcpPresetSelect?.value || "http";
-      await copyTextToClipboard(buildMcpClientConfig(preset));
-      setMcpStatus(t("MCP client configuration copied."), "green");
-    });
-  }
+  mcpCopyConfigButton?.addEventListener("click", async () => {
+    await copyTextToClipboard(
+      buildMcpClientConfig(mcpPresetSelect?.value || "http", false),
+    );
+    setMcpStatus(
+      t("Settings copied. Paste them into your app's MCP configuration."),
+    );
+  });
 
-  if (mcpRegenerateButton) {
-    mcpRegenerateButton.addEventListener("click", () => {
+  const setMcpRegenerateAsking = (asking: boolean) => {
+    if (mcpRegenerateButton) mcpRegenerateButton.hidden = asking;
+    if (mcpRegenerateConfirm) mcpRegenerateConfirm.hidden = !asking;
+  };
+  mcpRegenerateButton?.addEventListener("click", () =>
+    setMcpRegenerateAsking(true),
+  );
+  mcpById<HTMLButtonElement>("mcp-regenerate-no")?.addEventListener(
+    "click",
+    () => setMcpRegenerateAsking(false),
+  );
+  mcpById<HTMLButtonElement>("mcp-regenerate-yes")?.addEventListener(
+    "click",
+    () => {
       resetZoteroMcpBearerToken();
-      setMcpStatus(
-        t("Bearer token regenerated. Reconnect your MCP clients."),
-        "green",
-      );
-    });
-  }
+      setMcpRegenerateAsking(false);
+      renderMcpConfigPreview();
+      setMcpStatus(t("New token made. Copy the settings again for each app."));
+    },
+  );
 
   const ensureDirectory = async (dirPath: string) => {
     const IOUtils = (globalThis as any).IOUtils as

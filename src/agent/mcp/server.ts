@@ -310,7 +310,8 @@ const MCP_TOOL_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
 /** The groups this install exposes; `core` is always among them. */
 function getEnabledMcpToolGroups(): Set<string> {
   const raw = String(
-    getZoteroPrefs()?.get?.(MCP_TOOL_GROUP_PREF_KEY, true) ?? DEFAULT_MCP_TOOL_GROUPS,
+    getZoteroPrefs()?.get?.(MCP_TOOL_GROUP_PREF_KEY, true) ??
+      DEFAULT_MCP_TOOL_GROUPS,
   );
   const groups = new Set<string>(["core"]);
   for (const part of raw.split(",")) {
@@ -1770,21 +1771,18 @@ function authorizeCaller(headers: Record<string, string> | undefined): boolean {
 }
 
 /** What a request without the bearer token gets. */
-const MCP_UNAUTHORIZED_BODY = makeError(
-  null,
-  -32001,
-  "Unauthorized",
-  {
-    hint: "Copy the bearer token from Zotero Preferences -> Agent -> Zotero MCP and send it as 'Authorization: Bearer <token>'.",
-    endpoint: ZOTERO_MCP_ENDPOINT_PATH,
-  },
-);
+const MCP_UNAUTHORIZED_BODY = makeError(null, -32001, "Unauthorized", {
+  hint: "Copy the bearer token from Zotero Preferences -> Agent -> Zotero MCP and send it as 'Authorization: Bearer <token>'.",
+  endpoint: ZOTERO_MCP_ENDPOINT_PATH,
+});
 
 /**
  * True when the client can only take an event stream. A client that also
  * lists application/json keeps the plain body, which every client handles.
  */
-function wantsEventStream(headers: Record<string, string> | undefined): boolean {
+function wantsEventStream(
+  headers: Record<string, string> | undefined,
+): boolean {
   const accept = getHeader(headers, "Accept").toLowerCase();
   return (
     accept.includes("text/event-stream") && !accept.includes("application/json")
@@ -3481,7 +3479,9 @@ async function handleSingleRequest(
     if (method === MCP_METHODS.INITIALIZE) {
       const clientProtocolVersion =
         params && typeof params === "object" && "protocolVersion" in params
-          ? String((params as { protocolVersion?: unknown }).protocolVersion || "")
+          ? String(
+              (params as { protocolVersion?: unknown }).protocolVersion || "",
+            )
           : undefined;
       const result = await handleInitialize(clientProtocolVersion);
       return makeJsonRpcHttpResponse(makeResult(id ?? null, result));
@@ -3611,22 +3611,14 @@ export function registerMcpServer(deps: McpServerDeps): void {
         ];
       }
       if (!authorizeCaller(options.headers)) {
-        return [
-          401,
-          "application/json",
-          JSON.stringify(MCP_UNAUTHORIZED_BODY),
-        ];
+        return [401, "application/json", JSON.stringify(MCP_UNAUTHORIZED_BODY)];
       }
       const body =
         typeof options.data === "string"
           ? options.data
           : JSON.stringify(options.data);
 
-      const response = await handleRequest(
-        body,
-        capturedDeps,
-        options.headers,
-      );
+      const response = await handleRequest(body, capturedDeps, options.headers);
       if (response.status === 200 && wantsEventStream(options.headers)) {
         return [200, "text/event-stream", toEventStreamBody(response.body)];
       }
@@ -3643,11 +3635,7 @@ export async function invokeRegisteredZoteroMcpEndpoint(
   const deps = registeredMcpDeps;
   if (!deps) return null;
   if (!authorizeCaller(options.headers)) {
-    return [
-      401,
-      "application/json",
-      JSON.stringify(MCP_UNAUTHORIZED_BODY),
-    ];
+    return [401, "application/json", JSON.stringify(MCP_UNAUTHORIZED_BODY)];
   }
   const body =
     typeof options.data === "string"

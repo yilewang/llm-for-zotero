@@ -1362,8 +1362,6 @@ const zhCN: Record<string, string> = {
     "从 Claude Code 报告的模型中选择。选择“自定义”可输入别名、精确的模型 ID 或服务商特定值。单次回复输出上限：由运行时管理。",
   "Zotero MCP": "Zotero MCP",
   "Built-in runtimes": "内置运行时",
-  "A curated local MCP server that exposes Zotero library and PDF reading plus write operations. The calling client controls approval with its own permission settings. Zotero validates operations, records recovery data, and verifies changes without duplicate permission prompts.":
-    "一个精选的本地 MCP 服务器，提供 Zotero 文献库与 PDF 的读取以及写入操作。审批由调用方客户端按其自身权限设置控制。Zotero 会校验操作、记录可恢复数据并验证修改结果，且不会重复弹出权限提示。",
 
   // Notes and embedding preferences
   "Notes Directory": "笔记目录",
@@ -1949,23 +1947,41 @@ const zhCN: Record<string, string> = {
   "Show in library": "在文献库中显示",
   "Open in New Window": "在新窗口中打开",
   "Open in main window": "在主窗口中打开",
-  "A curated local MCP server that exposes Zotero library and PDF reading plus write operations. The built-in Codex and Claude Code turns and any external MCP client reach it through the same endpoint, so an outside agent needs no second server and no Node runtime. The calling client controls approval with its own permission settings; Zotero validates operations, records recovery data, and verifies changes without duplicate prompts.":
-    "一个精选的本地 MCP 服务器，提供 Zotero 文献库与 PDF 的读取以及写入操作。内置的 Codex、Claude Code 回合与任何外部 MCP 客户端共用同一个端点，外部 agent 无需再部署第二个服务或 Node 运行时。审批由调用方客户端按其自身权限设置控制；Zotero 会校验操作、记录可恢复数据并验证修改结果，不会重复弹出权限提示。",
-  "External clients share this endpoint. Pick a client below and copy its configuration.":
-    "外部客户端共用这个端点。在下面选择一种客户端并复制其配置；只能启动命令的客户端使用内置的 stdio 桥接。",
-  "HTTP client (Claude Desktop, Cursor, Cherry Studio)":
-    "HTTP 客户端（Claude Desktop、Cursor、Cherry Studio）",
-    "dsh (streamable HTTP)": "dsh（streamable HTTP）",
-    "Copy config": "复制配置",
-  "Regenerate token": "重新生成 Token",
-  "Write tools": "写入类工具",
-  "Literature search": "文献检索",
-  "Agent-only tools": "仅 Agent 工具",
-  "Core read tools and literature search are listed by default for external clients. Each extra group adds every tool it owns to every request, so enable it only for a client that needs it.":
-    "外部客户端默认列出核心读工具与文献检索。每开启一个额外分组，都会把它包含的所有工具加入每次请求，因此只在客户端确实需要时才开启。",
-  "MCP client configuration copied.": "MCP 客户端配置已复制。",
-  "Bearer token regenerated. Reconnect your MCP clients.":
-    "Bearer Token 已重新生成，请重新连接 MCP 客户端。",
+  "A local MCP server that lets AI agents read your library and, where you allow it, change it. Zotero checks every change, keeps recovery data, and verifies the result.":
+    "一个本地 MCP 服务器，让 AI agent 读取你的文献库，并在你允许时修改它。Zotero 会检查每一处修改、保留恢复数据并验证结果。",
+  "Other AI apps": "其他 AI 应用",
+  "Saved.": "已保存。",
+  "Connect an app such as Cursor, Claude Code in a terminal, or AnythingLLM. Paste the copied settings into the app's MCP configuration. Anyone with this token can use the tools allowed below.":
+    "连接 Cursor、终端中的 Claude Code 或 AnythingLLM 等应用。把复制的设置粘贴到该应用的 MCP 配置中。任何持有此 Token 的人都能使用下面允许的工具。",
+  "Settings format": "设置格式",
+  "Copy settings": "复制设置",
+  "Access token": "访问 Token",
+  "Regenerate token…": "重新生成 Token…",
+  "Disconnect every app using the current token?":
+    "断开所有使用当前 Token 的应用？",
+  Regenerate: "重新生成",
+  "A new token disconnects every outside app that uses the old one. Built-in runtimes pick up the new token on their next turn.":
+    "新 Token 会断开所有仍在使用旧 Token 的外部应用。内置运行时会在下一轮自动使用新 Token。",
+  "What other apps can do": "其他应用可以做什么",
+  "Search and read your library": "搜索和阅读你的文献库",
+  "Search items, read PDFs and attachments, format citations.":
+    "搜索条目、阅读 PDF 和附件、格式化引用。",
+  "Search outside literature": "检索库外文献",
+  "Look up papers that are not in your library.": "查找不在你文献库中的论文。",
+  "Change your library and files": "修改你的文献库和文件",
+  "Edit items, write notes, import, tag, move, delete, run commands and scripts. The app's own approval prompts are the only check before a change.":
+    "编辑条目、写笔记、导入、加标签、移动、删除、运行命令和脚本。修改前唯一的确认来自该应用自己的审批提示。",
+  "Agent extras": "Agent 附加工具",
+  "Planning, skills, paper digests and opening reader tabs. Most apps don't need these.":
+    "规划、技能、论文摘要和打开阅读器标签页。大多数应用不需要这些。",
+  "Other apps can now change your library. Zotero keeps undo data for each change.":
+    "其他应用现在可以修改你的文献库。Zotero 会为每次修改保留撤销数据。",
+  "Other apps can no longer change your library.":
+    "其他应用已不能修改你的文献库。",
+  "Settings copied. Paste them into your app's MCP configuration.":
+    "设置已复制。请粘贴到应用的 MCP 配置中。",
+  "New token made. Copy the settings again for each app.":
+    "已生成新 Token。请为每个应用重新复制设置。",
 };
 
 // ── Runtime state ────────────────────────────────────────────────────────────
