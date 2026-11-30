@@ -334,6 +334,11 @@ import {
 } from "../claudeCode/projectSkills";
 import { applyClaudeCodeModePreferenceChange } from "../claudeCode/bootstrapGate";
 import {
+  getOrCreateZoteroMcpBearerToken,
+  getZoteroMcpServerUrl,
+  resetZoteroMcpBearerToken,
+} from "../agent/mcp/server";
+import {
   getTavilyApiKey,
   setTavilyApiKey,
   getOpenAlexApiKey,
@@ -5191,6 +5196,137 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       /* ignore */
     }
   };
+
+  // ── Other AI apps: connection settings, token, and tool groups ──
+  const mcpById = <T extends Element>(suffix: string) =>
+    doc.querySelector(`#${config.addonRef}-${suffix}`) as T | null;
+  const mcpPresetSelect = mcpById<HTMLSelectElement>("mcp-client-preset");
+  const mcpConfigPreview = mcpById<HTMLPreElement>("mcp-config-preview");
+  const mcpCopyConfigButton = mcpById<HTMLButtonElement>("mcp-copy-config");
+  const mcpRegenerateButton = mcpById<HTMLButtonElement>(
+    "mcp-regenerate-token",
+  );
+  const mcpRegenerateConfirm = mcpById<HTMLElement>("mcp-regenerate-confirm");
+  const mcpStatusLine = mcpById<HTMLSpanElement>("mcp-status");
+  const mcpGroupSwitches: Array<[string, HTMLInputElement | null]> = [
+    ["literature", mcpById<HTMLInputElement>("mcp-group-literature")],
+    ["write", mcpById<HTMLInputElement>("mcp-group-write")],
+    ["agent", mcpById<HTMLInputElement>("mcp-group-agent")],
+  ];
+  const mcpToolGroupsPrefKey = `${config.prefsPrefix}.mcpToolGroups`;
+
+  const setMcpStatus = (message: string, color = "green") => {
+    if (!mcpStatusLine) return;
+    mcpStatusLine.textContent = message;
+    mcpStatusLine.style.color = color;
+  };
+
+  const readMcpToolGroups = (): string[] =>
+    String(Zotero.Prefs.get(mcpToolGroupsPrefKey, true) || "core,literature")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+  for (const [groupName, toggle] of mcpGroupSwitches) {
+    if (!toggle) continue;
+    toggle.checked = readMcpToolGroups().includes(groupName);
+    toggle.addEventListener("change", () => {
+      const groups = readMcpToolGroups().filter(
+        (name) => name !== groupName && name !== "core",
+      );
+      if (toggle.checked) groups.push(groupName);
+      Zotero.Prefs.set(
+        mcpToolGroupsPrefKey,
+        ["core", ...groups].join(","),
+        true,
+      );
+      if (groupName === "write") {
+        setMcpStatus(
+          toggle.checked
+            ? t(
+                "Other apps can now change your library. Zotero keeps undo data for each change.",
+              )
+            : t("Other apps can no longer change your library."),
+          toggle.checked ? "#b45309" : "green",
+        );
+      } else {
+        setMcpStatus(t("Saved."));
+      }
+    });
+  }
+
+  // The token appears only in what is copied; the preview masks it.
+  const buildMcpClientConfig = (preset: string, maskToken: boolean) => {
+    const fullToken = getOrCreateZoteroMcpBearerToken();
+    const token = maskToken
+      ? `${fullToken.slice(0, 4)}${"•".repeat(12)}`
+      : fullToken;
+    const url = getZoteroMcpServerUrl();
+    if (preset === "dsh") {
+      return [
+        "- id: panel-mcp-zotero",
+        '  name: "@deepseek-ai/dsh-mcp-client"',
+        "  config:",
+        "    serverName: zotero",
+        "    transport: streamable-http",
+        `    url: ${url}`,
+        "    headers:",
+        `      Authorization: Bearer ${token}`,
+      ].join("\n");
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          zotero: {
+            type: "http",
+            url,
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  };
+  const renderMcpConfigPreview = () => {
+    if (!mcpConfigPreview) return;
+    mcpConfigPreview.textContent = buildMcpClientConfig(
+      mcpPresetSelect?.value || "http",
+      true,
+    );
+  };
+  renderMcpConfigPreview();
+  mcpPresetSelect?.addEventListener("change", renderMcpConfigPreview);
+
+  mcpCopyConfigButton?.addEventListener("click", async () => {
+    await copyTextToClipboard(
+      buildMcpClientConfig(mcpPresetSelect?.value || "http", false),
+    );
+    setMcpStatus(
+      t("Settings copied. Paste them into your app's MCP configuration."),
+    );
+  });
+
+  const setMcpRegenerateAsking = (asking: boolean) => {
+    if (mcpRegenerateButton) mcpRegenerateButton.hidden = asking;
+    if (mcpRegenerateConfirm) mcpRegenerateConfirm.hidden = !asking;
+  };
+  mcpRegenerateButton?.addEventListener("click", () =>
+    setMcpRegenerateAsking(true),
+  );
+  mcpById<HTMLButtonElement>("mcp-regenerate-no")?.addEventListener(
+    "click",
+    () => setMcpRegenerateAsking(false),
+  );
+  mcpById<HTMLButtonElement>("mcp-regenerate-yes")?.addEventListener(
+    "click",
+    () => {
+      resetZoteroMcpBearerToken();
+      setMcpRegenerateAsking(false);
+      renderMcpConfigPreview();
+      setMcpStatus(t("New token made. Copy the settings again for each app."));
+    },
+  );
 
   const ensureDirectory = async (dirPath: string) => {
     const IOUtils = (globalThis as any).IOUtils as

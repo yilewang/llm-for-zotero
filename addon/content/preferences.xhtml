@@ -187,20 +187,29 @@
     background: transparent; } .llm-pref-panel .llm-pref-check { display: flex;
     gap: 8px; align-items: flex-start; font-size: 12px; color: FieldText; }
     .llm-pref-panel .llm-pref-check > input { margin: 2px 0 0; } .llm-pref-panel
-    .llm-pref-link { width: fit-content; font-size: 11px; color:
-    var(--color-accent, #2563eb); cursor: pointer; } .llm-pref-panel
-    .llm-pref-advanced { border-top: 1px solid var(--llm-pref-stroke);
-    padding-top: 10px; } .llm-pref-panel .llm-pref-advanced > summary {
-    font-size: 11.5px; font-weight: 600; color: var(--fill-secondary, #888);
-    cursor: pointer; } .llm-pref-panel .llm-pref-advanced-body { display: flex;
-    flex-direction: column; gap: 9px; padding-top: 10px; } /* ── Provider rows
-    (AI Providers tab) ────────────────────────────────── A provider is the same
-    collapsible row as a runtime, so every rule above applies unchanged. Only
-    the pieces a provider has and a runtime does not are defined here: a head
-    with no on/off switch, a section header that carries an action, the
-    per-model control line, and the gear drawer. */ .llm-pref-panel
-    .llm-pref-row-head--plain { grid-template-columns: 18px minmax(0, 1fr) auto
-    12px; } .llm-pref-panel .llm-pref-row-icon--provider { background-image:
+    .llm-pref-toggle { display: grid; grid-template-columns: minmax(0, 1fr)
+    auto; gap: 2px 12px; align-items: center; font-size: 12px; color: FieldText;
+    } .llm-pref-panel .llm-pref-toggle > .llm-pref-switch { grid-column: 2;
+    grid-row: 1 / span 2; } .llm-pref-panel .llm-pref-switch[disabled] {
+    opacity: 0.55; cursor: default; } .llm-pref-panel .llm-pref-config { margin:
+    0; padding: 8px; border: 1px solid var(--llm-pref-stroke); border-radius:
+    6px; background: var(--llm-pref-field); color: FieldText; font-family:
+    monospace; font-size: 10.5px; line-height: 1.5; white-space: pre;
+    overflow-x: auto; } .llm-pref-panel .llm-pref-link { width: fit-content;
+    font-size: 11px; color: var(--color-accent, #2563eb); cursor: pointer; }
+    .llm-pref-panel .llm-pref-advanced { border-top: 1px solid
+    var(--llm-pref-stroke); padding-top: 10px; } .llm-pref-panel
+    .llm-pref-advanced > summary { font-size: 11.5px; font-weight: 600; color:
+    var(--fill-secondary, #888); cursor: pointer; } .llm-pref-panel
+    .llm-pref-advanced-body { display: flex; flex-direction: column; gap: 9px;
+    padding-top: 10px; } /* ── Provider rows (AI Providers tab)
+    ────────────────────────────────── A provider is the same collapsible row as
+    a runtime, so every rule above applies unchanged. Only the pieces a provider
+    has and a runtime does not are defined here: a head with no on/off switch, a
+    section header that carries an action, the per-model control line, and the
+    gear drawer. */ .llm-pref-panel .llm-pref-row-head--plain {
+    grid-template-columns: 18px minmax(0, 1fr) auto 12px; } .llm-pref-panel
+    .llm-pref-row-icon--provider { background-image:
     url("chrome://__addonRef__/content/icons/custom-api.svg"); } .llm-pref-panel
     .llm-pref-row-icon--webchat { background-image:
     url("chrome://__addonRef__/content/icons/webchat-connection.svg"); }
@@ -2723,16 +2732,14 @@
             </html:div>
           </html:div>
 
-          <!-- ── Zotero MCP: both clients in one panel ── -->
+          <!-- ── Zotero MCP: built-in runtimes and other AI apps ── -->
           <html:div id="__addonRef__-shared-runtime-tools" class="llm-pref-row">
             <html:div class="llm-pref-row-body" style="border-top: none">
               <html:span class="llm-pref-section-title">Zotero MCP</html:span>
               <html:span class="llm-pref-hint">
-                A curated local MCP server that exposes Zotero library and PDF
-                reading plus write operations. The calling client controls
-                approval with its own permission settings. Zotero validates
-                operations, records recovery data, and verifies changes without
-                duplicate permission prompts.
+                A local MCP server that lets AI agents read your library and,
+                where you allow it, change it. Zotero checks every change, keeps
+                recovery data, and verifies the result.
               </html:span>
 
               <html:div class="llm-pref-section">
@@ -2770,6 +2777,146 @@
                   server directly for each turn. User-level Codex skills,
                   plugins, and other MCP setup remain owned by Codex.
                 </html:span>
+              </html:div>
+
+              <html:div class="llm-pref-section">
+                <html:span class="llm-pref-section-title"
+                  >Other AI apps</html:span
+                >
+                <html:span class="llm-pref-hint">
+                  Connect an app such as Cursor, Claude Code in a terminal, or
+                  AnythingLLM. Paste the copied settings into the app's MCP
+                  configuration. Anyone with this token can use the tools
+                  allowed below.
+                </html:span>
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-mcp-client-preset"
+                    >Settings format</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:select
+                        id="__addonRef__-mcp-client-preset"
+                        class="llm-pref-select"
+                      >
+                        <html:option value="http"
+                          >JSON (mcpServers)</html:option
+                        >
+                        <html:option value="dsh">dsh (YAML)</html:option>
+                      </html:select>
+                      <html:button
+                        id="__addonRef__-mcp-copy-config"
+                        class="llm-pref-button llm-pref-button--accent"
+                        type="button"
+                      >
+                        Copy settings
+                      </html:button>
+                    </html:div>
+                    <html:pre
+                      id="__addonRef__-mcp-config-preview"
+                      class="llm-pref-config"
+                    ></html:pre>
+                  </html:div>
+                </html:div>
+                <html:div class="llm-pref-field">
+                  <html:label>Access token</html:label>
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:button
+                        id="__addonRef__-mcp-regenerate-token"
+                        class="llm-pref-button"
+                        type="button"
+                      >
+                        Regenerate token…
+                      </html:button>
+                      <html:span
+                        id="__addonRef__-mcp-regenerate-confirm"
+                        class="llm-pref-line"
+                        hidden="hidden"
+                      >
+                        <html:span class="llm-pref-hint"
+                          >Disconnect every app using the current
+                          token?</html:span
+                        >
+                        <html:button
+                          id="__addonRef__-mcp-regenerate-yes"
+                          class="llm-pref-button"
+                          type="button"
+                        >
+                          Regenerate
+                        </html:button>
+                        <html:button
+                          id="__addonRef__-mcp-regenerate-no"
+                          class="llm-pref-button"
+                          type="button"
+                        >
+                          Cancel
+                        </html:button>
+                      </html:span>
+                    </html:div>
+                    <html:span class="llm-pref-hint">
+                      A new token disconnects every outside app that uses the
+                      old one. Built-in runtimes pick up the new token on their
+                      next turn.
+                    </html:span>
+                  </html:div>
+                </html:div>
+                <html:span class="llm-pref-section-title"
+                  >What other apps can do</html:span
+                >
+                <html:label class="llm-pref-toggle">
+                  <html:span>Search and read your library</html:span>
+                  <html:span class="llm-pref-hint">
+                    Search items, read PDFs and attachments, format citations.
+                  </html:span>
+                  <html:input
+                    class="llm-pref-switch"
+                    type="checkbox"
+                    checked="checked"
+                    disabled="disabled"
+                  ></html:input>
+                </html:label>
+                <html:label class="llm-pref-toggle">
+                  <html:span>Search outside literature</html:span>
+                  <html:span class="llm-pref-hint">
+                    Look up papers that are not in your library.
+                  </html:span>
+                  <html:input
+                    id="__addonRef__-mcp-group-literature"
+                    class="llm-pref-switch"
+                    type="checkbox"
+                  ></html:input>
+                </html:label>
+                <html:label class="llm-pref-toggle">
+                  <html:span>Change your library and files</html:span>
+                  <html:span class="llm-pref-hint">
+                    Edit items, write notes, import, tag, move, delete, run
+                    commands and scripts. The app's own approval prompts are the
+                    only check before a change.
+                  </html:span>
+                  <html:input
+                    id="__addonRef__-mcp-group-write"
+                    class="llm-pref-switch"
+                    type="checkbox"
+                  ></html:input>
+                </html:label>
+                <html:label class="llm-pref-toggle">
+                  <html:span>Agent extras</html:span>
+                  <html:span class="llm-pref-hint">
+                    Planning, skills, paper digests and opening reader tabs.
+                    Most apps don't need these.
+                  </html:span>
+                  <html:input
+                    id="__addonRef__-mcp-group-agent"
+                    class="llm-pref-switch"
+                    type="checkbox"
+                  ></html:input>
+                </html:label>
+                <html:span
+                  id="__addonRef__-mcp-status"
+                  class="llm-pref-hint"
+                  aria-live="polite"
+                ></html:span>
               </html:div>
             </html:div>
           </html:div>
