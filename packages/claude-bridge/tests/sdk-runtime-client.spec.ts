@@ -39,6 +39,99 @@ function makeModelProbe(models: unknown[] = []): any {
   };
 }
 
+/**
+ * What the real SDK sends to the Claude Code process when the runtime client
+ * starts a cold turn: its command-line arguments and its `initialize`
+ * control request. A fake process stands in for Claude Code, so the check
+ * runs against the SDK's own option handling with no model call.
+ */
+async function captureSdkStartup(
+  sdkQuery: (args: { prompt: unknown; options?: any }) => any,
+  params: { appendSystemPrompt?: string; customInstruction?: string },
+): Promise<{ args: string[]; initialize: Record<string, any> | undefined }> {
+  const { PassThrough } = await import("node:stream");
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let args: string[] = [];
+  let pending = "";
+  let resolveInitialize: (value: Record<string, any>) => void = () => {};
+  const initialize = new Promise<Record<string, any>>((resolve) => {
+    resolveInitialize = resolve;
+  });
+  stdin.on("data", (chunk) => {
+    pending += String(chunk);
+    let newline: number;
+    while ((newline = pending.indexOf("\n")) >= 0) {
+      const line = pending.slice(0, newline);
+      pending = pending.slice(newline + 1);
+      const message = JSON.parse(line);
+      if (message?.request?.subtype === "initialize")
+        resolveInitialize(message.request);
+    }
+  });
+  const exitListeners: Array<(code: number | null, signal: null) => void> = [];
+  const fakeProcess = {
+    stdin,
+    stdout,
+    killed: false,
+    exitCode: null as number | null,
+    kill() {
+      if (this.killed) return true;
+      this.killed = true;
+      this.exitCode = 0;
+      stdout.end();
+      for (const listener of exitListeners) listener(0, null);
+      return true;
+    },
+    on(event: string, listener: (code: number | null, signal: null) => void) {
+      if (event === "exit") exitListeners.push(listener);
+    },
+    once(event: string, listener: (code: number | null, signal: null) => void) {
+      if (event === "exit") exitListeners.push(listener);
+    },
+    off() {},
+  };
+  const runtime = new ClaudeAgentSdkRuntimeClient({
+    appendSystemPrompt: params.appendSystemPrompt,
+    queryImpl: ((queryArgs: { prompt: unknown; options?: any }) =>
+      sdkQuery({
+        prompt: queryArgs.prompt,
+        options: {
+          ...queryArgs.options,
+          pathToClaudeCodeExecutable: process.execPath,
+          spawnClaudeCodeProcess(spawnOptions: { args: string[] }) {
+            args = spawnOptions.args;
+            return fakeProcess;
+          },
+        },
+      })) as any,
+  });
+  const turn = await runtime.startTurn({
+    conversationKey: "conv-sdk-startup",
+    userMessage: "hello",
+    metadata: params.customInstruction
+      ? { customInstruction: params.customInstruction }
+      : undefined,
+  });
+  const drained = (async () => {
+    try {
+      for await (const _event of turn.events) void _event;
+    } catch {
+      // The fake process ends without answering; the turn fails after.
+    }
+  })();
+  const request = await Promise.race([
+    initialize,
+    new Promise<undefined>((resolve) => setTimeout(resolve, 5_000)),
+  ]);
+  fakeProcess.kill();
+  await Promise.race([
+    drained,
+    new Promise((resolve) => setTimeout(resolve, 2_000)),
+  ]);
+  return { args, initialize: request };
+}
+
 const temporaryDirectories = new Set<string>();
 
 async function createPdfFile(
@@ -1907,7 +2000,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(seenEfforts).toEqual(["xhigh", "high", "high", "xhigh"]);
   });
 
-  it("forwards appendSystemPrompt option to sdk query options", async () => {
+  it("hands the SDK its standing instructions through the Claude Code preset", async () => {
     let seenOptions: Record<string, unknown> = {};
 
     const runtime = new ClaudeAgentSdkRuntimeClient({
@@ -1928,11 +2021,96 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     await runtime.startTurn({
       conversationKey: "conv-1",
       userMessage: "hello",
+      metadata: { customInstruction: "Cite passages as [[cite:ID]]." },
     });
 
-    expect(seenOptions.appendSystemPrompt).toBe(
-      "Use evidence-first reading style.",
+    expect(seenOptions.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append:
+        "Use evidence-first reading style.\n\nCite passages as [[cite:ID]].",
+    });
+    // The SDK reads no top-level appendSystemPrompt option.
+    expect(seenOptions).not.toHaveProperty("appendSystemPrompt");
+  });
+
+  it("delivers the standing instructions to the Claude Code process through the real SDK", async () => {
+    const { query: sdkQuery } = await import("@anthropic-ai/claude-agent-sdk");
+    const sent = await captureSdkStartup(sdkQuery, {
+      appendSystemPrompt: "Bridge rule.",
+      customInstruction:
+        "Cite passages as [[cite:ID]] at the end of each supported sentence.",
+    });
+
+    expect(sent.initialize?.appendSystemPrompt).toBe(
+      "Bridge rule.\n\nCite passages as [[cite:ID]] at the end of each supported sentence.",
     );
+    // No custom system prompt: Claude keeps Claude Code's own prompt.
+    expect(sent.initialize?.systemPrompt).toBeUndefined();
+    // Plugin turns keep no Claude Code auto-memory of their own.
+    const settingsIndex = sent.args.indexOf("--settings");
+    expect(settingsIndex).toBeGreaterThanOrEqual(0);
+    expect(JSON.parse(sent.args[settingsIndex + 1])).toEqual({
+      autoMemoryEnabled: false,
+    });
+  });
+
+  it("rebuilds the hot runtime when the standing instructions change", async () => {
+    const seenAppends: unknown[] = [];
+    let turnIndex = 0;
+
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        const options = args.options as Record<string, unknown>;
+        const prompt = args.prompt;
+        if (typeof prompt !== "string") {
+          seenAppends.push(
+            (options.systemPrompt as Record<string, unknown> | undefined)
+              ?.append,
+          );
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _message of prompt as AsyncIterable<unknown>) {
+              turnIndex += 1;
+              yield {
+                type: "system",
+                session_id: "sess-standing",
+                subtype: "init",
+              };
+              yield {
+                type: "result",
+                session_id: "sess-standing",
+                result: `ok-${turnIndex}`,
+                is_error: false,
+              };
+            }
+          },
+          close() {},
+        } as any;
+      },
+    });
+
+    await runtime.retainHotRuntime(
+      { conversationKey: "conv-standing", userMessage: "" },
+      "mount-1",
+    );
+    for (const [userMessage, customInstruction] of [
+      ["first", "Rule A."],
+      ["same rules", "Rule A."],
+      ["new rules", "Rule B."],
+    ] as const) {
+      const turn = await runtime.startTurn({
+        conversationKey: "conv-standing",
+        userMessage,
+        metadata: { customInstruction },
+      });
+      for await (const _event of turn.events) {
+        void _event;
+      }
+    }
+
+    expect(seenAppends).toEqual(["Rule A.", "Rule B."]);
   });
 
   it("falls back to USERPROFILE for user settings path", async () => {
@@ -1961,9 +2139,9 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       userMessage: "hello",
     });
 
-    expect(String(seenOptions.appendSystemPrompt)).toContain(
-      "/tmp/windows-home/.claude/settings.json",
-    );
+    expect(
+      String((seenOptions.systemPrompt as Record<string, unknown>).append),
+    ).toContain("/tmp/windows-home/.claude/settings.json");
   });
 
   it("includes paper, attachment, and note context in prompt text", async () => {
@@ -2597,7 +2775,11 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
 
     // Turning fast mode on and off each rebuild the runtime; an unchanged
     // choice keeps it. Every rebuild resumes the same Claude session.
-    expect(seenSettings).toEqual([undefined, { fastMode: true }, undefined]);
+    expect(seenSettings).toEqual([
+      { autoMemoryEnabled: false },
+      { autoMemoryEnabled: false, fastMode: true },
+      { autoMemoryEnabled: false },
+    ]);
     expect(seenResumes).toEqual([undefined, "sess-fast", "sess-fast"]);
     expect(seenTopLevelFastMode).toEqual([undefined, undefined, undefined]);
   });
