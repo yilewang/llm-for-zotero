@@ -857,6 +857,39 @@ function parsePermissionModeOverride(
   }
   return undefined;
 }
+/**
+ * Claude Code's own system prompt, with `append` added after it when set.
+ *
+ * `excludeDynamicSections` moves the per-chat parts of Claude Code's prompt
+ * (working folder, git status, memory path) into the first user message.
+ * Each plugin chat has its own working folder, so without it the system
+ * prompt differs between chats and the prompt cache cannot reuse it; with it
+ * the prompt is the same for every chat and only the appended text varies.
+ */
+export function buildClaudeCodeSystemPrompt(append: string): {
+  type: "preset";
+  preset: "claude_code";
+  append?: string;
+  excludeDynamicSections: true;
+} {
+  const text = append.trim();
+  return text
+    ? {
+        type: "preset",
+        preset: "claude_code",
+        append: text,
+        excludeDynamicSections: true,
+      }
+    : { type: "preset", preset: "claude_code", excludeDynamicSections: true };
+}
+
+/** The text appended to a preset system prompt, or null. */
+function systemPromptAppendOf(systemPrompt: unknown): string | null {
+  if (!systemPrompt || typeof systemPrompt !== "object") return null;
+  const append = (systemPrompt as { append?: unknown }).append;
+  return typeof append === "string" && append.trim() ? append : null;
+}
+
 function parseCustomInstruction(metadata: Record<string, unknown>): string {
   return typeof metadata.customInstruction === "string"
     ? metadata.customInstruction.trim()
@@ -1168,11 +1201,7 @@ function buildHotRuntimeSignature(
       queryOptions.permissionMode.trim()
         ? queryOptions.permissionMode
         : null,
-    appendSystemPrompt:
-      typeof queryOptions.appendSystemPrompt === "string" &&
-      queryOptions.appendSystemPrompt.trim()
-        ? queryOptions.appendSystemPrompt
-        : null,
+    appendSystemPrompt: systemPromptAppendOf(queryOptions.systemPrompt),
     mcpServers: normalizeMcpServers(queryOptions.mcpServers) ?? null,
     allowedTools: toStableStringList(queryOptions.allowedTools, true),
     agents: queryOptions.agents ?? null,
@@ -3200,7 +3229,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         maxTurns: this.options.maxTurns,
         continue: localPdfs.length ? false : this.options.continue,
         persistSession: localPdfs.length ? false : undefined,
-        appendSystemPrompt:
+        // The Agent SDK reads extra instructions only from a preset system
+        // prompt's `append`; a top-level `appendSystemPrompt` is ignored and
+        // a missing `systemPrompt` sends an empty one. So Claude Code's own
+        // prompt is named here and the plugin's standing text is appended.
+        systemPrompt: buildClaudeCodeSystemPrompt(
           [
             this.options.appendSystemPrompt,
             customInstruction,
@@ -3213,7 +3246,8 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
                 ),
           ]
             .filter((entry): entry is string => Boolean(entry && entry.trim()))
-            .join("\n\n") || undefined,
+            .join("\n\n"),
+        ),
         resume: localPdfs.length ? undefined : providerSessionId,
         abortController: request.signal
           ? this.createAbortController(request.signal)

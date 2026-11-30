@@ -1907,7 +1907,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     expect(seenEfforts).toEqual(["xhigh", "high", "high", "xhigh"]);
   });
 
-  it("forwards appendSystemPrompt option to sdk query options", async () => {
+  it("appends the configured instructions to Claude Code's own system prompt", async () => {
     let seenOptions: Record<string, unknown> = {};
 
     const runtime = new ClaudeAgentSdkRuntimeClient({
@@ -1930,9 +1930,49 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       userMessage: "hello",
     });
 
-    expect(seenOptions.appendSystemPrompt).toBe(
-      "Use evidence-first reading style.",
-    );
+    // The SDK ignores a top-level appendSystemPrompt; only a preset's
+    // append reaches the model.
+    expect(seenOptions.appendSystemPrompt).toBeUndefined();
+    expect(seenOptions.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: "Use evidence-first reading style.",
+      excludeDynamicSections: true,
+    });
+  });
+
+  it("sends the plugin's standing instructions (customInstruction) to the model", async () => {
+    let seenOptions: Record<string, unknown> = {};
+    const runtime = new ClaudeAgentSdkRuntimeClient({
+      queryImpl(args) {
+        seenOptions = args.options;
+        return makeStream([
+          {
+            type: "result",
+            session_id: "session-new",
+            result: "ok",
+            is_error: false,
+          },
+        ]);
+      },
+    });
+
+    await runtime.startTurn({
+      conversationKey: "conv-1",
+      userMessage: "What do I study?",
+      metadata: {
+        customInstruction:
+          "## Memory\n### About the user (user.md)\n- Studies drought in maize.",
+      },
+    });
+
+    expect(seenOptions.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append:
+        "## Memory\n### About the user (user.md)\n- Studies drought in maize.",
+      excludeDynamicSections: true,
+    });
   });
 
   it("falls back to USERPROFILE for user settings path", async () => {
@@ -1961,9 +2001,9 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       userMessage: "hello",
     });
 
-    expect(String(seenOptions.appendSystemPrompt)).toContain(
-      "/tmp/windows-home/.claude/settings.json",
-    );
+    expect(
+      String((seenOptions.systemPrompt as { append?: string })?.append),
+    ).toContain("/tmp/windows-home/.claude/settings.json");
   });
 
   it("includes paper, attachment, and note context in prompt text", async () => {

@@ -15,6 +15,7 @@
  * card is never shown for a path that never existed.
  */
 
+import { isMemoryFilePath } from "../../utils/memoryFiles";
 import { markStandaloneFlatScope } from "./contentChrome";
 import { t } from "../../utils/i18n";
 import { getIOUtils } from "../../utils/geckoFs";
@@ -362,6 +363,8 @@ export async function detectSavedFiles(params: {
   });
   for (const path of named) {
     if (isZoteroManagedPath(path)) continue;
+    // Memory edits have their own note under the reply (memoryChangeNote).
+    if (isMemoryFilePath(path)) continue;
     if (fileBaseName(path).startsWith(".")) continue;
     if (
       params.folder &&

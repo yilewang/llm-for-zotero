@@ -1,3 +1,4 @@
+import { isMemoryFileWriteProposal } from "./memoryFiles";
 import type {
   ActionProposal,
   AuthorizationDecision,
@@ -34,6 +35,11 @@ export function authorizeOriginalAction(
       kind: "confirm",
       reason: "Review the prepared changes before applying them, as requested.",
     };
+  }
+  // The user's rule for memory files: kept up to date without asking, in
+  // every mode; each edit is shown afterwards with Undo.
+  if (isMemoryFileWriteProposal(proposal)) {
+    return { kind: "execute", authority: "auto_policy" };
   }
   // YOLO delegates permission decisions, including risk and filesystem/library expansion.
   if (context.mode === "yolo") {

@@ -19,6 +19,7 @@ pref("readerChoiceCodex", "");
 pref("readerChoiceClaude", "");
 pref("readerChoiceAntigravity", "");
 pref("systemPrompt", "");
+pref("memoryEnabled", true);
 pref("showPopupAddText", true);
 pref("showPopupInlineAsk", true);
 pref("noteIncludeUserPrompt", true);

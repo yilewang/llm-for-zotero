@@ -55,7 +55,6 @@ import { COLLECTION_SCOPE_RULES, TAG_SCOPE_RULES } from "./resourceContextPlan";
  */
 export const TEXT_PROMPT_BLOCK_IDS = [
   // Standing instructions.
-  "customInstructions",
   "persona",
   "zoteroAccess",
   "searchRoutes",
@@ -69,6 +68,11 @@ export const TEXT_PROMPT_BLOCK_IDS = [
   "skillInventory",
   "runtimePlatform",
   "modelLimitations",
+  // The user's own files (AGENTS.md, memory) come last: the prompt cache
+  // reuses the longest unchanged prefix, so an edit to them must not change
+  // the shared instructions above, which every chat repeats.
+  "customInstructions",
+  "userMemory",
   // Per-turn context.
   "libraryOverview",
   "visibleTurnContext",
@@ -144,6 +148,9 @@ const RUNTIME_SESSION_MEMORY =
 
 const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
   customInstructions: standing,
+  // Fixed for the conversation (memoryForConversation), so the standing
+  // text and the hot query stay the same from turn to turn.
+  userMemory: standing,
   persona: standing,
   zoteroAccess: standing,
   searchRoutes: standing,
@@ -227,8 +234,13 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
 
 const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
   // agy keeps standing text from session start only, so anything that can
-  // change between turns is sent with the turn.
-  customInstructions: turn,
+  // change between turns is sent with the turn. AGENTS.md and memory are
+  // fixed for the conversation (memoryForConversation), so they go once, in
+  // the session's system prompt: sending them every turn would pile a copy
+  // into the history each turn and defeat prompt caching. A session resumed
+  // after a restart keeps the memory it started with, as every chat does.
+  customInstructions: standing,
+  userMemory: standing,
   persona: standing,
   zoteroAccess: turn,
   searchRoutes: standing,
@@ -316,6 +328,10 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
   customInstructions: {
     kind: "replaced",
     by: "the panel's system message, sent as developer instructions",
+  },
+  userMemory: {
+    kind: "replaced",
+    by: "the panel's system message (getApiConfig), sent as developer instructions",
   },
   persona: { kind: "replaced", by: CODEX_MANIFEST },
   zoteroAccess: { kind: "replaced", by: CODEX_MANIFEST },
@@ -613,6 +629,7 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
   {
     customInstructions: (_system, { request }) =>
       (request.systemPrompt || "").trim(),
+    userMemory: (_system, { request }) => (request.userMemory || "").trim(),
     persona: () =>
       [
         "## Original agent-mode Zotero behavior",

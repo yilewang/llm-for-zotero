@@ -28,6 +28,7 @@ declare namespace _ZoteroTypes {
       "readerChoiceClaude": string;
       "readerChoiceAntigravity": string;
       "systemPrompt": string;
+      "memoryEnabled": boolean;
       "showPopupAddText": boolean;
       "showPopupInlineAsk": boolean;
       "noteIncludeUserPrompt": boolean;

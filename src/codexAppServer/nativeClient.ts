@@ -1,4 +1,5 @@
 import { beginRuntimeTurn } from "../agent/runtimeTurnsInFlight";
+import { areMemoryFileWriteTargets } from "../agent/authorization/memoryFiles";
 import { appLogger } from "../core/logging";
 import { resolveRequestContentInputs } from "../agent/model/messageBuilder";
 import { resolveSharedCodexAppServerPath } from "./binaryPath";
@@ -1403,6 +1404,24 @@ export function resolveSafeCodexNativeApprovalRequest(
 ): CodexNativeApprovalDecision | null {
   if (!isCodexAppServerApprovalRequestMethod(request.method)) {
     return null;
+  }
+  // An edit to a memory file is approved without a card (the user's rule,
+  // see agent/authorization/memoryFiles.ts); the reply shows it after.
+  if (
+    request.method === "item/fileChange/requestApproval" ||
+    request.method === "applyPatchApproval"
+  ) {
+    const paths = collectCodexApprovalFilePaths(request.params);
+    if (!areMemoryFileWriteTargets(paths)) return null;
+    return {
+      approved: true,
+      response:
+        request.method === "applyPatchApproval"
+          ? { decision: "approved" }
+          : { decision: "accept" },
+      reason: "memory_files",
+      target: paths.join(", "),
+    };
   }
   if (!TRUSTED_ZOTERO_MCP_APPROVAL_METHODS.has(request.method)) return null;
   const trustedPayload = extractTrustedZoteroMcpApprovalPayload(request.params);

@@ -1,5 +1,9 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
 import { recordClaudeFastModeResult } from "../claudeCode/fastModeStatus";
+import {
+  areMemoryFileWriteTargets,
+  claudeEditTargets,
+} from "./authorization/memoryFiles";
 import { appLogger } from "../core/logging";
 import {
   hasRuntimeHistory,
@@ -1329,6 +1333,19 @@ async function runExternalBridgeTurn(
       );
     }
     if (line.type === "event") {
+      // An edit to a memory file is approved without a card (the user's
+      // rule, see authorization/memoryFiles.ts); the reply shows it after.
+      if (
+        line.event.type === "confirmation_required" &&
+        params.resolveExternalConfirmation &&
+        areMemoryFileWriteTargets(claudeEditTargets(line.event.action))
+      ) {
+        const result = await params.resolveExternalConfirmation(
+          line.event.requestId,
+          { approved: true },
+        );
+        if (result?.ok && result.accepted) return;
+      }
       if (
         line.event.type === "confirmation_required" &&
         params.registerPendingConfirmation &&

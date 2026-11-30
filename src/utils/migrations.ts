@@ -20,6 +20,7 @@ const PREF_MIGRATION_MARKER_KEY = `${config.prefsPrefix}.migrationFromZoterollmV
 const PREF_MINERU_CONTENT_MD_CLEANUP = `${config.prefsPrefix}.migrationMineruContentMdCleanupDone`;
 const PREF_MINERU_MANIFEST_BUILD = `${config.prefsPrefix}.migrationMineruManifestBuildDone`;
 const PREF_NICKNAME_MIGRATION = `${config.prefsPrefix}.migrationNicknameAutoSetDone`;
+const PREF_SYSTEM_PROMPT_TO_AGENTS_FILE = `${config.prefsPrefix}.migrationSystemPromptToAgentsFileDone`;
 const PREF_ATTACHMENTS_VAULT_RELATIVE = `${config.prefsPrefix}.migrationAttachmentsVaultRelativeDone`;
 const PREF_CLAUDE_PERMISSION_MODE = `${config.prefsPrefix}.claudeCodePermissionMode`;
 const PREF_CLAUDE_PERMISSION_MODE_MIGRATION = `${config.prefsPrefix}.claudeCodePermissionModeMigrationDone`;
@@ -343,7 +344,36 @@ export function runStartupPreferenceMigrations(): void {
   migrateAttachmentsVaultRelative();
 }
 
+/**
+ * The "Custom System Prompt" preference became the memory file AGENTS.md.
+ * Its text moves there once, only when AGENTS.md is still empty; the old
+ * preference is left as it was and is no longer read. The marker is set only
+ * after the file is safely written, so a failed write is retried next start.
+ */
+export async function migrateSystemPromptToAgentsFile(): Promise<void> {
+  const { readAllMemoryFiles, readMemoryFile, writeMemoryFile } =
+    await import("./memoryFiles");
+  if (!Zotero.Prefs.get(PREF_SYSTEM_PROMPT_TO_AGENTS_FILE, true)) {
+    const legacy = String(
+      Zotero.Prefs.get(`${config.prefsPrefix}.systemPrompt`, true) || "",
+    ).trim();
+    try {
+      if (legacy && !(await readMemoryFile("agents")).trim()) {
+        await writeMemoryFile("agents", `${legacy}\n`, "user");
+      }
+      Zotero.Prefs.set(PREF_SYSTEM_PROMPT_TO_AGENTS_FILE, true, true);
+    } catch (error) {
+      appLogger.warn(
+        `LLM: Could not move the custom system prompt to AGENTS.md: ${String(error)}`,
+      );
+    }
+  }
+  // Plain chat reads the memory text synchronously; load it once at start.
+  await readAllMemoryFiles();
+}
+
 export async function runDeferredLegacyMigrations(): Promise<void> {
+  await migrateSystemPromptToAgentsFile();
   await migrateMineruContentMdCleanup();
   // Run manifest build in background — non-blocking
   migrateMineruManifestBuild().catch(() => {});

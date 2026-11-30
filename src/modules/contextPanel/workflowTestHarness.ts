@@ -12780,6 +12780,7 @@ export function installWorkflowTestHarness(targetAddon: {
           activeNoteContext: input.activeNoteContext,
           clarificationHistory: input.clarificationHistory,
           systemPrompt: input.systemPrompt,
+          userMemory: input.userMemory,
         });
         const rendered = await renderAgentPromptEnvelope(request, [], []);
         const runtimes = {} as Record<
@@ -13048,6 +13049,30 @@ export function installWorkflowTestHarness(targetAddon: {
         conversationKey: input.conversationKey,
         itemId: input.itemId,
       });
+    },
+    memoryEditApprovals: async (paths) => {
+      assertWorkflowTestEnabled();
+      const { resolveSafeCodexNativeApprovalRequest } =
+        await import("../../codexAppServer/nativeClient");
+      const { isMemoryFileEdit } = await import("../../antigravity/runtime");
+      const codex = resolveSafeCodexNativeApprovalRequest({
+        method: "item/fileChange/requestApproval",
+        params: {
+          changes: Object.fromEntries(
+            paths.map((path) => [path, { type: "update" }]),
+          ),
+        },
+      } as Parameters<typeof resolveSafeCodexNativeApprovalRequest>[0]);
+      return {
+        codex: codex
+          ? { approved: codex.approved, reason: codex.reason }
+          : null,
+        antigravity: isMemoryFileEdit({
+          toolCallId: "memory-test",
+          kind: "edit",
+          locations: paths.map((path) => ({ path })),
+        } as Parameters<typeof isMemoryFileEdit>[0]),
+      };
     },
     exerciseCodexApprovalFailClosed: (input) => {
       assertWorkflowTestEnabled();

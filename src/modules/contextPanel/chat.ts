@@ -1,4 +1,10 @@
 import { appLogger } from "../../core/logging";
+import {
+  getCachedMemoryPromptText,
+  memoryForConversation,
+  reconcileMemoryFiles,
+} from "../../utils/memoryFiles";
+import { mountMemoryChangeNote } from "./memoryChangeNote";
 import { noteHtmlToModelText } from "../../services/notes/noteRendering";
 import { runCodexNativePanelTurn } from "./codexNative/turnCallbacks";
 import { getPanelRequestUI, type PanelRequestUI } from "./panelRequestUI";
@@ -4846,8 +4852,17 @@ async function prepareFinalContextPlanChatRequest(params: {
         params.contextPlan.coverageReceipt?.text,
     }),
   );
-  const preview = prepareChatRequest({
+  // The chat's memory snapshot, so the system message is the same on every
+  // turn and the provider's prompt cache keeps hitting. Only Codex can edit
+  // the memory files from here (its own file tools).
+  const requestParams: ChatParams = {
     ...params.requestParams,
+    memory: await memoryForConversation(params.conversationKey, {
+      canEditFiles: params.requestParams.authMode === "codex_app_server",
+    }),
+  };
+  const preview = prepareChatRequest({
+    ...requestParams,
     systemMessages: previewSystemMessages,
   });
   const systemMessages = withEphemeralBackground(
@@ -4861,7 +4876,7 @@ async function prepareFinalContextPlanChatRequest(params: {
     }),
   );
   const finalPrepared = prepareChatRequest({
-    ...params.requestParams,
+    ...requestParams,
     systemMessages,
   });
   const workflowTestFinalRequestInterceptor =
@@ -5004,7 +5019,10 @@ async function buildContextPlanForRequest(params: {
     : rawActiveContextItem;
   const conversationMode: "open" | "paper" =
     resolveDisplayConversationKind(params.item) === "global" ? "open" : "paper";
-  const systemPrompt = getStringPref("systemPrompt") || undefined;
+  const memoryText = getCachedMemoryPromptText();
+  const systemPrompt =
+    [memoryText.instructions, memoryText.memory].filter(Boolean).join("\n\n") ||
+    undefined;
 
   const plan = await resolveMultiContextPlan({
     activeContextItem,
@@ -8371,6 +8389,10 @@ async function buildAgentRuntimeRequest(
     // is temporarily unavailable.
   }
   const conversationInstanceID = registeredConversation?.instanceID;
+  // Edits since the last turn (by hand, in an editor) are the user's; what
+  // changes from here until the reply is shown is the agent's.
+  await reconcileMemoryFiles("user");
+  const memory = await memoryForConversation(params.conversationKey);
   const attachedConversations = normalizeAttachedConversations(
     params.attachedConversations,
   );
@@ -8476,7 +8498,8 @@ async function buildAgentRuntimeRequest(
       ) || undefined,
     history: params.history,
     item: params.item,
-    systemPrompt: getStringPref("systemPrompt") || undefined,
+    systemPrompt: memory.instructions || undefined,
+    userMemory: memory.memory || undefined,
     modelProviderLabel: params.effectiveRequestConfig.modelProviderLabel,
     libraryID: params.item.libraryID,
     activeNoteContext: buildActiveNoteRuntimeContext(params.item),
@@ -12550,6 +12573,22 @@ function renderChatForPanel(
           onMounted: () =>
             scheduleChatScrollReconciliation(conversationKey, chatBox),
         }).catch((err) => appLogger.warn("LLM: saved file cards failed", err));
+        // Memory files the turn changed, with View changes and Undo.
+        const memoryNoteHost = doc.createElement("div");
+        memoryNoteHost.className = "llm-memory-note-host";
+        memoryNoteHost.hidden = true;
+        bubble.appendChild(memoryNoteHost);
+        void mountMemoryChangeNote(memoryNoteHost, {
+          conversationKey,
+          assistantTimestamp: msg.timestamp,
+          window: buildTurnWindow({
+            userTimestamp: previousUserMessage?.timestamp || 0,
+            assistantTimestamp: msg.timestamp,
+            nextUserTimestamp: nextUserMessage?.timestamp,
+          }),
+          onMounted: () =>
+            scheduleChatScrollReconciliation(conversationKey, chatBox),
+        }).catch((err) => appLogger.warn("LLM: memory note failed", err));
       }
       if (agentTraceEl) bubble.appendChild(actionSummaryHost);
     }

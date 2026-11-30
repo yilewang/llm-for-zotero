@@ -523,10 +523,6 @@ export async function renderAgentPromptEnvelope(
 
   const sections: PromptSection[] = [
     {
-      id: "customInstructions",
-      lines: [(request.systemPrompt || "").trim()],
-    },
-    {
       id: "persona",
       lines: AGENT_PERSONA_INSTRUCTIONS,
     },
@@ -585,6 +581,17 @@ export async function renderAgentPromptEnvelope(
     {
       id: "agentFiles",
       lines: [agentFilesInstruction],
+    },
+    // The user's own files come last: the cached prompt prefix is reused up
+    // to the first change, so an edit to AGENTS.md or memory must not change
+    // the shared instructions above, which every chat repeats.
+    {
+      id: "customInstructions",
+      lines: [(request.systemPrompt || "").trim()],
+    },
+    {
+      id: "userMemory",
+      lines: [(request.userMemory || "").trim()],
     },
   ];
   // The library overview is deliberately NOT a system section.
