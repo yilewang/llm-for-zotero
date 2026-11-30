@@ -409,7 +409,7 @@ describe("workflow: inline writing popup in the note editor", function () {
     // The placeholder laid out as the field lays out its text: same width,
     // font and padding.
     const doc = composer.ownerDocument;
-    const style = doc.defaultView!.getComputedStyle(composer);
+    const style = doc.defaultView!.getComputedStyle(composer)!;
     const probe = doc.createElement("div");
     for (const property of [
       "width",
