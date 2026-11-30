@@ -275,4 +275,97 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
       }
     });
   }
+
+  it("verifies a quoted reader selection that ends one letter into the next sentence", async function () {
+    const api = (Zotero as any).LLMForZotero.api
+      .workflowTest as WorkflowTestApi;
+    await api.reset();
+    const selection =
+      "Here we review neural tuning and representational geometry with the goal of clarifying the relationship between them.";
+    // A drag selection often catches the first letter of the next sentence.
+    const quote = `${selection} T`;
+    const markdown = `Here is your selection, copied exactly as it came through:\n\n> ${quote}`;
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Cut-off selection fixture",
+      pdfTitle: "Cut-off selection source",
+      pages: [
+        `${selection} The tuning of individual neurons determines the geometry of the population code.`,
+      ],
+    });
+    let reader: any;
+    try {
+      const item = Zotero.Items.get(fixture.parentItemId);
+      item.setCreators([
+        { creatorType: "author", firstName: "Test", lastName: "Fixture" },
+      ]);
+      item.setField("date", "2024");
+      await item.saveTx();
+      reader = await Zotero.Reader.open(fixture.pdfAttachmentId);
+      await reader._initPromise;
+      await reader._waitForReader();
+      const pageReady = () =>
+        collectReaderSelectionDocuments(reader).some((doc) =>
+          doc
+            .querySelector('.page[data-page-number="1"] .textLayer')
+            ?.textContent?.includes("Here we review"),
+        );
+      const pageDeadline = Date.now() + 15000;
+      while (!pageReady() && Date.now() < pageDeadline)
+        await Zotero.Promise.delay(25);
+      assert.isTrue(pageReady(), "native PDF page is loaded");
+      await api.openStandaloneForItem(item.id);
+      const context = {
+        itemId: item.id,
+        contextItemId: fixture.pdfAttachmentId,
+        title: "Cut-off selection fixture",
+        firstCreator: "Fixture",
+        year: "2024",
+      };
+      await api.seedStandaloneConversation([
+        { role: "user", text: "Copy my selection exactly." },
+        { role: "assistant", text: markdown },
+      ]);
+      const conversationKey = (await api.getStandaloneDiagnostics())
+        .conversationKey!;
+      await Zotero.DB.queryAsync(
+        "UPDATE llm_for_zotero_chat_messages SET paper_contexts_json = ?, full_text_paper_contexts_json = ? WHERE conversation_key = ? AND role = 'user'",
+        [JSON.stringify([context]), JSON.stringify([context]), conversationKey],
+      );
+
+      await api.reset();
+      await api.openStandaloneForItem(item.id);
+      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const settledCard = () =>
+        (
+          Array.from(
+            win.document.querySelectorAll<HTMLElement>(".llm-quote-card"),
+          ) as HTMLElement[]
+        ).find((node) =>
+          ["verified", "not-source"].includes(node.dataset.quoteStatus || ""),
+        );
+      const deadline = Date.now() + 30000;
+      while (!settledCard() && Date.now() < deadline)
+        await Zotero.Promise.delay(50);
+      const card = settledCard();
+      assert.isOk(
+        card,
+        `the quote is reviewed against the complete PDF text; ${Array.from(win.document.querySelectorAll(".llm-quote-card"), (node) => (node as Element).outerHTML).join("\n")}`,
+      );
+      assert.equal(
+        card!.dataset.quoteStatus,
+        "verified",
+        "a cut-off last word that starts the paper's next word is not a conflict",
+      );
+      assert.lengthOf(win.document.querySelectorAll(".llm-quote-card"), 1);
+      assert.include(card!.textContent || "", "between them.");
+      assert.isOk(
+        card!.querySelector(".llm-citation-icon"),
+        "the verified quote links to its source",
+      );
+    } finally {
+      await reader?.close();
+      await api.reset();
+      await api.cleanupFixture(fixture);
+    }
+  });
 });
