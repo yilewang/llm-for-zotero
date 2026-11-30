@@ -234,13 +234,14 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
   customInstructions: turn,
   persona: standing,
   zoteroAccess: turn,
-  searchRoutes: standing,
+  // Both name Zotero tools, so they follow the turn's Zotero MCP switch.
+  searchRoutes: turn,
   longToolResults: standing,
   directAgentWorkflow: {
     kind: "replaced",
     by: "agy's own agent loop; the Zotero MCP tool descriptions carry their rules",
   },
-  noteWriteRule: standing,
+  noteWriteRule: turn,
   notesFolder: turn,
   agentFiles: turn,
   rawPdfPolicy: turn,
@@ -322,7 +323,8 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
     by: "the panel's system message, sent as developer instructions",
   },
   persona: { kind: "replaced", by: CODEX_MANIFEST },
-  zoteroAccess: { kind: "replaced", by: CODEX_MANIFEST },
+  // The manifest describes the tools; with them off, this says so.
+  zoteroAccess: turn,
   searchRoutes: { kind: "replaced", by: CODEX_MANIFEST },
   longToolResults: {
     kind: "notApplicable",
@@ -447,6 +449,18 @@ export const SINGLE_PAPER_HINT =
 const EXTERNAL_SINGLE_PAPER_HINT =
   "Single-paper chat: questions about this paper need no skill, so do not load evidence-based-qa for them; read the paper with paper_read (snippet, section, full, figure, or targeted reads) as the question needs. For whole-paper explanations, consider the argument, methods, results, and limitations throughout the paper.";
 
+/** For a runtime whose Zotero tools are off: the paper's file is listed. */
+const EXTERNAL_SINGLE_PAPER_HINT_WITHOUT_TOOLS =
+  "Single-paper chat: read the paper from its local file listed in this turn's context as the question needs. For whole-paper explanations, consider the argument, methods, results, and limitations throughout the paper.";
+
+/**
+ * What a runtime is told when the Zotero MCP switch is off for its turn:
+ * the turn has no Zotero tool, so no other block names one, and this says
+ * what is missing and where the user turns it on.
+ */
+export const ZOTERO_TOOLS_OFF_NOTICE =
+  "Zotero tools are off for this turn: the user has turned off Zotero MCP (Settings > llm-for-zotero > Agent > Zotero MCP), so you have no Zotero tools. You cannot search the Zotero library, load skills, write Zotero notes, or change Zotero items. You can read the turn's papers from the local files listed in this turn's context. When a request needs a Zotero tool, say so and tell the user to turn on Zotero MCP in that setting.";
+
 export function renderClarificationsBlock(
   request: Pick<AgentRuntimeRequest, "clarificationHistory">,
 ): string {
@@ -477,6 +491,10 @@ export function renderClarificationsBlock(
 export const CLAUDE_BRIDGE_SEARCH_TOOL_ROUTES =
   "Search tools: the Zotero MCP tools, when listed, read the turn's papers (paper_read), search the library (library_retrieve, library_search) search scholarly sources (literature_search) and read a found paper's abstract and open-access text (literature_read); Claude Code's WebSearch and WebFetch search and read the web when available. Write web search queries in the user's language by default.";
 
+/** Claude Code's web tools, for a turn whose Zotero tools are off. */
+const CLAUDE_BRIDGE_WEB_SEARCH_ROUTES =
+  "Search tools: Claude Code's WebSearch and WebFetch search and read the web when available. Write web search queries in the user's language by default.";
+
 const ANTIGRAVITY_SEARCH_ROUTES =
   "Search tools: the Zotero MCP tools read the turn's papers (paper_read), search the library (library_retrieve, library_search), search scholarly sources (literature_search), and read a found paper's abstract and open-access text (literature_read). Write web search queries in the user's language by default.";
 
@@ -493,7 +511,9 @@ const ANTIGRAVITY_LONG_RESULT_RULE =
 function renderZoteroAccess(
   system: RuntimeConversationSystem,
   rawPdfMode: boolean,
+  zoteroTools: boolean,
 ): string {
+  if (!zoteroTools) return ZOTERO_TOOLS_OFF_NOTICE;
   switch (system) {
     case "claude_code":
       return rawPdfMode
@@ -510,12 +530,17 @@ function renderZoteroAccess(
   }
 }
 
-function renderSearchRoutes(system: RuntimeConversationSystem): string {
+function renderSearchRoutes(
+  system: RuntimeConversationSystem,
+  zoteroTools: boolean,
+): string {
   switch (system) {
     case "claude_code":
-      return CLAUDE_BRIDGE_SEARCH_TOOL_ROUTES;
+      return zoteroTools
+        ? CLAUDE_BRIDGE_SEARCH_TOOL_ROUTES
+        : CLAUDE_BRIDGE_WEB_SEARCH_ROUTES;
     case "antigravity":
-      return ANTIGRAVITY_SEARCH_ROUTES;
+      return zoteroTools ? ANTIGRAVITY_SEARCH_ROUTES : "";
     case "codex":
       return "";
     default:
@@ -540,7 +565,10 @@ function renderNoteWriteRule(system: RuntimeConversationSystem): string {
   }
 }
 
-function renderNotesFolder(system: RuntimeConversationSystem): string {
+function renderNotesFolder(
+  system: RuntimeConversationSystem,
+  zoteroTools: boolean,
+): string {
   const configSection = buildNotesDirectoryConfigSection().trim();
   if (!configSection) return "";
   const rediscoverTools =
@@ -557,7 +585,12 @@ function renderNotesFolder(system: RuntimeConversationSystem): string {
     `- The notes directory is already configured by the user. Do not use ${rediscoverTools} to rediscover the vault path, inspect likely note folders, or probe write access when this section is present.`,
     "- When the user asks to save a file-based note into the configured notes directory, use the configured Default target path unless the user explicitly names a different folder or absolute path.",
     "- Do not create a Papers, papers, Notes, or other alternate subfolder unless the user explicitly requested that exact folder.",
-    `- For a requested file-based note, finalize it with submit_document and call the Zotero MCP file_io tool with its documentId, exact visibleMarkdown, and a \`.md\` path under the configured Default target path. file_io exports and verifies the complete figure bundle without ${system === "claude_code" ? "native shell or Write access" : "native shell or file-writing access"}.`,
+    // The file_io route is a Zotero tool.
+    ...(zoteroTools
+      ? [
+          `- For a requested file-based note, finalize it with submit_document and call the Zotero MCP file_io tool with its documentId, exact visibleMarkdown, and a \`.md\` path under the configured Default target path. file_io exports and verifies the complete figure bundle without ${system === "claude_code" ? "native shell or Write access" : "native shell or file-writing access"}.`,
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -587,6 +620,11 @@ export type RuntimePromptInput = {
   rawPdfMode: boolean;
   /** Where saved files go (buildAgentFilesInstructionForScope); "" for none. */
   agentFilesInstruction: string;
+  /**
+   * The turn has the Zotero MCP tools. When the user's Zotero MCP switch is
+   * off it has none, and no block may name one.
+   */
+  zoteroTools: boolean;
   /**
    * The Zotero MCP tools' guidance that matches this turn, for the tools
    * whose catalog description does not already carry it
@@ -623,14 +661,17 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
         "## Original agent-mode Zotero behavior",
         ...AGENT_PERSONA_INSTRUCTIONS,
       ].join("\n\n"),
-    zoteroAccess: (system, { rawPdfMode }) =>
-      renderZoteroAccess(system, rawPdfMode),
-    searchRoutes: (system) => renderSearchRoutes(system),
+    zoteroAccess: (system, { rawPdfMode, zoteroTools }) =>
+      renderZoteroAccess(system, rawPdfMode, zoteroTools),
+    searchRoutes: (system, { zoteroTools }) =>
+      renderSearchRoutes(system, zoteroTools),
     longToolResults: (system) =>
       system === "antigravity" ? ANTIGRAVITY_LONG_RESULT_RULE : "",
     directAgentWorkflow: unrendered,
-    noteWriteRule: (system) => renderNoteWriteRule(system),
-    notesFolder: (system) => renderNotesFolder(system),
+    noteWriteRule: (system, { zoteroTools }) =>
+      zoteroTools ? renderNoteWriteRule(system) : "",
+    notesFolder: (system, { zoteroTools }) =>
+      renderNotesFolder(system, zoteroTools),
     // A raw-PDF turn reads only the given PDFs and saves no files.
     agentFiles: (_system, { rawPdfMode, agentFilesInstruction }) =>
       rawPdfMode ? "" : agentFilesInstruction,
@@ -640,24 +681,30 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
       isEphemeralConversationKey(request.conversationKey)
         ? SIDE_CHAT_READ_ONLY_INSTRUCTION
         : "",
-    skillInventory: (_system, { request }) =>
-      renderSkillInventoryBlock(request),
+    // Skills are loaded with load_skill, a Zotero tool.
+    skillInventory: (_system, { request, zoteroTools }) =>
+      zoteroTools ? renderSkillInventoryBlock(request) : "",
     runtimePlatform: unrendered,
     modelLimitations: unrendered,
     libraryOverview: unrendered,
-    visibleTurnContext: (_system, { request }) =>
-      buildVisibleTurnContextBlock(request),
+    visibleTurnContext: (_system, { request, zoteroTools }) =>
+      buildVisibleTurnContextBlock(request, { libraryTools: zoteroTools }),
     // A raw-PDF turn reads only the given PDFs.
-    paperFiles: (_system, { request, rawPdfMode }) =>
-      rawPdfMode ? "" : renderTurnPaperFilesBlock(request.turnPaperScope),
+    paperFiles: (_system, { request, rawPdfMode, zoteroTools }) =>
+      rawPdfMode
+        ? ""
+        : renderTurnPaperFilesBlock(request.turnPaperScope, { zoteroTools }),
     executionCheckpoint: unrendered,
-    turnMaterial: (_system, { request, rawPdfMode }) =>
+    turnMaterial: (_system, { request, rawPdfMode, zoteroTools }) =>
       renderTurnMaterialForModel(request, {
-        // A raw-PDF turn has no paper_read, so a page hint names no call.
-        readCalls: !rawPdfMode,
+        // A raw-PDF turn, or one without Zotero tools, has no paper_read, so
+        // a page hint names no call.
+        readCalls: !rawPdfMode && zoteroTools,
         // One line apart, as the original agent's turn message has them.
       }).join("\n"),
-    scopeRules: (_system, { request }) => renderExternalScopeRules(request),
+    // The scope rules route through the Zotero library tools.
+    scopeRules: (_system, { request, zoteroTools }) =>
+      zoteroTools ? renderExternalScopeRules(request) : "",
     attachmentsNotice: unrendered,
     priorReads: unrendered,
     coverage: unrendered,
@@ -665,8 +712,12 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
     clarifications: (_system, { request }) =>
       renderClarificationsBlock(request),
     permissionMode: unrendered,
-    singlePaperHint: (_system, { request }) =>
-      isSinglePaperConversation(request) ? EXTERNAL_SINGLE_PAPER_HINT : "",
+    singlePaperHint: (_system, { request, zoteroTools }) =>
+      !isSinglePaperConversation(request)
+        ? ""
+        : zoteroTools
+          ? EXTERNAL_SINGLE_PAPER_HINT
+          : EXTERNAL_SINGLE_PAPER_HINT_WITHOUT_TOOLS,
     workingDirectory: unrendered,
     toolGuidance: (_system, { toolGuidance }) =>
       renderToolGuidanceLines(toolGuidance).join("\n"),

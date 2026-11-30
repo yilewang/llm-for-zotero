@@ -216,7 +216,11 @@ function buildFullUserMessage(
   // Volatile by nature (collection ids and counts change as the agent works),
   // so it lives here rather than in the cached system prefix.
   push("libraryOverview", renderLibraryOverviewSection(request.libraryID));
-  push("visibleTurnContext", buildVisibleTurnContextBlock(request));
+  push(
+    "visibleTurnContext",
+    // The built-in agent's Zotero tools are its own; no switch turns them off.
+    buildVisibleTurnContextBlock(request, { libraryTools: true }),
+  );
   push("executionCheckpoint", renderExecutionCheckpointBlock(request));
   for (const block of renderTurnMaterialForModel(request, {
     selectionLocations: options.selectionLocations,

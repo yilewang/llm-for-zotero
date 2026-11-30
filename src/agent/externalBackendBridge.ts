@@ -2481,6 +2481,7 @@ export function createExternalBackendBridgeRuntime(options: {
       const runtimePrompt = await renderExternalRuntimePrompt(
         "claude_code",
         request,
+        { zoteroTools: offersZoteroTools },
       );
       const runtimeRequest = await buildBridgeRuntimeRequest(
         request,

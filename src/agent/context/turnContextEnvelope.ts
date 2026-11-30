@@ -240,8 +240,18 @@ function renderFields(fields: Array<[string, unknown]>): string {
     .join(", ");
 }
 
+export type TurnContextRenderOptions = {
+  /**
+   * The model has the Zotero library tools this turn. Without them (an
+   * external runtime with Zotero MCP off) the whole-library rule, which
+   * routes through them, is left out.
+   */
+  libraryTools: boolean;
+};
+
 export function renderTurnContextEnvelopeForModel(
   envelope: TurnContextEnvelope,
+  options: TurnContextRenderOptions,
 ): string {
   const lines: string[] = [];
   const activePaper = getActiveTurnPaper(envelope.paperScope);
@@ -331,7 +341,8 @@ export function renderTurnContextEnvelopeForModel(
     lines.push(renderPaperScopeLine(envelope.paperScope, envelope.scopePapers));
     // Nothing attached: the agent sets the scope itself, and declaring the
     // papers it reads in depth is what shows the user its choice.
-    if (envelope.scopePapers.wholeLibrary) lines.push(WHOLE_LIBRARY_SCOPE_RULE);
+    if (envelope.scopePapers.wholeLibrary && options.libraryTools)
+      lines.push(WHOLE_LIBRARY_SCOPE_RULE);
   }
 
   if (envelope.selectedTextCount) {
@@ -472,6 +483,10 @@ function renderPaperRole(role: TurnPaperRole): string {
 
 export function buildVisibleTurnContextBlock(
   input: TurnContextEnvelopeInput,
+  options: TurnContextRenderOptions,
 ): string {
-  return renderTurnContextEnvelopeForModel(buildTurnContextEnvelope(input));
+  return renderTurnContextEnvelopeForModel(
+    buildTurnContextEnvelope(input),
+    options,
+  );
 }

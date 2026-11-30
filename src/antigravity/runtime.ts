@@ -865,7 +865,7 @@ export function createAntigravityTransport(
   return {
     logLabel: "Antigravity",
     failureRunIdPrefix: "antigravity-error",
-    prepare: async ({ request }) => {
+    prepare: async ({ request, offersZoteroTools }) => {
       const mode = getAntigravityPermissionModePref();
       const cwd = getAntigravityRuntimeCwd();
       await ensureDir(cwd);
@@ -874,7 +874,9 @@ export function createAntigravityTransport(
         cwd,
         sessionMode: resolveAntigravitySessionMode(mode),
         rawPdfMode: Boolean(request.localDocuments?.length),
-        prompt: await renderExternalRuntimePrompt("antigravity", request),
+        prompt: await renderExternalRuntimePrompt("antigravity", request, {
+          zoteroTools: offersZoteroTools,
+        }),
       };
     },
     zoteroMcp: {

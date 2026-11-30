@@ -162,16 +162,22 @@ export function requestLocalDocuments(
 export async function renderExternalRuntimePrompt(
   system: RuntimeConversationSystem,
   request: AgentRuntimeRequest,
+  options: { zoteroTools: boolean },
 ): Promise<RenderedRuntimePrompt> {
   return renderRuntimePromptBlocks(
     system,
-    await buildExternalRuntimePromptInput(request),
+    await buildExternalRuntimePromptInput(request, options),
   );
 }
 
-/** What the shared block renderers read for an external runtime's turn. */
+/**
+ * What the shared block renderers read for an external runtime's turn.
+ * `zoteroTools` is the turn's own decision (`offersZoteroTools`): whether
+ * its Zotero MCP server is attached.
+ */
 export async function buildExternalRuntimePromptInput(
   request: AgentRuntimeRequest,
+  options: { zoteroTools: boolean },
 ): Promise<RuntimePromptInput> {
   const rawPdfMode = requestLocalDocuments(request).length > 0;
   // A raw-PDF turn saves no files, and a side chat is read-only.
@@ -193,7 +199,10 @@ export async function buildExternalRuntimePromptInput(
     request,
     rawPdfMode,
     agentFilesInstruction,
-    toolGuidance: collectZoteroMcpTurnToolGuidance(request, { rawPdfMode }),
+    zoteroTools: options.zoteroTools,
+    toolGuidance: options.zoteroTools
+      ? collectZoteroMcpTurnToolGuidance(request, { rawPdfMode })
+      : [],
   };
 }
 
