@@ -42,7 +42,11 @@ import {
 } from "../src/services/memory/libraryBriefingUpdater";
 import { libraryIndexService } from "../src/services/libraryIndexService";
 import { layoutBriefingMap } from "../src/modules/preferences/memoryMapLayout";
-import { resolveTurnMemoryChanges } from "../src/modules/contextPanel/memoryChangeNote";
+import {
+  recordTurnMemoryEdits,
+  resolveTurnMemoryChanges,
+} from "../src/modules/contextPanel/memoryChangeNote";
+import { clearConversationOwnedRuntimeState } from "../src/modules/contextPanel/state";
 import { isEphemeralConversationKey } from "../src/shared/conversationKeySpace";
 
 declare const Zotero: any;
@@ -141,6 +145,19 @@ describe("workflow: memory files", function () {
     const plain = await memoryForConversation(424242, { canEditFiles: false });
     assert.include(plain.memory, "Studies drought");
     assert.notInclude(plain.memory, "Keeping memory up to date");
+  });
+
+  it("gives a deleted conversation's key a fresh copy of the memory", async function () {
+    await writeMemoryFile("user", "- Studies drought\n", "user");
+    const first = await memoryForConversation(525252);
+    assert.include(first.memory, "Studies drought");
+    await writeMemoryFile("user", "- Studies heat stress\n", "user");
+    // Deleting the conversation clears what that instance owned; a newer
+    // conversation that reuses the number starts from the memory as it is.
+    clearConversationOwnedRuntimeState(525252);
+    const reused = await memoryForConversation(525252);
+    assert.include(reused.memory, "Studies heat stress");
+    assert.notInclude(reused.memory, "Studies drought");
   });
 
   it("sends AGENTS.md always, and user and library memory only while Memory is on", function () {
@@ -342,6 +359,24 @@ describe("workflow: the memory note under a reply", function () {
     // The next turn records it as the user's.
     const recorded = await reconcileMemoryFiles("user");
     assert.equal(recorded[0]?.source, "user");
+  });
+
+  it("records the agent's edit when its turn ends, even if the reply is never shown", async function () {
+    await writeMemoryFile("agents", "- APA citations\n", "user");
+    const start = Date.now() - 1000;
+    await writeOutside("agents", "- APA citations\n- Short bullet lists\n");
+    await recordTurnMemoryEdits(616161);
+    // The next turn's check finds nothing left to call the user's.
+    assert.lengthOf(await reconcileMemoryFiles("user"), 0);
+    // Opening the chat long after still shows the turn's note.
+    const changes = await resolveTurnMemoryChanges({
+      conversationKey: 616161,
+      window: { start, end: Date.now() + 60000 },
+      assistantTimestamp: Date.now() - 60 * 60 * 1000,
+    });
+    assert.lengthOf(changes, 1);
+    assert.equal(changes[0].source, "agent");
+    assert.include(changes[0].after, "Short bullet lists");
   });
 
   it("shows nothing in a side chat", async function () {
@@ -582,26 +617,85 @@ describe("workflow: library briefing", function () {
       },
     ];
     const closed = layoutBriefingMap({ areas, tree, expanded: new Set() });
-    const keys = closed.rows.map((row) => row.key);
-    assert.include(keys, "Memtest Drought");
-    assert.notInclude(keys, "Memtest Drought › Field trials");
+    const linkedPaths = (layout: typeof closed) =>
+      layout.links.map(
+        (link) => layout.rows.find((row) => row.key === link.rowKey)!.path,
+      );
+    const paths = closed.rows.map((row) => row.path);
+    assert.include(paths, "Memtest Drought");
+    assert.notInclude(paths, "Memtest Drought › Field trials");
     assert.include(
-      closed.links.map((link) => link.rowKey),
+      linkedPaths(closed),
       "Memtest Drought",
       "a closed parent takes its subcollection's line",
     );
     assert.include(closed.unlinked, "Memtest Heat stress");
+    const drought = closed.rows.find((row) => row.path === "Memtest Drought")!;
     const open = layoutBriefingMap({
       areas,
       tree,
-      expanded: new Set(["Memtest Drought"]),
+      expanded: new Set([drought.key]),
     });
     assert.include(
-      open.links.map((link) => link.rowKey),
+      linkedPaths(open),
       "Memtest Drought › Field trials",
       "an open parent moves the line to the subcollection",
     );
     assert.isAbove(open.height, closed.height);
     assert.deepEqual(libraryFingerprint(tree).itemCount, tree.itemCount);
+  });
+
+  it("keeps sibling collections that share a name, in the counts and on the map", async function () {
+    const parent = await collection("Memtest Twins");
+    const first = await collection("Data", parent.id);
+    const second = await collection("Data", parent.id);
+    await paper("Twin one", [first.id]);
+    await paper("Twin two", [second.id]);
+    const tree = await freshTree();
+    const place = tree.byPath.get("Memtest Twins › Data")!;
+    assert.sameMembers(
+      [...place.collectionIds],
+      [first.id, second.id],
+      "one path names both collections",
+    );
+    assert.equal(place.itemIds.size, 2, "neither collection's items are lost");
+    assert.equal(
+      tree.collections.filter((node) => node.path === "Memtest Twins › Data")
+        .length,
+      2,
+      "both are counted as collections",
+    );
+    const area = {
+      name: "Twins",
+      description: "",
+      where: ["Memtest Twins › Data"],
+    };
+    assert.equal(areaItemCount(area, tree), 2);
+    const closed = layoutBriefingMap({
+      areas: [area],
+      tree,
+      expanded: new Set(),
+    });
+    const twins = closed.rows.find((row) => row.path === "Memtest Twins")!;
+    const open = layoutBriefingMap({
+      areas: [area],
+      tree,
+      expanded: new Set([twins.key]),
+    });
+    const dataRows = open.rows.filter(
+      (row) => row.path === "Memtest Twins › Data",
+    );
+    assert.lengthOf(dataRows, 2, "each shows as its own folder");
+    assert.notEqual(dataRows[0].key, dataRows[1].key);
+    assert.sameMembers(
+      open.links.map((link) => link.rowKey),
+      dataRows.map((row) => row.key),
+      "the area has a line to each",
+    );
+    assert.deepEqual(
+      open.links.map((link) => link.items),
+      [1, 1],
+      "each line carries only its own folder's items",
+    );
   });
 });

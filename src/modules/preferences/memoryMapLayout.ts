@@ -30,8 +30,13 @@ export const INDENT = 18;
 export type MapArea = { name: string; y: number };
 
 export type MapRow = {
-  /** The collection path, parts joined by " › ". */
+  /**
+   * The row's own collection, as a string. Sibling collections may share a
+   * name, so the path does not tell rows apart.
+   */
   key: string;
+  /** The collection path, parts joined by " › ". */
+  path: string;
   label: string;
   depth: number;
   x: number;
@@ -73,6 +78,7 @@ export type MapLayout = {
 export function layoutBriefingMap(params: {
   areas: readonly BriefingArea[];
   tree: LibraryCollectionTree;
+  /** Keys of the rows the user opened. */
   expanded: ReadonlySet<string>;
 }): MapLayout {
   const { areas, tree, expanded } = params;
@@ -85,10 +91,14 @@ export function layoutBriefingMap(params: {
 
   type RowSpec = Omit<MapRow, "y" | "areaCount">;
   const specs: RowSpec[] = [];
+  const nodeByKey = new Map<string, CollectionNode>();
   const add = (node: CollectionNode, depth: number) => {
-    const open = expanded.has(node.path) && node.children.length > 0;
+    const key = String(node.collectionId);
+    const open = expanded.has(key) && node.children.length > 0;
+    nodeByKey.set(key, node);
     specs.push({
-      key: node.path,
+      key,
+      path: node.path,
       label: node.name,
       depth,
       x: COLLECTION_X + depth * INDENT,
@@ -99,26 +109,31 @@ export function layoutBriefingMap(params: {
     if (open) for (const child of node.children) add(child, depth + 1);
   };
   for (const root of tops) add(root, 0);
-  const rowKeys = new Set(specs.map((spec) => spec.key));
+  const rowsByPath = new Map<string, RowSpec[]>();
+  for (const spec of specs) {
+    rowsByPath.set(spec.path, [...(rowsByPath.get(spec.path) || []), spec]);
+  }
 
-  // Each path's line goes to the deepest folder of the path that is showing.
+  // Each path's line goes to the deepest folder of the path that is showing;
+  // a path that names two same-named folders has a line to each, carrying
+  // the items that folder holds.
   const links: MapLink[] = [];
   for (const area of areas) {
     const itemsByRow = new Map<string, Set<number>>();
     for (const path of area.where) {
       const parts = path.split(COLLECTION_PATH_SEPARATOR);
-      let key: string | null = null;
-      for (let depth = parts.length; depth >= 1; depth--) {
+      let rows: RowSpec[] = [];
+      for (let depth = parts.length; depth >= 1 && !rows.length; depth--) {
         const prefix = parts.slice(0, depth).join(COLLECTION_PATH_SEPARATOR);
-        if (rowKeys.has(prefix)) {
-          key = prefix;
-          break;
-        }
+        rows = rowsByPath.get(prefix) || [];
       }
-      if (!key) continue;
-      const items = itemsByRow.get(key) || new Set<number>();
-      for (const id of tree.byPath.get(path)?.itemIds || []) items.add(id);
-      itemsByRow.set(key, items);
+      const pathItems = tree.byPath.get(path)?.itemIds || new Set<number>();
+      for (const row of rows) {
+        const rowItems = nodeByKey.get(row.key)!.itemIds;
+        const items = itemsByRow.get(row.key) || new Set<number>();
+        for (const id of pathItems) if (rowItems.has(id)) items.add(id);
+        itemsByRow.set(row.key, items);
+      }
     }
     for (const [rowKey, items] of itemsByRow) {
       links.push({ area: area.name, rowKey, items: items.size });

@@ -32,6 +32,7 @@ import {
   type CodexNativeActivityTraceController,
 } from "./codexNativeTrace/controller";
 import { finishCodexNativePanelTurn } from "./codexNative/turnCallbacks";
+import { recordTurnMemoryEdits } from "./memoryChangeNote";
 import { finalizeAssistantMessageQuoteCitations } from "./quoteValidation/scheduling";
 import {
   EMPTY_OUTPUT_LIMIT_MESSAGE,
@@ -409,6 +410,11 @@ export function createAssistantTurn(deps: AssistantTurnDeps): AssistantTurn {
       // row is written. It never throws and is deliberately not awaited:
       // usage must not delay the turn.
       void deps.usageRecorder.flush(usageOutcome);
+      // A Codex native turn can edit the memory files; record the edits as
+      // the agent's here, whether or not the reply is on screen.
+      if (deps.isCodexNativeTurn) {
+        void recordTurnMemoryEdits(deps.conversationKey);
+      }
     },
   };
 }

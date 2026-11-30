@@ -1,3 +1,4 @@
+import { appLogger } from "../../core/logging";
 import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { t } from "../../utils/i18n";
 import {
@@ -14,10 +15,11 @@ import type { TurnWindow } from "./savedFileCards";
  * "Memory updated · View changes · Undo" under a finished reply.
  *
  * The agent edits the memory files with its own file tools on every runtime,
- * so the plugin cannot see the edit as it happens. When a reply is shown, the
- * files are compared with their last recorded text; what changed since is
- * recorded as the agent's, and the changes made inside this turn's window are
- * listed here. The same works for every runtime, as saved-file cards do.
+ * so the plugin cannot see the edit as it happens. When a turn ends, the
+ * files are compared with their last recorded text and what changed is
+ * recorded as the agent's (`recordTurnMemoryEdits`), whether or not the reply
+ * is on screen. The note lists the agent's changes made inside the turn's
+ * window. The same works for every runtime, as saved-file cards do.
  */
 
 const FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
@@ -27,9 +29,28 @@ const FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
 };
 
 /**
- * How long after a reply its edits are still taken as the agent's. Showing an
- * older reply again (reopening a chat) only lists what was recorded; an edit
- * made by hand since then is the user's, recorded when the next turn starts.
+ * Records what the agent changed in the memory files during a turn. Called
+ * where every turn ends (`settleAgentTurn` for agent runtimes, the plain-chat
+ * turn's `end` for Codex), so the edit is the agent's even when the reply is
+ * not being shown. Side chats cannot edit memory. Never throws.
+ */
+export async function recordTurnMemoryEdits(
+  conversationKey: number,
+): Promise<void> {
+  if (isEphemeralConversationKey(conversationKey)) return;
+  try {
+    await reconcileMemoryFiles("agent");
+  } catch (error) {
+    appLogger.warn("LLM memory: could not record the turn's edits:", error);
+  }
+}
+
+/**
+ * How long after a reply a showing of it still records edits as the agent's.
+ * A reply can show before its turn has ended (plain chat presents the answer
+ * first), so a recent one records them itself. Showing an older reply again
+ * (reopening a chat) only lists what was recorded; an edit made by hand since
+ * then is the user's, recorded when the next turn starts.
  */
 const AGENT_EDIT_RECENCY_MS = 10 * 60 * 1000;
 

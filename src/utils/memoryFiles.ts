@@ -445,6 +445,15 @@ type MemorySnapshot = {
   enabled: boolean;
 };
 const conversationSnapshots = new Map<number, MemorySnapshot>();
+/** The newest snapshot; conversations that start with the same text share it. */
+let latestSnapshot: MemorySnapshot | null = null;
+
+function sameSnapshot(a: MemorySnapshot, b: MemorySnapshot): boolean {
+  return (
+    a.enabled === b.enabled &&
+    MEMORY_FILE_IDS.every((id) => a.files[id] === b.files[id])
+  );
+}
 
 async function snapshotForConversation(
   conversationKey: number | undefined,
@@ -455,14 +464,28 @@ async function snapshotForConversation(
   }
   // Edits made between chats (in an editor, by hand) are the user's.
   await reconcileMemoryFiles("user");
-  const snapshot: MemorySnapshot = {
+  const read: MemorySnapshot = {
     files: await readAllMemoryFiles(),
     enabled: isMemoryEnabled(),
   };
+  const snapshot =
+    latestSnapshot && sameSnapshot(latestSnapshot, read)
+      ? latestSnapshot
+      : read;
+  latestSnapshot = snapshot;
   if (conversationKey !== undefined) {
     conversationSnapshots.set(conversationKey, snapshot);
   }
   return snapshot;
+}
+
+/**
+ * Forgets a conversation's snapshot when that conversation instance is
+ * deleted or reset, so a newer conversation that reuses the numeric key takes
+ * its own snapshot of the memory as it is then.
+ */
+export function releaseConversationMemory(conversationKey: number): void {
+  conversationSnapshots.delete(conversationKey);
 }
 
 /**
@@ -511,4 +534,5 @@ function notifyMemoryChanged(): void {
 export function resetMemoryStateForTests(): void {
   for (const id of MEMORY_FILE_IDS) delete cache[id];
   conversationSnapshots.clear();
+  latestSnapshot = null;
 }

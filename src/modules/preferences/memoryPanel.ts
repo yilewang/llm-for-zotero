@@ -427,7 +427,7 @@ function renderLibrary(
       numbers.appendChild(item);
     };
     add(tree.itemCount, "items");
-    add(tree.byPath.size, "collections");
+    add(tree.collections.length, "collections");
     add(briefing.areas.length, "research areas");
     add(tree.unfiledCount, "not in a collection");
     target.appendChild(numbers);

@@ -141,9 +141,23 @@ export type CollectionNode = {
   itemIds: ReadonlySet<number>;
 };
 
+/**
+ * What a collection path names. The briefing names collections by path, and
+ * sibling collections may share a name, so one path can name several
+ * collections; the place holds all of them and every item they hold.
+ */
+export type CollectionPlace = {
+  path: string;
+  collectionIds: readonly number[];
+  /** Regular items in these collections and every subcollection. */
+  itemIds: ReadonlySet<number>;
+};
+
 export type LibraryCollectionTree = {
   roots: CollectionNode[];
-  byPath: ReadonlyMap<string, CollectionNode>;
+  /** Every live collection, parents before their subcollections. */
+  collections: readonly CollectionNode[];
+  byPath: ReadonlyMap<string, CollectionPlace>;
   /** Regular items (papers, books, …) in the library. */
   itemCount: number;
   /** Regular items in no collection. */
@@ -175,7 +189,7 @@ export function buildCollectionTree(
     if (parent && parent !== node) parent.children.push(node);
     else roots.push(node);
   }
-  const byPath = new Map<string, CollectionNode>();
+  const collections: CollectionNode[] = [];
   const visit = (
     node: CollectionNode,
     parentPath: string,
@@ -186,7 +200,7 @@ export function buildCollectionTree(
     node.path = parentPath
       ? `${parentPath}${COLLECTION_PATH_SEPARATOR}${node.name}`
       : node.name;
-    if (!byPath.has(node.path)) byPath.set(node.path, node);
+    collections.push(node);
     const items = new Set<number>();
     for (const id of snapshot.directItemIdsByCollectionId.get(
       node.collectionId,
@@ -203,11 +217,29 @@ export function buildCollectionTree(
   roots.sort((a, b) => a.name.localeCompare(b.name));
   const seen = new Set<number>();
   for (const root of roots) visit(root, "", seen);
+  const byPath = new Map<string, CollectionPlace>();
+  for (const node of collections) {
+    const place = byPath.get(node.path);
+    byPath.set(
+      node.path,
+      place
+        ? {
+            path: node.path,
+            collectionIds: [...place.collectionIds, node.collectionId],
+            itemIds: new Set([...place.itemIds, ...node.itemIds]),
+          }
+        : {
+            path: node.path,
+            collectionIds: [node.collectionId],
+            itemIds: node.itemIds,
+          },
+    );
+  }
   let itemCount = 0;
   for (const id of snapshot.topLevelItemOrder) if (isRegular(id)) itemCount++;
   let unfiledCount = 0;
   for (const id of snapshot.unfiledItemIds) if (isRegular(id)) unfiledCount++;
-  return { roots, byPath, itemCount, unfiledCount };
+  return { roots, collections, byPath, itemCount, unfiledCount };
 }
 
 /** An area's items, each counted once however many of its collections hold it. */
@@ -284,7 +316,7 @@ export function validateBriefingPaths(
 // ---------------------------------------------------------------------------
 
 export type LibraryFingerprint = {
-  /** Every collection path, sorted. */
+  /** Each collection's path, sorted; a path two siblings share is listed twice. */
   collections: string[];
   itemCount: number;
 };
@@ -293,7 +325,7 @@ export function libraryFingerprint(
   tree: LibraryCollectionTree,
 ): LibraryFingerprint {
   return {
-    collections: Array.from(tree.byPath.keys()).sort(),
+    collections: tree.collections.map((node) => node.path).sort(),
     itemCount: tree.itemCount,
   };
 }
@@ -343,7 +375,7 @@ export function buildBriefingDraftInput(params: {
 }): string {
   const { snapshot, tree } = params;
   const title = (id: number) => snapshot.itemById.get(id)?.title || "";
-  const nodes = Array.from(tree.byPath.values());
+  const nodes = tree.collections;
   const groups = nodes.length + (tree.unfiledCount ? 1 : 0);
   // Every collection gets an even share of the title budget; small
   // collections send all their titles.
