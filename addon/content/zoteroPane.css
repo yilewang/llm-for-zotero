@@ -15591,6 +15591,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   justify-self: end;
 }
 
+.llm-paper-picker-open-tabs-header,
 .llm-paper-picker-folder-header,
 .llm-paper-picker-tag-header,
 .llm-paper-picker-item-header {
@@ -15608,6 +15609,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   user-select: none;
 }
 
+.llm-paper-picker-open-tabs-header:hover,
 .llm-paper-picker-folder-header:hover,
 .llm-paper-picker-tag-header:hover,
 .llm-paper-picker-item-header:hover {
@@ -15659,6 +15661,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--stroke-secondary, rgba(120, 120, 120, 0.4));
 }
 
+.llm-paper-picker-open-tabs-title,
 .llm-paper-picker-folder-title,
 .llm-paper-picker-tag-title,
 .llm-paper-picker-item-title {
@@ -15666,11 +15669,82 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   min-width: 0;
 }
 
+.llm-paper-picker-open-tabs-count,
 .llm-paper-picker-folder-count,
 .llm-paper-picker-tag-count,
 .llm-paper-picker-item-count {
   color: var(--fill-tertiary);
   font-weight: 500;
+}
+
+/* Open tabs: the papers open in reader tabs, above Folders. Its height is
+   set from its row count by the panel layout; past four rows it scrolls. */
+.llm-paper-picker-open-tabs-panel {
+  position: relative;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 28px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.llm-paper-picker-open-tabs-panel::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  height: 1px;
+  background: var(--stroke-secondary, rgba(120, 120, 120, 0.32));
+}
+
+.llm-paper-picker-open-tabs-panel.llm-paper-picker-panel-collapsed {
+  grid-template-rows: auto;
+}
+
+.llm-paper-picker-open-tabs-rows {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 0 5px 6px;
+}
+
+.llm-paper-picker-open-tabs-add-all {
+  all: unset;
+  flex: 0 0 auto;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--color-accent, #3584e4);
+  font-size: var(--llm-fs-10);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.llm-paper-picker-open-tabs-add-all:hover {
+  background: var(--color-accent10, rgba(53, 132, 228, 0.14));
+}
+
+.llm-paper-picker-open-tabs-add-all:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.llm-paper-picker-open-tabs-add-all:disabled {
+  color: var(--fill-tertiary);
+  background: transparent;
+  cursor: default;
+}
+
+.llm-paper-picker-shell > .llm-paper-picker-main-full {
+  flex: 1 1 auto;
 }
 
 .llm-paper-picker-tag-scopes,

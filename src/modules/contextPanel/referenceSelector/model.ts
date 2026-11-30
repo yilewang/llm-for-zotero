@@ -23,6 +23,12 @@ import type {
 } from "../types";
 
 export type ReferenceSelectorMode = "browse" | "search" | "empty";
+/** The picker's foldable sections, top to bottom in browse mode. */
+export type ReferenceSelectorSection =
+  | "openTabs"
+  | "folders"
+  | "references"
+  | "tags";
 export type ReferenceSelectorFolderScope = "all" | number;
 export type ReferenceSelectionState =
   | "none"
@@ -53,7 +59,20 @@ export type ReferenceSelectorRow =
       itemId: number;
       attachmentIndex: number;
       depth: number;
+    }
+  | {
+      /** A paper open in a reader tab; the attachment is the tab's file. */
+      kind: "openTab";
+      itemId: number;
+      attachmentIndex: number;
+      depth: number;
     };
+
+/** A paper open in a reader tab, as an index into its registered group. */
+export type ReferenceSelectorOpenTab = {
+  itemId: number;
+  attachmentIndex: number;
+};
 
 export type ReferenceSelectorTagIndexItem = {
   attachmentId: number;
@@ -83,6 +102,10 @@ export type ReferenceSelectorState = {
   tagMatchMode: MineruTagMatchMode;
   showAutomaticTags: boolean;
   tagFilterMenuOpen: boolean;
+  /** Papers open in reader tabs, in tab order, listed above Folders. */
+  openTabs: ReferenceSelectorOpenTab[];
+  /** Folded sections. A folded section's rows are out of keyboard order. */
+  collapsedSections: Set<ReferenceSelectorSection>;
 };
 
 export type ReferenceSelectorViewModel = {
@@ -137,6 +160,8 @@ export function createReferenceSelectorState(): ReferenceSelectorState {
     tagMatchMode: "and",
     showAutomaticTags: false,
     tagFilterMenuOpen: false,
+    openTabs: [],
+    collapsedSections: new Set<ReferenceSelectorSection>(["tags"]),
   };
 }
 
@@ -188,6 +213,8 @@ export function setReferenceSelectorSearchResults(
   state.tagCandidateByName = new Map<string, PaperSearchTagCandidate>();
   state.expandedPaperKeys = new Set<number>();
   state.expandedCollectionKeys = new Set<number>();
+  // The group registry is rebuilt; open tabs are set again after this.
+  state.openTabs = [];
   for (const group of groups) state.groupByItemId.set(group.itemId, group);
   for (const collection of collections) {
     state.collectionById.set(collection.collectionId, collection);
@@ -210,6 +237,8 @@ export function setReferenceSelectorCollections(
   state.tagCandidateByName = new Map<string, PaperSearchTagCandidate>();
   state.expandedPaperKeys = new Set<number>();
   state.expandedCollectionKeys = new Set<number>();
+  // The group registry is rebuilt; open tabs are set again after this.
+  state.openTabs = [];
 
   const registerCollection = (collection: PaperBrowseCollectionCandidate) => {
     state.collectionById.set(collection.collectionId, collection);
@@ -225,6 +254,73 @@ export function setReferenceSelectorCollections(
     state.activeFolderScope = "all";
   }
   rebuildReferenceSelectorRows(state);
+}
+
+/**
+ * Sets the papers open in reader tabs. Call after the browse or search
+ * results are set, since those rebuild the group registry. A paper already
+ * registered keeps its group; the tab's attachment is found in it.
+ */
+export function setReferenceSelectorOpenTabs(
+  state: ReferenceSelectorState,
+  entries: ReadonlyArray<{
+    group: PaperSearchGroupCandidate;
+    attachmentIndex: number;
+  }>,
+): void {
+  const openTabs: ReferenceSelectorOpenTab[] = [];
+  for (const entry of entries) {
+    const tabAttachment = entry.group.attachments[entry.attachmentIndex];
+    if (!tabAttachment) continue;
+    let group = state.groupByItemId.get(entry.group.itemId);
+    if (!group) {
+      group = entry.group;
+      state.groupByItemId.set(group.itemId, group);
+    }
+    const attachmentIndex = group.attachments.findIndex(
+      (attachment) => attachment.contextItemId === tabAttachment.contextItemId,
+    );
+    if (attachmentIndex < 0) continue;
+    openTabs.push({ itemId: group.itemId, attachmentIndex });
+  }
+  state.openTabs = openTabs;
+  rebuildReferenceSelectorRows(state);
+}
+
+export function setReferenceSelectorCollapsedSections(
+  state: ReferenceSelectorState,
+  sections: Iterable<ReferenceSelectorSection>,
+): void {
+  state.collapsedSections = new Set(sections);
+  rebuildReferenceSelectorRows(state);
+}
+
+/**
+ * The folds a picker opens with. When an open tab holds a paper not yet in
+ * context, Open tabs is the only unfolded section. Otherwise the library
+ * layout is used (Folders and Items unfolded), with Open tabs folded.
+ */
+export function applyReferenceSelectorDefaultSections(
+  state: ReferenceSelectorState,
+  hasOpenTabPaperToAdd: boolean,
+): void {
+  setReferenceSelectorCollapsedSections(
+    state,
+    hasOpenTabPaperToAdd
+      ? ["folders", "references", "tags"]
+      : ["openTabs", "tags"],
+  );
+}
+
+/** Open-tab rows come first, so the keyboard starts on them. */
+function appendReferenceSelectorOpenTabRows(
+  state: ReferenceSelectorState,
+  rows: ReferenceSelectorRow[],
+): void {
+  if (state.collapsedSections.has("openTabs")) return;
+  for (const openTab of state.openTabs) {
+    rows.push({ kind: "openTab", ...openTab, depth: 0 });
+  }
 }
 
 export function getReferenceSelectorAllBrowseGroups(
@@ -361,10 +457,14 @@ export function rebuildReferenceSelectorRows(
     });
   };
 
+  if (state.mode !== "empty") appendReferenceSelectorOpenTabRows(state, rows);
   if (state.mode === "browse") {
-    getReferenceSelectorVisibleGroups(state).forEach((group) =>
-      appendPaperRow(group, 0),
-    );
+    // A folded Items panel draws no rows, so none are navigable.
+    if (!state.collapsedSections.has("references")) {
+      getReferenceSelectorVisibleGroups(state).forEach((group) =>
+        appendPaperRow(group, 0),
+      );
+    }
   } else if (state.mode === "search") {
     for (const collection of state.collections) {
       rows.push({
@@ -502,8 +602,11 @@ function rebuildReferenceSelectorRowsFromVisibleGroups(
       });
     });
   };
+  if (state.mode !== "empty") appendReferenceSelectorOpenTabRows(state, rows);
   if (state.mode === "browse") {
-    visibleGroups.forEach((group) => appendPaperRow(group, 0));
+    if (!state.collapsedSections.has("references")) {
+      visibleGroups.forEach((group) => appendPaperRow(group, 0));
+    }
   } else if (state.mode === "search") {
     for (const collection of state.collections) {
       rows.push({

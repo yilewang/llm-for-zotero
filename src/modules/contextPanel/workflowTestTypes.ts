@@ -150,6 +150,26 @@ export type WorkflowTestComposerMetrics = {
   modelNameShown: boolean | null;
 };
 
+/** The @ picker as drawn: its Open tabs section and the active row. */
+export type WorkflowTestAtPickerSnapshot = {
+  open: boolean;
+  /** Folded library panels, of "folders", "items" and "tags". */
+  foldedSections: string[];
+  /** Null when the picker draws no Open tabs section. */
+  openTabs: {
+    /** The section is the picker's first panel (above Folders). */
+    isFirstPanel: boolean;
+    collapsed: boolean;
+    count: string;
+    /** Null when the header has no Add all button. */
+    addAllLabel: string | null;
+    addAllDisabled: boolean;
+    rows: Array<{ title: string; meta: string; selected: boolean }>;
+  } | null;
+  activeRowTitle: string | null;
+  activeRowIsOpenTab: boolean;
+};
+
 /** One animation frame sampled while the side panel opens or closes. */
 export type WorkflowTestStandaloneSidePanelSlideFrame = {
   timeMs: number;
@@ -2016,6 +2036,26 @@ export type WorkflowTestApi = {
    * picker rows, and clicks the row with `input.rowIndex`, or the first row
    * whose title contains `input.title`.
    */
+  /**
+   * Types "@" (and a query) into the composer and reads the picker; can then
+   * press Add all, one open-tab row, or the Open tabs header.
+   */
+  openAtPickerInPanel: (
+    panelId: string,
+    input?: {
+      query?: string;
+      addAllOpenTabs?: boolean;
+      pressOpenTabTitle?: string;
+      toggleOpenTabsSection?: boolean;
+      /** ArrowDown key presses in the composer, after the picker opens. */
+      arrowDownPresses?: number;
+    },
+  ) => Promise<{
+    before: WorkflowTestAtPickerSnapshot;
+    after: WorkflowTestAtPickerSnapshot;
+  }>;
+  /** Clears the composer so the @ picker closes. */
+  closeAtPickerInPanel: (panelId: string) => Promise<void>;
   pickPastConversationInPanel: (
     panelId: string,
     input?: { title?: string; rowIndex?: number },
