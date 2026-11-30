@@ -4704,25 +4704,6 @@ export function checkEmbeddingAvailability(): boolean {
   return Boolean(resolveSeparateEmbeddingApiKey(embeddingProvider));
 }
 
-/**
- * Diagnostic: returns a human-readable reason why embeddings are unavailable.
- * Used by the preference UI to show actionable guidance.
- */
-export function getEmbeddingUnavailableReason(): string | null {
-  const embeddingProvider = (getPref("embeddingProvider") || "").trim();
-  const embeddingApiBase = (getPref("embeddingApiBase") || "").trim();
-
-  if (!embeddingApiBase) {
-    if (resolveAutoEmbeddingProvider()) return null;
-    return "No embedding provider configured and no configured OpenAI or Gemini provider to reuse. Select a provider in Settings → Customization → Semantic Search.";
-  }
-
-  // Custom/local providers may not need a key
-  if (embeddingProvider === "custom") return null;
-  if (resolveSeparateEmbeddingApiKey(embeddingProvider)) return null;
-  return `No API key found for your ${embeddingProvider} embedding provider. Add a key in Settings → Customization → Semantic Search.`;
-}
-
 export type SemanticSearchState = {
   enabled: boolean;
   /**

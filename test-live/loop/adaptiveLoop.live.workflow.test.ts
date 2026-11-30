@@ -2,8 +2,8 @@
  * Adaptive-loop scenarios, live: paper chat and library chat, actions, QA and
  * mixtures of both, run through the real Original Agent against a real model.
  *
- * Each scenario records, per turn, every provider request (agent, utility,
- * embedding) with its token usage, the wall time, the tool calls and their
+ * Each scenario records, per turn, every provider request (agent or
+ * utility) with its token usage, the wall time, the tool calls and their
  * failures, and an outcome check against Zotero's own state. Results are
  * written as JSON plus a summary table, so two builds can be compared.
  *
@@ -284,7 +284,7 @@ function retrieveSummary(asked: EvidenceSectionKind, calls: RetrieveCall[]) {
 }
 
 type RequestRecord = {
-  kind: "agent" | "utility" | "embedding";
+  kind: "agent" | "utility";
   startedMs: number;
   elapsedMs?: number;
   status?: number;
@@ -565,8 +565,6 @@ function summarizeTurn(turn: TurnRecord) {
     wallSeconds: Math.round(turn.wallMs / 100) / 10,
     agentRequests: turn.requests.filter((r) => r.kind === "agent").length,
     utilityRequests: turn.requests.filter((r) => r.kind === "utility").length,
-    embeddingRequests: turn.requests.filter((r) => r.kind === "embedding")
-      .length,
     inputTokens: sum("inputTokens"),
     cachedInputTokens: sum("cachedInputTokens"),
     uncachedInputTokens,
@@ -921,11 +919,7 @@ describe("adaptive loop scenarios, live", function () {
           body.model || body.messages || body.input || body.contents,
         );
         const record: RequestRecord = {
-          kind: /embed/i.test(url)
-            ? "embedding"
-            : body.tools?.length
-              ? "agent"
-              : "utility",
+          kind: body.tools?.length ? "agent" : "utility",
           startedMs: Date.now() - start,
         };
         if (measured) requests.push(record);

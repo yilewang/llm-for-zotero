@@ -106,26 +106,6 @@ type PaperReadRecord = {
   anchors: number;
 };
 
-function prefFromContents(
-  contents: string,
-  key: string,
-): string | boolean | undefined {
-  const escaped = `${PREF_PREFIX}.${key}`.replace(/\./g, "\\.");
-  const match = contents.match(
-    new RegExp(
-      `user_pref\\("${escaped}",\\s*("(?:\\\\.|[^"\\\\])*"|true|false)\\);`,
-    ),
-  );
-  if (!match) return undefined;
-  if (match[1] === "true") return true;
-  if (match[1] === "false") return false;
-  try {
-    return String(JSON.parse(match[1]));
-  } catch {
-    return undefined;
-  }
-}
-
 function extractSystem(body: any): string {
   if (typeof body.system === "string") return body.system;
   if (Array.isArray(body.system))
@@ -168,12 +148,8 @@ function lastUserText(body: any): string {
   return "";
 }
 
-/**
- * Embedding calls also carry an `input` field, so they have to be told apart
- * from the agent's own chat requests before the prompt is recorded.
- */
-function isAgentRequestBody(url: string, body: any): boolean {
-  if (/embed/i.test(String(url))) return false;
+/** Whether a provider request is a chat request whose prompt is recorded. */
+function isAgentRequestBody(body: any): boolean {
   if (Array.isArray(body?.messages) || Array.isArray(body?.contents))
     return true;
   return (
@@ -231,26 +207,6 @@ describe("live two-turn evidence quality replay", function () {
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruEnabled`, false, true);
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruGlobalAutoParse`, false, true);
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruSyncEnabled`, false, true);
-    if (PROFILE_PATH) {
-      // Semantic search has to match the profile that owns the credentials,
-      // otherwise the retrieval path under test is not the configured one.
-      const profileContents = String(
-        await Zotero.File.getContentsAsync(PROFILE_PATH),
-      );
-      for (const key of [
-        "enableSemanticSearch",
-        "embeddingProvider",
-        "embeddingApiBase",
-        "embeddingApiKey",
-        "embeddingModel",
-        "modelProviderGroups",
-      ]) {
-        const value = prefFromContents(profileContents, key);
-        if (value !== undefined)
-          Zotero.Prefs.set(`${PREF_PREFIX}.${key}`, value, true);
-      }
-    }
-
     const libraryID = Zotero.Libraries.userLibraryID;
     const paper = new Zotero.Item("journalArticle");
     paper.libraryID = libraryID;
@@ -351,7 +307,7 @@ describe("live two-turn evidence quality replay", function () {
         try {
           const body = JSON.parse(String(init?.body || "{}"));
           if (body.messages || body.input || body.contents) {
-            const isAgentRequest = isAgentRequestBody(url, body);
+            const isAgentRequest = isAgentRequestBody(body);
             const system = extractSystem(body);
             const lastUser = lastUserText(body);
             captures.push({

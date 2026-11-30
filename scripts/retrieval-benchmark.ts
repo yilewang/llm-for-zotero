@@ -14,12 +14,6 @@
  *   npx tsx scripts/retrieval-benchmark.ts --data-dir <dir> --ids 4458 \
  *       --query "why is the pressure gradient singular at the contact line" \
  *       --variants "pressure gradient singular|kinematic condition"
- *   npx tsx scripts/retrieval-benchmark.ts --data-dir <dir> --ids 4458 \
- *       --embeddings --prefs "<profile>/prefs.js"
- *
- * Embeddings are off unless `--embeddings` is passed; the embedding provider
- * and key are then read from the `--prefs` file. Secret values are never
- * printed — only whether a key was found.
  *
  * The data directory is treated as read-only: writes made by the plugin code
  * (for example a rebuilt `manifest.json`) are captured in a temporary overlay
@@ -34,7 +28,6 @@ import {
   buildPaperRetrievalCandidates,
 } from "../src/services/paperContent/pdfContext";
 import { pdfTextCache } from "../src/services/paperContent/contextCache";
-import { checkEmbeddingAvailability } from "../src/utils/llmClient";
 import {
   listMarkdownHeadings,
   measureCorpus,
@@ -52,8 +45,6 @@ type Options = {
   ids: number[];
   query?: string;
   variants: string[];
-  embeddings: boolean;
-  prefsPath?: string;
 };
 
 function parseArgs(argv: string[]): Options {
@@ -61,7 +52,6 @@ function parseArgs(argv: string[]): Options {
     dataDir: "",
     ids: [],
     variants: [],
-    embeddings: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -90,12 +80,6 @@ function parseArgs(argv: string[]): Options {
           .map((entry) => entry.trim())
           .filter(Boolean);
         break;
-      case "--embeddings":
-        options.embeddings = true;
-        break;
-      case "--prefs":
-        options.prefsPath = value();
-        break;
       case "--help":
       case "-h":
         printUsage();
@@ -107,9 +91,6 @@ function parseArgs(argv: string[]): Options {
   }
   if (!options.dataDir) throw new Error("--data-dir is required");
   if (!options.ids.length) throw new Error("--ids is required");
-  if (options.embeddings && !options.prefsPath) {
-    throw new Error("--embeddings requires --prefs <prefs.js>");
-  }
   return options;
 }
 
@@ -118,30 +99,8 @@ function printUsage(): void {
     [
       "Usage: npx tsx scripts/retrieval-benchmark.ts --data-dir <dir> --ids 4458[,1187]",
       '                 [--query "<text>"] [--variants "a|b"]',
-      "                 [--embeddings --prefs <prefs.js>]",
     ].join("\n"),
   );
-}
-
-// ── Preferences (read-only, never printed) ───────────────────────────────────
-
-function readPrefFromFile(contents: string, key: string): unknown {
-  const escaped = (PREF_PREFIX + key).replace(/\./g, "\\.");
-  const match = contents.match(
-    new RegExp(
-      `user_pref\\("${escaped}",\\s*("(?:\\\\.|[^"\\\\])*"|true|false|-?\\d+)\\);`,
-    ),
-  );
-  if (!match) return undefined;
-  const raw = match[1];
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  if (/^-?\d+$/.test(raw)) return Number(raw);
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
 }
 
 // ── Filesystem-backed IOUtils with a copy-on-write overlay ───────────────────
@@ -152,18 +111,10 @@ function readPrefFromFile(contents: string, key: string): unknown {
  * plugin code makes lands in a temporary overlay directory, never in
  * `dataDir`. Shared with `library-index-benchmark.ts`.
  */
-export function installBenchmarkGlobals(
-  dataDir: string,
-  settings: { embeddings?: boolean; prefsPath?: string } = {},
-): {
+export function installBenchmarkGlobals(dataDir: string): {
   overlayDir: string;
-  devPref: (key: string) => unknown;
 } {
-  const options = {
-    dataDir,
-    embeddings: settings.embeddings === true,
-    prefsPath: settings.prefsPath,
-  };
+  const options = { dataDir };
   const overlayDir = fs.mkdtempSync(
     path.join(os.tmpdir(), "retrieval-benchmark-"),
   );
@@ -219,12 +170,6 @@ export function installBenchmarkGlobals(
     },
   };
 
-  const prefsContents = options.prefsPath
-    ? fs.readFileSync(options.prefsPath, "utf8")
-    : "";
-  const devPref = (key: string) =>
-    prefsContents ? readPrefFromFile(prefsContents, key) : undefined;
-
   (globalThis as unknown as { Zotero: unknown }).Zotero = {
     DataDirectory: { dir: options.dataDir },
     Profile: { dir: path.join(overlayDir, "profile") },
@@ -238,14 +183,6 @@ export function installBenchmarkGlobals(
             return true;
           case "mineruSyncEnabled":
             return false;
-          case "enableSemanticSearch":
-            return options.embeddings;
-          case "embeddingProvider":
-          case "embeddingApiBase":
-          case "embeddingApiKey":
-          case "embeddingModel":
-          case "modelProviderGroups":
-            return devPref(short);
           default:
             return undefined;
         }
@@ -277,7 +214,7 @@ export function installBenchmarkGlobals(
       return (globalThis as unknown as Record<string, unknown>)[name];
     },
   };
-  return { overlayDir, devPref };
+  return { overlayDir };
 }
 
 /** MinerU caches keep `full.md` at the item root, sometimes one level down. */
@@ -429,31 +366,11 @@ function printQueryTable(
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
-  const { overlayDir, devPref } = installBenchmarkGlobals(options.dataDir, {
-    embeddings: options.embeddings,
-    prefsPath: options.prefsPath,
-  });
+  const { overlayDir } = installBenchmarkGlobals(options.dataDir);
 
   console.log(
     `data dir: ${options.dataDir} (read-only; writes go to ${overlayDir})`,
   );
-  console.log(
-    `embeddings: ${options.embeddings ? `on (prefs: ${options.prefsPath})` : "off"}`,
-  );
-  if (options.embeddings) {
-    // Provider, model and endpoint host only — never the key itself.
-    let endpoint = "(unset)";
-    try {
-      const url = new URL(String(devPref("embeddingApiBase") || ""));
-      endpoint = `${url.host}${url.pathname}`;
-    } catch {
-      endpoint = "(unparsable)";
-    }
-    console.log(
-      `embedding config: provider=${String(devPref("embeddingProvider") || "(unset)")} model=${String(devPref("embeddingModel") || "(default)")} endpoint=${endpoint} usable=${checkEmbeddingAvailability()}`,
-    );
-  }
-
   for (const id of options.ids) {
     const itemDir = path.join(
       options.dataDir,
@@ -505,12 +422,6 @@ async function main(): Promise<void> {
     console.log(
       `  nonsenseQuery top-8  [${metrics.nonsenseQueryChunkIndexes.join(", ")}]`,
     );
-    if (options.embeddings) {
-      console.log(
-        `  embeddings           ${ctx.embeddings?.length ?? 0} chunk vectors; failure: ${ctx.embeddingFailureKey ? "yes" : "no"}`,
-      );
-    }
-
     if (options.query) {
       console.log("");
       console.log(`Query: ${JSON.stringify(options.query)}`);

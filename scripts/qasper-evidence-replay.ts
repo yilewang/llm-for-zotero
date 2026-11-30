@@ -12,8 +12,7 @@
  * run's `pluginChunks` when `--papers` is given). The text goes through the
  * shipped path — `ensurePDFTextCached` with a stubbed PDF worker, then
  * `buildPaperRetrievalCandidates` in evidence mode with a query plan from
- * `buildRetrievalQueryPlan` — exactly as a `paper_read` targeted read with
- * semantic search off (the benchmark ran lexical-only).
+ * `buildRetrievalQueryPlan` — exactly as a `paper_read` targeted read.
  *
  * Variants (`--variants`, comma list):
  *   production      the ranking as the checked-out code ships it, untouched.
