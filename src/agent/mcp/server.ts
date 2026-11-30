@@ -535,7 +535,11 @@ type ZoteroMcpScopeMetadata = {
    * the model as image parts.
    */
   contentInputs?: AgentContentInputCapabilities;
-  /** Host lifecycle signal; never supplied by MCP tool arguments. */
+  /**
+   * Host lifecycle signal; never supplied by MCP tool arguments. A signal
+   * passed to registration (the turn's stop signal) aborts the registered
+   * scope, and so every call made under it.
+   */
   signal?: AbortSignal;
   /** Durable provider run that owns direct document artifacts. */
   runId?: string;
@@ -1308,6 +1312,20 @@ export function registerScopedZoteroMcpScope(
       : SCOPED_MCP_SCOPE_TTL_MS;
   releaseScopedMcpScope(token);
   const controller = createAbortController();
+  // The registering turn's stop signal reaches every call made under this
+  // scope, including one already running: the registration itself is only
+  // released after the turn settles, which waits for that call.
+  const hostSignal = scope.signal;
+  if (hostSignal?.aborted) controller.abort();
+  else if (hostSignal) {
+    const abortScope = () => controller.abort();
+    hostSignal.addEventListener("abort", abortScope, { once: true });
+    controller.signal.addEventListener(
+      "abort",
+      () => hostSignal.removeEventListener("abort", abortScope),
+      { once: true },
+    );
+  }
   const entry = {
     createdAt: Date.now(),
     expiresAt: Date.now() + ttlMs,

@@ -11,6 +11,7 @@ import type {
   AgentWriteToolDefinition,
 } from "../../types";
 import { getRuntimePlatformInfo } from "../../../utils/runtimePlatform";
+import { terminateGeckoProcessTree } from "../../../utils/geckoSubprocess";
 import { ok, fail, validateObject } from "../shared";
 import { executeExternalMutation } from "../../services/externalMutationCoordinator";
 import { sha256Bytes } from "../../store/journalRecoveryBlobStore";
@@ -140,11 +141,7 @@ export async function executeCommand(params: {
     };
   }
   if (params.signal?.aborted) {
-    try {
-      process.kill();
-    } catch {
-      /* best effort */
-    }
+    await terminateGeckoProcessTree(subprocess, process).catch(() => undefined);
     return {
       stdout: "",
       stderr:
@@ -156,12 +153,14 @@ export async function executeCommand(params: {
 
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   let abortListener: (() => void) | undefined;
-  const stop = <T extends "timed_out" | "cancelled">(outcome: T): T => {
-    try {
-      process.kill();
-    } catch {
+  // Stops the shell and the processes the command started under it.
+  const stop = async <T extends "timed_out" | "cancelled">(
+    outcome: T,
+  ): Promise<T> => {
+    await terminateGeckoProcessTree(subprocess, process).catch(
       /* termination is best effort; the outcome states the uncertainty */
-    }
+      () => undefined,
+    );
     return outcome;
   };
   const timeout = new Promise<"timed_out">((resolve) => {

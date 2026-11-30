@@ -663,6 +663,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         const mcpScope = mcp.buildScope(params.request, profileSignature);
         mcpScope.publishHostEvent = emitTurnEvent;
         mcpScope.requestInteraction = (action) => requestInteraction(action);
+        mcpScope.signal = params.signal;
         const scopedMcp = registerScopedZoteroMcpScope(mcpScope, {
           token: mcp.scopeToken(params.request, profileSignature),
         });
