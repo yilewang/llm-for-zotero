@@ -1772,7 +1772,7 @@ function authorizeCaller(headers: Record<string, string> | undefined): boolean {
 
 /** What a request without the bearer token gets. */
 const MCP_UNAUTHORIZED_BODY = makeError(null, -32001, "Unauthorized", {
-  hint: "Copy the bearer token from Zotero Preferences -> Agent -> Zotero MCP and send it as 'Authorization: Bearer <token>'.",
+  hint: "In Zotero Settings -> llm-for-zotero -> Agent -> Zotero MCP -> Other AI apps, click Copy settings, or send the token there as 'Authorization: Bearer <token>'.",
   endpoint: ZOTERO_MCP_ENDPOINT_PATH,
 });
 
@@ -2970,7 +2970,7 @@ async function handleToolsCall(
       content: [
         {
           type: "text",
-          text: `Zotero MCP tool ${name} belongs to a tool group that is off. Turn its group on in Zotero Preferences -> Agent -> Zotero MCP.`,
+          text: `Zotero MCP tool ${name} belongs to a tool group that is off. Turn it on under Zotero Settings -> llm-for-zotero -> Agent -> Zotero MCP -> What other apps can do.`,
         },
       ],
       isError: true,
