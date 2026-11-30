@@ -156,6 +156,8 @@ export type WorkflowTestAtPickerSnapshot = {
   pickerHeight: number;
   /** The picker's top edge can be grabbed to resize it. */
   topEdgeHandle: boolean;
+  /** The top edge draws a divider line over the picker's own border. */
+  topEdgeLine: boolean;
   /** Folded library panels, of "folders", "items" and "tags". */
   foldedSections: string[];
   /** Null when the picker draws no Open tabs section. */

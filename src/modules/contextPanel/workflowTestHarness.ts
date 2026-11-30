@@ -5896,6 +5896,7 @@ function readAtPickerSnapshot(body: HTMLElement): WorkflowTestAtPickerSnapshot {
     open,
     pickerHeight: picker?.getBoundingClientRect().height || 0,
     topEdgeHandle: findAtPickerTopEdgeHandle(body) ? true : false,
+    topEdgeLine: hasAtPickerTopEdgeLine(body),
     foldedSections,
     openTabs: section
       ? {
@@ -5945,6 +5946,20 @@ function findAtPickerTopEdgeHandle(body: HTMLElement): HTMLElement | null {
   return edge?.classList.contains("llm-paper-picker-panel-separator")
     ? edge
     : null;
+}
+
+/** The top-edge handle draws a divider line (its ::before has a colour). */
+function hasAtPickerTopEdgeLine(body: HTMLElement): boolean {
+  const handle = findAtPickerTopEdgeHandle(body);
+  const win = body.ownerDocument.defaultView;
+  if (!handle || !win) return false;
+  const line = win.getComputedStyle(handle, "::before");
+  if (!line) return false;
+  return (
+    line.content !== "none" &&
+    line.backgroundColor !== "transparent" &&
+    line.backgroundColor !== "rgba(0, 0, 0, 0)"
+  );
 }
 
 /**

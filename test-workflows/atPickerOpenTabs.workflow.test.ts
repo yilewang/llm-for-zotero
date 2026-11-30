@@ -172,6 +172,10 @@ describe("workflow: @ picker open tabs", function () {
     });
     assert.isFalse(before.openTabs!.collapsed, diagnosticsMessage(before));
     assert.isTrue(before.topEdgeHandle, diagnosticsMessage(before));
+    assert.isFalse(
+      before.topEdgeLine,
+      "the top edge is the picker's border, with no divider line of its own",
+    );
     assert.isAtLeast(
       after.pickerHeight - before.pickerHeight,
       100,
