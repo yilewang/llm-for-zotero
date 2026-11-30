@@ -85,7 +85,7 @@ describe("workflow: library index settings", function () {
     }
   });
 
-  it("renders beside Semantic Search in the same typography, clears the files, and rebuilds", async function () {
+  it("renders after the message font settings in the tab's typography, clears the files, and rebuilds", async function () {
     Zotero.Prefs.set(
       `extensions.zotero.${REF}.libraryTextIndexEnabled`,
       true,
@@ -119,38 +119,35 @@ describe("workflow: library index settings", function () {
     }
     assert.isNull(
       doc.querySelector(`${PREFIX}-vectors`),
-      "embeddings are deferred: no control",
+      "the index has no embedding control",
     );
+    for (const removed of [
+      "enable-semantic-search",
+      "semantic-search-sub-settings",
+      "semantic-search-mount",
+    ]) {
+      assert.isNull(
+        doc.querySelector(`#${REF}-${removed}`),
+        `${removed} is gone with the embedding model`,
+      );
+    }
     const section = doc.querySelector(`${PREFIX}-section`) as HTMLElement;
-    const semanticSettings = doc.querySelector(
-      `#${REF}-semantic-search-sub-settings`,
-    ) as HTMLElement;
     assert.strictEqual(
-      semanticSettings.nextElementSibling,
-      section,
-      "the block follows the Semantic Search block",
+      section.previousElementSibling?.localName,
+      "details",
+      "the block moved up to follow the message font settings",
     );
 
-    // Same label and hint typography as Semantic Search.
-    const semanticToggle = doc.querySelector(
-      `#${REF}-enable-semantic-search`,
-    ) as HTMLElement;
+    // The Customization tab's heading typography: a 12px semibold label over
+    // an 11px hint.
     const indexToggle = doc.querySelector(`${PREFIX}-enabled`) as HTMLElement;
-    const semanticLabel = win.getComputedStyle(
-      semanticToggle.closest("label")!,
-    )!;
     const indexLabel = win.getComputedStyle(indexToggle.closest("label")!)!;
-    assert.equal(indexLabel.fontSize, semanticLabel.fontSize);
-    assert.equal(indexLabel.fontWeight, semanticLabel.fontWeight);
-    assert.equal(indexLabel.color, semanticLabel.color);
-    const semanticHint = win.getComputedStyle(
-      semanticToggle.closest("label")!.nextElementSibling!,
-    )!;
+    assert.equal(indexLabel.fontSize, "12px");
+    assert.equal(indexLabel.fontWeight, "600");
     const indexHint = win.getComputedStyle(
       doc.querySelector(`${PREFIX}-hint`)!,
     )!;
-    assert.equal(indexHint.fontSize, semanticHint.fontSize);
-    assert.equal(indexHint.color, semanticHint.color);
+    assert.equal(indexHint.fontSize, "11px");
     const label = doc.querySelector(`${PREFIX}-label`) as HTMLElement;
     assert.isAbove(
       label.getBoundingClientRect().width,

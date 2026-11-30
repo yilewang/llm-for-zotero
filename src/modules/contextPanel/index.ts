@@ -23,7 +23,7 @@ import { getSidebarLayout } from "./sidebarLayout";
  * - chat.ts        – conversation logic, send/refresh
  * - shortcuts.ts   – shortcut rendering and management
  * - screenshot.ts  – screenshot capture from PDF reader
- * - pdfContext.ts   – PDF text extraction, chunking, BM25, embeddings
+ * - pdfContext.ts   – PDF text extraction, chunking, BM25
  * - multiContextPlanner.ts – budget-first adaptive multi-context assembly
  * - notes.ts       – Zotero note creation from chat
  * - contextResolution.ts – tab/reader context resolution

@@ -40,7 +40,6 @@ const MIGRATABLE_PREF_KEYS = [
   "systemPrompt",
   "showPopupAddText",
   "showPopupInlineAsk",
-  "embeddingModel",
   "apiBasePrimary",
   "apiKeyPrimary",
   "modelPrimary",

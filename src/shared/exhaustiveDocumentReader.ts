@@ -19,8 +19,7 @@ import { collapseWhitespace } from "../core/values";
 /**
  * Batch digests in flight at once. Three cut a full read to about a third of
  * its sequential time while at most three batch prompts (each half the input
- * cap) are in flight, the bound the library index uses for its embedding
- * requests. A rate-limit answer drops the read to one call at a time.
+ * cap) are in flight. A rate-limit answer drops the read to one call at a time.
  */
 export const FULL_READ_BATCH_CONCURRENCY = 3;
 

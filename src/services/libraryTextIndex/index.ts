@@ -304,7 +304,7 @@ async function clearNow(): Promise<void> {
 }
 
 /**
- * Deletes the index database and every embedding file, then (when the index
+ * Deletes the index database, then (when the index
  * is enabled) starts it again, which reconciles the library and refills.
  * Idempotent and safe when the index was never created. Rejects with the
  * first failure (a file in use, a failed restart) after trying every step.

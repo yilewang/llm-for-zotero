@@ -1046,43 +1046,6 @@
           </html:div>
         </html:details>
 
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-enable-semantic-search"
-              type="checkbox"
-            ></html:input>
-            Semantic Search
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Uses vector embeddings for meaning-aware search. When disabled, only
-            keyword matching (BM25) is used.
-          </html:span>
-        </html:div>
-        <html:div
-          id="__addonRef__-semantic-search-sub-settings"
-          style="display: none; flex-direction: column; gap: 10px"
-        >
-          <!-- Card rendered dynamically by preferenceScript.ts -->
-          <html:div id="__addonRef__-semantic-search-mount"></html:div>
-        </html:div>
-
         <html:div
           id="__addonRef__-library-text-index-section"
           style="display: flex; flex-direction: column; gap: 4px"

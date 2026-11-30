@@ -7,10 +7,7 @@ import { providerHttpError } from "./retryAfter";
 
 import { appLogger } from "../core/logging";
 import { config } from "../../package.json";
-import {
-  DEFAULT_SYSTEM_PROMPT,
-  EMBEDDING_REQUEST_TIMEOUT_MS,
-} from "./llmDefaults";
+import { DEFAULT_SYSTEM_PROMPT } from "./llmDefaults";
 import {
   getAnthropicReasoningProfileForModel,
   getDeepseekReasoningProfileForModel,
@@ -54,14 +51,12 @@ export type {
   ModelTurnOutcome,
 } from "../shared/llm";
 import {
-  EMBEDDINGS_ENDPOINT,
   FILES_ENDPOINT,
   getAbortController,
   resolveEndpoint,
   usesMaxCompletionTokens,
 } from "./apiHelpers";
 import { pathToFileUrl } from "./localPath";
-import { fingerprintSecret } from "./secretFingerprint";
 import {
   normalizeTemperature,
   resolveGeminiTemperature,
@@ -69,15 +64,12 @@ import {
 import {
   getDefaultModelEntry,
   getDefaultProviderGroup,
-  getModelProviderGroups,
   type ModelProviderAuthMode,
 } from "./modelProviders";
 import {
   detectProviderPreset,
-  getProviderPreset,
   isGrokApiBase,
   providerSupportsFileUploads,
-  type SupportedProviderPresetId,
 } from "./providerPresets";
 import {
   inferLegacyProviderProtocol,
@@ -398,10 +390,6 @@ export function requireCompleteModelText(
   return outcome.text;
 }
 
-interface EmbeddingResponse {
-  data?: Array<{ index?: number; embedding?: number[] }>;
-}
-
 type NativePdfPart = {
   base64: string;
 };
@@ -411,7 +399,6 @@ type NativePdfPart = {
 // =============================================================================
 
 const DEFAULT_MODEL = "gpt-4o-mini";
-const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
 export const DEFAULT_CODEX_API_BASE = CODEX_DIRECT_RESPONSES_URL;
 
 const COPILOT_GITHUB_CLIENT_ID = "Iv1.b507a08c87ecfe98";
@@ -471,7 +458,6 @@ function getApiConfig(overrides?: {
     getPref("model") ||
     DEFAULT_MODEL;
   const model = (overrides?.model || modelPrimary).trim();
-  const embeddingModel = getPref("embeddingModel") || DEFAULT_EMBEDDING_MODEL;
   const customSystemPrompt = getPref("systemPrompt") || "";
   const providerProtocol: ProviderProtocol = (() => {
     if (authMode === "codex_auth") return "codex_responses";
@@ -498,136 +484,10 @@ function getApiConfig(overrides?: {
     apiKey,
     authMode,
     model,
-    embeddingModel,
     systemPrompt: customSystemPrompt
       ? `${DEFAULT_SYSTEM_PROMPT}\n\n${customSystemPrompt}`
       : DEFAULT_SYSTEM_PROMPT,
     providerProtocol,
-  };
-}
-
-export type ResolvedEmbeddingConfig = {
-  apiBase: string;
-  apiKey: string;
-  model: string;
-  providerKey: string;
-  cacheKey: string;
-  attemptKey: string;
-};
-
-function normalizeEmbeddingApiBase(apiBase: string): string {
-  return apiBase.trim().replace(/\/+$/, "");
-}
-
-const fingerprintEmbeddingSecret = fingerprintSecret;
-
-function resolveSeparateEmbeddingApiKey(embeddingProvider: string): string {
-  const explicitKey = (getPref("embeddingApiKey") || "").toString().trim();
-  if (explicitKey || embeddingProvider === "custom") return explicitKey;
-
-  const groups = getModelProviderGroups();
-  for (const group of groups) {
-    if (group.authMode !== "api_key" || !group.apiKey.trim()) continue;
-    if (detectProviderPreset(group.apiBase) === embeddingProvider) {
-      return group.apiKey.trim();
-    }
-  }
-  return "";
-}
-
-type AutoEmbeddingProvider = {
-  presetId: SupportedProviderPresetId;
-  apiBase: string;
-  apiKey: string;
-  defaultModel: string;
-};
-
-/**
- * Reuse an already-configured chat provider for embeddings when the user never
- * set up a dedicated embedding endpoint. Returns the first provider group, in
- * the user's own order, that authenticates with an API key and whose preset
- * serves an OpenAI-compatible /v1/embeddings endpoint. The group's key is used
- * only for the embeddings request; it is never logged or shown in the UI.
- */
-function resolveAutoEmbeddingProvider(): AutoEmbeddingProvider | null {
-  for (const group of getModelProviderGroups()) {
-    if (group.authMode !== "api_key") continue;
-    const apiKey = (group.apiKey || "").trim();
-    if (!apiKey) continue;
-    const presetId = detectProviderPreset(group.apiBase || "");
-    if (presetId === "customized") continue;
-    const preset = getProviderPreset(presetId);
-    if (!preset.supportsEmbeddings || !preset.defaultEmbeddingApiBase) continue;
-    return {
-      presetId,
-      apiBase: normalizeEmbeddingApiBase(preset.defaultEmbeddingApiBase),
-      apiKey,
-      defaultModel: preset.defaultEmbeddingModel || DEFAULT_EMBEDDING_MODEL,
-    };
-  }
-  return null;
-}
-
-/**
- * Key-free view of the auto-resolved embedding provider, for UI that has to
- * describe the effective configuration without touching the credential.
- */
-export function getAutoEmbeddingProviderSummary(): {
-  providerId: SupportedProviderPresetId;
-  apiBase: string;
-  model: string;
-} | null {
-  const auto = resolveAutoEmbeddingProvider();
-  if (!auto) return null;
-  return {
-    providerId: auto.presetId,
-    apiBase: auto.apiBase,
-    model: auto.defaultModel,
-  };
-}
-
-export function getResolvedEmbeddingConfig(): ResolvedEmbeddingConfig {
-  const embeddingProvider = (getPref("embeddingProvider") || "")
-    .toString()
-    .trim();
-  const embeddingApiBase = normalizeEmbeddingApiBase(
-    (getPref("embeddingApiBase") || "").toString(),
-  );
-  const explicitEmbeddingModel = (getPref("embeddingModel") || "")
-    .toString()
-    .trim();
-
-  if (!embeddingApiBase) {
-    const auto = resolveAutoEmbeddingProvider();
-    if (!auto) {
-      throw new Error(
-        "No embedding provider configured. Enable semantic search and select a provider in Settings → Customization.",
-      );
-    }
-    const autoModel = explicitEmbeddingModel || auto.defaultModel;
-    const autoProviderKey = `${auto.presetId}:${auto.apiBase}`;
-    const autoCacheKey = `${autoProviderKey}:${autoModel}`;
-    return {
-      apiBase: auto.apiBase,
-      apiKey: auto.apiKey,
-      model: autoModel,
-      providerKey: autoProviderKey,
-      cacheKey: autoCacheKey,
-      attemptKey: `${autoCacheKey}:auth=${fingerprintEmbeddingSecret(auto.apiKey)}`,
-    };
-  }
-
-  const apiKey = resolveSeparateEmbeddingApiKey(embeddingProvider);
-  const model = explicitEmbeddingModel || DEFAULT_EMBEDDING_MODEL;
-  const providerKey = `${embeddingProvider}:${embeddingApiBase}`;
-  const cacheKey = `${providerKey}:${model}`;
-  return {
-    apiBase: embeddingApiBase,
-    apiKey,
-    model,
-    providerKey,
-    cacheKey,
-    attemptKey: `${cacheKey}:auth=${fingerprintEmbeddingSecret(apiKey)}`,
   };
 }
 
@@ -4683,144 +4543,6 @@ export async function callLLMStream(
   return useResponses
     ? parseResponsesStream(res.body, onDelta, onReasoning, onUsage)
     : parseStreamResponse(res.body, onDelta, onReasoning, onUsage);
-}
-
-/**
- * Lightweight pre-check: will `callEmbeddings` work with the current config?
- * Returns `true` if a viable embedding endpoint is available (either a
- * separate provider or a main provider that supports embeddings).
- * Does NOT make any network calls.
- */
-export function checkEmbeddingAvailability(): boolean {
-  const embeddingProvider = (getPref("embeddingProvider") || "").trim();
-  const embeddingApiBase = (getPref("embeddingApiBase") || "").trim();
-
-  // No dedicated endpoint: fall back to a configured provider that serves
-  // embeddings, so semantic search works without extra setup.
-  if (!embeddingApiBase) return Boolean(resolveAutoEmbeddingProvider());
-
-  // Custom/local providers may not need a key
-  if (embeddingProvider === "custom") return true;
-  return Boolean(resolveSeparateEmbeddingApiKey(embeddingProvider));
-}
-
-export type SemanticSearchState = {
-  enabled: boolean;
-  /**
-   * `pref` — the user turned semantic search on explicitly.
-   * `off` — the user turned it off explicitly; nothing may override that.
-   * `auto` — no explicit choice, so availability decides.
-   */
-  source: "pref" | "auto" | "off";
-};
-
-/**
- * Effective semantic-search state. Semantic search is on by default whenever an
- * embedding configuration resolves (dedicated endpoint or a reusable configured
- * provider); an explicit `false` always wins.
- */
-export function resolveSemanticSearchState(): SemanticSearchState {
-  const raw = getPref("enableSemanticSearch") as unknown;
-  if (raw === false || raw === "false") {
-    return { enabled: false, source: "off" };
-  }
-  if (raw === true || raw === "true") {
-    return { enabled: checkEmbeddingAvailability(), source: "pref" };
-  }
-  return { enabled: checkEmbeddingAvailability(), source: "auto" };
-}
-
-export async function callEmbeddings(
-  input: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<number[][]> {
-  const timeoutMs = Number.isFinite(options.timeoutMs)
-    ? Math.max(1, Math.floor(options.timeoutMs as number))
-    : EMBEDDING_REQUEST_TIMEOUT_MS;
-  const resolvedEmbedding = getResolvedEmbeddingConfig();
-
-  const apiBase = resolvedEmbedding.apiBase;
-  const apiKey = resolvedEmbedding.apiKey;
-  const embeddingModel = resolvedEmbedding.model;
-  const embeddingProvider = (getPref("embeddingProvider") || "")
-    .toString()
-    .trim();
-
-  // Custom providers (local/ollama) may not need an API key
-  if (!apiKey && embeddingProvider !== "custom") {
-    throw new Error(
-      `Embedding provider "${embeddingProvider}" requires an API key. ` +
-        "Set it in Settings → Customization → Semantic Search.",
-    );
-  }
-
-  const payload = {
-    model: embeddingModel,
-    input,
-  };
-
-  const url = resolveEndpoint(apiBase, EMBEDDINGS_ENDPOINT);
-  // The race below enforces the deadline; the controller cancels the request
-  // so a slow provider stops computing. Chrome scope may lack a global
-  // AbortController, so resolve it the way `fetch` is resolved.
-  const Controller = getAbortController();
-  const controller = Controller ? new Controller() : null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onCallerAbort: (() => void) | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller?.abort();
-      reject(new Error(`Embedding request timed out after ${timeoutMs} ms`));
-    }, timeoutMs);
-    if (options.signal) {
-      onCallerAbort = () => {
-        controller?.abort();
-        reject(new Error("Embedding request aborted"));
-      };
-      if (options.signal.aborted) onCallerAbort();
-      else options.signal.addEventListener("abort", onCallerAbort);
-    }
-  });
-  try {
-    const res = await Promise.race([
-      getFetch()(url, {
-        method: "POST",
-        headers: buildAuthHeaders(apiKey),
-        body: JSON.stringify(payload),
-        ...(controller ? { signal: controller.signal } : {}),
-      }),
-      deadline,
-    ]);
-
-    if (!res.ok) {
-      const text = await Promise.race([res.text(), deadline]);
-      throw new Error(`${res.status} ${res.statusText} - ${text}`);
-    }
-
-    const data = (await Promise.race([
-      res.json(),
-      deadline,
-    ])) as EmbeddingResponse;
-    return orderEmbeddingResponse(data);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (onCallerAbort) {
-      options.signal?.removeEventListener("abort", onCallerAbort);
-    }
-  }
-}
-
-function orderEmbeddingResponse(data: EmbeddingResponse): number[][] {
-  const embeddings = data?.data || [];
-  // Only sort by index when all items carry valid indices; otherwise
-  // preserve the original order to avoid misaligning embeddings with inputs.
-  const hasIndices =
-    embeddings.length > 0 &&
-    embeddings.every((item) => typeof item.index === "number");
-  const ordered = hasIndices
-    ? [...embeddings].sort((a, b) => a.index! - b.index!)
-    : embeddings;
-  return ordered.map((item) => item.embedding || []);
 }
 
 /**
