@@ -358,8 +358,8 @@ async function processNext(): Promise<void> {
             }
           },
         );
-        // Flush stale in-memory text cache and disk embedding cache so the
-        // next query picks up MinerU-quality chunks and re-generates embeddings.
+        // Flush the stale in-memory text cache so the next query picks up
+        // MinerU-quality chunks.
         invalidateCachedContextText(entry.attachmentId);
         return parsed;
       },

@@ -4749,23 +4749,6 @@ export function resolveSemanticSearchState(): SemanticSearchState {
   return { enabled: checkEmbeddingAvailability(), source: "auto" };
 }
 
-/**
- * Error thrown when the configured provider does not support embeddings.
- * Callers can check `instanceof EmbeddingUnsupportedError` to distinguish
- * from network or API errors and show appropriate user guidance.
- */
-export class EmbeddingUnsupportedError extends Error {
-  providerLabel: string;
-  constructor(providerLabel: string) {
-    super(
-      `Provider "${providerLabel}" does not support embeddings. ` +
-        "Configure a separate embedding provider in Settings → Customization.",
-    );
-    this.name = "EmbeddingUnsupportedError";
-    this.providerLabel = providerLabel;
-  }
-}
-
 export async function callEmbeddings(
   input: string[],
   options: { timeoutMs?: number; signal?: AbortSignal } = {},

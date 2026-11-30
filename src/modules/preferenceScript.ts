@@ -127,7 +127,6 @@ import {
   getAutoEmbeddingProviderSummary,
   resolveSemanticSearchState,
 } from "../utils/llmClient";
-import { resetEmbeddingFailedFlags } from "../services/paperContent/pdfContext";
 import { clearRetrievalCandidateCache } from "./contextPanel/multiContextPlanner";
 import {
   DEFAULT_COPILOT_API_BASE,
@@ -6142,8 +6141,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
           // Clear dedicated key — runtime will auto-detect from provider groups
           writeEmbPref("embeddingApiKey", "");
         }
-        // Reset failed-embedding flags so queries retry with the new config
-        resetEmbeddingFailedFlags();
         // Cached retrieval candidates carry scores from the old provider
         clearRetrievalCandidateCache();
         // Defer re-render so Gecko finishes processing the select change event
@@ -6182,7 +6179,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         apiKeyInput.value = readEmbPref("embeddingApiKey");
         apiKeyInput.addEventListener("change", () => {
           writeEmbPref("embeddingApiKey", apiKeyInput.value.trim());
-          resetEmbeddingFailedFlags();
           clearRetrievalCandidateCache();
         });
         apiKeyWrap.appendChild(apiKeyInput);
@@ -6224,7 +6220,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
           apiKeyInput.value = "";
           apiKeyInput.addEventListener("change", () => {
             writeEmbPref("embeddingApiKey", apiKeyInput.value.trim());
-            resetEmbeddingFailedFlags();
             clearRetrievalCandidateCache();
             doc.defaultView?.setTimeout(() => renderEmbeddingCard(), 0);
           });
@@ -6303,7 +6298,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         }
         modelSelect.addEventListener("change", () => {
           writeEmbPref("embeddingModel", modelSelect.value);
-          resetEmbeddingFailedFlags();
           clearRetrievalCandidateCache();
           updatePricingHint(modelSelect.value);
         });

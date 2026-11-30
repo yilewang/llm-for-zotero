@@ -380,7 +380,6 @@ export type RankedChunk = {
   evidenceScore: number;
   hybridScore: number;
   bm25Score: number;
-  embeddingScore: number;
   matchedQueryVariant?: string;
   sourceStart?: number;
   sourceEnd?: number;
@@ -415,7 +414,6 @@ export async function rankChunksForQuery(params: {
     evidenceScore: candidate.evidenceScore,
     hybridScore: candidate.hybridScore,
     bm25Score: candidate.bm25Score,
-    embeddingScore: candidate.embeddingScore,
     matchedQueryVariant: candidate.matchedQueryVariant,
     sourceStart: candidate.sourceStart,
     sourceEnd: candidate.sourceEnd,

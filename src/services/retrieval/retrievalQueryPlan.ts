@@ -25,7 +25,6 @@ export type RetrievalQueryPlan = {
   variants: string[];
   effectiveQueries: string[];
   lexicalTerms: string[];
-  semanticQuery: string;
   variantLimitHit: boolean;
   notes: string[];
   readIntent: DocumentReadIntent;
@@ -42,7 +41,6 @@ export type RetrievalQueryPlan = {
 export const RETRIEVAL_QUERY_VARIANT_DEFAULT_LIMIT = 6;
 export const RETRIEVAL_QUERY_VARIANT_HARD_LIMIT = 8;
 const RETRIEVAL_QUERY_VARIANT_MAX_CHARS = 160;
-const RETRIEVAL_SEMANTIC_QUERY_MAX_CHARS = 700;
 // Generous enough for slower OpenAI-compatible providers to return first
 // tokens; the parse-retry loop makes the worst case roughly twice this.
 export const RETRIEVAL_QUERY_PLAN_TIMEOUT_MS = 10_000;
@@ -97,14 +95,6 @@ function normalizeVariants(params: {
   };
 }
 
-function buildSemanticQuery(effectiveQueries: string[]): string {
-  const joined = effectiveQueries
-    .map((query, index) => (index === 0 ? query : `Variant: ${query}`))
-    .filter(Boolean)
-    .join("\n");
-  return normalizeQueryText(joined, RETRIEVAL_SEMANTIC_QUERY_MAX_CHARS);
-}
-
 /** The one section a planner reply names, or none for anything else. */
 function normalizePlannerSection(value: unknown): EvidenceSectionKind[] {
   if (typeof value !== "string") return [];
@@ -154,7 +144,6 @@ export function buildRetrievalQueryPlan(params: {
     variants: normalized.variants,
     effectiveQueries,
     lexicalTerms,
-    semanticQuery: buildSemanticQuery(effectiveQueries),
     variantLimitHit: normalized.variantLimitHit,
     notes,
     readIntent: params.readIntent || "targeted",

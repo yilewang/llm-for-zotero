@@ -113,7 +113,6 @@ import {
   ReasoningEvent,
   ReasoningLevel as LLMReasoningLevel,
   UsageStats,
-  resolveSemanticSearchState,
   type ModelTurnOutcome,
 } from "../../utils/llmClient";
 import {
@@ -4991,9 +4990,6 @@ async function buildContextPlanForRequest(params: {
   });
 
   if (plan.selectedPaperCount > 0) {
-    const semanticEnabled = resolveSemanticSearchState().enabled;
-    const semanticTag =
-      plan.mode === "retrieval" && semanticEnabled ? " + semantic search" : "";
     const modeStatus =
       plan.contextCache?.enabled && plan.contextCache.statusLabel
         ? plan.strategy === "paper-cache-full"
@@ -5008,10 +5004,10 @@ async function buildContextPlanForRequest(params: {
                   plan.fullReadReceipt?.totalChunks || 0
                 } chunks)`
             : plan.strategy === "paper-followup-retrieval"
-              ? `Retrieval${semanticTag} (${plan.selectedChunkCount} chunks)`
+              ? `Retrieval (${plan.selectedChunkCount} chunks)`
               : plan.mode === "full"
                 ? `Using full context (${plan.selectedPaperCount} papers)`
-                : `Retrieval${semanticTag} (${plan.selectedPaperCount} papers, ${plan.selectedChunkCount} chunks)`;
+                : `Retrieval (${plan.selectedPaperCount} papers, ${plan.selectedChunkCount} chunks)`;
     params.setStatusSafely(modeStatus, "sending");
   }
   appLogger.debug("LLM: Multi-context plan", {

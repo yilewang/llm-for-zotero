@@ -91,20 +91,11 @@ import {
   INDEX_PLANNER_SOFT_DEADLINE_MS,
   MAX_UNINDEXED_FALLBACK_PAPERS,
 } from "../../services/libraryTextIndex/constants";
-import {
-  callEmbeddings,
-  resolveSemanticSearchState,
-} from "../../utils/llmClient";
 import { collapseWhitespace } from "../../core/values";
 
 export type LibraryRetrieveDepth = "pool" | "metadata" | "evidence" | "verify";
 export type LibraryRetrieveIntent = "enumerate" | "verify" | "summarize";
-export type LibraryRetrieveMethod =
-  | "metadata"
-  | "abstract"
-  | "exact"
-  | "fts"
-  | "semantic";
+export type LibraryRetrieveMethod = "metadata" | "abstract" | "exact" | "fts";
 
 export type LibraryRetrieveScopeInput = {
   libraryID?: number;
@@ -158,25 +149,18 @@ export type LibraryRetrieveSourceKind =
   | "note"
   | "attachment";
 
-export type LibraryRetrieveMatchMethod =
-  | "metadata"
-  | "exact"
-  | "fts"
-  | "bm25"
-  | "semantic";
+export type LibraryRetrieveMatchMethod = "metadata" | "exact" | "fts" | "bm25";
 
 export type LibraryRetrieveMatchBasis =
   | "metadata"
   | "abstract"
   | "indexed_text"
-  | "chunk_text"
-  | "semantic";
+  | "chunk_text";
 
 export type LibraryRetrievePaperMatchStatus =
   | "strong"
   | "possible"
   | "weak"
-  | "semantic_only"
   | "mentions_only"
   | "not_enough_evidence";
 
@@ -541,21 +525,6 @@ type IndexedTextScanResult = {
 
 type CandidateBuilder = typeof buildPaperRetrievalCandidates;
 
-/** Embeds retrieval queries; injectable so tests need no provider. */
-export type LibraryQueryEmbedder = {
-  /** Whether semantic search is on (an explicit user "off" always wins). */
-  isEnabled: () => boolean;
-  embed: (text: string, signal?: AbortSignal) => Promise<number[] | undefined>;
-};
-
-const defaultQueryEmbedder: LibraryQueryEmbedder = {
-  isEnabled: () => resolveSemanticSearchState().enabled,
-  embed: async (text, signal) => (await callEmbeddings([text], { signal }))[0],
-};
-
-/** Embeds a query text at most once per retrieve. */
-type QueryEmbeddingMemo = (text: string) => Promise<number[]>;
-
 const QUICKSEARCH_CONCURRENCY = 4;
 
 /**
@@ -600,7 +569,6 @@ const DEFAULT_METHODS: LibraryRetrieveMethod[] = [
   "abstract",
   "exact",
   "fts",
-  "semantic",
 ];
 
 export const QUICKSEARCH_MAX_PROBES = 8;
@@ -796,16 +764,18 @@ function normalizeInput(
     input.depth === "evidence"
       ? input.depth
       : "evidence";
-  const methods =
-    Array.isArray(input.methods) && input.methods.length
-      ? Array.from(
-          new Set(
-            input.methods.filter((method): method is LibraryRetrieveMethod =>
-              DEFAULT_METHODS.includes(method as LibraryRetrieveMethod),
-            ),
+  const requestedMethods = Array.isArray(input.methods)
+    ? Array.from(
+        new Set(
+          input.methods.filter((method): method is LibraryRetrieveMethod =>
+            DEFAULT_METHODS.includes(method as LibraryRetrieveMethod),
           ),
-        )
-      : DEFAULT_METHODS;
+        ),
+      )
+    : [];
+  // A list naming no method this tool knows searches with the defaults
+  // rather than with nothing.
+  const methods = requestedMethods.length ? requestedMethods : DEFAULT_METHODS;
   const intent = normalizeIntent(input.intent, depth, input.query);
   const collectionLikeScope = hasCollectionLikeScope(input, request);
   const comprehensiveIntent =
@@ -1147,21 +1117,6 @@ function findExactMatchForQueryPlan(
   return null;
 }
 
-function matchMethodFromCandidate(
-  candidate: PaperContextCandidate,
-  semanticAllowed: boolean,
-): LibraryRetrieveMatchMethod {
-  if (
-    semanticAllowed &&
-    Number.isFinite(candidate.embeddingScore) &&
-    candidate.embeddingScore > 0 &&
-    candidate.embeddingScore >= candidate.bm25Score
-  ) {
-    return "semantic";
-  }
-  return "bm25";
-}
-
 function snippetChunkKey(snippet: LibraryRetrieveSnippet): string | null {
   if (!snippet.contextItemId || snippet.chunkIndex === undefined) return null;
   const chunkIndex = Number(snippet.chunkIndex);
@@ -1284,8 +1239,6 @@ function snippetBasisForRecord(
     if (snippet.leadingPassage) continue;
     if (snippet.sourceKind === "abstract") {
       basis.add("abstract");
-    } else if (snippet.matchMethod === "semantic") {
-      basis.add("semantic");
     } else {
       basis.add("chunk_text");
     }
@@ -1302,10 +1255,6 @@ function paperMatchStatus(params: {
   const hasMetadata = basis.has("metadata") || basis.has("abstract");
   const hasIndexed = basis.has("indexed_text");
   const hasChunk = basis.has("chunk_text");
-  const hasSemantic = basis.has("semantic");
-  if (hasSemantic && !hasMetadata && !hasIndexed && !hasChunk) {
-    return "semantic_only";
-  }
   if (hasChunk && (hasMetadata || hasIndexed || snippetCount > 1)) {
     return "strong";
   }
@@ -1313,7 +1262,6 @@ function paperMatchStatus(params: {
   if (hasIndexed && !hasChunk && !hasMetadata) return "mentions_only";
   if (hasChunk || hasIndexed || record.metadataScore >= 7) return "possible";
   if (record.metadataScore > 0) return "weak";
-  if (hasSemantic) return "semantic_only";
   return "not_enough_evidence";
 }
 
@@ -1569,8 +1517,7 @@ function buildPaperMatches(params: {
         strong: 5,
         possible: 4,
         weak: 3,
-        mentions_only: 2,
-        semantic_only: 1,
+        mentions_only: 1,
         not_enough_evidence: 0,
       };
       const delta = rank[right.matchStatus] - rank[left.matchStatus];
@@ -1593,13 +1540,9 @@ function buildFrontier(params: {
   const unresolved = params.paperMatches.filter(
     (match) =>
       match.basis.length > 0 &&
-      [
-        "possible",
-        "weak",
-        "mentions_only",
-        "semantic_only",
-        "not_enough_evidence",
-      ].includes(match.matchStatus),
+      ["possible", "weak", "mentions_only", "not_enough_evidence"].includes(
+        match.matchStatus,
+      ),
   );
   const needsSnippetExpansion = unresolved
     .filter((match) => match.returnedSnippetCount === 0)
@@ -1769,13 +1712,9 @@ function buildAnswerContract(params: {
     params.snippetCapHit ||
     params.snippetPapersExpanded <
       params.paperMatches.filter((match) =>
-        [
-          "strong",
-          "possible",
-          "weak",
-          "mentions_only",
-          "semantic_only",
-        ].includes(match.matchStatus),
+        ["strong", "possible", "weak", "mentions_only"].includes(
+          match.matchStatus,
+        ),
       ).length
       ? "sampled"
       : "expanded";
@@ -1803,13 +1742,6 @@ function buildAnswerContract(params: {
   } else {
     unsafeClaims.push(
       "Do not make full-text presence or absence claims from this result; a title or author lookup with library_search can show that a paper is absent from the library.",
-    );
-  }
-  if (
-    params.paperMatches.some((match) => match.matchStatus === "semantic_only")
-  ) {
-    unsafeClaims.push(
-      "Do not count semantic-only matches as verified without metadata, abstract, indexed-text, or chunk-text support.",
     );
   }
   if (snippetCoverage === "sampled") {
@@ -1858,49 +1790,8 @@ export class LibraryRetrieveService {
     private readonly probeReformulator: typeof generateRetrievalProbeReformulation = generateRetrievalProbeReformulation,
     private readonly triage: typeof triageCandidatesWithModel = triageCandidatesWithModel,
     private readonly textIndex: LibraryTextIndexFacade = libraryTextIndex,
-    private readonly queryEmbedder: LibraryQueryEmbedder = defaultQueryEmbedder,
     private readonly options: LibraryRetrieveServiceOptions = {},
   ) {}
-
-  /**
-   * One query embedding per distinct semantic query text for the whole
-   * retrieve, instead of one per paper inside the candidate builder. Returns
-   * undefined when semantic retrieval is off, so no embedding is ever spent.
-   * A failed or empty embedding resolves to `[]`, which the builder reads as
-   * "rank without embeddings" — the same outcome as its own per-paper failure,
-   * without retrying the provider for every paper.
-   */
-  private createQueryEmbeddingMemo(
-    input: NormalizedLibraryRetrieveInput,
-    signal?: AbortSignal,
-  ): QueryEmbeddingMemo | undefined {
-    if (!input.methods.includes("semantic")) return undefined;
-    let enabled = false;
-    try {
-      enabled = this.queryEmbedder.isEnabled();
-    } catch {
-      enabled = false;
-    }
-    if (!enabled) return undefined;
-    const memo = new Map<string, Promise<number[]>>();
-    return (text) => {
-      let pending = memo.get(text);
-      if (!pending) {
-        pending = this.queryEmbedder
-          .embed(text, signal)
-          .then((vector) => (Array.isArray(vector) ? vector : []))
-          .catch((error) => {
-            appLogger.warn(
-              "Query embedding failed; ranking without embeddings:",
-              error,
-            );
-            return [];
-          });
-        memo.set(text, pending);
-      }
-      return pending;
-    };
-  }
 
   /**
    * Runs the query planner. While the index serves this retrieve (index on,
@@ -2028,9 +1919,6 @@ export class LibraryRetrieveService {
       explicitPaperScope: Boolean(scope.explicitItemIds.length),
     });
     input = applyReadStrategyBudgets(input, readStrategyBase, scope);
-    // Later input rebuilds (probe rounds) keep `methods`, so one memo serves
-    // every paper; it is keyed by the exact text the builder would embed.
-    const embedQuery = this.createQueryEmbeddingMemo(input, params.signal);
     warnings.push(...scope.warnings);
     const metadataComplete = scope.totalItems <= scope.items.length;
     if (scope.totalItems > scope.items.length) {
@@ -2568,7 +2456,6 @@ export class LibraryRetrieveService {
                   triagePerPaperQueries?.[String(record.target.itemId)],
                 apiBase: params.apiBase,
                 apiKey: params.apiKey,
-                embedQuery,
                 methodsUsed,
                 warnings,
               }),
@@ -3382,8 +3269,6 @@ export class LibraryRetrieveService {
     queryOverride?: string;
     apiBase?: string;
     apiKey?: string;
-    /** Shared query embedding for this retrieve; absent when semantic is off. */
-    embedQuery?: QueryEmbeddingMemo;
     methodsUsed: Set<LibraryRetrieveMethod>;
     warnings: string[];
   }): Promise<LibraryRetrieveSnippet[]> {
@@ -3442,15 +3327,6 @@ export class LibraryRetrieveService {
         params.input,
         params.queryOverride,
       );
-      // The builder embeds `semanticQuery || question`; embed that same text.
-      const semanticText = paperQueryPlan.semanticQuery || retrievalQuestion;
-      const precomputedQueryEmbedding =
-        params.embedQuery && semanticText.trim()
-          ? await params.embedQuery(semanticText)
-          : undefined;
-      const sharedEmbedding = precomputedQueryEmbedding
-        ? { precomputedQueryEmbedding }
-        : {};
       const candidates = await this.candidateBuilder(
         paperContext,
         pdfContext,
@@ -3458,16 +3334,12 @@ export class LibraryRetrieveService {
         {
           apiBase: params.apiBase,
           apiKey: params.apiKey,
-          disableEmbeddings: !params.input.methods.includes("semantic"),
           queryPlan: paperQueryPlan,
-          ...sharedEmbedding,
         },
         {
           topK: candidateTopK,
           mode: "evidence",
-          disableEmbeddings: !params.input.methods.includes("semantic"),
           queryPlan: paperQueryPlan,
-          ...sharedEmbedding,
         },
       ).then((rows) =>
         params.preferBodyEvidence
@@ -3487,11 +3359,7 @@ export class LibraryRetrieveService {
       );
       const admitCandidate = (candidate: PaperContextCandidate): boolean => {
         if (snippets.length >= params.maxSnippets) return false;
-        const matchMethod = matchMethodFromCandidate(
-          candidate,
-          params.input.methods.includes("semantic"),
-        );
-        if (matchMethod === "semantic") params.methodsUsed.add("semantic");
+        const matchMethod = "bm25";
         const key = candidateChunkKey(candidate);
         if (seenChunks.has(key)) return false;
         seenChunks.add(key);
@@ -3529,9 +3397,7 @@ export class LibraryRetrieveService {
               }
             : {
                 whyMatched:
-                  matchMethod === "semantic"
-                    ? "Semantic retrieval ranked this passage highly"
-                    : "Full-text BM25 retrieval ranked this passage highly",
+                  "Full-text BM25 retrieval ranked this passage highly",
               }),
         });
         return true;

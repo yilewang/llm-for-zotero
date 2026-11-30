@@ -380,7 +380,6 @@ async function rank(params: {
       topK: params.topK,
       mode: "evidence",
       queryPlan,
-      disableEmbeddings: true,
     },
   );
   return candidates.map((candidate) => candidate.chunkIndex);

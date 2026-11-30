@@ -1949,13 +1949,6 @@ export async function invalidateMineruMd(id: number): Promise<void> {
   await removePathQuietly(getMineruItemDir(id));
   // Also remove legacy single-file cache
   await removePathQuietly(getLegacyMdPath(id));
-  // Cascade: clear embedding cache since chunks will change
-  try {
-    const { clearEmbeddingCache } = await import("../retrieval/embeddingCache");
-    await clearEmbeddingCache(id);
-  } catch {
-    /* embedding cache module may not be loaded yet */
-  }
 }
 
 /**

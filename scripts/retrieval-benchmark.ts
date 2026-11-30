@@ -394,9 +394,7 @@ function explainRow(row: RankedChunk): string {
     `fused ${row.hybridScore.toFixed(4)}`,
     `prior ${formatPriorShift(row.why)} (${row.chunkKind || "-"}/${row.why?.kindSource || "-"})`,
   ];
-  if (row.why?.embeddingRank) parts.push(`embedRank ${row.why.embeddingRank}`);
   if (row.why?.structureRule) parts.push(`rule ${row.why.structureRule}`);
-  if (row.embeddingScore) parts.push(`cosine ${row.embeddingScore.toFixed(3)}`);
   if (row.matchedQueryVariant) {
     parts.push(`matched "${truncate(row.matchedQueryVariant, 28).trim()}"`);
   }
