@@ -805,6 +805,48 @@ export async function updateConversationKeyLedgerConversationIDInTransaction(par
   );
 }
 
+/**
+ * Move a live key's ledger witness to a new paper scope without changing the
+ * key or its immutable instance.  The ledger records the scope a key was
+ * issued for; when a migration re-homes a conversation onto another paper,
+ * the witness must follow, or registry writes that compare against it refuse.
+ */
+export async function rescopeConversationKeyLedgerEntryInTransaction(params: {
+  conversationKey: number;
+  instanceID: string;
+  conversationID: string;
+  libraryID: number;
+  paperItemID: number;
+}): Promise<void> {
+  const db = getZoteroDb();
+  const key = positiveIntOrNull(params.conversationKey);
+  const instanceID = normalizeText(params.instanceID, 128);
+  const conversationID = normalizeText(params.conversationID, 512);
+  const libraryID = positiveIntOrNull(params.libraryID);
+  const paperItemID = positiveIntOrNull(params.paperItemID);
+  if (
+    !db?.queryAsync ||
+    !key ||
+    !instanceID ||
+    !conversationID ||
+    !libraryID ||
+    !paperItemID
+  ) {
+    throw new Error("Invalid conversation key ledger rescope request");
+  }
+  await db.queryAsync(
+    `UPDATE ${KEY_LEDGER_TABLE}
+     SET conversation_id = ?,
+         library_id = ?,
+         paper_item_id = ?
+     WHERE conversation_key = ?
+       AND instance_id = ?
+       AND kind = 'paper'
+       AND retired_at IS NULL`,
+    [conversationID, libraryID, paperItemID, key, instanceID],
+  );
+}
+
 export async function retireConversationKeyInTransaction(params: {
   conversationKey: number;
   instanceID: string;
