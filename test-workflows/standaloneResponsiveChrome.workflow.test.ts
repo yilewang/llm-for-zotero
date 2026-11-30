@@ -64,7 +64,7 @@ describe("workflow: standalone responsive chrome", function () {
         "#llm-header-runtime-controls",
       ) as HTMLElement;
       runtimeWrapper.style.display = "";
-      for (const label of ["Paper chat", "Note chat", "Web chat"]) {
+      for (const label of ["Paper chat", "Web chat"]) {
         paperTabLabel.textContent = label;
         for (const scale of [0.8, 1.2, 1.8]) {
           panel.style.setProperty("--llm-font-scale", String(scale));

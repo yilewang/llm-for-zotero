@@ -3,7 +3,6 @@ import { MAX_SELECTED_PAPER_CONTEXTS } from "./constants";
 import {
   appendSelectedTextContextForItem,
   getSelectedTextContextEntries,
-  setNoteContextExpanded,
   setSelectedTextContextEntries,
   setSelectedTextExpandedIndex,
 } from "./contextResolution";
@@ -321,7 +320,6 @@ export function clearUserAddedContextForItem(params: {
   if (textContextKey) {
     setSelectedTextContextEntries(textContextKey, []);
     setSelectedTextExpandedIndex(textContextKey, null);
-    setNoteContextExpanded(textContextKey, null);
     composeContextStore.pinnedKeys.selectedTexts.delete(textContextKey);
   }
   return hadContext ? changed(t("Context cleared"), "ready") : unchanged();

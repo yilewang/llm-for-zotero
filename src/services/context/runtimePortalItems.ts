@@ -11,7 +11,6 @@ import {
   RUNTIME_CONVERSATION_SYSTEMS,
   type RuntimeConversationSystem,
 } from "../../core/conversations/conversationSystems";
-import { createNoteConversationItem } from "../notes/conversationItem";
 import { isSupportedContextAttachment } from "../paperContent/contextAttachmentSupport";
 
 /**
@@ -75,18 +74,12 @@ export function createRuntimeGlobalPortalItem(
   };
 }
 
-/**
- * The item a runtime's paper chat is bound to. A note gets a note
- * conversation item instead.
- */
+/** The item a runtime's paper chat is bound to. */
 export function createRuntimePaperPortalItem(
   system: RuntimeConversationSystem,
   basePaperItem: any,
   conversationKey: number,
 ): any {
-  if (basePaperItem?.isNote?.()) {
-    return createNoteConversationItem(basePaperItem, system, conversationKey);
-  }
   const markers = PORTAL_MARKERS[system];
   const basePaperItemID =
     Number.isFinite(basePaperItem?.id) && basePaperItem.id > 0

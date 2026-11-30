@@ -1623,7 +1623,6 @@ export function mountTaskProgressView(params: {
     visibility: {
       conversationKind: "",
       isWebChat: false,
-      isNoteSession: false,
       collectionCount: 0,
       tagCount: 0,
       paperCount: 0,
@@ -1854,12 +1853,11 @@ export function mountTaskProgressView(params: {
     limit = Math.max(TASK_PROGRESS_WINDOW, memo?.limit || 0);
   };
 
-  /** Docked, it shows for any paper or library chat (not WebChat, a note). */
+  /** Docked, it shows for any paper or library chat (not WebChat). */
   const dockedApplies = () =>
     (input.visibility.conversationKind === "global" ||
       input.visibility.conversationKind === "paper") &&
-    !input.visibility.isWebChat &&
-    !input.visibility.isNoteSession;
+    !input.visibility.isWebChat;
   const computeVisible = (current: TaskProgressRecord | null) =>
     Boolean(input.conversationKey) &&
     (docked
@@ -1878,7 +1876,6 @@ export function mountTaskProgressView(params: {
       input.conversationKey ?? "",
       input.visibility.conversationKind,
       input.visibility.isWebChat,
-      input.visibility.isNoteSession,
     ].join("\u0000"),
     shown: visible,
     contextApplies: taskProgressContextApplies(input.visibility),

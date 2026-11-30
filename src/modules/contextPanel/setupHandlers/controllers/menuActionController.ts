@@ -77,7 +77,6 @@ type MenuActionControllerDeps = {
     operation: string,
     targetConversationKey?: number,
   ) => (() => boolean) | null;
-  resolveActiveNoteSession: (item: Zotero.Item) => { noteKind?: string } | null;
   closeResponseMenu: () => void;
   closePromptMenu: () => void;
   closeExportMenu: () => void;
@@ -286,12 +285,10 @@ async function saveResponseTargetAsNoteOnce(
   }
   try {
     const figureRender = buildNoteFigureRenderOptions(deps);
-    const targetNoteSession = deps.resolveActiveNoteSession(targetItem);
     if (
       deps.isGlobalMode() ||
       isGlobalPortalItem(targetItem) ||
-      isAnyRuntimeGlobalPortalItem(targetItem) ||
-      targetNoteSession?.noteKind === "standalone"
+      isAnyRuntimeGlobalPortalItem(targetItem)
     ) {
       const libraryID =
         Number.isFinite(targetItem.libraryID) && targetItem.libraryID > 0

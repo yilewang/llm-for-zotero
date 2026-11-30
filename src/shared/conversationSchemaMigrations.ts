@@ -97,6 +97,66 @@ export async function rekeyConversationCatalogKeyInTransaction(params: {
 }
 
 /**
+ * Every table column outside the catalogs, messages and key ledger that holds
+ * the numeric key of the conversation owning its row. A rekey moves all of
+ * them; a new conversation-owned table belongs here.
+ */
+export const CONVERSATION_OWNED_KEY_COLUMNS: ReadonlyArray<
+  readonly [table: string, column: string]
+> = [
+  ["llm_for_zotero_conversation_registry", "legacy_conversation_key"],
+  ["llm_for_zotero_agent_memory", "conversation_key"],
+  ["llm_for_zotero_agent_transcript", "conversation_key"],
+  ["llm_for_zotero_agent_tool_result_handles", "conversation_key"],
+  ["llm_for_zotero_agent_evidence", "conversation_key"],
+  ["llm_for_zotero_agent_runs", "conversation_key"],
+  ["llm_for_zotero_agent_coverage", "origin_conversation_key"],
+  ["llm_for_zotero_attachment_refs", "owner_id"],
+  ["llm_for_zotero_agent_trace_exports", "conversation_key"],
+  ["llm_for_zotero_agent_trace_file_cleanup", "conversation_key"],
+  ["llm_for_zotero_conversation_search_index", "legacy_conversation_key"],
+  ["llm_for_zotero_conversation_cleanup_jobs", "conversation_key"],
+  ["llm_for_zotero_pending_deletions", "conversation_key"],
+  ["llm_for_zotero_agent_batch_jobs", "conversation_key"],
+  ["llm_for_zotero_agent_journal_actions_v2", "conversation_key"],
+  ["llm_for_zotero_agent_journal_blob_cleanup_v2", "conversation_key"],
+  ["llm_for_zotero_plan_documents", "conversation_key"],
+  ["llm_for_zotero_plan_document_owners", "conversation_key"],
+  ["llm_for_zotero_plan_document_outbox", "conversation_key"],
+  ["llm_for_zotero_plan_artifacts", "conversation_key"],
+  ["llm_for_zotero_plan_executions", "conversation_key"],
+  ["llm_for_zotero_plan_scope_snapshots", "conversation_key"],
+  ["llm_for_zotero_plan_amendments", "conversation_key"],
+  ["llm_for_zotero_plan_amendment_proposals", "conversation_key"],
+  ["llm_for_zotero_research_jobs", "conversation_key"],
+  ["llm_for_zotero_research_mutation_approvals", "conversation_key"],
+  ["llm_for_zotero_usage_events", "conversation_key"],
+];
+
+/**
+ * Key columns that are not owned rows of a live conversation, so a rekey
+ * leaves them: the catalogs and messages (each store moves its own), the
+ * key ledger and its quarantine (keyed by the key itself), deletion
+ * tombstones (they record a deleted key), and fork links (rewritten with
+ * their ids below).
+ */
+export const CONVERSATION_KEY_COLUMNS_NOT_REKEYED: ReadonlyArray<string> = [
+  "llm_for_zotero_chat_messages",
+  "llm_for_zotero_global_conversations",
+  "llm_for_zotero_paper_conversations",
+  "llm_for_zotero_claude_messages",
+  "llm_for_zotero_claude_conversations",
+  "llm_for_zotero_codex_messages",
+  "llm_for_zotero_codex_conversations",
+  "llm_for_zotero_antigravity_messages",
+  "llm_for_zotero_antigravity_conversations",
+  "llm_for_zotero_conversation_key_ledger",
+  "llm_for_zotero_conversation_key_identity_quarantine",
+  "llm_for_zotero_conversation_deletion_tombstones",
+  "llm_for_zotero_conversation_fork_links",
+];
+
+/**
  * Move every conversation-owned numeric-key witness when a legacy catalog row
  * is rekeyed.  Older migrations moved only catalog/messages, leaving agent
  * state, attachments, traces, and search rows orphaned under the old key.
@@ -116,22 +176,7 @@ export async function rekeyConversationOwnedRowsInTransaction(
     legacyKey === targetKey
   )
     return;
-  const updates: Array<[string, string]> = [
-    ["llm_for_zotero_conversation_registry", "legacy_conversation_key"],
-    ["llm_for_zotero_agent_memory", "conversation_key"],
-    ["llm_for_zotero_agent_transcript", "conversation_key"],
-    ["llm_for_zotero_agent_tool_result_handles", "conversation_key"],
-    ["llm_for_zotero_agent_evidence", "conversation_key"],
-    ["llm_for_zotero_agent_runs", "conversation_key"],
-    ["llm_for_zotero_agent_coverage", "origin_conversation_key"],
-    ["llm_for_zotero_attachment_refs", "owner_id"],
-    ["llm_for_zotero_agent_trace_exports", "conversation_key"],
-    ["llm_for_zotero_agent_trace_file_cleanup", "conversation_key"],
-    ["llm_for_zotero_conversation_search_index", "legacy_conversation_key"],
-    ["llm_for_zotero_conversation_cleanup_jobs", "conversation_key"],
-    ["llm_for_zotero_pending_deletions", "conversation_key"],
-  ];
-  for (const [table, column] of updates) {
+  for (const [table, column] of CONVERSATION_OWNED_KEY_COLUMNS) {
     const predicate =
       table === "llm_for_zotero_attachment_refs"
         ? `owner_type = 'conversation' AND ${column} = ?`
@@ -258,17 +303,27 @@ export async function markConversationSchemaMigrationApplied(
   return true;
 }
 
+/**
+ * What a migration reports when it left work for a later start: it is not
+ * recorded as applied, so the next start runs it again.
+ */
+export const CONVERSATION_SCHEMA_MIGRATION_DEFERRED = "deferred";
+
 export async function runConversationSchemaMigrationOnce(
   migrationID: string,
   description: string,
-  migrate: () => Promise<void> | void,
+  migrate: () =>
+    | Promise<void | typeof CONVERSATION_SCHEMA_MIGRATION_DEFERRED>
+    | void
+    | typeof CONVERSATION_SCHEMA_MIGRATION_DEFERRED,
 ): Promise<boolean> {
   const id = normalizeMigrationID(migrationID);
   if (!id) return false;
   const initialized = await initConversationSchemaMigrationLedger();
   if (!initialized) return false;
   if (await hasConversationSchemaMigration(id)) return false;
-  await migrate();
+  if ((await migrate()) === CONVERSATION_SCHEMA_MIGRATION_DEFERRED)
+    return false;
   await markConversationSchemaMigrationApplied(id, description);
   return true;
 }

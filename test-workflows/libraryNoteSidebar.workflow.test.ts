@@ -200,6 +200,33 @@ describe("workflow: a library note keeps the sidebar", function () {
           new win.MouseEvent("click", { bubbles: true, detail: 1, button: 0 }),
         );
       await until(chatShown, "the note tab shows the chat sidebar");
+
+      // As in a PDF tab: the paper's chat, a live Paper | Library switch,
+      // and the open note carried as a chip.
+      const chatRoot = (): HTMLElement =>
+        tabDetails()?.querySelector(".llm-dedicated-chat-pane #llm-main");
+      assert.equal(chatRoot().dataset.conversationKind, "paper");
+      assert.equal(
+        Number(chatRoot().dataset.basePaperItemId),
+        paper.parentItemId,
+      );
+      const modeTabs = Array.from(
+        chatRoot().querySelectorAll(".llm-header-mode-tab"),
+      ) as HTMLButtonElement[];
+      assert.isAbove(modeTabs.length, 0, "the mode switch is shown");
+      assert.isTrue(
+        modeTabs.every((tab) => !tab.disabled),
+        "both chats can be picked",
+      );
+      await until(
+        () =>
+          Boolean(
+            chatRoot().querySelector(
+              `.llm-note-context-chip[data-note-id='${paper.noteItemId}']`,
+            ),
+          ),
+        "the open note is attached to the chat",
+      );
     } finally {
       win.Zotero_Tabs.close(win.Zotero_Tabs.selectedID);
       win.Zotero_Tabs.select("zotero-pane");

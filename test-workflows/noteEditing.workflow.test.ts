@@ -8,6 +8,14 @@ import type {
   WorkflowTestStandaloneNoteFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
+/**
+ * An open note has no chat of its own. It behaves as a PDF tab does: a child
+ * note shows its paper's chats and a standalone note its library's, with the
+ * usual Paper chat | Library chat switch and history. The note rides along
+ * as a removable chip (a child note's paper chat also carries its PDF), the
+ * agent edits that note, and a selection in it becomes an "Editing" chip.
+ */
+
 const PREF_PREFIX = "extensions.zotero.llmforzotero";
 
 async function withPrefs<T>(
@@ -69,30 +77,19 @@ async function diagnosticsMessage(
     {
       activeItemId: diagnostics.activeItemId,
       conversationKey: diagnostics.conversationKey,
-      panelConversationKey: diagnostics.panelConversationKey,
       conversationKind: diagnostics.conversationKind,
       conversationSystem: diagnostics.conversationSystem,
-      noteId: diagnostics.noteId,
-      noteKind: diagnostics.noteKind,
-      noteParentItemId: diagnostics.noteParentItemId,
+      openNoteId: diagnostics.openNoteId,
       contextSnapshot: diagnostics.contextSnapshot,
-      chipText: diagnostics.chipText,
+      composerPaperContextKeys: diagnostics.composerPaperContextKeys,
       selectedContextLabels: diagnostics.selectedContextLabels,
-      historyNewVisible: diagnostics.historyNewVisible,
-      historyToggleVisible: diagnostics.historyToggleVisible,
       lastSend: diagnostics.lastSend
         ? {
             question: diagnostics.lastSend.question,
             conversationKey: diagnostics.lastSend.conversationKey,
-            conversationKind: diagnostics.lastSend.conversationKind,
             selectedTexts: diagnostics.lastSend.selectedTexts,
             selectedTextSources: diagnostics.lastSend.selectedTextSources,
-            selectedTextNoteContexts:
-              diagnostics.lastSend.selectedTextNoteContexts,
-            activeNoteContext: diagnostics.lastSend.activeNoteContext,
             contextSource: diagnostics.lastSend.contextSource,
-            runtimeMode: diagnostics.lastSend.runtimeMode,
-            modelProviderLabel: diagnostics.lastSend.modelProviderLabel,
           }
         : null,
     },
@@ -101,28 +98,43 @@ async function diagnosticsMessage(
   );
 }
 
-function assertNoteSendRouting(params: {
-  send: Awaited<ReturnType<WorkflowTestApi["ask"]>>;
-  system: ConversationSystem;
-  noteItemId: number;
-  conversationKind: "global" | "paper";
-}) {
-  const { send, system, noteItemId, conversationKind } = params;
-  assert.equal(send.conversationKind, conversationKind);
-  assert.equal(send.activeNoteContext?.noteId, noteItemId);
-  assert.isNumber(send.conversationKey);
-  assert.isTrue(
-    isConversationKeyForKind(
-      system,
-      conversationKind,
-      send.conversationKey || 0,
-    ),
-    `expected ${send.conversationKey} to be a ${system} ${conversationKind} key`,
+type Send = Awaited<ReturnType<WorkflowTestApi["ask"]>>;
+
+/** The texts a send carried from one source. */
+function textsFrom(send: Send, source: string): string[] {
+  return (send.selectedTexts || []).filter(
+    (_text, index) => send.selectedTextSources?.[index] === source,
   );
 }
 
-describe("workflow: note editing mode", function () {
-  this.timeout(30000);
+/** The send carried the whole open note as its chip. */
+function assertCarriesNote(send: Send, noteItemId: number, noteText: string) {
+  const index = (send.selectedTextSources || []).indexOf("note");
+  assert.isAtLeast(index, 0, JSON.stringify(send.selectedTextSources));
+  assert.equal(send.selectedTextNoteContexts?.[index]?.noteItemId, noteItemId);
+  assert.include(send.selectedTexts?.[index] || "", noteText);
+}
+
+function assertKey(
+  system: ConversationSystem,
+  kind: "global" | "paper",
+  key: number | undefined,
+) {
+  assert.isTrue(
+    isConversationKeyForKind(system, kind, key || 0),
+    `expected ${key} to be a ${system} ${kind} key`,
+  );
+}
+
+function panelBody(panelId: string): HTMLElement {
+  const win = Zotero.getMainWindow() as any;
+  return win.document.querySelector(
+    `[data-workflow-panel-id='${panelId}']`,
+  ) as HTMLElement;
+}
+
+describe("workflow: an open note joins the chats beside it", function () {
+  this.timeout(60000);
 
   let api: WorkflowTestApi;
   let fixture:
@@ -143,109 +155,210 @@ describe("workflow: note editing mode", function () {
     await api.reset();
   });
 
-  it("adds selected item-note text and preloads the parent paper context", async function () {
+  it("a child note opens its paper's chat carrying the note and the paper", async function () {
     const selectedSentence =
       "Stable subspaces remain readable while dynamic components drift.";
-    fixture = await api.createItemNoteFixture({
+    const itemNote = await api.createItemNoteFixture({
       title: "Workflow Note Parent Paper",
       pdfTitle: "Workflow Note Parent PDF",
       noteHtml: `<p>${selectedSentence}</p><p>Additional note detail.</p>`,
     });
+    fixture = itemNote;
 
-    const panel = await api.renderPanelForItem(fixture.noteItemId);
-    const initialDiagnostics = await api.getDiagnostics(panel.panelId);
-    assert.equal(initialDiagnostics.conversationKind, "paper");
-    assert.isTrue(
-      initialDiagnostics.historyNewVisible,
-      await diagnosticsMessage(api, panel.panelId),
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
+    const opened = await api.getDiagnostics(panel.panelId);
+    const message = await diagnosticsMessage(api, panel.panelId);
+    assert.equal(opened.conversationKind, "paper", message);
+    assertKey("upstream", "paper", opened.conversationKey);
+    assert.equal(opened.openNoteId, itemNote.noteItemId, message);
+    assert.include(
+      opened.selectedContextLabels,
+      `Note ${itemNote.noteItemId}`,
+      message,
     );
-    assert.isTrue(
-      initialDiagnostics.historyToggleVisible,
-      await diagnosticsMessage(api, panel.panelId),
-    );
+    assert.isTrue(opened.historyNewVisible, message);
+    assert.isTrue(opened.historyToggleVisible, message);
+
     await api.selectNoteEditorText(panel.panelId, selectedSentence);
     const send = await api.ask(panel.panelId, "Rewrite the selected sentence");
 
-    assert.deepEqual(send.selectedTexts, [selectedSentence]);
-    assert.deepEqual(send.selectedTextSources, ["note-edit"]);
+    assert.deepEqual(textsFrom(send, "note-edit"), [selectedSentence]);
+    const editing = (send.selectedTextSources || []).indexOf("note-edit");
     assert.equal(
-      send.selectedTextNoteContexts?.[0]?.noteItemId,
-      fixture.noteItemId,
-      await diagnosticsMessage(api, panel.panelId),
+      send.selectedTextNoteContexts?.[editing]?.noteItemId,
+      itemNote.noteItemId,
     );
-    assert.equal(send.selectedTextNoteContexts?.[0]?.noteKind, "item");
+    assert.equal(send.selectedTextNoteContexts?.[editing]?.noteKind, "item");
     assert.equal(
-      send.selectedTextNoteContexts?.[0]?.parentItemId,
-      (fixture as WorkflowTestNoteFixture).parentItemId,
+      send.selectedTextNoteContexts?.[editing]?.parentItemId,
+      itemNote.parentItemId,
     );
-    assert.include(send.activeNoteContext?.noteText || "", selectedSentence);
-    assert.equal(send.activeNoteContext?.noteKind, "item");
-    assert.equal(
-      send.activeNoteContext?.parentItemId,
-      (fixture as WorkflowTestNoteFixture).parentItemId,
-    );
-    assert.equal(
-      send.contextSource?.paperContext?.itemId,
-      (fixture as WorkflowTestNoteFixture).parentItemId,
-      await diagnosticsMessage(api, panel.panelId),
-    );
+    assertCarriesNote(send, itemNote.noteItemId, "Additional note detail.");
     assert.equal(
       send.contextSource?.paperContext?.contextItemId,
-      (fixture as WorkflowTestNoteFixture).pdfAttachmentId,
+      itemNote.pdfAttachmentId,
       await diagnosticsMessage(api, panel.panelId),
     );
-    assertNoteSendRouting({
-      send,
-      system: "upstream",
-      noteItemId: fixture.noteItemId,
-      conversationKind: "paper",
-    });
+    assertKey("upstream", "paper", send.conversationKey);
   });
 
-  it("keeps standalone notes in their own chat without parent paper context", async function () {
+  it("a child note's chat switches to Library chat and keeps carrying the note", async function () {
+    const itemNote = await api.createItemNoteFixture({
+      title: "Workflow Note Library Switch",
+      pdfTitle: "Workflow Note Library Switch PDF",
+      noteHtml: "<p>Library chat reads this note too.</p>",
+    });
+    fixture = itemNote;
+
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
+    const library = await api.togglePanelConversationMode(panel.panelId);
+    assert.equal(
+      library.conversationKind,
+      "global",
+      await diagnosticsMessage(api, panel.panelId),
+    );
+    assertKey("upstream", "global", library.conversationKey);
+
+    const deadline = Date.now() + 10000;
+    let diagnostics = await api.getDiagnostics(panel.panelId);
+    while (diagnostics.openNoteId !== itemNote.noteItemId) {
+      if (Date.now() > deadline) break;
+      await Zotero.Promise.delay(100);
+      diagnostics = await api.getDiagnostics(panel.panelId);
+    }
+    assert.equal(
+      diagnostics.openNoteId,
+      itemNote.noteItemId,
+      await diagnosticsMessage(api, panel.panelId),
+    );
+    const send = await api.ask(panel.panelId, "What does my note say?");
+    assertCarriesNote(
+      send,
+      itemNote.noteItemId,
+      "Library chat reads this note too.",
+    );
+    assert.notOk(send.contextSource?.paperContext);
+
+    const back = await api.togglePanelConversationMode(panel.panelId);
+    assert.equal(back.conversationKind, "paper");
+  });
+
+  it("a standalone note opens Library chat, where Paper chat has no paper", async function () {
     const selectedSentence =
       "Standalone notes should not borrow a paper unless the user adds one.";
-    fixture = await api.createStandaloneNoteFixture({
+    const standalone = await api.createStandaloneNoteFixture({
       noteHtml: `<p>${selectedSentence}</p>`,
     });
+    fixture = standalone;
 
-    const panel = await api.renderPanelForItem(fixture.noteItemId);
-    const initialDiagnostics = await api.getDiagnostics(panel.panelId);
-    assert.equal(initialDiagnostics.conversationKind, "paper");
-    assert.isTrue(
-      initialDiagnostics.historyNewVisible,
+    const panel = await api.renderPanelForItem(standalone.noteItemId);
+    const opened = await api.getDiagnostics(panel.panelId);
+    const message = await diagnosticsMessage(api, panel.panelId);
+    assert.equal(opened.conversationKind, "global", message);
+    assertKey("upstream", "global", opened.conversationKey);
+    assert.equal(opened.openNoteId, standalone.noteItemId, message);
+
+    // Paper chat has no paper to open: the panel stays in Library chat.
+    (
+      panelBody(panel.panelId).querySelector(
+        ".llm-header-mode-tab[data-tab='paper']",
+      ) as HTMLElement
+    ).click();
+    await Zotero.Promise.delay(500);
+    assert.equal(
+      (await api.getDiagnostics(panel.panelId)).conversationKind,
+      "global",
       await diagnosticsMessage(api, panel.panelId),
     );
-    assert.isTrue(
-      initialDiagnostics.historyToggleVisible,
-      await diagnosticsMessage(api, panel.panelId),
-    );
+
     await api.selectNoteEditorText(panel.panelId, selectedSentence);
     const send = await api.ask(panel.panelId, "Rewrite this note sentence");
+    assert.deepEqual(textsFrom(send, "note-edit"), [selectedSentence]);
+    const editing = (send.selectedTextSources || []).indexOf("note-edit");
+    assert.equal(
+      send.selectedTextNoteContexts?.[editing]?.noteKind,
+      "standalone",
+    );
+    assertCarriesNote(send, standalone.noteItemId, selectedSentence);
+    assert.notOk(send.contextSource?.paperContext);
+    assertKey("upstream", "global", send.conversationKey);
+  });
 
-    assert.deepEqual(send.selectedTexts, [selectedSentence]);
-    assert.deepEqual(send.selectedTextSources, ["note-edit"]);
-    assert.equal(send.selectedTextNoteContexts?.[0]?.noteKind, "standalone");
-    assert.isUndefined(send.selectedTextNoteContexts?.[0]?.parentItemId);
-    assert.equal(send.activeNoteContext?.noteKind, "standalone");
-    assert.isUndefined(send.activeNoteContext?.parentItemId);
-    // The note chats in its own conversation, so the send still carries a
-    // resolved context source; a standalone note simply resolves to no paper.
-    assert.isNull(
-      send.contextSource?.paperContext,
+  it("the note's chip and its paper's chip can each be removed, and stay removed", async function () {
+    const itemNote = await api.createItemNoteFixture({
+      title: "Workflow Removable Note Parent",
+      pdfTitle: "Workflow Removable Note PDF",
+      noteHtml: "<p>Removable note body.</p>",
+    });
+    fixture = itemNote;
+
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
+    const body = panelBody(panel.panelId);
+    const paperKey = `${itemNote.parentItemId}:`;
+    const hasPaper = async () =>
+      (
+        (await api.getDiagnostics(panel.panelId)).composerPaperContextKeys || []
+      ).some((key) => key.startsWith(paperKey));
+    assert.isTrue(await hasPaper(), "the paper is attached");
+
+    const paperRemove = body.querySelector(
+      ".llm-paper-context-chip[data-auto-loaded='true'] .llm-paper-context-clear",
+    ) as HTMLElement | null;
+    assert.ok(paperRemove, "the paper chip has a remove button");
+    paperRemove!.click();
+    await Zotero.Promise.delay(200);
+    assert.isFalse(await hasPaper(), "the removed paper leaves the composer");
+
+    (
+      body.querySelector(
+        ".llm-note-context-chip .llm-selected-context-clear",
+      ) as HTMLElement
+    ).click();
+    // The note tracker's safety-net check runs every two seconds.
+    await Zotero.Promise.delay(3000);
+    const after = await api.getDiagnostics(panel.panelId);
+    assert.notInclude(
+      after.selectedContextLabels,
+      `Note ${itemNote.noteItemId}`,
+    );
+    assert.isFalse(await hasPaper(), "the paper stays removed");
+    assert.notOk(after.openNoteId, "a removed note is out of the turn");
+
+    const send = await api.ask(panel.panelId, "Answer without either");
+    assert.notInclude(send.selectedTextSources || [], "note");
+    assert.notOk(send.contextSource?.paperContext);
+  });
+
+  it("attaches the open note even when the composer holds the most text chips", async function () {
+    const itemNote = await api.createItemNoteFixture({
+      title: "Workflow Full Composer Parent",
+      pdfTitle: "Workflow Full Composer PDF",
+      noteHtml: "<p>The note still rides along.</p>",
+    });
+    fixture = itemNote;
+
+    const paperPanel = await api.renderPanelForItem(itemNote.parentItemId);
+    await api.seedPanelTextContexts(
+      paperPanel.panelId,
+      ["one", "two", "three", "four", "five"].map(
+        (word) => `Reader passage ${word}.`,
+      ),
+    );
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
+    const opened = await api.getDiagnostics(panel.panelId);
+    assert.equal(
+      opened.openNoteId,
+      itemNote.noteItemId,
       await diagnosticsMessage(api, panel.panelId),
     );
-    assertNoteSendRouting({
-      send,
-      system: "upstream",
-      noteItemId: fixture.noteItemId,
-      conversationKind: "paper",
-    });
+    const send = await api.ask(panel.panelId, "What does my note say?");
+    assertCarriesNote(send, itemNote.noteItemId, "The note still rides along.");
+    assert.lengthOf(textsFrom(send, "pdf"), 5);
   });
 
   for (const kind of ["standalone", "item"] as const) {
-    it(`creates and deletes conversations while retaining ${kind} note focus`, async function () {
-      fixture =
+    it(`new and deleted chats beside an open ${kind} note keep carrying it`, async function () {
+      const created =
         kind === "standalone"
           ? await api.createStandaloneNoteFixture({
               noteHtml: "<p>Conversation navigation sentence.</p>",
@@ -255,7 +368,8 @@ describe("workflow: note editing mode", function () {
               pdfTitle: "Note navigation PDF",
               noteHtml: "<p>Conversation navigation sentence.</p>",
             });
-      const panel = await api.renderPanelForItem(fixture.noteItemId);
+      fixture = created;
+      const panel = await api.renderPanelForItem(created.noteItemId);
       await api.seedPanelStoredTurn(
         panel.panelId,
         "Original note question",
@@ -264,7 +378,6 @@ describe("workflow: note editing mode", function () {
       const before = await api.getDiagnostics(panel.panelId);
       const fresh = await api.startNewPanelConversation(panel.panelId);
       assert.notEqual(fresh.conversationKey, before.conversationKey);
-      assert.equal(fresh.noteId, fixture.noteItemId);
       await api.seedPanelStoredTurn(
         panel.panelId,
         "Temporary note question",
@@ -273,164 +386,75 @@ describe("workflow: note editing mode", function () {
       await api.clickPanelDelete(panel.panelId);
       const deleted = await api.getDiagnostics(panel.panelId);
       assert.notEqual(deleted.conversationKey, fresh.conversationKey);
-      assert.equal(deleted.noteId, fixture.noteItemId);
+
+      const deadline = Date.now() + 10000;
+      let diagnostics = deleted;
+      while (diagnostics.openNoteId !== created.noteItemId) {
+        if (Date.now() > deadline) break;
+        await Zotero.Promise.delay(100);
+        diagnostics = await api.getDiagnostics(panel.panelId);
+      }
       const send = await api.ask(
         panel.panelId,
         "Explain this note after navigation",
       );
-      assert.equal(send.activeNoteContext?.noteId, fixture.noteItemId);
+      assertCarriesNote(
+        send,
+        created.noteItemId,
+        "Conversation navigation sentence.",
+      );
     });
   }
 
-  it("routes upstream, Codex, and Claude Code sends through the note own conversations", async function () {
+  it("routes a child note's sends through each runtime's paper chat", async function () {
     const selectedSentence = "Runtime-specific note chats must stay isolated.";
-    fixture = await api.createItemNoteFixture({
+    const itemNote = await api.createItemNoteFixture({
       title: "Workflow Runtime Note Parent",
       pdfTitle: "Workflow Runtime Note PDF",
       noteHtml: `<p>${selectedSentence}</p>`,
     });
+    fixture = itemNote;
 
-    const modes: Array<{
-      system: ConversationSystem;
-      prefs: Record<string, unknown>;
-    }> = [
-      {
-        system: "upstream",
-        prefs: {
-          enableCodexAppServerMode: true,
-          enableClaudeCodeMode: true,
-          conversationSystem: "upstream",
-        },
-      },
-      {
-        system: "codex",
-        prefs: {
-          enableCodexAppServerMode: true,
-          enableClaudeCodeMode: true,
-          conversationSystem: "codex",
-        },
-      },
-      {
-        system: "claude_code",
-        prefs: {
-          enableCodexAppServerMode: true,
-          enableClaudeCodeMode: true,
-          conversationSystem: "claude_code",
-        },
-      },
-    ];
-
-    for (const mode of modes) {
+    for (const system of ["upstream", "codex", "claude_code"] as const) {
       await api.reset();
-      await withPrefs(mode.prefs, async () => {
-        const panel = await api.renderPanelForItem(
-          (fixture as WorkflowTestNoteFixture).noteItemId,
-        );
-        await api.selectNoteEditorText(panel.panelId, selectedSentence);
-        const send = await api.ask(
-          panel.panelId,
-          `Route this note through ${mode.system}`,
-        );
-        const diagnostics = await api.getDiagnostics(panel.panelId);
-        assert.equal(
-          diagnostics.conversationKind,
-          "paper",
-          await diagnosticsMessage(api, panel.panelId),
-        );
-        assert.equal(diagnostics.conversationSystem, mode.system);
-        assert.isTrue(
-          isConversationKeyForKind(
-            mode.system,
+      await withPrefs(
+        {
+          enableCodexAppServerMode: true,
+          enableClaudeCodeMode: true,
+          conversationSystem: system,
+        },
+        async () => {
+          const panel = await api.renderPanelForItem(itemNote.noteItemId);
+          await api.selectNoteEditorText(panel.panelId, selectedSentence);
+          const send = await api.ask(
+            panel.panelId,
+            `Route this note through ${system}`,
+          );
+          const diagnostics = await api.getDiagnostics(panel.panelId);
+          assert.equal(
+            diagnostics.conversationKind,
             "paper",
-            diagnostics.conversationKey || 0,
-          ),
-          await diagnosticsMessage(api, panel.panelId),
-        );
-        assertNoteSendRouting({
-          send,
-          system: mode.system,
-          noteItemId: (fixture as WorkflowTestNoteFixture).noteItemId,
-          conversationKind: "paper",
-        });
-      });
+            await diagnosticsMessage(api, panel.panelId),
+          );
+          assert.equal(diagnostics.conversationSystem, system);
+          assertKey(system, "paper", diagnostics.conversationKey);
+          assertKey(system, "paper", send.conversationKey);
+          assert.deepEqual(textsFrom(send, "note-edit"), [selectedSentence]);
+          assertCarriesNote(send, itemNote.noteItemId, selectedSentence);
+        },
+      );
     }
   });
 
-  it("keeps Codex parent paper scope when Claude Code is disabled", async function () {
-    const selectedSentence =
-      "Disabled Claude preferences must not demote Codex note chats.";
-    fixture = await api.createItemNoteFixture({
-      title: "Workflow Disabled Claude Parent",
-      pdfTitle: "Workflow Disabled Claude PDF",
-      noteHtml: `<p>${selectedSentence}</p>`,
-    });
-
-    await withPrefs(
-      {
-        enableCodexAppServerMode: true,
-        enableClaudeCodeMode: false,
-        conversationSystem: "codex",
-      },
-      async () => {
-        const panel = await api.renderPanelForItem(
-          (fixture as WorkflowTestNoteFixture).noteItemId,
-        );
-        await api.selectNoteEditorText(panel.panelId, selectedSentence);
-        const diagnostics = await api.getDiagnostics(panel.panelId);
-        assert.equal(
-          diagnostics.conversationKind,
-          "paper",
-          await diagnosticsMessage(api, panel.panelId),
-        );
-        assert.equal(diagnostics.conversationSystem, "codex");
-        assert.isTrue(
-          isConversationKeyForKind(
-            "codex",
-            "paper",
-            diagnostics.conversationKey || 0,
-          ),
-          await diagnosticsMessage(api, panel.panelId),
-        );
-        assert.include(
-          diagnostics.selectedContextLabels,
-          "Editing",
-          await diagnosticsMessage(api, panel.panelId),
-        );
-
-        const send = await api.ask(
-          panel.panelId,
-          "Rewrite this note after switching to Codex",
-        );
-
-        assert.deepEqual(send.selectedTexts, [selectedSentence]);
-        assert.deepEqual(send.selectedTextSources, ["note-edit"]);
-        assert.equal(
-          send.selectedTextNoteContexts?.[0]?.noteItemId,
-          (fixture as WorkflowTestNoteFixture).noteItemId,
-        );
-        assert.equal(
-          send.contextSource?.paperContext?.itemId,
-          (fixture as WorkflowTestNoteFixture).parentItemId,
-          await diagnosticsMessage(api, panel.panelId),
-        );
-        assertNoteSendRouting({
-          send,
-          system: "codex",
-          noteItemId: (fixture as WorkflowTestNoteFixture).noteItemId,
-          conversationKind: "paper",
-        });
-      },
-    );
-  });
-
-  it("updates the active note focus conversation key immediately after mode switch", async function () {
+  it("keeps the note selection across runtime switches", async function () {
     const selectedSentence =
       "Mode switches must not leave note selection rendering on the old key.";
-    fixture = await api.createItemNoteFixture({
+    const itemNote = await api.createItemNoteFixture({
       title: "Workflow Switched Runtime Parent",
       pdfTitle: "Workflow Switched Runtime PDF",
       noteHtml: `<p>${selectedSentence}</p>`,
     });
+    fixture = itemNote;
 
     await withPrefs(
       {
@@ -439,51 +463,24 @@ describe("workflow: note editing mode", function () {
         conversationSystem: "upstream",
       },
       async () => {
-        const panel = await api.renderPanelForItem(
-          (fixture as WorkflowTestNoteFixture).noteItemId,
-        );
+        const panel = await api.renderPanelForItem(itemNote.noteItemId);
         const initial = await api.getDiagnostics(panel.panelId);
         assert.equal(initial.conversationSystem, "upstream");
-        assert.equal(
-          initial.panelConversationKey,
-          initial.conversationKey,
-          await diagnosticsMessage(api, panel.panelId),
-        );
         assertDualRuntimeControls(initial);
 
-        const switched = await api.togglePanelRuntime(panel.panelId, "codex");
-        assert.equal(switched.conversationSystem, "codex");
-        assert.equal(
-          switched.panelConversationKey,
-          switched.conversationKey,
-          await diagnosticsMessage(api, panel.panelId),
-        );
-        assertDualRuntimeControls(switched, "codex");
-        const firstCodexKey = switched.conversationKey;
-        const codexMarker = "nonblank note-focused Codex chat";
-        await api.seedPanelStoredUserMessage(panel.panelId, codexMarker);
+        const codex = await api.togglePanelRuntime(panel.panelId, "codex");
+        assert.equal(codex.conversationSystem, "codex");
+        assert.equal(codex.panelConversationKey, codex.conversationKey);
+        assertKey("codex", "paper", codex.conversationKey);
+        assertDualRuntimeControls(codex, "codex");
 
         const claude = await api.togglePanelRuntime(
           panel.panelId,
           "claude_code",
         );
         assert.equal(claude.conversationSystem, "claude_code");
-        assert.equal(claude.panelConversationKey, claude.conversationKey);
+        assertKey("claude_code", "paper", claude.conversationKey);
         assertDualRuntimeControls(claude, "claude_code");
-
-        const upstream = await api.togglePanelRuntime(
-          panel.panelId,
-          "claude_code",
-        );
-        assert.equal(upstream.conversationSystem, "upstream");
-        assert.equal(upstream.panelConversationKey, upstream.conversationKey);
-        assertDualRuntimeControls(upstream);
-
-        const freshCodex = await api.togglePanelRuntime(panel.panelId, "codex");
-        assert.equal(freshCodex.conversationSystem, "codex");
-        assert.notEqual(freshCodex.conversationKey, firstCodexKey);
-        assert.notInclude(freshCodex.messageText || "", codexMarker);
-        assertDualRuntimeControls(freshCodex, "codex");
 
         await api.selectNoteEditorText(panel.panelId, selectedSentence);
         const selected = await api.getDiagnostics(panel.panelId);
@@ -496,24 +493,33 @@ describe("workflow: note editing mode", function () {
     );
   });
 
-  it("labels a standalone note as Note chat when opened", async function () {
-    fixture = await api.createStandaloneNoteFixture({
-      noteHtml: "<p>Standalone note label consistency.</p>",
+  it("the window opened for a standalone note shows Library chat with the note", async function () {
+    const standalone = await api.createStandaloneNoteFixture({
+      noteHtml: "<p>Standalone note window.</p>",
     });
-    const standalone = await api.openStandaloneForItem(fixture.noteItemId);
+    fixture = standalone;
+    const opened = await api.openStandaloneForItem(standalone.noteItemId);
     try {
-      assert.equal(standalone.paperTabText, "Note chat");
+      assert.equal(opened.paperTabText, "Paper chat");
+      assert.equal(opened.conversationKind, "global");
+      assertKey("upstream", "global", opened.conversationKey);
+      assert.include(
+        opened.selectedContextLabels,
+        `Note ${standalone.noteItemId}`,
+        "the window carries the note it was opened from",
+      );
     } finally {
       await api.closeStandalone();
     }
   });
 
-  it("keeps an item note's window on its paper chat across both toolbar runtimes", async function () {
-    fixture = await api.createItemNoteFixture({
+  it("the window opened for a child note shows its paper chat and the note in every runtime", async function () {
+    const itemNote = await api.createItemNoteFixture({
       title: "Workflow Standalone Runtime Parent",
       pdfTitle: "Workflow Standalone Runtime PDF",
-      noteHtml: "<p>Standalone note routing must follow its toolbar.</p>",
+      noteHtml: "<p>Standalone window routing must follow its toolbar.</p>",
     });
+    fixture = itemNote;
 
     await withPrefs(
       {
@@ -522,121 +528,89 @@ describe("workflow: note editing mode", function () {
         conversationSystem: "upstream",
       },
       async () => {
-        const initial = await api.openStandaloneForItem(
-          (fixture as WorkflowTestNoteFixture).noteItemId,
-        );
-        assert.equal(initial.conversationSystem, "upstream");
-        assert.notEqual(initial.paperTabText, "Note chat");
-        assertDualRuntimeControls(initial);
+        const initial = await api.openStandaloneForItem(itemNote.noteItemId);
+        try {
+          assert.equal(initial.conversationSystem, "upstream");
+          assert.equal(initial.paperTabText, "Paper chat");
+          assertKey("upstream", "paper", initial.conversationKey);
+          assert.include(
+            initial.selectedContextLabels,
+            `Note ${itemNote.noteItemId}`,
+            "the window carries the note it was opened from",
+          );
+          assertDualRuntimeControls(initial);
 
-        const codex = await api.toggleStandaloneRuntime("codex");
-        assert.equal(codex.conversationSystem, "codex");
-        assert.notEqual(codex.paperTabText, "Note chat");
-        assert.isTrue(
-          isConversationKeyForKind(
-            "codex",
-            "paper",
-            codex.conversationKey || 0,
-          ),
-          JSON.stringify(codex, null, 2),
-        );
-        assertDualRuntimeControls(codex, "codex");
+          const codex = await api.toggleStandaloneRuntime("codex");
+          assert.equal(codex.conversationSystem, "codex");
+          assertKey("codex", "paper", codex.conversationKey);
+          assertDualRuntimeControls(codex, "codex");
 
-        const claude = await api.toggleStandaloneRuntime("claude_code");
-        assert.equal(claude.conversationSystem, "claude_code");
-        assert.notEqual(claude.paperTabText, "Note chat");
-        assert.isTrue(
-          isConversationKeyForKind(
-            "claude_code",
-            "paper",
-            claude.conversationKey || 0,
-          ),
-          JSON.stringify(claude, null, 2),
-        );
-        assertDualRuntimeControls(claude, "claude_code");
+          const claude = await api.toggleStandaloneRuntime("claude_code");
+          assert.equal(claude.conversationSystem, "claude_code");
+          assertKey("claude_code", "paper", claude.conversationKey);
+          assertDualRuntimeControls(claude, "claude_code");
+        } finally {
+          await api.closeStandalone();
+        }
       },
     );
   });
 
   it("clears only the transient note-edit selection", async function () {
     const selectedSentence = "This selected sentence is transient.";
-    fixture = await api.createItemNoteFixture({
+    const itemNote = await api.createItemNoteFixture({
       title: "Workflow Clear Note Parent",
       pdfTitle: "Workflow Clear Note PDF",
       noteHtml: `<p>${selectedSentence}</p><p>Persistent note body.</p>`,
     });
+    fixture = itemNote;
 
-    const panel = await api.renderPanelForItem(fixture.noteItemId);
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
     await api.selectNoteEditorText(panel.panelId, selectedSentence);
     await api.selectNoteEditorText(panel.panelId, "");
     const send = await api.ask(panel.panelId, "Use the note without selection");
 
-    assert.isUndefined(send.selectedTexts);
-    assert.isUndefined(send.selectedTextSources);
-    assert.equal(send.activeNoteContext?.noteId, fixture.noteItemId);
-    assert.include(send.activeNoteContext?.noteText || "", selectedSentence);
+    assert.deepEqual(textsFrom(send, "note-edit"), []);
+    assertCarriesNote(send, itemNote.noteItemId, "Persistent note body.");
     assert.equal(
       send.contextSource?.paperContext?.itemId,
-      (fixture as WorkflowTestNoteFixture).parentItemId,
+      itemNote.parentItemId,
       await diagnosticsMessage(api, panel.panelId),
     );
   });
 
-  it("keeps the editing chip after send while the note selection remains", async function () {
-    const selectedSentence = "Persistent note selections stay editable.";
-    fixture = await api.createItemNoteFixture({
-      title: "Workflow Persistent Note Parent",
-      pdfTitle: "Workflow Persistent Note PDF",
+  it("a selection handed over from the note goes with its message", async function () {
+    const selectedSentence = "Handed note selections go with one message.";
+    const itemNote = await api.createItemNoteFixture({
+      title: "Workflow Handed Note Parent",
+      pdfTitle: "Workflow Handed Note PDF",
       noteHtml: `<p>${selectedSentence}</p><p>Persistent note body.</p>`,
     });
+    fixture = itemNote;
 
-    const panel = await api.renderPanelForItem(fixture.noteItemId);
+    const panel = await api.renderPanelForItem(itemNote.noteItemId);
     await api.selectNoteEditorText(panel.panelId, selectedSentence);
+    assert.include(
+      (await api.getDiagnostics(panel.panelId)).selectedContextLabels,
+      "Editing",
+    );
 
     const firstSend = await api.ask(panel.panelId, "Rewrite selected text");
-    assert.deepEqual(firstSend.selectedTexts, [selectedSentence]);
-    assert.deepEqual(firstSend.selectedTextSources, ["note-edit"]);
-
+    assert.deepEqual(textsFrom(firstSend, "note-edit"), [selectedSentence]);
     const afterFirstSend = await api.getDiagnostics(panel.panelId);
-    assert.include(
+    assert.notInclude(
       afterFirstSend.selectedContextLabels,
       "Editing",
       await diagnosticsMessage(api, panel.panelId),
     );
+    assert.include(
+      afterFirstSend.selectedContextLabels,
+      `Note ${itemNote.noteItemId}`,
+      "the open note's own chip stays",
+    );
 
     const followUpSend = await api.ask(panel.panelId, "Try again");
-    assert.deepEqual(followUpSend.selectedTexts, [selectedSentence]);
-    assert.deepEqual(followUpSend.selectedTextSources, ["note-edit"]);
-
-    await api.selectNoteEditorText(panel.panelId, "");
-    const afterClear = await api.getDiagnostics(panel.panelId);
-    assert.notInclude(
-      afterClear.selectedContextLabels,
-      "Editing",
-      await diagnosticsMessage(api, panel.panelId),
-    );
-  });
-
-  it("rehydrates note focus and selected snippet after remount", async function () {
-    const selectedSentence = "Remounted note panels keep the editing snippet.";
-    fixture = await api.createItemNoteFixture({
-      title: "Workflow Remount Note Parent",
-      pdfTitle: "Workflow Remount Note PDF",
-      noteHtml: `<p>${selectedSentence}</p>`,
-    });
-
-    const firstPanel = await api.renderPanelForItem(fixture.noteItemId);
-    await api.selectNoteEditorText(firstPanel.panelId, selectedSentence);
-
-    const remountedPanel = await api.renderPanelForItem(fixture.noteItemId);
-    const send = await api.ask(
-      remountedPanel.panelId,
-      "Use the existing selected note text",
-    );
-
-    assert.deepEqual(send.selectedTexts, [selectedSentence]);
-    assert.deepEqual(send.selectedTextSources, ["note-edit"]);
-    assert.equal(send.conversationKind, "paper");
-    assert.equal(send.activeNoteContext?.noteId, fixture.noteItemId);
+    assert.deepEqual(textsFrom(followUpSend, "note-edit"), []);
+    assertCarriesNote(followUpSend, itemNote.noteItemId, selectedSentence);
   });
 });

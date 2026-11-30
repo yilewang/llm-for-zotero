@@ -28,7 +28,6 @@ import {
   selectedImageCache,
   selectedImagePreviewActiveIndexCache,
   selectedImagePreviewExpandedCache,
-  selectedNotePreviewExpandedCache,
   selectedOtherRefContextCache,
   selectedPaperContextCache,
   selectedPaperContextListExpandedCache,
@@ -53,7 +52,6 @@ function clearComposerCaches(conversationKey: number): void {
   selectedPaperPreviewExpandedCache.delete(conversationKey);
   selectedPaperContextListExpandedCache.delete(conversationKey);
   selectedTextPreviewExpandedCache.delete(conversationKey);
-  selectedNotePreviewExpandedCache.delete(conversationKey);
   selectedImagePreviewExpandedCache.delete(conversationKey);
   selectedImagePreviewActiveIndexCache.delete(conversationKey);
 }

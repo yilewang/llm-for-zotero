@@ -3,8 +3,8 @@ import { assert } from "chai";
 
 /**
  * Opening a note is a place to write, not a new conversation (issue #577):
- * the sidebar keeps the parent paper's chat, and a note's own chats stay
- * reachable from that paper's history.
+ * a child note keeps its parent paper's chat, a standalone note opens its
+ * library's chat, and the open note rides along as a removable chip.
  */
 describe("workflow: opening a note keeps its paper's chat", function () {
   this.timeout(60000);
@@ -41,7 +41,7 @@ describe("workflow: opening a note keeps its paper's chat", function () {
     fixture = null;
   });
 
-  it("shows the parent paper's chat, not a note chat, when the note is opened", async function () {
+  it("shows the parent paper's chat when the note is opened", async function () {
     const paperPanel = await api().renderPanelForItem(fixture.parentItemId);
     const paper = await api().seedPanelStoredUserMessage(
       paperPanel.panelId,
@@ -52,12 +52,11 @@ describe("workflow: opening a note keeps its paper's chat", function () {
     const opened = await waitForMessage(notePanel.panelId, "paper chat marker");
 
     assert.equal(opened.conversationKind, "paper");
-    assert.notOk(opened.noteId, JSON.stringify(opened));
     assert.equal(opened.conversationKey, paper.conversationKey);
     assert.include(opened.messageText || "", "paper chat marker");
   });
 
-  it("a standalone note opens its own chat, and the paper opened next keeps its paper chat", async function () {
+  it("a standalone note opens its library's chat, and the paper opened next keeps its paper chat", async function () {
     const standalone = await api().createStandaloneNoteFixture({
       noteHtml: "<p>A note of its own.</p>",
     });
@@ -70,14 +69,14 @@ describe("workflow: opening a note keeps its paper's chat", function () {
         "paper",
       );
 
-      // A standalone note belongs to no paper: it has a chat of its own.
+      // A standalone note belongs to no paper: it opens Library chat.
       const notePanel = await api().renderStartupPanelForItem(
         standalone.noteItemId,
       );
       const noteChat = await api().getDiagnostics(notePanel.panelId);
       assert.equal(
-        noteChat.noteId,
-        standalone.noteItemId,
+        noteChat.conversationKind,
+        "global",
         JSON.stringify({ ...noteChat, contextSnapshot: undefined }),
       );
 
@@ -90,77 +89,9 @@ describe("workflow: opening a note keeps its paper's chat", function () {
         "paper",
         "the paper opens in its own chat again",
       );
-      assert.notOk(paperChat.noteId, "and not in the note's chat");
     } finally {
       await api().cleanupFixture(standalone);
     }
-  });
-
-  it("lists a note's chat in its paper's history and moves between the two", async function () {
-    // A note chat from before this change, or opened from the history.
-    const noteChatPanel = await api().renderPanelForItem(fixture.noteItemId);
-    const mounted = await api().getDiagnostics(noteChatPanel.panelId);
-    assert.equal(mounted.noteId, fixture.noteItemId, JSON.stringify(mounted));
-    const noteChat = await api().seedPanelStoredUserMessage(
-      noteChatPanel.panelId,
-      "note chat marker",
-    );
-    assert.equal(
-      noteChat.noteId,
-      fixture.noteItemId,
-      JSON.stringify({ ...noteChat, contextSnapshot: undefined }),
-    );
-
-    const paperPanel = await api().renderStartupPanelForItem(
-      fixture.noteItemId,
-    );
-    const paper = await api().seedPanelStoredUserMessage(
-      paperPanel.panelId,
-      "paper chat marker",
-    );
-    assert.notOk(paper.noteId);
-
-    const paperHistory = await api().listPanelHistory(paperPanel.panelId);
-    const noteRow = paperHistory.find(
-      (row: any) => row.conversationKey === noteChat.conversationKey,
-    );
-    assert.ok(noteRow, JSON.stringify(paperHistory));
-    assert.equal(noteRow.scopeLabel, "Note chat");
-
-    const inNoteChat = await api().clickPanelHistoryRow(
-      paperPanel.panelId,
-      noteChat.conversationKey,
-    );
-    assert.equal(inNoteChat.noteId, fixture.noteItemId);
-    assert.include(inNoteChat.messageText || "", "note chat marker");
-
-    const noteHistory = await api().listPanelHistory(paperPanel.panelId, {
-      reopen: true,
-    });
-    assert.ok(
-      noteHistory.some(
-        (row: any) => row.conversationKey === paper.conversationKey,
-      ),
-      JSON.stringify(noteHistory),
-    );
-
-    const backInPaper = await api().clickPanelHistoryRow(
-      paperPanel.panelId,
-      paper.conversationKey,
-    );
-    assert.notOk(backInPaper.noteId);
-    assert.include(backInPaper.messageText || "", "paper chat marker");
-  });
-  it("a note chat shows its paper as a removable chip", async function () {
-    const panel = await api().renderPanelForItem(fixture.noteItemId);
-    const diagnostics = await api().getDiagnostics(panel.panelId);
-    assert.equal(diagnostics.noteId, fixture.noteItemId);
-    assert.ok(
-      (diagnostics.composerPaperContextKeys || []).some((key: string) =>
-        key.startsWith(`${fixture.parentItemId}:`),
-      ),
-      JSON.stringify(diagnostics.composerPaperContextKeys),
-    );
   });
 
   /** The paper's chat with its note open beside it, once the note's chip shows. */

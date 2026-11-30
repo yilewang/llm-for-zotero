@@ -1,7 +1,5 @@
 declare const Zotero: any;
 
-import { getNoteConversation } from "../../services/notes/conversationItem";
-
 import {
   buildDefaultAntigravityGlobalConversationKey,
   buildDefaultAntigravityPaperConversationKey,
@@ -43,9 +41,7 @@ import {
   type SelectionScope,
 } from "./conversationSelection";
 import {
-  resolveActiveNoteSession,
   resolveConversationBaseItem,
-  resolveConversationKeyForNoteFocus,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
   resolvePreferredConversationSystem,
@@ -108,11 +104,6 @@ function bindSyntheticPortalItemToEntry(
   entry: ConversationCatalogEntry | null,
 ): void {
   if (!entry || !item || typeof item !== "object") return;
-  const noteConversation = getNoteConversation(item);
-  if (noteConversation) {
-    noteConversation.conversationKey = entry.conversationKey;
-    return;
-  }
   const candidate = item as Zotero.Item & {
     __llmGlobalPortalItem?: boolean;
     __llmPaperPortalItem?: boolean;
@@ -143,12 +134,7 @@ function resolveProvisionScope(
   libraryID: number;
   paperItemID?: number;
 } | null {
-  const noteScope = resolveActiveNoteSession(item);
-  const conversationKey = positiveIntOrNull(
-    noteScope
-      ? resolveConversationKeyForNoteFocus(item, { conversationSystem: system })
-      : getConversationKey(item),
-  );
+  const conversationKey = positiveIntOrNull(getConversationKey(item));
   const kind = resolveDisplayConversationKind(item);
   if (!conversationKey || !kind) return null;
   if (kind === "global") {
@@ -204,21 +190,7 @@ export function resolveConversationStorageSystemForItem(params: {
   item: Zotero.Item;
   conversationSystem?: ConversationSystem | null;
 }): ConversationSystem | null {
-  const noteScope = resolveActiveNoteSession(params.item);
-  const requestedSystem =
-    params.conversationSystem ||
-    resolveConversationSystemForItem(params.item) ||
-    (noteScope
-      ? resolvePreferredConversationSystem({ item: params.item })
-      : null) ||
-    "upstream";
-  const conversationKey = positiveIntOrNull(
-    noteScope
-      ? resolveConversationKeyForNoteFocus(params.item, {
-          conversationSystem: requestedSystem,
-        })
-      : getConversationKey(params.item),
-  );
+  const conversationKey = positiveIntOrNull(getConversationKey(params.item));
   if (!conversationKey) return null;
   const itemSystem = resolveConversationSystemForItem(params.item);
   return resolveConversationStorageSystem({

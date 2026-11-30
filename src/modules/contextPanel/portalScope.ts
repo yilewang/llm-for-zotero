@@ -1,8 +1,4 @@
 import {
-  createNoteConversationItem,
-  getNoteConversation,
-} from "../../services/notes/conversationItem";
-import {
   buildDefaultUpstreamGlobalConversationKey,
   GLOBAL_CONVERSATION_KEY_BASE,
   PAPER_CONVERSATION_KEY_BASE,
@@ -19,7 +15,6 @@ import {
   recallMode,
   type SelectionSurface,
 } from "./conversationSelection";
-import type { ActiveNoteSession } from "./types";
 import type {
   GlobalPortalItem,
   PaperPortalItem,
@@ -38,30 +33,22 @@ import {
   resolveRuntimePaperPortalBaseItem,
   runtimePaperPortalSystemOf,
 } from "../../services/context/runtimePortalItems";
-import { isAntigravityModeEnabled } from "../../antigravity/prefs";
 import {
   buildDefaultClaudeGlobalConversationKey,
   buildDefaultClaudePaperConversationKey,
 } from "../../claudeCode/constants";
-import { isClaudeCodeModeEnabled } from "../../claudeCode/prefs";
 import { surfaceChoices } from "./surfaceChoices";
 import {
   buildDefaultCodexGlobalConversationKey,
   buildDefaultCodexPaperConversationKey,
 } from "../../codexAppServer/constants";
-import { isCodexAppServerModeEnabled } from "../../codexAppServer/prefs";
 import {
   RUNTIME_CONVERSATION_SYSTEMS,
   isRuntimeConversationSystem,
   type RuntimeConversationSystem,
 } from "../../core/conversations/conversationSystems";
 import { isRuntimeConversationSystemEnabled } from "../../shared/conversationSystemPrefs";
-import {
-  resolveNoteFocusSystemSwitch as resolveNoteFocusSystemSwitchPolicy,
-  resolveNoteEditingScope,
-  resolveOpenedNotePaper,
-  resolvePreferredNoteFocusSystem,
-} from "../../services/notes/scope";
+import { resolveNoteEditingParentItem } from "../../services/notes/scope";
 import {
   isGlobalPortalItem,
   isPaperChatBaseItem,
@@ -100,13 +87,6 @@ export function createPaperPortalItem(
   conversationKey: number,
   sessionVersion: number,
 ): Zotero.Item {
-  if (basePaperItem.isNote?.()) {
-    return createNoteConversationItem(
-      basePaperItem,
-      "upstream",
-      conversationKey,
-    );
-  }
   const basePaperItemID = normalizePositiveInt(basePaperItem?.id) || 0;
   const normalizedLibraryID =
     normalizePositiveInt(basePaperItem?.libraryID) || 1;
@@ -149,19 +129,9 @@ export function createPaperPortalItem(
   return portalItem as unknown as Zotero.Item;
 }
 
-export function resolveActiveNoteSession(
-  item: Zotero.Item | null | undefined,
-): ActiveNoteSession | null {
-  return resolveNoteEditingScope(item);
-}
-
 export function resolveDisplayConversationKind(
   item: Zotero.Item | null | undefined,
 ): "global" | "paper" | null {
-  const noteSession = resolveActiveNoteSession(item);
-  if (noteSession) {
-    return noteSession.conversationKind;
-  }
   if (!item) return null;
   // Every runtime's library chat, from the one list of runtimes: a runtime
   // missing here has its library chat taken for a paper chat, which the
@@ -171,13 +141,11 @@ export function resolveDisplayConversationKind(
     : "paper";
 }
 
-// Show shortcuts only on real paper-chat sessions. Hide for library/global,
-// any note-editing session (even when attached to a paper), and when no item.
+// Show shortcuts only on paper chats. Hide for library/global and when no item.
 export function resolveShortcutMode(
   item: Zotero.Item | null | undefined,
 ): "paper" | "library" {
   if (!item) return "library";
-  if (resolveActiveNoteSession(item)) return "library";
   return resolveDisplayConversationKind(item) === "global"
     ? "library"
     : "paper";
@@ -198,8 +166,9 @@ export function resolveConversationBaseItem(
   }
   const runtime = runtimePaperPortalSystemOf(targetItem);
   if (runtime) return resolveRuntimePaperPortalBaseItem(runtime, targetItem);
+  // A note's chat is its parent paper's; a standalone note has none.
   if ((targetItem as any).isNote?.()) {
-    return getNoteConversation(targetItem)?.note || targetItem;
+    return resolveNoteEditingParentItem(targetItem);
   }
   return resolvePaperChatSourceItem(targetItem);
 }
@@ -219,8 +188,9 @@ export function resolvePaperChatSourceItem(
   }
   const runtime = runtimePaperPortalSystemOf(targetItem);
   if (runtime) return resolveRuntimePaperPortalBaseItem(runtime, targetItem);
+  // A note's chat is its parent paper's; a standalone note has none.
   if ((targetItem as any).isNote?.()) {
-    return getNoteConversation(targetItem)?.note || targetItem;
+    return resolveNoteEditingParentItem(targetItem);
   }
   if (targetItem.isAttachment() && targetItem.parentID) {
     if (!isSupportedContextAttachment(targetItem)) return null;
@@ -273,8 +243,6 @@ function isRuntimePortalItemOf(
 export function resolveConversationSystemForItem(
   item: Zotero.Item | null | undefined,
 ): ConversationSystem | null {
-  const noteConversation = getNoteConversation(item);
-  if (noteConversation) return noteConversation.system;
   const runtimeSystem = RUNTIME_CONVERSATION_SYSTEMS.find((system) =>
     isRuntimePortalItemOf(system, item),
   );
@@ -296,16 +264,7 @@ export function resolvePreferredConversationSystem(params: {
 }): ConversationSystem {
   const preferred =
     params.preferredSystem ||
-    getNoteConversation(params.item)?.system ||
     surfaceChoices.conversationSystem.get(params.surface);
-  if (resolveActiveNoteSession(params.item)) {
-    return resolvePreferredNoteFocusSystem({
-      preferredSystem: preferred,
-      claudeAvailable: isClaudeCodeModeEnabled(),
-      codexAvailable: isCodexAppServerModeEnabled(),
-      antigravityAvailable: isAntigravityModeEnabled(),
-    });
-  }
   const itemSystem = resolveConversationSystemForItem(params.item);
   if (
     isRuntimeConversationSystem(itemSystem) &&
@@ -320,20 +279,6 @@ export function resolvePreferredConversationSystem(params: {
     return "upstream";
   }
   return itemSystem || preferred;
-}
-
-export function resolveNoteFocusSystemSwitch(params: {
-  nextSystem: ConversationSystem;
-  codexAvailable: boolean;
-  claudeAvailable?: boolean;
-  antigravityAvailable?: boolean;
-}): ConversationSystem | null {
-  return resolveNoteFocusSystemSwitchPolicy({
-    nextSystem: params.nextSystem,
-    claudeAvailable: params.claudeAvailable === true,
-    codexAvailable: params.codexAvailable,
-    antigravityAvailable: params.antigravityAvailable === true,
-  });
 }
 
 /**
@@ -451,29 +396,6 @@ export function resolvePaperConversationKeyForBaseItem(
     : paperItemID;
 }
 
-export function resolveConversationKeyForNoteFocus(
-  item: Zotero.Item | null | undefined,
-  options?: { conversationSystem?: ConversationSystem | null },
-): number | null {
-  const bound = getNoteConversation(item);
-  if (
-    bound &&
-    (!options?.conversationSystem ||
-      options.conversationSystem === bound.system)
-  )
-    return bound.conversationKey;
-  const noteSession = resolveActiveNoteSession(item);
-  if (!noteSession) return null;
-  const conversationSystem = resolvePreferredConversationSystem({
-    item,
-    preferredSystem: options?.conversationSystem,
-  });
-  const note = getNoteConversation(item)?.note || item;
-  return note
-    ? resolvePaperConversationKeyForBaseItem(note, conversationSystem)
-    : null;
-}
-
 export function resolveInitialPanelItemState(
   initialItem: Zotero.Item | null | undefined,
   options?: {
@@ -487,24 +409,15 @@ export function resolveInitialPanelItemState(
   basePaperItem: Zotero.Item | null;
 } {
   const surface = options?.surface;
-  let item = resolveOpenedNotePaper(initialItem) || initialItem || null;
-  const noteSession = resolveActiveNoteSession(item);
-  if (noteSession && item) {
-    const system = resolvePreferredConversationSystem({
-      item,
-      preferredSystem: options?.conversationSystem,
-      surface,
-    });
-    const key = resolveConversationKeyForNoteFocus(item, {
-      conversationSystem: system,
-    })!;
-    return {
-      item:
-        getNoteConversation(item)?.system === system
-          ? item
-          : createNoteConversationItem(item, system, key),
-      basePaperItem: getNoteConversation(item)?.note || item,
-    };
+  let item = initialItem || null;
+  // An open note joins the chat of what it belongs to: a child note opens
+  // its parent paper's chats; a standalone note has no paper, so it opens
+  // its library's chat.
+  let noteLibraryID = 0;
+  if ((item as any)?.isNote?.()) {
+    const parent = resolveNoteEditingParentItem(item);
+    if (!parent) noteLibraryID = resolveLibraryIdFromItem(item);
+    item = parent;
   }
   if (
     RUNTIME_CONVERSATION_SYSTEMS.some(
@@ -517,15 +430,16 @@ export function resolveInitialPanelItemState(
   }
   const basePaperItem = resolveConversationBaseItem(item);
   if (!basePaperItem) {
-    const libraryID = resolveLibraryIdFromItem(item);
+    const libraryID = noteLibraryID || resolveLibraryIdFromItem(item);
     const system = resolvePreferredConversationSystem({
       item,
       preferredSystem: options?.conversationSystem,
       surface,
     });
-    const mode =
-      options?.conversationMode ||
-      resolvePreferredConversationMode(libraryID, system, surface);
+    const mode = noteLibraryID
+      ? "global"
+      : options?.conversationMode ||
+        resolvePreferredConversationMode(libraryID, system, surface);
     return {
       item:
         !item && mode === "global"

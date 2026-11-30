@@ -430,7 +430,7 @@ describe("workflow: startup chat restoration", function () {
     );
   });
 
-  it("preserves a standalone note's own conversation after navigating into a paper and back", async function () {
+  it("a standalone note opens its library's chat, and finds it again after a paper", async function () {
     const standaloneNote = await api.createStandaloneNoteFixture({
       noteHtml: "<p>Workflow note navigation note.</p>",
     });
@@ -448,16 +448,10 @@ describe("workflow: startup chat restoration", function () {
       startupPanel.panelId,
       marker,
     );
-    // A standalone note belongs to no paper, so it does not borrow the
-    // library chat: it chats in its own conversation, keyed to the note.
+    // A standalone note belongs to no paper: it opens Library chat.
     assert.equal(
       activeNote.conversationKind,
-      "paper",
-      diagnosticsMessage(activeNote),
-    );
-    assert.equal(
-      activeNote.noteId,
-      standaloneNote.noteItemId,
+      "global",
       diagnosticsMessage(activeNote),
     );
 
@@ -468,13 +462,13 @@ describe("workflow: startup chat restoration", function () {
     const returnedNote = await api.getDiagnostics(returnedPanel.panelId);
 
     assert.equal(
-      returnedNote.conversationKey,
-      activeNote.conversationKey,
+      returnedNote.conversationKind,
+      "global",
       diagnosticsMessage(returnedNote),
     );
     assert.equal(
-      returnedNote.noteId,
-      standaloneNote.noteItemId,
+      returnedNote.conversationKey,
+      activeNote.conversationKey,
       diagnosticsMessage(returnedNote),
     );
     assert.include(
@@ -528,7 +522,7 @@ describe("workflow: startup chat restoration", function () {
       "paper",
       diagnosticsMessage(diagnostics),
     );
-    assert.notEqual(diagnostics.paperTabText, "Note chat");
+    assert.equal(diagnostics.paperTabText, "Paper chat");
     assert.equal(
       diagnostics.titleText,
       "Workflow Standalone Item Note Parent",
@@ -536,7 +530,7 @@ describe("workflow: startup chat restoration", function () {
     );
   });
 
-  it("opens a standalone note's window on the note's own chat, titled with the note", async function () {
+  it("opens a standalone note's window on its library's chat", async function () {
     const fixture = await api.createStandaloneNoteFixture({
       noteHtml: "<p>Workflow standalone note title</p><p>Body.</p>",
     });
@@ -545,19 +539,14 @@ describe("workflow: startup chat restoration", function () {
     const diagnostics = await api.openStandaloneForItem(fixture.noteItemId);
     assert.equal(
       diagnostics.activeTab,
-      "paper",
+      "open",
       diagnosticsMessage(diagnostics),
     );
     assert.equal(
       diagnostics.conversationKind,
-      "paper",
+      "global",
       diagnosticsMessage(diagnostics),
     );
-    assert.equal(diagnostics.paperTabText, "Note chat");
-    assert.equal(
-      diagnostics.titleText,
-      "Workflow standalone note title",
-      diagnosticsMessage(diagnostics),
-    );
+    assert.equal(diagnostics.paperTabText, "Paper chat");
   });
 });

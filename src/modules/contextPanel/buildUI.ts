@@ -17,7 +17,6 @@ import {
 } from "./slashMenuBehavior";
 import {
   resolveConversationBaseItem,
-  resolveActiveNoteSession,
   resolveDisplayConversationKind,
   resolvePreferredConversationSystem,
 } from "./portalScope";
@@ -97,18 +96,15 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   }
   const doc = body.ownerDocument!;
   const hasItem = Boolean(item);
-  const activeNoteSession = resolveActiveNoteSession(item);
   const displayConversationKind = resolveDisplayConversationKind(item);
   const isGlobalMode = displayConversationKind === "global";
   const isPaperMode = displayConversationKind === "paper";
   const conversationItemId = hasItem && item ? getConversationKey(item) : 0;
   const basePaperItemId =
     hasItem && item
-      ? activeNoteSession
-        ? activeNoteSession.parentItemId || 0
-        : isPaperMode
-          ? Number(resolveConversationBaseItem(item)?.id || 0)
-          : 0
+      ? isPaperMode
+        ? Number(resolveConversationBaseItem(item)?.id || 0)
+        : 0
       : 0;
 
   // Disable CSS scroll anchoring on the Zotero-provided panel body so that
@@ -136,27 +132,17 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   container.dataset.itemId =
     conversationItemId > 0 ? `${conversationItemId}` : "";
   container.dataset.libraryId = hasItem && item ? `${item.libraryID}` : "";
-  container.dataset.conversationKind = activeNoteSession
-    ? activeNoteSession.conversationKind
-    : hasItem
-      ? isGlobalMode
-        ? "global"
-        : "paper"
-      : "";
+  container.dataset.conversationKind = hasItem
+    ? isGlobalMode
+      ? "global"
+      : "paper"
+    : "";
   container.dataset.conversationSystem = resolvePreferredConversationSystem({
     item,
     surface: selectionSurface,
   });
   container.dataset.basePaperItemId =
     basePaperItemId > 0 ? `${basePaperItemId}` : "";
-  container.dataset.noteKind = activeNoteSession?.noteKind || "";
-  container.dataset.noteId = activeNoteSession?.noteId
-    ? `${activeNoteSession.noteId}`
-    : "";
-  container.dataset.noteTitle = activeNoteSession?.title || "";
-  container.dataset.noteParentItemId = activeNoteSession?.parentItemId
-    ? `${activeNoteSession.parentItemId}`
-    : "";
 
   // Header section
   const header = createElement(doc, "div", "llm-header");
@@ -205,7 +191,6 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   // chip show the same state.
   const chatModeToggle = resolveSidebarChatModeToggleState({
     isGlobalMode: hasItem && isGlobalMode,
-    isNoteSession: Boolean(activeNoteSession),
     isWebChat: false,
   });
   // In the Stacked layout the mode chip follows the history button; CSS shows
@@ -229,7 +214,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     },
     {
       ariaLabel: t("Chat mode"),
-      fitLabels: [t("Paper chat"), t("Library chat"), t("Note chat")],
+      fitLabels: [t("Paper chat"), t("Library chat")],
     },
   );
 

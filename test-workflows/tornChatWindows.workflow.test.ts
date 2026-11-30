@@ -1946,50 +1946,10 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
 
   // ── W14 ──────────────────────────────────────────────────────────────────
 
-  it("W14: WebChat rows and note chats are not draggable and have no Open in New Window item", async function () {
-    // A note chat, listed in its paper's chats (opening a note keeps the
-    // paper's chat; a note's own chats stay in that paper's list).
-    const note = await api.createItemNoteFixture({
-      title: "Torn W14 parent",
-      pdfTitle: "Torn W14 PDF",
-      noteHtml: "<p>Torn W14 note</p><p>Body.</p>",
-    });
-    fixtures.push(note as unknown as WorkflowTestFixture);
-    const notePanel = await api.renderPanelForItem(note.noteItemId);
-    const noteChat = await api.seedPanelStoredUserMessage(
-      notePanel.panelId,
-      "Torn W14 note question",
-    );
-    const noteKey = noteChat.conversationKey!;
-    await api.openStandaloneForItem(note.parentItemId);
-    let standalone = standaloneWin()!;
-    await until(
-      () => Boolean(rowOf(standaloneWin(), noteKey)),
-      () =>
-        `the note chat ${noteKey} is listed: ${JSON.stringify(listedConversationKeys(standaloneWin()))}`,
-    );
-    standalone = standaloneWin()!;
-    const noteRow = rowOf(standalone, noteKey)!;
-    assert.notEqual(
-      noteRow.getAttribute("draggable"),
-      "true",
-      `note chat row ${noteKey} is not draggable`,
-    );
-    openRowMenu(standalone, noteRow);
-    assert.isFalse(
-      isConvMenuShown(standalone),
-      "a note chat row has no Open in New Window item",
-    );
-    let transfer = startDrag(standalone, noteRow);
-    assert.notInclude(Array.from(transfer.types), TEAR_OFF_MIME);
-    endDrag(standalone, noteRow, transfer, pointOutsideEveryWindow());
-    await Zotero.Promise.delay(500);
-    assert.lengthOf(api.getTornChatWindowsForTest(), 0);
-
-    // WebChat.
+  it("W14: WebChat rows are not draggable and have no Open in New Window item", async function () {
     setModelProviderGroups([apiModelGroup(), webChatModelGroup()] as any);
     const { key } = await setupStandaloneOnA("Torn W14");
-    standalone = standaloneWin()!;
+    let standalone = standaloneWin()!;
     assert.equal(rowOf(standalone, key)?.getAttribute("draggable"), "true");
     const body = bodyOf(standalone)!;
     const toggle = body.querySelector(
@@ -2036,7 +1996,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
         "a WebChat row has no Open in New Window item",
       );
     }
-    transfer = startDrag(standalone, titleOf(standalone)!);
+    const transfer = startDrag(standalone, titleOf(standalone)!);
     assert.notInclude(Array.from(transfer.types), TEAR_OFF_MIME);
     endDrag(
       standalone,

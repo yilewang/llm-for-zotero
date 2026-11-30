@@ -3,7 +3,10 @@ import {
   closeNoteInlineWritingPopup,
   syncNoteInlineWritingPopup,
 } from "./noteEditing/noteInlineWriting";
-import { syncOpenNoteContext } from "./noteEditing/openNoteContext";
+import {
+  syncNoteBesideChat,
+  syncOpenNoteContext,
+} from "./noteEditing/openNoteContext";
 import { getSidebarLayout } from "./sidebarLayout";
 /**
  * Context Panel Module
@@ -74,11 +77,6 @@ import {
 } from "./contextResolution";
 import { refreshLastKnownSelectedTabId } from "../../services/pdf/zoteroReaderTabs";
 import {
-  clearNoteEditingSelectedText,
-  getNoteFocusConversationKey,
-  syncNoteEditingSelectedText,
-} from "./noteEditing/selectionController";
-import {
   createNoteEditingSelectionTrackingLifecycle,
   type NoteEditingSelectionTrackingLifecycle,
 } from "./noteEditing/selectionTrackingLifecycle";
@@ -131,7 +129,6 @@ import {
 } from "./portalScope";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import { getLockedGlobalConversationKey } from "./prefHelpers";
-import { getEditableSelectionFromDocument } from "./noteSelection";
 import { isShownOnScreen } from "./shownOnScreen";
 import {
   clearCompletedPanelLifecycleSignature,
@@ -1654,7 +1651,6 @@ export function unregisterReaderSelectionTracking() {
 type MainWindowWithNoteEditingTracker = _ZoteroTypes.MainWindow & {
   __llmNoteEditingSelectionTracking?: NoteEditingSelectionTrackingLifecycle & {
     lastNoteId: number;
-    conversationKeys: Set<number>;
   };
 };
 
@@ -1759,7 +1755,6 @@ function refreshTrackedNoteEditingSelection(
   // A temporarily unmounted editor has no new selection state to publish.
   if (noteId && noteId === tracker.lastNoteId && !docs.length) return;
   for (const doc of docs) tracker.trackSelectionDocument(doc);
-  const text = docs.map(getEditableSelectionFromDocument).find(Boolean) || "";
   syncNoteInlineWritingPopup({ win, noteItem, docs });
   const mountedChats: Array<{ conversationKey: number; root: HTMLElement }> =
     [];
@@ -1774,35 +1769,19 @@ function refreshTrackedNoteEditingSelection(
     if (root && conversationKey > 0)
       mountedChats.push({ conversationKey, root });
   }
+  // A selection in the note reaches a chat only when the user hands it over
+  // (the inline popup's Ask in sidebar), as a PDF selection does.
   for (const key of syncOpenNoteContext({ noteItem, panels: mountedChats }))
     refreshPanelsForConversationKey(key);
-  const keys = new Set<number>();
+  // A chat window opened from a note carries that note (openNoteContext.ts).
   for (const [body] of activeContextPanelStateSync) {
-    if (!body.isConnected) continue;
-    const root = body.querySelector("#llm-main") as HTMLElement | null;
-    if (Number(root?.dataset.noteId) !== noteId) continue;
-    const key = Number(root?.dataset.itemId);
-    if (key > 0) keys.add(key);
-  }
-  if (noteItem && !keys.size) {
-    const key = getNoteFocusConversationKey(noteItem);
-    if (key) keys.add(key);
-  }
-  for (const key of tracker.conversationKeys) {
-    if (keys.has(key) && tracker.lastNoteId === noteId) continue;
-    if (clearNoteEditingSelectedText(key)?.changed)
-      refreshPanelsForConversationKey(key);
-  }
-  for (const key of keys) {
-    const synced = syncNoteEditingSelectedText({
-      noteItem,
-      text,
-      conversationKey: key,
-    });
-    if (synced?.changed) refreshPanelsForConversationKey(key);
+    if (
+      body.isConnected &&
+      (body.ownerDocument?.defaultView as unknown) !== win
+    )
+      syncNoteBesideChat(body);
   }
   tracker.lastNoteId = noteId;
-  tracker.conversationKeys = keys;
 }
 
 export function registerNoteEditingSelectionTracking(
@@ -1833,7 +1812,6 @@ export function registerNoteEditingSelectionTracking(
   trackedWindow.__llmNoteEditingSelectionTracking = {
     ...lifecycle,
     lastNoteId: 0,
-    conversationKeys: new Set(),
   };
   noteEditingSelectionTrackingWindows.add(trackedWindow);
   lifecycle.trackSelectionDocument(win.document);

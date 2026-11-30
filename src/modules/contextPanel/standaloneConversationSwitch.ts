@@ -15,7 +15,6 @@
  *   set up at mount;
  * - a mode, library or paper change: the panel's context (paper chips, the
  *   auto-loaded paper, shortcuts) and its host binding belong to the mount;
- * - a note session (current or next): a note has its own item-scoped history;
  * - WebChat: its sessions live on the web, not in the panel's history;
  * - a runtime switch in flight, or an open message edit: the panel is in the
  *   middle of its own change;
@@ -30,7 +29,6 @@ export type ConversationSwitchScope = {
   libraryID: number;
   /** The paper a Paper chat belongs to; 0 for Library chat. */
   basePaperItemID: number;
-  isNote: boolean;
 };
 
 export type StandaloneConversationSwitchInput = {
@@ -54,7 +52,6 @@ export type StandaloneRemountReason =
   | "ownership-blocked"
   | "webchat"
   | "busy"
-  | "note"
   | "runtime-changed"
   | "mode-changed"
   | "library-changed"
@@ -80,7 +77,6 @@ export function resolveStandaloneConversationSwitch(
     return remount("busy");
   }
   const { current, next } = input;
-  if (current.isNote || next.isNote) return remount("note");
   if (current.system !== next.system) return remount("runtime-changed");
   if (current.kind !== next.kind) return remount("mode-changed");
   if (current.libraryID !== next.libraryID) return remount("library-changed");

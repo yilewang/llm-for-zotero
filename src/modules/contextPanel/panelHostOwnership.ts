@@ -2,7 +2,6 @@ import { appLogger } from "../../core/logging";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import { resolveChatFamilyItemID } from "../../services/notes/scope";
 import {
-  resolveActiveNoteSession,
   resolveConversationBaseItem,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
@@ -28,8 +27,6 @@ export type PanelHostBinding = {
   libraryID: number;
   rawItemID: number;
   basePaperItemID: number;
-  noteID: number;
-  noteParentItemID: number;
   /** The selection surface the panel reads and writes (conversationSelection.ts). */
   selectionSurface: SelectionSurface;
   generation: number;
@@ -38,11 +35,9 @@ export type PanelHostBinding = {
 export type ConversationScopeIdentity = {
   system: ConversationSystem;
   conversationKey: number;
-  kind: "paper" | "global" | "note";
+  kind: "paper" | "global";
   libraryID: number;
   paperItemID: number;
-  noteID: number;
-  noteParentItemID: number;
   explicitGlobalMode: boolean;
 };
 
@@ -108,8 +103,6 @@ function buildHostIdentity(binding: PanelHostBinding): string {
     binding.libraryID,
     binding.rawItemID,
     binding.basePaperItemID,
-    binding.noteID,
-    binding.noteParentItemID,
     binding.selectionSurface,
   ].join("|");
 }
@@ -123,7 +116,6 @@ function buildLifecycleBinding(
   const tabID = getReaderTabID(body);
   const isReader =
     normalizedTabType.toLowerCase().includes("reader") || Boolean(tabID);
-  const note = resolveActiveNoteSession(item);
   return {
     surface: isReader ? "reader" : "library",
     tabType: normalizedTabType,
@@ -133,8 +125,6 @@ function buildLifecycleBinding(
       (!isReader && !item ? positiveIntOrZero(resolveActiveLibraryID()) : 0),
     rawItemID: positiveIntOrZero(item?.id),
     basePaperItemID: getRawBasePaperItemID(item),
-    noteID: positiveIntOrZero(note?.noteId),
-    noteParentItemID: positiveIntOrZero(note?.parentItemId),
     selectionSurface: "embedded",
   };
 }
@@ -176,7 +166,6 @@ export function bindStandalonePanelHost(
   item: Zotero.Item | null | undefined,
   selectionSurface: "standalone" | TornSurface = "standalone",
 ): PanelHostBinding {
-  const note = resolveActiveNoteSession(item);
   return commitHostBinding(body, {
     surface: "standalone",
     tabType: "standalone",
@@ -184,8 +173,6 @@ export function bindStandalonePanelHost(
     libraryID: positiveIntOrZero(item?.libraryID),
     rawItemID: positiveIntOrZero(item?.id),
     basePaperItemID: getRawBasePaperItemID(item),
-    noteID: positiveIntOrZero(note?.noteId),
-    noteParentItemID: positiveIntOrZero(note?.parentItemId),
     selectionSurface,
   });
 }
@@ -205,8 +192,6 @@ export function bindSidePanelHost(
     libraryID: positiveIntOrZero(item?.libraryID),
     rawItemID: positiveIntOrZero(item?.id),
     basePaperItemID: getRawBasePaperItemID(item),
-    noteID: 0,
-    noteParentItemID: 0,
     selectionSurface: "side",
   });
 }
@@ -305,29 +290,20 @@ function resolveScopeForItem(
   explicitGlobalMode = false,
 ): ConversationScopeIdentity | null {
   if (!item) return null;
-  const note = resolveActiveNoteSession(item);
-  const kind = note
-    ? "note"
-    : resolveDisplayConversationKind(item) === "global"
-      ? "global"
-      : "paper";
+  const kind =
+    resolveDisplayConversationKind(item) === "global" ? "global" : "paper";
   const basePaper = kind === "paper" ? resolveConversationBaseItem(item) : null;
   const conversationKey = positiveIntOrZero(getConversationKey(item));
   const libraryID = positiveIntOrZero(item.libraryID);
   if (!conversationKey || !libraryID) return null;
   return {
-    system: note
-      ? resolvePreferredConversationSystem({ item })
-      : resolveConversationSystemForItem(item) ||
-        resolvePreferredConversationSystem({ item }),
+    system:
+      resolveConversationSystemForItem(item) ||
+      resolvePreferredConversationSystem({ item }),
     conversationKey,
     kind,
     libraryID,
-    paperItemID: positiveIntOrZero(
-      kind === "note" ? note?.parentItemId : basePaper?.id,
-    ),
-    noteID: positiveIntOrZero(note?.noteId),
-    noteParentItemID: positiveIntOrZero(note?.parentItemId),
+    paperItemID: positiveIntOrZero(basePaper?.id),
     explicitGlobalMode,
   };
 }
@@ -337,12 +313,9 @@ function resolveMountedScope(body: Element): ConversationScopeIdentity | null {
   if (!root) return null;
   const conversationKey = positiveIntOrZero(root.dataset.itemId);
   const libraryID = positiveIntOrZero(root.dataset.libraryId);
-  const noteID = positiveIntOrZero(root.dataset.noteId);
-  const noteParentItemID = positiveIntOrZero(root.dataset.noteParentItemId);
   const displayedKind = root.dataset.conversationKind;
-  const kind = noteID
-    ? "note"
-    : displayedKind === "global"
+  const kind =
+    displayedKind === "global"
       ? "global"
       : displayedKind === "paper"
         ? "paper"
@@ -356,8 +329,6 @@ function resolveMountedScope(body: Element): ConversationScopeIdentity | null {
     kind,
     libraryID,
     paperItemID: positiveIntOrZero(root.dataset.basePaperItemId),
-    noteID,
-    noteParentItemID,
     explicitGlobalMode: displayedKind === "global",
   };
 }
@@ -370,19 +341,13 @@ function scopeBelongsToHost(
     return true;
   }
   if (!binding.libraryID || scope.libraryID !== binding.libraryID) return false;
-  // An opened note keeps its paper's chats (issue #577): a host showing a
-  // paper, or one of its notes, owns that paper's chats and the chats of the
-  // paper's notes. A standalone note owns its own chats.
-  const familyPaperID = binding.noteID
-    ? binding.noteParentItemID
-    : binding.basePaperItemID;
-  if (scope.kind === "note") {
-    return familyPaperID
-      ? scope.noteParentItemID === familyPaperID
-      : Boolean(binding.noteID) && scope.noteID === binding.noteID;
-  }
+  // A host showing a paper, or one of its notes (whose base paper is its
+  // parent), owns that paper's chats.
   if (scope.kind === "global") return scope.explicitGlobalMode;
-  return Boolean(familyPaperID) && scope.paperItemID === familyPaperID;
+  return (
+    Boolean(binding.basePaperItemID) &&
+    scope.paperItemID === binding.basePaperItemID
+  );
 }
 
 function sameScope(
@@ -394,9 +359,7 @@ function sameScope(
     left.conversationKey === right.conversationKey &&
     left.kind === right.kind &&
     left.libraryID === right.libraryID &&
-    left.paperItemID === right.paperItemID &&
-    left.noteID === right.noteID &&
-    left.noteParentItemID === right.noteParentItemID
+    left.paperItemID === right.paperItemID
   );
 }
 
@@ -504,10 +467,8 @@ function logOwnershipVerdict(
       tabID: binding?.tabID || "",
       hostLibraryID: binding?.libraryID || 0,
       hostPaperItemID: binding?.basePaperItemID || 0,
-      hostNoteID: binding?.noteID || 0,
       mountedLibraryID: mounted?.libraryID || 0,
       mountedPaperItemID: mounted?.paperItemID || 0,
-      mountedNoteID: mounted?.noteID || 0,
       conversationKey: mounted?.conversationKey || 0,
       verdict,
     });
@@ -713,7 +674,6 @@ export function canLifecycleCommitPanelConversation(
     const validEmptyHost =
       !binding.rawItemID &&
       !binding.basePaperItemID &&
-      !binding.noteID &&
       (!binding.libraryID || binding.surface === "library");
     if (!validEmptyHost) {
       logOwnershipVerdict(body, operation, "unresolved");
@@ -746,11 +706,9 @@ export function isPanelHostCompatibleWithPaper(
   }
   if (binding.libraryID !== positiveIntOrZero(paperItem.libraryID))
     return false;
-  // The same family rule as scopeBelongsToHost: a paper and its notes.
-  const familyPaperID = binding.noteID
-    ? binding.noteParentItemID
-    : binding.basePaperItemID;
-  return familyPaperID
-    ? resolveChatFamilyItemID(paperItem.id) === familyPaperID
-    : binding.noteID === positiveIntOrZero(paperItem.id);
+  // The same rule as scopeBelongsToHost: a paper and its notes.
+  return (
+    Boolean(binding.basePaperItemID) &&
+    resolveChatFamilyItemID(paperItem.id) === binding.basePaperItemID
+  );
 }

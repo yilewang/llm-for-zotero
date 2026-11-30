@@ -85,6 +85,11 @@ import {
   withRetiredKeyErrorMapping,
 } from "../../shared/conversationKeyLedger";
 import {
+  migrateRuntimeNoteChatsInTransaction,
+  NOTE_CHAT_MIGRATION_DESCRIPTION,
+  noteChatMigrationID,
+} from "../../shared/conversationStore/noteChatMigration";
+import {
   deleteConversationSearchIndexRowInTransaction,
   initConversationSearchIndexStore,
 } from "../../shared/conversationSearchIndex";
@@ -380,6 +385,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     CONVERSATION_ID_TRANSITION_MIGRATION_ID,
     config.instanceIdMigrationID,
     CONVERSATION_KEY_LEDGER_MIGRATION_ID,
+    noteChatMigrationID(config.startupStoreID),
   ] as const;
 
   /** D3: the extra catalog columns as CREATE TABLE lines. */
@@ -2925,6 +2931,19 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         endExclusive: paperRange.endExclusive,
         profileSignature: config.profileSignature(),
       });
+      await runConversationSchemaMigrationOnce(
+        noteChatMigrationID(config.startupStoreID),
+        NOTE_CHAT_MIGRATION_DESCRIPTION,
+        () =>
+          migrateRuntimeNoteChatsInTransaction({
+            system,
+            storeLabel,
+            tables,
+            activityTimestampSqlForAliasC: activitySql,
+            globalKeyRange: config.keys.allocatedRange("global"),
+            profileSignature: config.profileSignature(),
+          }),
+      );
       await Zotero.DB.queryAsync(
         `UPDATE ${tables.messages}
        SET conversation_instance_id = (

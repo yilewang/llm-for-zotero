@@ -87,6 +87,12 @@ import {
   updateConversationKeyLedgerConversationIDInTransaction,
 } from "../shared/conversationKeyLedger";
 import {
+  migrateUpstreamNoteChatsInTransaction,
+  NOTE_CHAT_MIGRATION_DESCRIPTION,
+  noteChatMigrationID,
+} from "../shared/conversationStore/noteChatMigration";
+import { findLowestMissingUpstreamPaperSessionVersion } from "../shared/conversationStore/paperSessionVersion";
+import {
   parseForcedSkillIdsJson,
   serializeForcedSkillIds,
 } from "../shared/skillIds";
@@ -1298,6 +1304,7 @@ export const CHAT_STORE_STARTUP_MIGRATION_IDS = [
   CONVERSATION_ID_TRANSITION_MIGRATION_ID,
   CONVERSATION_INSTANCE_ID_MIGRATION_IDS.upstream,
   CONVERSATION_KEY_LEDGER_MIGRATION_ID,
+  noteChatMigrationID("upstream"),
 ] as const;
 
 /**
@@ -1948,6 +1955,11 @@ export async function initChatStore(): Promise<void> {
       start: UPSTREAM_GLOBAL_ALLOCATED_CONVERSATION_KEY_BASE,
       endExclusive: UPSTREAM_RUNTIME_CONVERSATION_KEY_END,
     });
+    await runConversationSchemaMigrationOnce(
+      noteChatMigrationID("upstream"),
+      NOTE_CHAT_MIGRATION_DESCRIPTION,
+      migrateUpstreamNoteChatsInTransaction,
+    );
     await Zotero.DB.queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
        SET conversation_instance_id = COALESCE(
@@ -3442,30 +3454,6 @@ function toPaperConversationSummary(
   };
 }
 
-async function findLowestMissingPaperSessionVersion(
-  paperItemID: number,
-  minimumVersion = 1,
-): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT session_version AS sessionVersion
-     FROM ${PAPER_CONVERSATIONS_TABLE}
-     WHERE paper_item_id = ?
-     ORDER BY session_version ASC`,
-    [paperItemID],
-  )) as Array<{ sessionVersion?: unknown }> | undefined;
-  const used = new Set<number>();
-  for (const row of rows || []) {
-    const normalized = normalizeSessionVersion(Number(row.sessionVersion));
-    if (!normalized) continue;
-    used.add(normalized);
-  }
-  let candidate = Math.max(1, Math.floor(minimumVersion));
-  while (used.has(candidate)) {
-    candidate += 1;
-  }
-  return candidate;
-}
-
 export async function ensurePaperV1Conversation(
   libraryID: number,
   paperItemID: number,
@@ -3521,7 +3509,7 @@ export async function createPaperConversation(
   if (!normalizedLibraryID || !normalizedPaperItemID) return null;
   await initConversationKeyLedgerStore();
   const created = await runChatStoreTransaction(async () => {
-    const nextVersion = await findLowestMissingPaperSessionVersion(
+    const nextVersion = await findLowestMissingUpstreamPaperSessionVersion(
       normalizedPaperItemID,
       options.webchatSession ? 2 : 1,
     );

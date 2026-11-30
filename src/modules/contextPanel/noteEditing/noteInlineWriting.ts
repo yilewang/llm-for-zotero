@@ -35,7 +35,10 @@ import { locateNoteTextOccurrence } from "../../../utils/noteEdit";
 import { t } from "../../../utils/i18n";
 import { appendSelectedTextContextForItem } from "../contextResolution";
 import { getEditableSelectionFromDocument } from "../noteSelection";
-import { resolvePaperConversationKeyForBaseItem } from "../portalScope";
+import {
+  resolvePaperConversationKeyForBaseItem,
+  resolveRememberedGlobalPanelItem,
+} from "../portalScope";
 import { refreshSelectedTextPanels } from "../readerTextInclusion";
 import {
   createInlineAskModelPicker,
@@ -56,6 +59,7 @@ import {
   getNoteInlinePrompts,
 } from "./noteInlinePrompts";
 import { buildNoteEditingSelectedTextContext } from "./selectionController";
+import { chatShowsOpenNote } from "./openNoteContext";
 
 export const NOTE_INLINE_WRITING_SYSTEM_MESSAGE = [
   "Note writing: the user selected text in their own Zotero note and asks for help writing it.",
@@ -117,24 +121,20 @@ export function buildNoteInlineWritingContext(input: {
   return sections.join("\n\n");
 }
 
-/** The visible chat panel this note writes beside: its paper's chat, or its
- *  own chat for a standalone note; one in the editor's own window first. */
+/** The visible chat panel this note writes beside (see chatShowsOpenNote);
+ *  one in the editor's own window first. */
 function findChatPanelForNote(
   win: Window,
   noteItem: Zotero.Item,
 ): { body: Element; conversationKey: number } | null {
-  const parent = resolveNoteEditingParentItem(noteItem);
   const candidates: Array<{ body: Element; conversationKey: number }> = [];
   for (const body of activeContextPanels.keys()) {
     if (!body.isConnected || !body.getClientRects().length) continue;
     const root = body.querySelector("#llm-main") as HTMLElement | null;
     const conversationKey = Number(root?.dataset.itemId || 0);
     if (!root || !(conversationKey > 0)) continue;
-    const matches = parent
-      ? Number(root.dataset.basePaperItemId || 0) === parent.id ||
-        Number(root.dataset.noteParentItemId || 0) === parent.id
-      : Number(root.dataset.noteId || 0) === noteItem.id;
-    if (matches) candidates.push({ body, conversationKey });
+    if (chatShowsOpenNote(root, noteItem))
+      candidates.push({ body, conversationKey });
   }
   return (
     candidates.find(
@@ -497,10 +497,12 @@ function openPopup(params: {
         noteContext,
         conversationKey:
           findChatPanelForNote(win, noteItem)?.conversationKey ||
-          resolvePaperConversationKeyForBaseItem(
-            parent || noteItem,
-            "upstream",
-          ),
+          (parent
+            ? resolvePaperConversationKeyForBaseItem(parent, "upstream")
+            : Number(
+                resolveRememberedGlobalPanelItem(noteItem.libraryID, "upstream")
+                  ?.id || 0,
+              )),
         selectedText,
         occurrence:
           readSelectionOccurrence(doc, range, selectedText) || undefined,

@@ -939,9 +939,8 @@ export type WorkflowTestDiagnostics = {
   conversationKind?: string;
   runtimeMode?: string;
   conversationSystem?: string;
-  noteId?: number;
-  noteKind?: string;
-  noteParentItemId?: number;
+  /** The open note the panel's chat carries (its chip), if any. */
+  openNoteId?: number;
   contextSnapshot?: ResolvedContextSource | null;
   chipText: string[];
   composerPaperContextKeys: string[];
@@ -1161,7 +1160,7 @@ export type WorkflowTestHistoryRow = {
   runtimeLabel?: string;
   /** The row's time text ("Draft" for an empty draft). */
   isDraft?: boolean;
-  /** The row's scope chip ("Library chat", "Note chat", a paper's label). */
+  /** The row's scope chip ("Library chat" or a paper's label). */
   scopeLabel?: string;
 };
 
@@ -2120,6 +2119,8 @@ export type WorkflowTestApi = {
     input: { width: number; statusText: string },
   ) => Promise<WorkflowTestFooterLayout>;
   selectNoteEditorText: (panelId: string, text: string) => Promise<void>;
+  /** Adds reader text chips to the panel's composer, as Add Text does. */
+  seedPanelTextContexts: (panelId: string, texts: string[]) => Promise<void>;
   ask: (panelId: string, text: string) => Promise<SendQuestionOptions>;
   renderAssistantForPanel: (
     panelId: string,

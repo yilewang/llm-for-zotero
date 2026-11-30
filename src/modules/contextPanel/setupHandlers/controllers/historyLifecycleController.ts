@@ -173,7 +173,6 @@ import {
 import { installSidebarModeSwitch } from "../../sidebarModeSwitch";
 import { endInlineEdit } from "../../inlineEditState";
 import { subscribeConversationCatalogChanges } from "../../../../core/conversations/conversationCatalogEvents";
-import { resolveChatFamilyItemID } from "../../../../services/notes/scope";
 import {
   createCatalogReloadScheduler,
   watchChatPanelShown,
@@ -303,7 +302,6 @@ export type HistoryLifecycleControllerDeps = {
   isClaudeConversationSystem: () => boolean;
   isCodexConversationSystem: () => boolean;
   isRuntimeConversationSystem: () => boolean;
-  isNoteSession: () => boolean;
   isGlobalMode: () => boolean;
   isPaperMode: () => boolean;
   isWebChatMode: () => boolean;
@@ -505,7 +503,6 @@ export function createHistoryLifecycleController(
   const getConversationSystem = deps.getConversationSystem;
   const isClaudeConversationSystem = deps.isClaudeConversationSystem;
   const isCodexConversationSystem = deps.isCodexConversationSystem;
-  const isNoteSession = deps.isNoteSession;
   const isGlobalMode = deps.isGlobalMode;
   const isWebChatMode = deps.isWebChatMode;
   const getCurrentLibraryID = deps.getCurrentLibraryID;
@@ -757,17 +754,11 @@ export function createHistoryLifecycleController(
       : t("Library chat");
   };
 
-  const isNoteChatHistoryEntry = (entry: ConversationHistoryEntry): boolean =>
-    entry.kind === "paper" &&
-    !isOrphanHistoryEntry(entry) &&
-    Boolean((Zotero.Items.get(Number(entry.paperItemID)) || null)?.isNote?.());
-
   const resolveHistoryScopeChipLabel = (
     entry: ConversationHistoryEntry,
   ): string => {
     if (isOrphanHistoryEntry(entry)) return t("Orphan");
     if (entry.kind !== "paper") return t("Library chat");
-    if (isNoteChatHistoryEntry(entry)) return t("Note chat");
     return formatHistoryPaperScopeLabel(
       resolveHistoryEntryPaperDisplayMetadata(
         entry,
@@ -1527,9 +1518,7 @@ export function createHistoryLifecycleController(
           "llm-history-item-title-row",
         ) as HTMLDivElement;
 
-        // A paper's list also holds its notes' chats; their chip tells them
-        // apart even outside a search.
-        if (searchActive || isNoteChatHistoryEntry(entry)) {
+        if (searchActive) {
           const scopeChip = createElement(
             body.ownerDocument as Document,
             "span",
@@ -1693,18 +1682,6 @@ export function createHistoryLifecycleController(
     }
   };
 
-  const filterHistoryForCurrentNote = (entries: ConversationHistoryEntry[]) => {
-    if (!isNoteSession()) return entries;
-    // A note chat reaches its own chats and, for a child note, the chats of
-    // its paper and that paper's other notes.
-    const familyID = resolveChatFamilyItemID(resolveCurrentPaperBaseItem()?.id);
-    return entries.filter(
-      (entry) =>
-        entry.kind === "paper" &&
-        resolveChatFamilyItemID(entry.paperItemID) === familyID,
-    );
-  };
-
   const refreshHistorySearchMenu = async () => {
     const requestId = ++historySearchLoadSeq;
     const normalizedSearchQuery =
@@ -1741,7 +1718,7 @@ export function createHistoryLifecycleController(
         ? await searchIndexedConversationHistory(libraryID, historySearchQuery)
         : { entries: [], resultsByKey: new Map<number, HistorySearchResult>() };
       if (requestId !== historySearchLoadSeq) return;
-      historySearchEntries = filterHistoryForCurrentNote(indexed.entries);
+      historySearchEntries = indexed.entries;
       historySearchResultsByKey = indexed.resultsByKey;
       historySearchLoading = false;
       renderGlobalHistoryMenu();
@@ -1763,7 +1740,7 @@ export function createHistoryLifecycleController(
         ? await searchLoadedConversationHistory(libraryID, historySearchQuery)
         : { entries: [], resultsByKey: new Map<number, HistorySearchResult>() };
       if (requestId !== historySearchLoadSeq) return;
-      historySearchEntries = filterHistoryForCurrentNote(loaded.entries);
+      historySearchEntries = loaded.entries;
       historySearchResultsByKey = loaded.resultsByKey;
       historySearchLoading = false;
       renderGlobalHistoryMenu();
@@ -2155,8 +2132,6 @@ export function createHistoryLifecycleController(
     }
     const hostLease = capturePanelOperationLease(body);
     if (!hostLease) return false;
-    // A note can only navigate within its own item-scoped history.
-    if (isNoteSession()) return false;
     persistDraftInputForCurrentConversation({ resize: false });
     const libraryID = getCurrentLibraryID();
     if (!libraryID) return false;
@@ -2767,9 +2742,8 @@ export function createHistoryLifecycleController(
     }
     const sourceLease = capturePanelOperationLease(body);
     if (!sourceLease) return false;
-    if (!filterHistoryForCurrentNote([entry]).length) return false;
     // A row of another runtime opens in that runtime. Rows of a runtime this
-    // panel does not list (turned off, or a note or side chat) never open.
+    // panel does not list (turned off, or a side chat) never open.
     const targetSystem = entry.system;
     const crossRuntime = targetSystem !== getConversationSystem();
     if (crossRuntime && !deps.getHistorySystems().includes(targetSystem)) {
@@ -2797,13 +2771,11 @@ export function createHistoryLifecycleController(
         }
         return false;
       }
-      // A chat of the same paper family (the paper or one of its notes)
-      // opens in place; another paper's chat selects that paper.
+      // A chat of the same paper opens in place; another paper's chat
+      // selects that paper.
       const navigationDecision = resolvePaperHistoryNavigationDecision({
-        entryPaperItemID: resolveChatFamilyItemID(paperItem.id),
-        currentPaperItemID: resolveChatFamilyItemID(
-          getCurrentHistoryPaperItemID(),
-        ),
+        entryPaperItemID: paperItem.id,
+        currentPaperItemID: getCurrentHistoryPaperItemID(),
       });
       if (navigationDecision === "missing-target-paper") {
         if (status) {
@@ -3602,7 +3574,6 @@ export function createHistoryLifecycleController(
   ): Promise<boolean> => {
     const { excludeConversationKey, forceFresh } =
       normalizeCreateConversationOptions(options);
-    if (isNoteSession()) return false;
     const ownership = captureOwnedPanelOperation(
       "new-global-conversation",
       true,
@@ -3853,7 +3824,7 @@ export function createHistoryLifecycleController(
     | { ok: false; reason: "unavailable" | "failed" }
   > => {
     syncStateFromDeps();
-    if (!item || !params.messages.length || isNoteSession()) {
+    if (!item || !params.messages.length) {
       return { ok: false, reason: "unavailable" };
     }
     const ownership = captureOwnedPanelOperation("seeded-conversation");
@@ -4207,7 +4178,6 @@ export function createHistoryLifecycleController(
     historyNewOpenBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      if (isNoteSession()) return;
       closeHistoryNewMenu();
       void runExplicitNewChatAction(async () => {
         await createAndSwitchGlobalConversation(true);
@@ -4219,7 +4189,6 @@ export function createHistoryLifecycleController(
     historyNewPaperBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      if (isNoteSession()) return;
       if (historyNewPaperBtn.disabled) return;
       closeHistoryNewMenu();
       void runExplicitNewChatAction(async () => {
@@ -4514,7 +4483,6 @@ export function createHistoryLifecycleController(
       requested,
       state: resolveSidebarChatModeToggleState({
         isGlobalMode: isGlobalMode(),
-        isNoteSession: isNoteSession(),
         isWebChat: isWebChatMode(),
       }),
       hasPaper: Boolean(paperItem),

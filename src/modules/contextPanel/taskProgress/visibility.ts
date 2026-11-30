@@ -33,7 +33,6 @@ export type TaskProgressUserChoice = "shown" | "hidden";
 export type TaskProgressVisibilityInput = {
   conversationKind: "global" | "paper" | "";
   isWebChat: boolean;
-  isNoteSession: boolean;
   collectionCount: number;
   tagCount: number;
   paperCount: number;
@@ -75,7 +74,7 @@ export function taskProgressContextApplies(
 export function shouldShowTaskProgress(
   input: TaskProgressVisibilityInput,
 ): boolean {
-  if (input.isWebChat || input.isNoteSession) return false;
+  if (input.isWebChat) return false;
   if (input.conversationKind !== "global" && input.conversationKind !== "paper")
     return false;
   if (input.userChoice) return input.userChoice === "shown";

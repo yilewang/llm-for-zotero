@@ -254,11 +254,14 @@ import {
   createGlobalPortalItem,
   createPaperPortalItem,
   resolveConversationBaseItem,
-  resolveConversationKeyForNoteFocus,
   resolveInitialPanelItemState,
   resolvePreferredConversationSystem,
 } from "./portalScope";
-import { createNoteConversationItem } from "../../services/notes/conversationItem";
+import {
+  getAttachedOpenNote,
+  syncOpenNoteContext,
+} from "./noteEditing/openNoteContext";
+import { buildNoteEditingSelectedTextContext } from "./noteEditing/selectionController";
 import {
   allocateEphemeralGlobalConversationKey,
   allocateEphemeralPaperConversationKey,
@@ -266,7 +269,6 @@ import {
   setEphemeralBackgroundContextProvider,
 } from "./ephemeralConversations";
 import { startSideSurfaceChoicesFromStandalone } from "./surfaceChoices";
-import { syncNoteEditingSelectedText } from "./noteEditing/selectionController";
 import {
   decorateAssistantCitationLinks,
   renderQuoteCitationPlaceholders,
@@ -962,6 +964,8 @@ type PanelRecord = {
   body: HTMLElement;
   item: Zotero.Item;
   contextSnapshot: ResolvedContextSource | null;
+  /** The note a test opened beside this chat. */
+  openNote?: Zotero.Item;
 };
 
 const panels = new Map<string, PanelRecord>();
@@ -1692,28 +1696,18 @@ async function renderPanelForItemInternal(
   const body = appendHost(doc);
   const panelId = `workflow-panel-${++panelCounter}`;
   body.dataset.workflowPanelId = panelId;
-  // A note renders its own note chat, as when the user opens that chat from
-  // the history; opening a paper's note itself keeps the paper's chat.
-  const noteChatSystem = resolvePreferredConversationSystem({ item });
-  const noteChatItem =
-    !options?.resolveRememberedState && item.isNote()
-      ? createNoteConversationItem(
-          item,
-          noteChatSystem,
-          resolveConversationKeyForNoteFocus(item, {
-            conversationSystem: noteChatSystem,
-          })!,
-        )
-      : null;
-  const initialPanelItem = options?.resolveRememberedState
-    ? resolveInitialPanelItemState(item).item
-    : noteChatItem || item;
+  // A note shows the chat it opens (its paper's, or its library's for a
+  // standalone note), with the note open beside it.
+  const initialPanelItem =
+    options?.resolveRememberedState || item.isNote()
+      ? resolveInitialPanelItemState(item).item || item
+      : item;
   mountPanelShell({
     body,
     renderItem: initialPanelItem,
     getMountedItem: () => initialPanelItem,
     rawItem: item,
-    setupItem: noteChatItem || item,
+    setupItem: initialPanelItem,
   });
   const mountedItem = activeContextPanels.get(body)?.() || item;
   await ensureConversationLoaded(mountedItem).catch(() => undefined);
@@ -1721,9 +1715,35 @@ async function renderPanelForItemInternal(
   await Zotero.Promise.delay(50);
   const contextSnapshot = await resolveContextSourceItemAsync(mountedItem);
   activeContextPanelStateSync.get(body)?.();
-  const panel = { id: panelId, body, item: mountedItem, contextSnapshot };
+  const panel: PanelRecord = {
+    id: panelId,
+    body,
+    item: mountedItem,
+    contextSnapshot,
+  };
   panels.set(panelId, panel);
+  if (item.isNote()) await openNoteBesidePanel(panel, item);
   return { panelId, itemId, contextSnapshot };
+}
+
+/**
+ * Opens `note` beside the panel's chat as the note tracker does when the
+ * user opens it: the note is selected in the library and its chip attached.
+ */
+async function openNoteBesidePanel(
+  panel: PanelRecord,
+  note: Zotero.Item,
+): Promise<void> {
+  panel.openNote = note;
+  // The note tracker follows what the window shows, so the note is selected.
+  const win = Zotero.getMainWindow?.() as any;
+  win?.Zotero_Tabs?.select?.("zotero-pane");
+  await win?.ZoteroPane?.selectItem?.(note.id);
+  const root = panel.body.querySelector("#llm-main") as HTMLElement | null;
+  const conversationKey = Number(root?.dataset.itemId || 0);
+  if (!root || !(conversationKey > 0)) return;
+  syncOpenNoteContext({ noteItem: note, panels: [{ conversationKey, root }] });
+  activeContextPanelStateSync.get(panel.body)?.();
 }
 
 async function exerciseStaleAgentTracePanelIsolation(input: {
@@ -2476,12 +2496,42 @@ async function selectNoteEditorText(
 ): Promise<void> {
   assertWorkflowTestEnabled();
   const panel = getPanel(panelId);
-  const synced = syncNoteEditingSelectedText({
-    noteItem: activeContextPanels.get(panel.body)?.() || panel.item,
-    text,
-  });
-  if (!synced) throw new Error("Workflow panel item is not a note");
-  applySelectedTextPreview(panel.body, synced.conversationKey);
+  const note = panel.openNote;
+  if (!note) throw new Error("Workflow panel has no note open beside it");
+  // Hands `text` to the chat as the note popup's Ask in sidebar does; an
+  // empty text takes the handed selection back out.
+  const mounted = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(mounted);
+  setSelectedTextContextEntries(
+    conversationKey,
+    getSelectedTextContextEntries(conversationKey).filter(
+      (entry) => entry.source !== "note-edit",
+    ),
+  );
+  if (text) {
+    appendSelectedTextContextForItem(
+      conversationKey,
+      text,
+      "note-edit",
+      null,
+      null,
+      buildNoteEditingSelectedTextContext(note),
+    );
+  }
+  applySelectedTextPreview(panel.body, conversationKey);
+}
+
+async function seedPanelTextContexts(
+  panelId: string,
+  texts: string[],
+): Promise<void> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  const mounted = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(mounted);
+  for (const text of texts)
+    appendSelectedTextContextForItem(conversationKey, text, "pdf");
+  applySelectedTextPreview(panel.body, conversationKey);
 }
 
 /**
@@ -6240,10 +6290,8 @@ async function getDiagnostics(
     conversationKind: panelRoot?.dataset.conversationKind || undefined,
     runtimeMode: panelRoot?.dataset.runtimeMode || undefined,
     conversationSystem: panelRoot?.dataset.conversationSystem || undefined,
-    noteId: positiveIntOrUndefined(panelRoot?.dataset.noteId),
-    noteKind: panelRoot?.dataset.noteKind || undefined,
-    noteParentItemId: positiveIntOrUndefined(
-      panelRoot?.dataset.noteParentItemId,
+    openNoteId: positiveIntOrUndefined(
+      getAttachedOpenNote(Number(panelRoot?.dataset.itemId || 0))?.id,
     ),
     contextSnapshot: panel?.contextSnapshot,
     chipText: Array.from(
@@ -13508,6 +13556,7 @@ export function installWorkflowTestHarness(targetAddon: {
     pickPanelRuntime,
     measurePanelFooterLayout,
     selectNoteEditorText,
+    seedPanelTextContexts,
     ask,
     renderAssistantForPanel,
     clickStandaloneReasoningOption: async (label) => {

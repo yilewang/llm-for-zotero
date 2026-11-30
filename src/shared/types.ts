@@ -269,7 +269,6 @@ export type ActiveNoteSession = {
   libraryID: number;
   title: string;
   parentItemId?: number;
-  conversationKind: "paper" | "global";
 };
 
 export type ActiveNoteContext = {
