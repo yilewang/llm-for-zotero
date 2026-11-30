@@ -32,6 +32,7 @@ import { buildResponsesFunctionTools } from "./shared";
 import { CODEX_DIRECT_RESPONSES_URL } from "../../codexAuth/auth";
 import {
   assertCodexDirectModelAvailable,
+  buildCodexDirectServiceTierPayload,
   sanitizeCodexDirectReasoningConfig,
 } from "../../codexAuth/modelCatalog";
 
@@ -150,6 +151,12 @@ export class CodexResponsesAgentAdapter implements AgentModelAdapter {
           store: false,
           stream: true,
           ...reasoningPayload.extra,
+          ...(isCodexDirect
+            ? buildCodexDirectServiceTierPayload(
+                request.model || "",
+                request.codexServiceTier,
+              )
+            : {}),
           ...(isCodexDirect || reasoningPayload.omitTemperature
             ? {}
             : {

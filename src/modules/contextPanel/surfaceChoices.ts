@@ -77,7 +77,9 @@ import {
 import {
   getCodexDirectReasoningSelection,
   getCodexDirectReasoningSelections,
+  getCodexDirectServiceTierPref,
   setCodexDirectReasoningSelection,
+  setCodexDirectServiceTierPref,
 } from "../../codexAuth/reasoningPrefs";
 import {
   getReaderChoicePref,
@@ -527,6 +529,14 @@ const codexDirectReasoningSelection = keyedSurfaceChoice<string>({
   normalize: (selection) => selection.trim() || "auto",
 });
 
+/** The speed Codex Direct requests run at (codexAuth/reasoningPrefs). */
+const codexDirectServiceTier = surfaceChoice<string>({
+  name: "codexDirectServiceTier",
+  getPref: getCodexDirectServiceTierPref,
+  setPref: setCodexDirectServiceTierPref,
+  normalize: (tier) => tier.trim(),
+});
+
 const lastUsedRuntimeMode = surfaceChoice<ChatRuntimeMode | null>({
   name: "lastUsedRuntimeMode",
   getPref: getLastUsedRuntimeMode,
@@ -571,6 +581,7 @@ export const surfaceChoices = {
   lastUsedReasoningLevel,
   lastUsedReasoningLevelForProvider,
   codexDirectReasoningSelection,
+  codexDirectServiceTier,
   lastUsedRuntimeMode,
 };
 
@@ -726,6 +737,10 @@ export function bindSurfaceChoices(resolveSurface: () => SelectionSurface) {
       codexDirectReasoningSelection.get(model, resolveSurface()),
     setCodexDirectReasoningSelection: (model: string, selection: string) =>
       codexDirectReasoningSelection.set(model, selection, resolveSurface()),
+    getCodexDirectServiceTier: () =>
+      codexDirectServiceTier.get(resolveSurface()),
+    setCodexDirectServiceTier: (tier: string) =>
+      codexDirectServiceTier.set(tier, resolveSurface()),
     getReaderSelection: (runtime: ReaderRuntimeKey): ReaderSelection | null =>
       getReaderSelectionForSurface(runtime, resolveSurface()),
     setReaderSelection: (

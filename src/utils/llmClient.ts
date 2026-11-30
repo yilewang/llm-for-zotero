@@ -138,6 +138,7 @@ import {
 } from "../codexAuth/auth";
 import {
   assertCodexDirectModelAvailable,
+  buildCodexDirectServiceTierPayload,
   sanitizeCodexDirectReasoningConfig,
 } from "../codexAuth/modelCatalog";
 import {
@@ -185,6 +186,11 @@ export type ChatParams = {
   authMode?: ModelProviderAuthMode;
   /** Optional reasoning control from UI */
   reasoning?: ReasoningConfig;
+  /**
+   * Codex Direct requests: the speed choice (codexAuth/reasoningPrefs); the
+   * body names the tier it resolves to for the model.
+   */
+  serviceTier?: string;
   /** Optional custom sampling temperature */
   temperature?: number;
   /** Per-response provider output policy. Missing is Auto. */
@@ -3366,6 +3372,8 @@ function createChatPayloadBuilder(params: {
   contextCache?: ContextCachePlan;
   profileOverride?: ModelProfileOverride;
   continuationState?: unknown;
+  /** Codex Direct: the speed choice (ChatParams.serviceTier). */
+  serviceTier?: string;
 }) {
   const {
     model,
@@ -3381,6 +3389,7 @@ function createChatPayloadBuilder(params: {
     contextWindow,
     stream,
     contextCache,
+    serviceTier,
   } = params;
   return (reasoningOverride: ReasoningConfig | undefined) => {
     const isCodexAuth = authMode === "codex_auth";
@@ -3412,6 +3421,7 @@ function createChatPayloadBuilder(params: {
         ...(codexReasoningEffort
           ? { reasoning: { effort: codexReasoningEffort, summary: "detailed" } }
           : {}),
+        ...buildCodexDirectServiceTierPayload(model, serviceTier),
         store: false,
         stream: true,
       };
@@ -4471,6 +4481,7 @@ export async function callLLM(params: ChatParams): Promise<ModelTurnOutcome> {
     contextCache: params.contextCache,
     profileOverride: params.profileOverride,
     continuationState: params.continuationState,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,
@@ -4641,6 +4652,7 @@ export async function callLLMStream(
     stream: true,
     contextCache: params.contextCache,
     profileOverride: params.profileOverride,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,

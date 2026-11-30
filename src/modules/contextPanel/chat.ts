@@ -4522,6 +4522,12 @@ export function resolveEffectiveRequestConfig(params: {
       fallbackEntry?.providerLabel,
     reasoning,
     advanced,
+    ...(!webChatRequest && authMode === "codex_auth"
+      ? {
+          codexServiceTier:
+            surfaceChoices.codexDirectServiceTier.get(resolveSurface()),
+        }
+      : {}),
   };
 }
 
@@ -7230,6 +7236,7 @@ export async function retryLatestAssistantResponse(
       authMode: effectiveRequestConfig.authMode,
       providerProtocol: effectiveRequestConfig.providerProtocol,
       reasoning: effectiveRequestConfig.reasoning,
+      serviceTier: effectiveRequestConfig.codexServiceTier,
       temperature: effectiveRequestConfig.advanced?.temperature,
       outputTokenLimit: effectiveRequestConfig.advanced?.outputTokenLimit,
       inputTokenCap: effectiveRequestConfig.advanced?.inputTokenCap,
@@ -8446,6 +8453,7 @@ async function buildAgentRuntimeRequest(
             | "xhigh"
             | "max")
         : undefined,
+    codexServiceTier: params.effectiveRequestConfig.codexServiceTier,
     claudeFastMode:
       surfaceChoices.claudeFastMode.get(
         params.surface || resolveSurfaceForMountedItem(params.item),
@@ -10072,6 +10080,7 @@ export async function sendQuestion(
       authMode: effectiveRequestConfig.authMode,
       providerProtocol: effectiveRequestConfig.providerProtocol,
       reasoning: effectiveRequestConfig.reasoning,
+      serviceTier: effectiveRequestConfig.codexServiceTier,
       temperature: effectiveRequestConfig.advanced?.temperature,
       outputTokenLimit: effectiveRequestConfig.advanced?.outputTokenLimit,
       inputTokenCap: effectiveRequestConfig.advanced?.inputTokenCap,

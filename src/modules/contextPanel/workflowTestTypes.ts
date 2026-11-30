@@ -1368,7 +1368,11 @@ export type WorkflowTestApi = {
     providerProtocol:
       | "openai_chat_compat"
       | "anthropic_messages"
-      | "responses_api";
+      | "responses_api"
+      | "codex_responses";
+    /** Codex Direct: "codex_auth", with the speed choice below. */
+    authMode?: "codex_auth";
+    serviceTier?: string;
   }) => Promise<{
     chat: string;
     stream: string;
@@ -2283,6 +2287,8 @@ export type WorkflowTestApi = {
     liveAuthPath?: string;
   }) => void;
   getCodexDirectCatalogRequests: () => string[];
+  /** Loads Codex Direct's model list from the stub configureCodexDirectCatalog set. */
+  loadCodexDirectCatalog: () => Promise<void>;
   /** Stubs the provider `/models` fetch with an HTTP status and JSON body. */
   configureModelCatalogFetch: (input: {
     status: number;

@@ -74,6 +74,7 @@ declare namespace _ZoteroTypes {
       "codexAppServerCatalogDefaultModel": string;
       "codexAppServerReasoning": string;
       "codexAppServerServiceTier": string;
+      "codexDirectServiceTier": string;
       "codexAppServerPath": string;
       "codexHome": string;
       "codexAppServerConversationModeMap": string;

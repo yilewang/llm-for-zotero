@@ -7,17 +7,23 @@ import { t } from "../../../../utils/i18n";
 import {
   getCodexDirectCatalogSnapshot,
   getCodexDirectReasoningChoices,
+  getCodexDirectServiceTiers,
   loadCodexDirectCatalog,
   reconcileCodexDirectReasoningChoice,
+  resolveCodexDirectServiceTier,
   subscribeToCodexDirectCatalog,
 } from "../../../../codexAuth/modelCatalog";
 import {
   getCodexDirectReasoningSelection,
+  getCodexDirectServiceTierPref,
   setCodexDirectReasoningSelection,
+  setCodexDirectServiceTierPref,
 } from "../../../../codexAuth/reasoningPrefs";
 import {
   buildCodexReasoningConfig,
+  CODEX_STANDARD_SERVICE_TIER,
   type CodexReasoningChoice,
+  type CodexServiceTier,
 } from "../../../../codex/catalogSelection";
 
 type CatalogStatusRenderer = (params: {
@@ -54,12 +60,19 @@ export function createCodexDirectModelReasoningController(params: {
    */
   getReasoningSelection?: (model: string) => string;
   setReasoningSelection?: (model: string, selection: string) => void;
+  /** The surface's speed choice; the saved one when omitted. */
+  getServiceTierChoice?: () => string;
+  setServiceTierChoice?: (tier: string) => void;
 }) {
   let disposed = false;
   const getReasoningSelection =
     params.getReasoningSelection || getCodexDirectReasoningSelection;
   const setReasoningSelection =
     params.setReasoningSelection || setCodexDirectReasoningSelection;
+  const getServiceTierChoice =
+    params.getServiceTierChoice || getCodexDirectServiceTierPref;
+  const setServiceTierChoice =
+    params.setServiceTierChoice || setCodexDirectServiceTierPref;
 
   const hasConfiguredProvider = () =>
     getModelProviderGroups().some(
@@ -158,6 +171,25 @@ export function createCodexDirectModelReasoningController(params: {
     return true;
   };
 
+  /** The speeds beyond standard the selected model offers. */
+  const getServiceTiers = (): CodexServiceTier[] => {
+    const entry = getSelectedEntry();
+    return entry ? getCodexDirectServiceTiers(entry.model) : [];
+  };
+
+  /** The tier the selected model runs at; "" for standard speed. */
+  const getActiveServiceTier = (): string => {
+    const entry = getSelectedEntry();
+    return entry
+      ? resolveCodexDirectServiceTier(entry.model, getServiceTierChoice())
+      : "";
+  };
+
+  /** Turns a tier on, or standard speed on for "". */
+  const setServiceTier = (tier: string): void => {
+    setServiceTierChoice(tier || CODEX_STANDARD_SERVICE_TIER);
+  };
+
   const getRetryReasoning = (
     entry: RuntimeModelEntry,
   ): ReasoningConfig | undefined => {
@@ -193,6 +225,9 @@ export function createCodexDirectModelReasoningController(params: {
     ensureCatalog,
     appendCatalogStatus,
     appendReasoningChoices,
+    getServiceTiers,
+    getActiveServiceTier,
+    setServiceTier,
     getRetryReasoning,
     getSendReasoning,
     dispose: () => {
