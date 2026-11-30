@@ -1652,9 +1652,6 @@ function formatPaperContextLine(
   if (paperContext.attachmentTitle) {
     pieces.push(`attachmentTitle="${paperContext.attachmentTitle}"`);
   }
-  if (paperContext.mineruCacheDir) {
-    pieces.push(`mineruCacheDir="${paperContext.mineruCacheDir}"`);
-  }
   return `- Active paper context: ${pieces.join(", ")}`;
 }
 
