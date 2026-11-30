@@ -19,7 +19,6 @@ import {
   getWebChatWelcomeHtml,
   getStandaloneLibraryChatStartPageHtml,
   getPaperChatStartPageHtml,
-  getNoteEditingStartPageHtml,
 } from "../../utils/i18n";
 import {
   appendMessage as appendStoredMessage,
@@ -398,7 +397,6 @@ import {
   stripSelectedTextQuestionsForItem,
 } from "./contextResolution";
 import {
-  resolveActiveNoteSession,
   resolveConversationBaseItem,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
@@ -406,6 +404,8 @@ import {
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { shouldShowForkActionForAssistantTurn } from "./forkActionVisibility";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
+import { resolveNoteEditingScope } from "../../services/notes/scope";
+import { getAttachedOpenNote } from "./noteEditing/openNoteContext";
 import { extractManagedBlobHash } from "../../services/attachmentStorage";
 import { buildContextPlanSystemMessages } from "./requestSystemMessages";
 import { getWorkflowTestFinalRequestInterceptor } from "./workflowTestHooks";
@@ -793,7 +793,7 @@ async function validateConversationScopeForItem(params: {
     params.conversationKey,
     params.conversationSystem,
   );
-  if (!scope) return !resolveActiveNoteSession(params.item);
+  if (!scope) return true;
   const validation = await getConversationScopeValidationDetails(scope);
   if (!validation.valid) {
     const targetLabel =
@@ -828,9 +828,6 @@ export function storedMessagesMatchActivePaper(
   item: Zotero.Item,
   storedMessages: StoredChatMessage[],
 ): boolean {
-  // Note ownership is checked against the registered note item before loading.
-  // A note's references need not contain its own ID as a paper citation.
-  if (resolveActiveNoteSession(item)) return true;
   if (resolveDisplayConversationKind(item) !== "paper") return true;
   const baseItem = resolveConversationBaseItem(item);
   const activePaperItemID = positiveIntOrNull(baseItem?.id);
@@ -1056,22 +1053,6 @@ function resolveAutoLoadedPaperContextForItem(
   item: Zotero.Item,
   contextSource?: ResolvedContextSource | null,
 ): PaperContextRef | null {
-  const activeNoteSession = resolveActiveNoteSession(item);
-  if (activeNoteSession?.noteKind === "standalone") {
-    return null;
-  }
-  if (
-    activeNoteSession?.noteKind === "item" &&
-    activeNoteSession.parentItemId
-  ) {
-    const parentItem = Zotero.Items.get(activeNoteSession.parentItemId) || null;
-    if (!parentItem?.isRegularItem?.()) return null;
-    const activeContextItem = getActiveContextAttachmentFromTabs();
-    if (activeContextItem?.parentID === activeNoteSession.parentItemId) {
-      return resolvePaperContextRefFromAttachment(activeContextItem);
-    }
-    return resolvePaperContextRefFromItem(parentItem);
-  }
   if (resolveDisplayConversationKind(item) === "global") {
     return null;
   }
@@ -1120,38 +1101,6 @@ function resolveLibraryDisplayName(libraryID: number): string | undefined {
     void _error;
   }
   return libraries?.userLibraryID === libraryID ? "My Library" : undefined;
-}
-
-function buildActiveNoteContextBlock(
-  item: Zotero.Item | null | undefined,
-): string {
-  // Inject whenever a note session is active — regardless of whether the user
-  // has selected any text in the editor. The note-edit selection entries are
-  // still shown as individual "Editing" snippets; this block always provides
-  // the full note content as base context.
-  if (!resolveActiveNoteSession(item)) {
-    return "";
-  }
-  const snapshot = readNoteSnapshot(item);
-  if (!snapshot || !snapshot.text.trim()) {
-    return snapshot
-      ? [
-          "Current active Zotero note:",
-          `Title: ${snapshot.title}`,
-          "Note content is currently empty.",
-        ].join("\n")
-      : "";
-  }
-  const parentLine = snapshot.parentItemId
-    ? `Parent item ID: ${snapshot.parentItemId}`
-    : "Standalone note";
-  return [
-    "Current active Zotero note:",
-    `Title: ${snapshot.title}`,
-    parentLine,
-    "Note content:",
-    `"""\n${snapshot.text}\n"""`,
-  ].join("\n");
 }
 
 function collectRecentPaperContexts(history: Message[]): PaperContextRef[] {
@@ -4539,7 +4488,9 @@ function resolveCodexNativeConversationScope(params: {
 }): CodexNativeConversationScope {
   const baseItem = resolveConversationBaseItem(params.item);
   const displayKind = resolveDisplayConversationKind(params.item);
-  const activeNoteSession = resolveActiveNoteSession(params.item);
+  const activeNote = resolveNoteEditingScope(
+    getAttachedOpenNote(params.conversationKey),
+  );
   const libraryID = Math.max(
     1,
     Math.floor(
@@ -4579,12 +4530,12 @@ function resolveCodexNativeConversationScope(params: {
     libraryID,
     kind,
     paperItemID,
-    activeItemId: activeNoteSession?.noteId || paperItemID,
+    activeItemId: activeNote?.noteId || paperItemID,
     activeContextItemId: paperContext?.contextItemId,
-    activeNoteId: activeNoteSession?.noteId,
-    activeNoteKind: activeNoteSession?.noteKind,
-    activeNoteTitle: activeNoteSession?.title,
-    activeNoteParentItemId: activeNoteSession?.parentItemId,
+    activeNoteId: activeNote?.noteId,
+    activeNoteKind: activeNote?.noteKind,
+    activeNoteTitle: activeNote?.title,
+    activeNoteParentItemId: activeNote?.parentItemId,
     libraryName: resolveLibraryDisplayName(libraryID),
     paperTitle,
     paperContext: paperContext || undefined,
@@ -5079,7 +5030,6 @@ async function buildContextPlanForRequest(params: {
         }
       : undefined,
   });
-  const noteContext = buildActiveNoteContextBlock(params.item).trim();
   const planContext = sanitizeText(plan.contextText || "").trim();
   // Include provider-uploaded PDF content (Qwen fileid://, Kimi extracted text)
   const uploadedPdfContext = (params.pdfUploadSystemMessages || [])
@@ -5087,7 +5037,7 @@ async function buildContextPlanForRequest(params: {
     .filter(Boolean)
     .join("\n\n");
 
-  const combinedContext = [noteContext, planContext, uploadedPdfContext]
+  const combinedContext = [planContext, uploadedPdfContext]
     .filter(Boolean)
     .join("\n\n");
 
@@ -8020,12 +7970,14 @@ export async function editUserTurnAndRetry(opts: {
   return retrySucceeded === true;
 }
 
+/** The open note this conversation carries (its chip), for the agent. */
 function buildActiveNoteRuntimeContext(
-  item: Zotero.Item,
+  conversationKey: number,
 ): AgentRuntimeRequest["activeNoteContext"] {
-  const noteSession = resolveActiveNoteSession(item);
+  const note = getAttachedOpenNote(conversationKey);
+  const noteSession = resolveNoteEditingScope(note);
   if (!noteSession) return undefined;
-  const snapshot = readNoteSnapshot(item);
+  const snapshot = readNoteSnapshot(note);
   if (!snapshot) return undefined;
   // Only send raw HTML when the note is a styled template (has inline
   // style= attributes).  Plain notes don't need it — noteText suffices.
@@ -8331,11 +8283,8 @@ async function buildAgentRuntimeRequest(
   ]);
   const requestLibraryID = Math.floor(Number(params.item.libraryID)) || 0;
   const baseItem = resolveConversationBaseItem(params.item);
-  const activeNoteSession = resolveActiveNoteSession(params.item);
   const conversationKind =
-    activeNoteSession?.conversationKind ||
-    resolveDisplayConversationKind(params.item) ||
-    undefined;
+    resolveDisplayConversationKind(params.item) || undefined;
   const completePaperKey = (paper: PaperContextRef) =>
     `${Math.floor(Number(paper.libraryID || requestLibraryID))}:${Math.floor(
       Number(paper.itemId),
@@ -8388,7 +8337,7 @@ async function buildAgentRuntimeRequest(
     mode: "agent",
     userText: params.userText,
     conversationKind,
-    activeItemId: activeNoteSession?.noteId || baseItem?.id,
+    activeItemId: baseItem?.id,
     activePaperContext: activePaperContext
       ? {
           ...activePaperContext,
@@ -8479,7 +8428,7 @@ async function buildAgentRuntimeRequest(
     systemPrompt: getStringPref("systemPrompt") || undefined,
     modelProviderLabel: params.effectiveRequestConfig.modelProviderLabel,
     libraryID: params.item.libraryID,
-    activeNoteContext: buildActiveNoteRuntimeContext(params.item),
+    activeNoteContext: buildActiveNoteRuntimeContext(params.conversationKey),
     metadata: {
       sourceMessageTimestamp: params.sourceMessageTimestamp,
       claudeAutoCompactEligible:
@@ -10260,10 +10209,7 @@ export async function sendQuestion(
     });
     const saved = await persistCompletedAssistantOnce();
     if (resolveConversationSystemForItem(item) === "claude_code") {
-      const activeNoteSession = resolveActiveNoteSession(item);
-      const conversationKind =
-        activeNoteSession?.conversationKind ||
-        resolveDisplayConversationKind(item);
+      const conversationKind = resolveDisplayConversationKind(item);
       const baseItem = resolveConversationBaseItem(item);
       await captureClaudeSessionInfo(
         conversationKey,
@@ -11128,11 +11074,7 @@ function renderChatForPanel(
       );
       if (panelRoot) panelRoot.dataset.startPageActive = "true";
     } else {
-      const isNoteEditing = !!resolveActiveNoteSession(item);
-      if (isNoteEditing) {
-        chatBox.innerHTML = getNoteEditingStartPageHtml();
-        if (panelRoot) panelRoot.dataset.startPageActive = "true";
-      } else if (isGlobalConversation) {
+      if (isGlobalConversation) {
         // Library chat has one start page on every surface; the paper page
         // tells the user their paper is pre-loaded, which is false here.
         chatBox.innerHTML = getStandaloneLibraryChatStartPageHtml();

@@ -15,7 +15,6 @@
  * list rules (no drafts, no search fallbacks) and does not use this file.
  */
 import { appLogger } from "../../core/logging";
-import { listChatFamilyItemIDs } from "../../services/notes/scope";
 import {
   conversationRepository,
   type ConversationCatalogEntry,
@@ -85,7 +84,7 @@ export const UNIFIED_HISTORY_SYSTEM_ORDER: readonly ConversationSystem[] = [
 
 /**
  * The runtimes whose chats a history list shows.
- * `singleSystem` (a note session or a side chat) keeps only the panel's own.
+ * `singleSystem` (a side chat) keeps only the panel's own.
  * The panel's own runtime is always included, so the chat it shows stays
  * listed even if its runtime was just turned off in Preferences.
  */
@@ -187,10 +186,6 @@ export async function listUnifiedHistoryEntries(params: {
   if (params.scope === "paper" && !(Number(params.paperItemID) > 0)) {
     return none;
   }
-  // A paper's history also lists the chats of its notes (and a child note's
-  // history its paper's), so a note chat stays reachable from its paper.
-  const paperItemIDs =
-    params.scope === "paper" ? listChatFamilyItemIDs(params.paperItemID) : [];
   const perSystem = await Promise.all(
     params.systems.map(async (system) => {
       try {
@@ -220,15 +215,10 @@ export async function listUnifiedHistoryEntries(params: {
             total,
           };
         };
-        const reads =
-          params.scope === "paper"
-            ? await Promise.all(paperItemIDs.map(readScope))
-            : [await readScope()];
-        return {
-          system,
-          rows: reads.flatMap((read) => read.rows),
-          total: reads.reduce((sum, read) => sum + read.total, 0),
-        };
+        const read = await readScope(
+          params.scope === "paper" ? Number(params.paperItemID) : undefined,
+        );
+        return { system, rows: read.rows, total: read.total };
       } catch (err) {
         appLogger.warn("LLM: Failed to load history rows of a runtime", {
           system,

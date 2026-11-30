@@ -43,7 +43,6 @@ import {
   selectedImageCache,
   selectedImagePreviewActiveIndexCache,
   selectedImagePreviewExpandedCache,
-  selectedNotePreviewExpandedCache,
   selectedOtherRefContextCache,
   selectedPaperContextCache,
   selectedPaperContextListExpandedCache,
@@ -161,7 +160,6 @@ export const composeContextStore = {
   selectedTextExpandedIndex: ownerSlot<number>(
     selectedTextPreviewExpandedCache,
   ),
-  notePreviewExpanded: ownerSlot<boolean>(selectedNotePreviewExpandedCache),
 
   /**
    * Pinned-entry key sets per owner. pinnedContextController owns the pin

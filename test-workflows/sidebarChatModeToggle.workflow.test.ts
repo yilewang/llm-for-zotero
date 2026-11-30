@@ -1189,22 +1189,19 @@ describe("workflow: sidebar chat mode toggle", function () {
       return width;
     }
 
-    it("keeps a note session's chip static", async function () {
+    it("an open note's chip switches like a paper's", async function () {
       note = await api.createItemNoteFixture({
         title: "Sidebar Chip Note Parent",
         pdfTitle: "Sidebar Chip Note PDF",
-        noteHtml: "<p>A note for the static chip.</p>",
+        noteHtml: "<p>A note for the mode chip.</p>",
       });
       const width = await normalChipWidth(note.parentItemId);
       const panel = await api.renderPanelForItem(note.noteItemId);
       const root = getPanelRoot(panel.panelId);
-      const before = await api.getDiagnostics(panel.panelId);
-      assertStatic(root, "Note chat");
+      assert.equal(chipOf(root).dataset.static, "false");
       assertFits(root, width);
-      await Zotero.Promise.delay(300);
-      const after = await api.getDiagnostics(panel.panelId);
-      assert.equal(after.conversationKey, before.conversationKey);
-      assert.equal(after.conversationKind, before.conversationKind);
+      const library = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(library.conversationKind, "global");
     });
 
     it("keeps the WebChat chip static, showing its site and connection dot", async function () {

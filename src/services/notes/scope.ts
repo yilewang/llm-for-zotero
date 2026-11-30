@@ -1,12 +1,6 @@
 declare const Zotero: any;
 
-import { getNoteConversation } from "./conversationItem";
-
-import type { ActiveNoteSession, ConversationSystem } from "../../shared/types";
-import {
-  isRuntimeConversationSystem,
-  type RuntimeConversationSystem,
-} from "../../core/conversations/conversationSystems";
+import type { ActiveNoteSession } from "../../shared/types";
 import { positiveIntOrNull, trimmedString } from "../../core/values";
 
 export type NoteEditingScope = ActiveNoteSession;
@@ -14,7 +8,6 @@ export type NoteEditingScope = ActiveNoteSession;
 function resolveActiveTabTitleForNote(
   item: Zotero.Item | null | undefined,
 ): string {
-  item = getNoteConversation(item)?.note || item;
   const noteId = positiveIntOrNull(item?.id);
   if (!noteId) return "";
   const tabsCandidates = [
@@ -69,7 +62,6 @@ function resolveActiveTabTitleForNote(
 export function resolveNoteEditingParentItem(
   item: Zotero.Item | null | undefined,
 ): Zotero.Item | null {
-  item = getNoteConversation(item)?.note || item;
   if (!(item as any)?.isNote?.()) return null;
   const parentID = positiveIntOrNull(item?.parentID);
   if (!parentID) return null;
@@ -77,27 +69,7 @@ export function resolveNoteEditingParentItem(
   return parentItem?.isRegularItem?.() ? parentItem : null;
 }
 
-/**
- * The paper whose chat an opened note joins.
- *
- * A note joins the chat of what it belongs to: a paper's note is a place to
- * write beside that paper's conversation, so opening it keeps the paper's
- * chat. A standalone note belongs to nothing and keeps its own chat, and a
- * note conversation the user opens on purpose (from the history) is already
- * bound to its note: both return null, as does anything that is not a note.
- */
-export function resolveOpenedNotePaper(
-  item: Zotero.Item | null | undefined,
-): Zotero.Item | null {
-  if (!item || getNoteConversation(item)) return null;
-  return resolveNoteEditingParentItem(item);
-}
-
-/**
- * The item whose chats a history row belongs with: a child note's chats sit
- * with its parent paper's chats, so a paper's history also lists the chats
- * of its notes. Anything else is its own family.
- */
+/** The paper whose chats an item shows: a child note shows its paper's. */
 export function resolveChatFamilyItemID(itemID: unknown): number {
   const id = positiveIntOrNull(itemID);
   if (!id) return 0;
@@ -105,21 +77,9 @@ export function resolveChatFamilyItemID(itemID: unknown): number {
   return positiveIntOrNull(resolveNoteEditingParentItem(item)?.id) || id;
 }
 
-/** The family's own item first, then the notes of a regular item. */
-export function listChatFamilyItemIDs(itemID: unknown): number[] {
-  const rootID = resolveChatFamilyItemID(itemID);
-  if (!rootID) return [];
-  const root = Zotero.Items.get(rootID) || null;
-  const noteIDs = root?.isRegularItem?.()
-    ? (root.getNotes?.() || []).map(Number)
-    : [];
-  return [rootID, ...noteIDs.filter((id: number) => id > 0 && id !== rootID)];
-}
-
 export function resolveNoteEditingTitle(
   item: Zotero.Item | null | undefined,
 ): string {
-  item = getNoteConversation(item)?.note || item;
   if (!(item as any)?.isNote?.()) return "";
   const activeTabTitle = resolveActiveTabTitleForNote(item);
   if (activeTabTitle) return activeTabTitle;
@@ -147,7 +107,6 @@ export function resolveNoteEditingTitle(
 export function resolveNoteEditingScope(
   item: Zotero.Item | null | undefined,
 ): NoteEditingScope | null {
-  item = getNoteConversation(item)?.note || item;
   if (!(item as any)?.isNote?.()) return null;
   const noteId = positiveIntOrNull(item?.id);
   const libraryID = positiveIntOrNull(item?.libraryID);
@@ -160,46 +119,5 @@ export function resolveNoteEditingScope(
     libraryID,
     title,
     parentItemId: parentItem?.id,
-    // The catalog's historical "paper" kind is an individual-item scope.
-    // Notes use their own item, never a library or parent-paper conversation.
-    conversationKind: "paper",
   };
-}
-
-export function resolvePreferredNoteFocusSystem(params: {
-  preferredSystem?: ConversationSystem | null;
-  claudeAvailable: boolean;
-  codexAvailable: boolean;
-  antigravityAvailable?: boolean;
-}): ConversationSystem {
-  const preferred = params.preferredSystem || "upstream";
-  const available: Record<RuntimeConversationSystem, boolean> = {
-    claude_code: params.claudeAvailable,
-    codex: params.codexAvailable,
-    antigravity: Boolean(params.antigravityAvailable),
-  };
-  if (isRuntimeConversationSystem(preferred) && !available[preferred]) {
-    return "upstream";
-  }
-  return preferred;
-}
-
-export function resolveNoteFocusSystemSwitch(params: {
-  nextSystem: ConversationSystem;
-  claudeAvailable?: boolean;
-  codexAvailable: boolean;
-  antigravityAvailable?: boolean;
-}): ConversationSystem | null {
-  const available: Record<RuntimeConversationSystem, boolean> = {
-    claude_code: Boolean(params.claudeAvailable),
-    codex: params.codexAvailable,
-    antigravity: Boolean(params.antigravityAvailable),
-  };
-  if (
-    isRuntimeConversationSystem(params.nextSystem) &&
-    !available[params.nextSystem]
-  ) {
-    return null;
-  }
-  return params.nextSystem;
 }

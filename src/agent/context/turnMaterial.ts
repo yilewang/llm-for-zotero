@@ -122,7 +122,7 @@ function renderSelectedTexts(
       const sourceMeta =
         source === "pdf" && paperContext
           ? `, paper=${paperContext.title}, source_label=${formatPaperSourceLabel(paperContext)}`
-          : source === "note-edit" && noteContext
+          : (source === "note-edit" || source === "note") && noteContext
             ? [
                 `, note=${noteContext.title}`,
                 noteContext.noteItemId
@@ -153,7 +153,16 @@ function renderSelectedTexts(
       const embedHint = embedTokens.length
         ? `\nThis selection contains embedded note items. Keep each placeholder in your replacement where its item belongs: ${embedTokens.join(" ")}`
         : "";
-      return `Selected text ${index + 1} [source=${sourceLabelOf(source)}${sourceMeta}]${locator ? ` ${locator}` : ""}:\n"""\n${entry}\n"""${question}${embedHint}`;
+      const header = `Selected text ${index + 1} [source=${sourceLabelOf(source)}${sourceMeta}]${locator ? ` ${locator}` : ""}`;
+      // The open note's chip: its content is the current note content above.
+      if (
+        source === "note" &&
+        noteContext?.noteItemId &&
+        noteContext.noteItemId === request.activeNoteContext?.noteId
+      ) {
+        return `${header}: the whole open note, shown above as the current note content.${question}`;
+      }
+      return `${header}:\n"""\n${entry}\n"""${question}${embedHint}`;
     })
     .join("\n\n");
   const blocks = [[...quoteAnchors, quotes].filter(Boolean).join("\n\n")];

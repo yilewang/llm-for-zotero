@@ -6,7 +6,6 @@ import type {
   GeneratedChatImage,
   PaperContentSourceMode,
   AdvancedModelParams,
-  ActiveNoteContext,
   SelectedTextContext,
   ResolvedSelectedTextAnchor,
   PaperContextRef,
@@ -28,7 +27,6 @@ export type {
   GeneratedChatImage,
   PaperContentSourceMode,
   AdvancedModelParams,
-  ActiveNoteSession,
   SelectedTextContext,
   ResolvedSelectedTextAnchor,
   PaperContextRef,
@@ -183,7 +181,6 @@ export type ResolvedContextSource = {
   statusText: string;
   sourceKind?:
     | "none"
-    | "note"
     | "active-reader"
     | "selected-child"
     | "direct-attachment"
@@ -288,9 +285,7 @@ export type SendQuestionOptions = {
   selectedTextSources?: SelectedTextSource[];
   selectedTextPaperContexts?: (PaperContextRef | undefined)[];
   selectedTextNoteContexts?: (NoteContextRef | undefined)[];
-  activeNoteContext?: ActiveNoteContext;
   conversationKey?: number;
-  conversationKind?: "global" | "paper";
   paperContexts?: PaperContextRef[];
   pdfPaperContexts?: PaperContextRef[];
   fullTextPaperContexts?: PaperContextRef[];

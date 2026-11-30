@@ -90,14 +90,12 @@ export type SeedConversationResult =
 export function seedConversationRefusal(state: {
   /** Mounted, not cleaned up, and showing a conversation. */
   panelAlive: boolean;
-  noteSession: boolean;
   runtimeSwitchInFlight: boolean;
   webChat: boolean;
   /** The panel's conversation has a request in flight. */
   answering: boolean;
 }): SeedConversationFailure | null {
-  if (!state.panelAlive || state.noteSession || state.runtimeSwitchInFlight)
-    return "unavailable";
+  if (!state.panelAlive || state.runtimeSwitchInFlight) return "unavailable";
   if (state.webChat) return "webchat";
   if (state.answering) return "busy";
   return null;

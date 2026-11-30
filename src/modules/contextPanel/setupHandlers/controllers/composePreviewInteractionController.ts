@@ -5,10 +5,7 @@ import {
   getSelectedTextContextEntries,
   getSelectedTextContexts,
   getSelectedTextExpandedIndex,
-  isNoteContextExpanded,
-  refreshActiveNoteChipPreview,
   refreshNoteChipPreview,
-  setNoteContextExpanded,
   setSelectedTextContextEntries,
   setSelectedTextExpandedIndex,
   formatSelectedTextContextPageLabel,
@@ -65,6 +62,8 @@ type ComposePreviewInteractionControllerDeps = {
   getItem: () => Zotero.Item | null;
   getTextContextConversationKey: () => number | null;
   resolveAutoLoadedPaperContext: () => PaperContextRef | null;
+  /** Takes the auto-loaded paper out of the chat, where it may be removed. */
+  removeAutoLoadedPaperContext: () => boolean;
   getManualPaperContextsForItem: (
     itemId: number,
     autoLoadedPaperContext: PaperContextRef | null,
@@ -128,7 +127,6 @@ export function attachComposePreviewInteractionController(
     const textContextKey = deps.getTextContextConversationKey();
     if (textContextKey) {
       setSelectedTextExpandedIndex(textContextKey, null);
-      setNoteContextExpanded(textContextKey, null);
     }
     composeContextStore.imagePreviewExpanded.set(itemId, false);
     composeContextStore.paperPreviewExpanded.set(itemId, false);
@@ -182,7 +180,6 @@ export function attachComposePreviewInteractionController(
         const textContextKey = deps.getTextContextConversationKey();
         if (textContextKey) {
           setSelectedTextExpandedIndex(textContextKey, null);
-          setNoteContextExpanded(textContextKey, null);
         }
         composeContextStore.paperPreviewExpanded.set(item.id, false);
         composeContextStore.filePreviewExpanded.set(item.id, false);
@@ -457,6 +454,18 @@ export function attachComposePreviewInteractionController(
       if (!clearBtn) return;
       event.preventDefault();
       event.stopPropagation();
+      if (
+        clearBtn
+          .closest(".llm-paper-context-chip")
+          ?.getAttribute("data-auto-loaded") === "true"
+      ) {
+        if (deps.removeAutoLoadedPaperContext()) {
+          deps.updatePaperPreviewPreservingScroll();
+          setStatus(t("Paper context removed"), "ready");
+        }
+        deps.closePaperChipMenu();
+        return;
+      }
       const index = Number.parseInt(
         clearBtn.dataset.paperContextIndex || "",
         10,
@@ -749,12 +758,7 @@ export function attachComposePreviewInteractionController(
       const noteChip = target?.closest(
         "[data-note-chip='true']",
       ) as HTMLDivElement | null;
-      if (!noteChip) return;
-      if (noteChip.dataset.noteChipKind === "active") {
-        refreshActiveNoteChipPreview(body);
-      } else {
-        refreshNoteChipPreview(noteChip);
-      }
+      if (noteChip) refreshNoteChipPreview(noteChip);
     });
 
     selectedContextList.addEventListener("focusin", (event: Event) => {
@@ -762,12 +766,7 @@ export function attachComposePreviewInteractionController(
       const noteChip = target?.closest(
         "[data-note-chip='true']",
       ) as HTMLDivElement | null;
-      if (!noteChip) return;
-      if (noteChip.dataset.noteChipKind === "active") {
-        refreshActiveNoteChipPreview(body);
-      } else {
-        refreshNoteChipPreview(noteChip);
-      }
+      if (noteChip) refreshNoteChipPreview(noteChip);
     });
 
     selectedContextList.addEventListener("click", (event: Event) => {
@@ -775,34 +774,6 @@ export function attachComposePreviewInteractionController(
       if (!item) return;
       const target = event.target as Element | null;
       if (!target) return;
-      const noteChip = target.closest(
-        "[data-note-chip='true']",
-      ) as HTMLDivElement | null;
-      const noteChipKind = noteChip?.dataset.noteChipKind || "";
-      const noteMetaBtn = target.closest(
-        ".llm-note-context-meta",
-      ) as HTMLButtonElement | null;
-      if (noteMetaBtn && noteChipKind === "active") {
-        event.preventDefault();
-        event.stopPropagation();
-        const textContextKey = deps.getTextContextConversationKey();
-        if (!textContextKey) return;
-        refreshActiveNoteChipPreview(body);
-        const nextExpanded = !isNoteContextExpanded(textContextKey);
-        setNoteContextExpanded(textContextKey, nextExpanded);
-        if (nextExpanded) {
-          setSelectedTextExpandedIndex(textContextKey, null);
-          composeContextStore.imagePreviewExpanded.set(item.id, false);
-          composeContextStore.paperPreviewExpanded.set(item.id, false);
-          composeContextStore.filePreviewExpanded.set(item.id, false);
-        }
-        deps.updatePaperPreviewPreservingScroll();
-        deps.updateFilePreviewPreservingScroll();
-        deps.updateImagePreviewPreservingScroll();
-        deps.updateSelectedTextPreviewPreservingScroll();
-        return;
-      }
-      if (noteChip && noteChipKind === "active") return;
 
       const clearBtn = target.closest(
         ".llm-selected-context-clear",
@@ -894,7 +865,6 @@ export function attachComposePreviewInteractionController(
       const nextExpandedIndex = expandedIndex === index ? null : index;
       setSelectedTextExpandedIndex(textContextKey, nextExpandedIndex);
       if (nextExpandedIndex !== null) {
-        setNoteContextExpanded(textContextKey, null);
         composeContextStore.imagePreviewExpanded.set(item.id, false);
         composeContextStore.paperPreviewExpanded.set(item.id, false);
         composeContextStore.filePreviewExpanded.set(item.id, false);
@@ -910,15 +880,6 @@ export function attachComposePreviewInteractionController(
       if (!item) return;
       const target = event.target as Element | null;
       if (!target) return;
-      const noteChip = target.closest(
-        "[data-note-chip='true']",
-      ) as HTMLDivElement | null;
-      if (noteChip?.dataset.noteChipKind === "active") {
-        event.preventDefault();
-        event.stopPropagation();
-        setStatus(t("Live note preview is pinned while editing"), "ready");
-        return;
-      }
       const selectedContext = target.closest(
         ".llm-selected-context",
       ) as HTMLDivElement | null;
@@ -1006,25 +967,17 @@ export function attachComposePreviewInteractionController(
         textContextKey,
         getSelectedTextContexts(textContextKey).length,
       ) >= 0;
-    const notePinned = isNoteContextExpanded(textContextKey);
     const figurePinned =
       composeContextStore.imagePreviewExpanded.get(item.id) === true;
     const paperPinned =
       typeof composeContextStore.paperPreviewExpanded.get(item.id) === "number";
     const filePinned =
       composeContextStore.filePreviewExpanded.get(item.id) === true;
-    if (
-      !textPinned &&
-      !notePinned &&
-      !figurePinned &&
-      !paperPinned &&
-      !filePinned
-    ) {
+    if (!textPinned && !figurePinned && !paperPinned && !filePinned) {
       return;
     }
 
     setSelectedTextExpandedIndex(textContextKey, null);
-    setNoteContextExpanded(textContextKey, null);
     composeContextStore.imagePreviewExpanded.set(item.id, false);
     composeContextStore.paperPreviewExpanded.set(item.id, false);
     composeContextStore.filePreviewExpanded.set(item.id, false);

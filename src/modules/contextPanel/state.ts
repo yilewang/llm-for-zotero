@@ -656,7 +656,6 @@ export const webChatDraftInputCache = new TTLMap<number, string>(
 );
 export const selectedTextCache = new Map<number, SelectedTextContext[]>();
 export const selectedTextPreviewExpandedCache = new Map<number, number>();
-export const selectedNotePreviewExpandedCache = new Map<number, boolean>();
 export const selectedImagePreviewExpandedCache = new Map<number, boolean>();
 export const selectedImagePreviewActiveIndexCache = new Map<number, number>();
 export const pinnedSelectedTextKeys = new Map<number, Set<string>>();
@@ -742,7 +741,6 @@ export function clearAllState(): void {
   webChatDraftInputCache.clear();
   selectedTextCache.clear();
   selectedTextPreviewExpandedCache.clear();
-  selectedNotePreviewExpandedCache.clear();
   selectedImagePreviewExpandedCache.clear();
   selectedImagePreviewActiveIndexCache.clear();
   pinnedSelectedTextKeys.clear();

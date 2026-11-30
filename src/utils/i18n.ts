@@ -164,7 +164,7 @@ const zhCN: Record<string, string> = {
   "Standalone note": "独立笔记",
   "Library chat": "文献库对话",
   "Paper chat": "论文对话",
-  "Note chat": "笔记对话",
+  "Paper context removed": "已移除论文上下文",
   "Chat mode": "对话模式",
   "New chat": "新对话",
   "Search history": "搜索历史记录",
@@ -460,7 +460,6 @@ const zhCN: Record<string, string> = {
   "Collapse files panel": "收起文件面板",
   "Expand figures panel": "展开图片面板",
   "Collapse figures panel": "收起图片面板",
-  "Live note preview is pinned while editing": "编辑时实时笔记预览已固定",
   "Editing focus syncs to the live note selection":
     "编辑焦点同步至实时笔记选择",
   "Text context pinned for next sends": "文本上下文已固定于后续发送",
@@ -2201,40 +2200,6 @@ export function getPaperChatStartPageHtml(): string {
         action: "insert-at",
       },
       { icon: "note", text: "Save any answer as a note on this item." },
-    ],
-  );
-}
-
-export function getNoteEditingStartPageHtml(): string {
-  if (getEffectiveLocale().startsWith("zh")) {
-    return buildStartPageHtml(
-      "llm-start-page",
-      "LLM-for-Zotero",
-      "一起写笔记，让想法进化",
-      [
-        { icon: "pen", text: "在笔记中选中文字，然后让我改写。" },
-        { icon: "diff", text: "改写以 diff 显示，你能看到每处改动。" },
-        {
-          icon: "papers",
-          text: "条目笔记会自动加载论文；独立笔记从空白开始。",
-        },
-      ],
-    );
-  }
-  return buildStartPageHtml(
-    "llm-start-page",
-    "LLM-for-Zotero",
-    "Write with me, evolve your ideas",
-    [
-      { icon: "pen", text: "Select text in the note, then ask to rewrite it." },
-      {
-        icon: "diff",
-        text: "Rewrites show as a diff, so you see every change.",
-      },
-      {
-        icon: "papers",
-        text: "Item notes load their paper for you; standalone notes start fresh.",
-      },
     ],
   );
 }

@@ -24,10 +24,10 @@ export const SIDEBAR_MODE_SWITCH_CLOSE_DELAY_MS = 160;
 
 export type SidebarModeSwitchState = {
   activeTab: SidebarChatModeTab;
-  /** Paper chat; in a static state, Note chat or the WebChat site. */
+  /** Paper chat; in a static state, the WebChat site. */
   paperLabel: string;
   libraryLabel: string;
-  /** Note sessions and WebChat hold the chip static. */
+  /** WebChat holds the chip static. */
   disabled: boolean;
   /** The paper slot's tooltip: WebChat names its site there. */
   paperTitle?: string;

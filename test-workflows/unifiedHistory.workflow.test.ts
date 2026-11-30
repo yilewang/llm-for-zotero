@@ -672,7 +672,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
     );
   });
 
-  it("8: a note session and a side chat list and find only their own runtime's chats", async function () {
+  it("8: an open note's chat finds every runtime's chats, a side chat only its own", async function () {
     await withPrefs(ALL_RUNTIME_PREFS, async () => {
       const note = await api.createItemNoteFixture({
         title: "Unified History Note Parent",
@@ -681,12 +681,12 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       });
       fixtures.push(note);
       const word = uniqueWord("notecodex");
-      // A Codex chat filed under the note itself, and a Codex library chat.
-      const codexOnNote = await seed({
+      // A Codex chat of the note's paper, and a Codex library chat.
+      const codexOnPaper = await seed({
         system: "codex",
         kind: "paper",
-        paperItemId: note.noteItemId,
-        userText: `Note scoped ${word}`,
+        paperItemId: note.parentItemId,
+        userText: `Paper scoped ${word}`,
       });
       const codexLibrary = await seed({
         system: "codex",
@@ -694,32 +694,15 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
         userText: `Library scoped ${word}`,
       });
 
-      // Positive control: an ordinary paper panel finds both.
-      const paperPanel = await api.renderPanelForItem(note.parentItemId);
-      const found = await api.searchPanelHistory(paperPanel.panelId, word);
-      const foundKeys = found.entries.map((entry) => entry.conversationKey);
-      assert.include(foundKeys, codexOnNote.conversationKey, message(found));
-      assert.include(foundKeys, codexLibrary.conversationKey, message(found));
-
-      const notePanel = await api.renderPanelForItem(note.noteItemId);
-      const noteState = await api.getDiagnostics(notePanel.panelId);
-      assert.equal(
-        noteState.conversationSystem,
-        "upstream",
-        message(noteState),
-      );
-      const noteSearch = await api.searchPanelHistory(notePanel.panelId, word);
-      assert.deepEqual(
-        noteSearch.entries.map((entry) => entry.conversationKey),
-        [],
-        `a note session finds no Codex chat: ${message(noteSearch)}`,
-      );
-      const noteRows = await api.listPanelHistory(notePanel.panelId);
-      assert.notInclude(
-        noteRows.map((row) => row.conversationKey),
-        codexOnNote.conversationKey,
-        message(noteRows),
-      );
+      // An open note shows its paper's chat, which finds both as the
+      // paper's own panel does.
+      for (const itemId of [note.parentItemId, note.noteItemId]) {
+        const panel = await api.renderPanelForItem(itemId);
+        const found = await api.searchPanelHistory(panel.panelId, word);
+        const foundKeys = found.entries.map((entry) => entry.conversationKey);
+        assert.include(foundKeys, codexOnPaper.conversationKey, message(found));
+        assert.include(foundKeys, codexLibrary.conversationKey, message(found));
+      }
 
       const side = await api.renderSidePanelForItem({
         itemId: note.parentItemId,

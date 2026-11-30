@@ -792,18 +792,18 @@ describe("workflow: inline writing popup in the note editor", function () {
     assert.notInclude(second.selectedTextSources || [], "note-edit");
   });
 
-  it("Ask in sidebar from a standalone note goes to the note's own chat, not a library chat", async function () {
+  it("Ask in sidebar from a standalone note goes to its library's chat, not another paper's", async function () {
     const standalone = await api().createStandaloneNoteFixture({
       noteHtml: NOTE_HTML,
     });
     try {
-      // A library chat mounted first: it is not this note's chat.
-      const libraryPanel = await api().renderPanelForItem(fixture.parentItemId);
-      const library = await api().togglePanelConversationMode(
-        libraryPanel.panelId,
-      );
-      assert.equal(library.conversationKind, "global");
+      // Another paper's chat mounted first: it is not beside this note.
+      const paperPanel = await api().renderPanelForItem(fixture.parentItemId);
       const notePanel = await api().renderPanelForItem(standalone.noteItemId);
+      assert.equal(
+        (await api().getDiagnostics(notePanel.panelId)).conversationKind,
+        "global",
+      );
 
       const editor = await openEditorTab(standalone.noteItemId);
       editor.select(SOURCE);
@@ -828,12 +828,12 @@ describe("workflow: inline writing popup in the note editor", function () {
       assert.include(
         await labels(notePanel.panelId),
         "Editing",
-        "the selection is in the note's own chat",
+        "the selection is in the note's library chat",
       );
       assert.notInclude(
-        await labels(libraryPanel.panelId),
+        await labels(paperPanel.panelId),
         "Editing",
-        "the library chat is not the note's chat",
+        "another paper's chat is not beside the note",
       );
     } finally {
       const win = Zotero.getMainWindow() as any;

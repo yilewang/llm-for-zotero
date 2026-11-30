@@ -1,6 +1,5 @@
 import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
-import { copyNoteEditingSelectedTextContext } from "./noteEditing/selectionController";
 import {
   bindTaskProgressToggle,
   disposeTaskProgressPanel,
@@ -38,7 +37,6 @@ import {
 } from "./answerQuoteHighlight";
 import { resolveTaskPaperScopeItemIds } from "../../agent/context/taskPaperScopeListing";
 import { libraryIndexService } from "../../services/libraryIndexService";
-import { createNoteConversationItem } from "../../services/notes/conversationItem";
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
@@ -396,15 +394,12 @@ import {
 } from "./paperSearch";
 import { getAgentApi, initAgentSubsystem } from "../../agent/index";
 import {
-  resolveConversationKeyForNoteFocus,
-  resolveActiveNoteSession,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
   resolveConversationBaseItem,
   resolvePaperChatSourceItem,
   resolveInitialPanelItemState,
   resolvePreferredConversationSystem,
-  resolveNoteFocusSystemSwitch,
   resolveShortcutMode,
 } from "./portalScope";
 import { isGlobalPortalItem } from "../../services/context/portalItems";
@@ -530,6 +525,12 @@ import {
 } from "./setupHandlers/controllers/historyLifecycleController";
 import { resolveUnifiedHistorySystems } from "./unifiedHistorySource";
 import { attachComposePreviewInteractionController } from "./setupHandlers/controllers/composePreviewInteractionController";
+import { resolveNoteEditingParentItem } from "../../services/notes/scope";
+import {
+  canRemoveOpenNotePaper,
+  isOpenNotePaperRemoved,
+  removeOpenNotePaper,
+} from "./noteEditing/openNoteContext";
 import { attachFontScaleShortcutController } from "./setupHandlers/controllers/fontScaleShortcutController";
 import { attachComposerTextSizeController } from "./setupHandlers/controllers/composerTextSizeController";
 import { attachHeaderMoreMenuController } from "./setupHandlers/controllers/headerMoreMenuController";
@@ -1033,8 +1034,6 @@ export function setupHandlers(
   panelRoot.tabIndex = 0;
   applyPanelFontScale(panelRoot);
 
-  const resolveCurrentNoteSession = () => resolveActiveNoteSession(item);
-  const isNoteSession = () => Boolean(resolveCurrentNoteSession());
   const notifyConversationHistoryChanged = () => {
     try {
       hooks?.onConversationHistoryChanged?.();
@@ -1812,60 +1811,6 @@ export function setupHandlers(
       await leaveWebChatMode({ restoreConversation: false });
       if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
     }
-    const noteSession = resolveCurrentNoteSession();
-    if (noteSession) {
-      // A note lists only its own runtime's chats, so no history row of
-      // another runtime can ask to open here.
-      if (options?.target) return false;
-      const resolvedNextSystem = resolveNoteFocusSystemSwitch({
-        nextSystem,
-        codexAvailable: isRuntimeModeAvailable("codex"),
-        claudeAvailable: isRuntimeModeAvailable("claude_code"),
-        antigravityAvailable: isRuntimeModeAvailable("antigravity"),
-      });
-      if (!resolvedNextSystem) return false;
-      if (resolvedNextSystem === getConversationSystem()) return true;
-      persistDraftInputForCurrentConversation();
-      const nextKey = resolveConversationKeyForNoteFocus(item, {
-        conversationSystem: resolvedNextSystem,
-      });
-      if (!nextKey) return false;
-      const nextItem = createNoteConversationItem(
-        item,
-        resolvedNextSystem,
-        nextKey,
-      );
-      if (
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-note-provider",
-          ownershipLease,
-        )
-      )
-        return false;
-      item = nextItem;
-      panelChoices.setConversationSystem(resolvedNextSystem);
-      currentConversationSystem = resolvedNextSystem;
-      syncConversationIdentity();
-      syncQueuedFollowUpRegistration();
-      if (resolvedNextSystem === "claude_code") {
-        warmClaudeModeCaches();
-      }
-      updateRuntimeModeButton();
-      updateRuntimeSwitchControls();
-      if (options?.forceFresh === true) {
-        await createAndSwitchPaperConversation(true);
-        return true;
-      }
-      await ensureConversationLoaded(item, { body });
-      restoreDraftInputForCurrentConversation();
-      refreshChatPreservingScroll();
-      resetComposePreviewUI();
-      updateModelButton();
-      updateReasoningButton();
-      return true;
-    }
     if (nextSystem === getConversationSystem()) return true;
     const libraryID = getCurrentLibraryID();
     if (!libraryID) return false;
@@ -2085,12 +2030,6 @@ export function setupHandlers(
     void refreshGlobalHistoryHeader();
     return true;
   };
-  const resolveCurrentNoteParentItem = (): Zotero.Item | null => {
-    const noteSession = resolveCurrentNoteSession();
-    if (!noteSession?.parentItemId) return null;
-    const parentItem = Zotero.Items.get(noteSession.parentItemId) || null;
-    return parentItem?.isRegularItem?.() ? parentItem : null;
-  };
   const resolvePaperChatBaseItem = (
     candidate: Zotero.Item | null | undefined,
   ): Zotero.Item | null => {
@@ -2105,8 +2044,6 @@ export function setupHandlers(
     return resolvePaperChatSourceItem(resolvedFromContext);
   };
   const resolveCurrentPaperBaseItem = (): Zotero.Item | null => {
-    const noteSession = resolveCurrentNoteSession();
-    if (noteSession) return resolveConversationBaseItem(item);
     const resolvedBaseItem = chooseCurrentPaperBaseItemForMode({
       isGlobalMode: isGlobalMode(),
       liveRawBaseItem: resolvePaperChatBaseItem(resolveLiveRawPanelItem()),
@@ -2141,7 +2078,6 @@ export function setupHandlers(
   const syncChatModeTabs = () => {
     const state = resolveSidebarChatModeToggleState({
       isGlobalMode: Boolean(item) && isGlobalMode(),
-      isNoteSession: isNoteSession(),
       isWebChat: panelRoot.dataset.webchatMode === "true",
     });
     const paperLabel = t(state.paperTabLabel);
@@ -2191,22 +2127,11 @@ export function setupHandlers(
     }
     const previousConversationKey = conversationKey;
     conversationKey = item ? getConversationKey(item) : null;
-    if (
-      resolveCurrentNoteSession() &&
-      previousConversationKey &&
-      conversationKey
-    ) {
-      copyNoteEditingSelectedTextContext({
-        fromConversationKey: previousConversationKey,
-        toConversationKey: conversationKey,
-      });
-    }
     activeContextPanels.set(body, () => item);
     void retainClaudeRuntimeForBody(body, item);
     if ((body as HTMLElement).dataset?.standalone === "true") {
       activeContextPanelRawItems.set(body, item || null);
     }
-    const noteSession = resolveCurrentNoteSession();
     panelRoot.dataset.itemId =
       Number.isFinite(conversationKey) && (conversationKey as number) > 0
         ? `${conversationKey}`
@@ -2216,8 +2141,7 @@ export function setupHandlers(
     const mode: "global" | "paper" | null = item
       ? resolveDisplayConversationKind(item)
       : null;
-    panelRoot.dataset.conversationKind =
-      noteSession?.conversationKind || mode || "";
+    panelRoot.dataset.conversationKind = mode || "";
     currentConversationSystem = resolvePreferredConversationSystem({
       item,
       preferredSystem: currentConversationSystem,
@@ -2225,23 +2149,12 @@ export function setupHandlers(
     });
     panelRoot.dataset.conversationSystem = currentConversationSystem;
     syncQueuedFollowUpRegistration();
-    const currentBasePaperItemID = noteSession
-      ? noteSession.parentItemId || 0
-      : mode === "paper"
-        ? Number(resolveCurrentPaperBaseItem()?.id || 0)
-        : 0;
+    const currentBasePaperItemID =
+      mode === "paper" ? Number(resolveCurrentPaperBaseItem()?.id || 0) : 0;
     panelRoot.dataset.basePaperItemId =
       Number.isFinite(currentBasePaperItemID) && currentBasePaperItemID > 0
         ? `${Math.floor(currentBasePaperItemID)}`
         : "";
-    panelRoot.dataset.noteKind = noteSession?.noteKind || "";
-    panelRoot.dataset.noteId = noteSession?.noteId
-      ? `${noteSession.noteId}`
-      : "";
-    panelRoot.dataset.noteTitle = noteSession?.title || "";
-    panelRoot.dataset.noteParentItemId = noteSession?.parentItemId
-      ? `${noteSession.parentItemId}`
-      : "";
     if (historyNewBtn) {
       historyNewBtn.style.display = "";
     }
@@ -2252,7 +2165,6 @@ export function setupHandlers(
       item &&
       libraryID > 0 &&
       mode &&
-      !noteSession &&
       // A side chat's ephemeral conversation is never remembered.
       !isEphemeralConversationKey(Number(conversationKey))
     ) {
@@ -2263,10 +2175,20 @@ export function setupHandlers(
       // standalone window's writes stay in its own slots.
       const surface = selectionSurface();
       const runtimeSystem = getRuntimeConversationSystem();
+      // A standalone note has no paper, so its Library chat is no choice of
+      // the user's: the mode the next paper opens in stays as it was.
+      const rawPanelItemNow = resolveLiveRawPanelItem();
+      const modeIsChosen = !(
+        (rawPanelItemNow as any)?.isNote?.() &&
+        !resolveNoteEditingParentItem(rawPanelItemNow)
+      );
+      const rememberChosenMode = (system: ConversationSystem) => {
+        if (modeIsChosen) rememberMode(system, libraryID, mode, { surface });
+      };
       if (runtimeSystem && usesExternalTurnHost(runtimeSystem)) {
-        rememberMode(runtimeSystem, libraryID, mode, { surface });
+        rememberChosenMode(runtimeSystem);
       } else if (isCodexConversationSystem()) {
-        rememberMode("codex", libraryID, mode, { surface });
+        rememberChosenMode("codex");
         if (mode === "global") {
           remember(
             { system: "codex", libraryID, kind: "global", surface },
@@ -2291,7 +2213,7 @@ export function setupHandlers(
           );
         }
       } else {
-        rememberMode("upstream", libraryID, mode, { surface });
+        rememberChosenMode("upstream");
         if (mode === "global") {
           remember(
             { system: "upstream", libraryID, kind: "global", surface },
@@ -2333,7 +2255,7 @@ export function setupHandlers(
       // Its label is static "Conversation history" — no text update needed.
     }
     syncChatModeTabs();
-    if (inputBox && !noteSession) {
+    if (inputBox) {
       inputBox.placeholder =
         mode === "global"
           ? t("Ask anything... Type / for actions, @ to add papers")
@@ -2343,7 +2265,6 @@ export function setupHandlers(
     updateRuntimeSwitchControls();
     if (
       item &&
-      !noteSession &&
       previousConversationKey &&
       conversationKey &&
       conversationKey !== previousConversationKey &&
@@ -2797,7 +2718,6 @@ export function setupHandlers(
         isPanelOperationLeaseCurrent(lease) &&
         requireCurrentPanelOwnership(body, ownedItem, `${operation}-commit`);
     },
-    resolveActiveNoteSession,
     closeResponseMenu,
     closePromptMenu,
     closeExportMenu,
@@ -3417,19 +3337,6 @@ export function setupHandlers(
     panelItemOverride?: Zotero.Item | null,
   ): ResolvedContextSource | null => {
     if (!item) return null;
-    const noteSession = resolveCurrentNoteSession();
-    if (noteSession?.noteKind === "standalone") return null;
-    if (noteSession?.noteKind === "item") {
-      const parentItem = resolveCurrentNoteParentItem();
-      if (!parentItem) return null;
-      const activeReaderAttachment = getActiveContextAttachmentFromTabs();
-      if (activeReaderAttachment?.parentID === parentItem.id) {
-        return resolveContextSourceItem(activeReaderAttachment);
-      }
-      // A note chat attaches its paper as a paper chat does (a removable
-      // chip), not only while the reader shows that paper.
-      return resolveContextSourceItem(parentItem);
-    }
     if (isGlobalMode()) return null;
     const sourceItem =
       panelItemOverride === undefined
@@ -3460,8 +3367,12 @@ export function setupHandlers(
     return null;
   };
 
+  /** The user removed the paper chip beside an open child note. */
+  const isAutoLoadedPaperRemoved = () =>
+    isOpenNotePaperRemoved(Number(conversationKey || 0));
+
   const resolveAutoLoadedPaperContext = (): PaperContextRef | null => {
-    if (isGlobalMode()) {
+    if (isGlobalMode() || isAutoLoadedPaperRemoved()) {
       panelRoot.dataset.contextItemId = "";
       return null;
     }
@@ -3481,7 +3392,7 @@ export function setupHandlers(
   const resolveAutoLoadedContextSourceAsync =
     async (): Promise<ResolvedContextSource | null> => {
       if (!item) return null;
-      if (isGlobalMode()) {
+      if (isGlobalMode() || isAutoLoadedPaperRemoved()) {
         panelRoot.dataset.contextItemId = "";
         return null;
       }
@@ -4891,6 +4802,8 @@ export function setupHandlers(
       if (autoLoadedPaperContext) {
         appendPaperChip(ownerDoc, paperPreviewList, autoLoadedPaperContext, {
           autoLoaded: true,
+          // Beside an open child note, the paper can be taken out of the chat.
+          removable: canRemoveOpenNotePaper(Number(conversationKey || 0)),
           fullText: isPaperContextFullTextMode(
             resolvePaperContextNextSendMode(itemId, autoLoadedPaperContext),
           ),
@@ -5729,7 +5642,6 @@ export function setupHandlers(
     isClaudeConversationSystem,
     isCodexConversationSystem,
     isRuntimeConversationSystem,
-    isNoteSession,
     isGlobalMode,
     isPaperMode,
     isWebChatMode,
@@ -5782,7 +5694,7 @@ export function setupHandlers(
       resolveUnifiedHistorySystems({
         activeSystem: getConversationSystem(),
         runtimeEnabled: mapRuntimeConversationSystems(isRuntimeModeAvailable),
-        singleSystem: isSidePanel || isNoteSession(),
+        singleSystem: isSidePanel,
       }),
     isRuntimeSystemSwitchInFlight: () => runtimeSystemSwitchInFlight,
     openHistoryEntryInSystem: (system, target) =>
@@ -7675,14 +7587,12 @@ export function setupHandlers(
         kind: kindOrGlobal(currentKind),
         libraryID: getCurrentLibraryID(),
         basePaperItemID: Number(currentBasePaper?.id || 0),
-        isNote: isNoteSession(),
       },
       next: {
         system: resolveConversationSystemForItem(nextItem) || "upstream",
         kind: kindOrGlobal(nextKind),
         libraryID: Number(nextItem.libraryID || 0),
         basePaperItemID: Number(nextBasePaper?.id || 0),
-        isNote: Boolean(resolveActiveNoteSession(nextItem)),
       },
     });
   };
@@ -7729,7 +7639,7 @@ export function setupHandlers(
     },
     applyResolvedClaudeEffort: applyClaudeResolvedReasoningDisplay,
     switchToPaperItem: (nextItem, nextBasePaperItem, rebuild) => {
-      // Only the plain paper-chat case moves in place. Notes, WebChat, the
+      // Only the plain paper-chat case moves in place. WebChat, the
       // standalone window, an open inline edit, a runtime switch in flight,
       // or a change of mode or runtime all keep the full remount.
       if (
@@ -7740,11 +7650,9 @@ export function setupHandlers(
         !panelRoot.isConnected ||
         panelRoot.dataset.ownershipBlocked ||
         !isPaperMode() ||
-        isNoteSession() ||
         isWebChatModeActive() ||
         runtimeSystemSwitchInFlight ||
         getInlineEditTarget(body) ||
-        resolveActiveNoteSession(nextItem) ||
         resolveDisplayConversationKind(nextItem) !== "paper" ||
         (resolveConversationSystemForItem(nextItem) || "upstream") !==
           currentConversationSystem
@@ -7924,7 +7832,6 @@ export function setupHandlers(
     startConversationWithTurns: async (input) => {
       const refusal = seedConversationRefusal({
         panelAlive: !setupHandlersCleaned && Boolean(item),
-        noteSession: isNoteSession(),
         runtimeSwitchInFlight: runtimeSystemSwitchInFlight,
         webChat: isWebChatModeActive(),
         answering: item ? isRequestPending(getConversationKey(item)) : false,
@@ -8922,7 +8829,7 @@ export function setupHandlers(
     autoLockGlobalChat: () => {
       if (isRuntimeConversationSystem()) return;
       if (isStandaloneSelectionSurface()) return;
-      if (!item || !isGlobalMode() || isNoteSession()) return;
+      if (!item || !isGlobalMode()) return;
       const ck = conversationKey;
       if (ck === null) return;
       const libraryID = getCurrentLibraryID();
@@ -9914,6 +9821,11 @@ export function setupHandlers(
     getItem: () => item,
     getTextContextConversationKey,
     resolveAutoLoadedPaperContext,
+    removeAutoLoadedPaperContext: () => {
+      if (!removeOpenNotePaper(Number(conversationKey || 0))) return false;
+      clearAutoLoadedContextSnapshot();
+      return true;
+    },
     getManualPaperContextsForItem,
     resolvePaperContentSourceMode,
     resolvePaperContextNextSendMode,
@@ -9987,7 +9899,7 @@ export function setupHandlers(
           prepareItemsAsDefaultContextTarget: isStandalonePanel
             ? hooks?.prepareItemsAsDefaultContextTarget
             : async () => {
-                if (isNoteSession() || isWebChatMode()) return false;
+                if (isWebChatMode()) return false;
                 const lease = capturePanelOperationLease(body);
                 const libraryID = getCurrentLibraryID();
                 if (!lease || !libraryID) return false;

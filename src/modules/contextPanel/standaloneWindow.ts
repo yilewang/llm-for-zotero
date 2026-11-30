@@ -23,9 +23,7 @@ import {
   resolveRememberedGlobalPanelItem,
   resolveConversationBaseItem,
   resolvePaperChatSourceItem,
-  resolveActiveNoteSession,
   resolvePreferredConversationSystem,
-  resolveNoteFocusSystemSwitch,
   resolveShortcutMode,
   createGlobalPortalItem,
   createPaperPortalItem,
@@ -916,11 +914,7 @@ export function openStandaloneChat(options?: {
     initialMode === "paper"
       ? resolvedSourceState.item || initialBasePaperItem
       : null;
-  const initialNoteSession = resolveActiveNoteSession(resolvedSourceState.item);
-  // A note session comes from a mounted note item, so the item is set.
-  const initialMountedItem = initialNoteSession
-    ? (resolvedSourceState.item as Zotero.Item)
-    : initialPaperItem || globalPortalItem;
+  const initialMountedItem = initialPaperItem || globalPortalItem;
 
   // Set flag BEFORE openDialog — keeps isStandaloneWindowActive() true
   // throughout the entire openDialog + load cycle.
@@ -1514,11 +1508,7 @@ function openChatWindowInstance(
       ) as HTMLButtonElement;
       paperTab.className = "llm-standalone-tab";
       paperTab.type = "button";
-      paperTab.textContent = t(
-        resolveStandalonePaperTabLabel({
-          isNoteSession: Boolean(resolveActiveNoteSession(activeItem)),
-        }),
-      );
+      paperTab.textContent = t(resolveStandalonePaperTabLabel());
       paperTab.dataset.tab = "paper";
 
       const openTab = doc.createElementNS(
@@ -2083,7 +2073,6 @@ function openChatWindowInstance(
         paperTab.textContent = t(
           resolveStandalonePaperTabLabel({
             isWebChat: isInWebChatMode,
-            isNoteSession: Boolean(resolveActiveNoteSession(activeItem)),
           }),
         );
       };
@@ -2139,16 +2128,6 @@ function openChatWindowInstance(
         paperItemID?: number;
       }): TornChatIdentity | null => {
         if (cancelled || newWin.closed || isInWebChatMode) return null;
-        // A note session lists and shows the note's own chats.
-        if (resolveActiveNoteSession(activeItem)) return null;
-        // A paper's list also holds its notes' chats; they never tear off.
-        if (
-          candidate.kind === "paper" &&
-          (
-            Zotero.Items.get(Number(candidate.paperItemID || 0)) || null
-          )?.isNote?.()
-        )
-          return null;
         const key = Math.floor(Number(candidate.conversationKey || 0));
         if (!Number.isFinite(key) || key <= 0) return null;
         if (
@@ -3431,7 +3410,7 @@ function openChatWindowInstance(
           runtimeEnabled: mapRuntimeConversationSystems(
             isRuntimeConversationSystemEnabled,
           ),
-          singleSystem: Boolean(resolveActiveNoteSession(activeItem)),
+          singleSystem: false,
         });
 
       // Agent / Codex / Claude sections: their order, which are folded, each
@@ -6054,67 +6033,6 @@ function openChatWindowInstance(
           await currentChatHooks?.leaveWebChatMode?.();
           if (switchSeq !== systemSwitchSeq || cancelled || newWin.closed)
             return;
-        }
-        const activeNoteSession = resolveActiveNoteSession(activeItem);
-        const activeNoteItem = activeNoteSession ? activeItem : null;
-        if (activeNoteSession && activeNoteItem) {
-          const resolvedNextSystem = resolveNoteFocusSystemSwitch({
-            nextSystem,
-            codexAvailable: isCodexAppServerModeEnabled(),
-            claudeAvailable: getClaudeCodeModeEnabled(),
-            antigravityAvailable: isAntigravityModeEnabled(),
-          });
-          if (!resolvedNextSystem) return;
-          if (resolvedNextSystem === currentConversationSystem) return;
-          // The window's backend is its own; the sidebar keeps the saved one.
-          surfaceChoices.conversationSystem.set(
-            resolvedNextSystem,
-            windowSurface,
-          );
-          currentConversationSystem = resolvedNextSystem;
-          if (options?.forceFresh === true) {
-            if (activeNoteSession.conversationKind === "global") {
-              const newKey =
-                await resolveFreshStandaloneGlobalConversation(true);
-              if (switchSeq !== systemSwitchSeq || !newKey) return;
-              await touchStandaloneEmptyDraftActivity(newKey, "global");
-              if (switchSeq !== systemSwitchSeq) return;
-              const libraryID = activeNoteSession.libraryID;
-              rememberStandaloneGlobalConversation(
-                resolvedNextSystem,
-                libraryID,
-                newKey,
-                windowSurface,
-              );
-              activeConversationKey = newKey;
-            } else {
-              const paperItem =
-                currentBasePaperItem ||
-                resolveConversationBaseItem(activeNoteItem);
-              const { conversationKey: newKey } =
-                await resolveStandalonePaperConversation(true, paperItem);
-              if (switchSeq !== systemSwitchSeq || !newKey || !paperItem)
-                return;
-              await touchStandaloneEmptyDraftActivity(newKey, "paper");
-              if (switchSeq !== systemSwitchSeq) return;
-              const libraryID = getLibraryIDForPaperItem(paperItem);
-              const paperItemID = Number(paperItem.id || 0);
-              rememberStandalonePaperConversation(
-                resolvedNextSystem,
-                libraryID,
-                paperItemID,
-                newKey,
-                windowSurface,
-              );
-              activeConversationKey = newKey;
-            }
-          }
-          if (switchSeq !== systemSwitchSeq || cancelled || newWin.closed)
-            return;
-          activeConversationKey = getConversationKey(activeNoteItem);
-          mountChatPanel(activeNoteItem);
-          scheduleStandaloneSidebarRender();
-          return;
         }
         const currentSystem = currentConversationSystem;
         if (nextSystem === currentSystem) return;

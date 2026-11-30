@@ -38,9 +38,6 @@ import {
   prependNativeSkillMention,
   resolveSkillDirectiveText,
 } from "../../../../agent/skills";
-import { buildNoteEditingTurnContext } from "../../noteEditing";
-import { resolveNoteEditingScope } from "../../../../services/notes/scope";
-import { readNoteSnapshot } from "../../../../services/notes/noteSnapshot";
 
 type StatusLevel = "ready" | "warning" | "error";
 
@@ -930,12 +927,6 @@ export function createSendFlowController(deps: SendFlowControllerDeps): {
         await deps.retainClaudeRuntime?.(deps.body, item);
         if (!requestIsActive()) return;
       }
-      const activeNoteScope = resolveNoteEditingScope(item);
-      const activeNoteContext = buildNoteEditingTurnContext({
-        scope: activeNoteScope,
-        snapshot: readNoteSnapshot(item),
-      }).activeNoteContext;
-      if (!requestIsActive()) return;
       let webchatSendOutcome: "success" | "failed" | "cancelled" | null = null;
       const sendTask = deps.sendQuestion({
         body: deps.body,
@@ -973,9 +964,7 @@ export function createSendFlowController(deps: SendFlowControllerDeps): {
         selectedTextNoteContexts: selectedTexts.length
           ? selectedTextNoteContexts
           : undefined,
-        activeNoteContext,
         conversationKey: textContextConversationKey,
-        conversationKind: activeNoteScope?.conversationKind,
         paperContexts: selectedPaperContexts,
         pdfPaperContexts: pdfModePaperContexts,
         fullTextPaperContexts,
