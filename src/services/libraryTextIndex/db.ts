@@ -93,21 +93,13 @@ const SCHEMA_SQL = [
      next_attempt_at INTEGER NOT NULL DEFAULT 0,
      last_error TEXT
    )`,
-  `CREATE TABLE IF NOT EXISTS vector_documents (
-     attachment_id INTEGER NOT NULL,
-     namespace TEXT NOT NULL,
-     dims INTEGER NOT NULL,
-     chunk_count INTEGER NOT NULL,
-     path TEXT NOT NULL,
-     source_fingerprint TEXT NOT NULL,
-     indexed_at INTEGER NOT NULL,
-     PRIMARY KEY (attachment_id, namespace)
-   )`,
 ];
 const TABLES = [
   "postings",
   "document_tokenizer",
   "chunks",
+  // No longer created; listed so a schema rebuild drops it from an index
+  // made while the vector stage existed.
   "vector_documents",
   "queue",
   "documents",
