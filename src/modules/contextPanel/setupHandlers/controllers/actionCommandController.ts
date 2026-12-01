@@ -95,7 +95,6 @@ type ActionCommandControllerDeps = {
   getActiveActionToken: () => ActiveActionToken | null;
   persistDraftInputForCurrentConversation: () => void;
   shouldRenderDynamicSlashMenu: () => boolean;
-  shouldRenderSkillSlashMenu: () => boolean;
   isWebChatMode: () => boolean;
   /** The panel's runtime, or null for the plugin's own systems. */
   getRuntimeConversationSystem: () => RuntimeConversationSystem | null;
@@ -362,7 +361,7 @@ export function createActionCommandController(
     if (trigger === "$") {
       clearAgentSlashItems();
       setBaseSlashItemsVisible(false);
-      if (deps.shouldRenderSkillSlashMenu()) {
+      if (deps.shouldRenderDynamicSlashMenu()) {
         renderSkillsInSlashMenu(query);
       } else {
         clearSkillSlashItems();
@@ -376,11 +375,7 @@ export function createActionCommandController(
       return;
     }
     renderAgentActionsInSlashMenu(query);
-    if (deps.shouldRenderSkillSlashMenu()) {
-      renderSkillsInSlashMenu(query);
-    } else {
-      clearSkillSlashItems();
-    }
+    renderSkillsInSlashMenu(query);
   };
 
   const scheduleActionPickerTrigger = () => {
@@ -403,7 +398,7 @@ export function createActionCommandController(
       closeSlashMenu();
       return;
     }
-    if (token.trigger === "$" && !deps.shouldRenderSkillSlashMenu()) {
+    if (token.trigger === "$" && !deps.shouldRenderDynamicSlashMenu()) {
       closeSlashMenu();
       return;
     }

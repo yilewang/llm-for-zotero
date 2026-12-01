@@ -339,6 +339,9 @@ function isToolExposedByGroup(name: string): boolean {
  * Tools a client should load up front. Claude Code otherwise defers every
  * MCP tool behind its tool search, so a paper or library question spends one
  * extra model round loading the core reading/discovery tools before it can act.
+ * load_skill is among them because the standing skill inventory tells the
+ * model to call it: deferred, Claude Code answered a request the inventory
+ * matched without loading the skill (live probe, 2026-12-01).
  */
 const MCP_ALWAYS_LOADED_TOOL_NAMES = new Set<string>([
   "paper_read",
@@ -346,6 +349,7 @@ const MCP_ALWAYS_LOADED_TOOL_NAMES = new Set<string>([
   "library_retrieve",
   "library_read",
   "paper_digest",
+  "load_skill",
 ]);
 /**
  * The characters of one result Claude Code keeps in its model's context for

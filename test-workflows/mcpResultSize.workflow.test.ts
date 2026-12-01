@@ -299,7 +299,7 @@ describe("workflow: MCP tool result size", function () {
         { "anthropic/maxResultSizeChars": claudeChars },
         "context_read",
       );
-      for (const name of ["library_read", "paper_digest"]) {
+      for (const name of ["library_read", "paper_digest", "load_skill"]) {
         if (name in meta) {
           assert.deepEqual(meta[name], { "anthropic/alwaysLoad": true }, name);
         }
@@ -312,6 +312,7 @@ describe("workflow: MCP tool result size", function () {
             "library_search",
             "library_read",
             "paper_digest",
+            "load_skill",
             "context_read",
           ].includes(name)
         )

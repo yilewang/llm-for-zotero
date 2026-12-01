@@ -1,8 +1,5 @@
 import type { ConversationSystem } from "../../shared/types";
-import {
-  isRuntimeConversationSystem,
-  type RuntimeConversationSystem,
-} from "../../core/conversations/conversationSystems";
+import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import type { ChatRuntimeMode } from "./types";
 
 export type SlashActionChatMode = "paper" | "library";
@@ -33,6 +30,12 @@ export function getBaseSlashMenuItems(
       ];
 }
 
+/**
+ * Whether the agent slash menu (agent actions and the skill list) shows: on
+ * every agent turn, which includes every external runtime. A picked skill
+ * reaches each runtime's turn as `forcedSkillIds`: the activeSkills block
+ * (turnPromptBlocks.ts), or Codex's native skill input.
+ */
 export function shouldRenderDynamicSlashMenu(params: {
   itemPresent?: boolean;
   isWebChat?: boolean;
@@ -42,25 +45,4 @@ export function shouldRenderDynamicSlashMenu(params: {
   if (params.itemPresent === false || params.isWebChat) return false;
   if (params.runtimeMode === "agent") return true;
   return isRuntimeConversationSystem(params.conversationSystem);
-}
-
-/** Whether each external runtime shows the skill slash menu, in any mode. */
-const RUNTIME_SKILL_SLASH_MENU: Record<RuntimeConversationSystem, boolean> = {
-  claude_code: false,
-  codex: true,
-  // Antigravity skills are not wired yet (Phase 4+); no skill menu.
-  antigravity: false,
-};
-
-export function shouldRenderSkillSlashMenu(params: {
-  itemPresent?: boolean;
-  isWebChat?: boolean;
-  runtimeMode?: ChatRuntimeMode | string | null;
-  conversationSystem?: ConversationSystem | string | null;
-}): boolean {
-  if (params.itemPresent === false || params.isWebChat) return false;
-  if (isRuntimeConversationSystem(params.conversationSystem)) {
-    return RUNTIME_SKILL_SLASH_MENU[params.conversationSystem];
-  }
-  return params.runtimeMode === "agent";
 }

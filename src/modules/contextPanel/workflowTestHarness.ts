@@ -32,7 +32,11 @@ import { exerciseCodexApprovalFailClosed } from "./codexApprovalReplay";
 import { exerciseCodexLivePermissionMode } from "./codexLiveModeReplay";
 import { exerciseInterruptedLegacyContract } from "./interruptedContractReplay";
 import { exercisePlanHistoryReplay } from "./planHistoryReplay";
-import { readBuiltinSkillFiles, runUserSkillsInit } from "./userSkillsReplay";
+import {
+  readBuiltinSkillFiles,
+  reloadUserSkills,
+  runUserSkillsInit,
+} from "./userSkillsReplay";
 import { deliverPendingPlanDocumentMessage } from "../../agent/documents/publication";
 import {
   exerciseStreamingReplay,
@@ -6157,6 +6161,67 @@ async function openAtPickerInPanel(
 }
 
 /** Clears the composer so the @ picker closes. */
+async function openSlashMenuInPanel(
+  panelId: string,
+  input: { text: string; pickSkillId?: string },
+): Promise<{
+  open: boolean;
+  skillIds: string[];
+  rows: string[];
+  commandChip: string;
+}> {
+  assertWorkflowTestEnabled();
+  const body = getPanel(panelId).body as HTMLElement;
+  const composer = body.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!composer) throw new Error("Workflow panel composer was not rendered");
+  const win = body.ownerDocument.defaultView;
+  composer.focus();
+  composer.value = input.text;
+  composer.setSelectionRange(composer.value.length, composer.value.length);
+  composer.dispatchEvent(new (win?.Event ?? Event)("input", { bubbles: true }));
+  await Zotero.Promise.delay(250);
+  const menu = body.querySelector("#llm-slash-menu") as HTMLElement | null;
+  const skillRows = Array.from(
+    menu?.querySelectorAll(
+      "button.llm-action-picker-item[data-slash-skill-item]",
+    ) || [],
+  ) as HTMLButtonElement[];
+  const open = Boolean(menu && win?.getComputedStyle(menu)?.display !== "none");
+  const skillIds = skillRows.map((row) =>
+    (row.querySelector(".llm-action-picker-title")?.textContent || "").trim(),
+  );
+  const list = menu?.querySelector(".llm-action-picker-list");
+  const rows = (Array.from(list?.children || []) as HTMLElement[])
+    .filter((row) => win?.getComputedStyle(row)?.display !== "none")
+    .map((row) => {
+      if (row.classList.contains("llm-slash-menu-section"))
+        return `section:${(row.textContent || "").trim()}`;
+      if (row.hasAttribute("data-slash-skill-item"))
+        return `skill:${(row.querySelector(".llm-action-picker-title")?.textContent || "").trim()}`;
+      if (row.hasAttribute("data-slash-base-item")) return "base";
+      return "item";
+    });
+  let commandChip = "";
+  if (input.pickSkillId) {
+    const row = skillRows.find(
+      (candidate) =>
+        (
+          candidate.querySelector(".llm-action-picker-title")?.textContent || ""
+        ).trim() === input.pickSkillId,
+    );
+    if (!row) throw new Error(`Skill row ${input.pickSkillId} was not shown`);
+    row.click();
+    await Zotero.Promise.delay(150);
+    const chipRow = body.querySelector("#llm-command-row");
+    commandChip = chipRow?.hasAttribute("data-active")
+      ? (body.querySelector("#llm-command-row-badge")?.textContent || "").trim()
+      : "";
+  }
+  return { open, skillIds, rows, commandChip };
+}
+
 async function closeAtPickerInPanel(panelId: string): Promise<void> {
   assertWorkflowTestEnabled();
   const body = getPanel(panelId).body as HTMLElement;
@@ -12910,6 +12975,7 @@ export function installWorkflowTestHarness(targetAddon: {
         { RUNTIME_CONVERSATION_SYSTEMS },
         { allocateEphemeralPaperConversationKey },
         notesDirectory,
+        { getMatchedSkillIds },
       ] = await Promise.all([
         import("../../agent/context/turnPromptBlocks"),
         import("../../agent/model/messageBuilder"),
@@ -12920,6 +12986,7 @@ export function installWorkflowTestHarness(targetAddon: {
         import("../../core/conversations/conversationSystems"),
         import("../../shared/conversationKeySpace"),
         import("../../utils/notesDirectoryConfig"),
+        import("../../agent/skills"),
       ]);
       const savedNotesPath = notesDirectory.getNotesDirectoryPath();
       if (input.notesDirectoryPath !== undefined) {
@@ -12966,8 +13033,15 @@ export function installWorkflowTestHarness(targetAddon: {
           clarificationHistory: input.clarificationHistory,
           systemPrompt: input.systemPrompt,
           userMemory: input.userMemory,
+          forcedSkillIds: input.forcedSkillIds,
         });
-        const rendered = await renderAgentPromptEnvelope(request, [], []);
+        // The original agent's matched skills are the picked ones, as its
+        // runtime resolves them (getMatchedSkillIds with no stored plan).
+        const rendered = await renderAgentPromptEnvelope(
+          request,
+          [],
+          getMatchedSkillIds(request, []),
+        );
         const runtimes = {} as Record<
           (typeof RUNTIME_CONVERSATION_SYSTEMS)[number],
           import("./workflowTestTypes").RuntimePromptParityRuntime
@@ -13298,6 +13372,10 @@ export function installWorkflowTestHarness(targetAddon: {
     runUserSkillsInit: () => {
       assertWorkflowTestEnabled();
       return runUserSkillsInit();
+    },
+    reloadUserSkills: () => {
+      assertWorkflowTestEnabled();
+      return reloadUserSkills();
     },
     readBuiltinSkillFiles: () => {
       assertWorkflowTestEnabled();
@@ -13724,6 +13802,7 @@ export function installWorkflowTestHarness(targetAddon: {
     pickPastConversationInPanel,
     openAtPickerInPanel,
     closeAtPickerInPanel,
+    openSlashMenuInPanel,
     attachPastChatAsAgentInPanel,
     togglePanelRuntime,
     pickPanelRuntimesRapidly,

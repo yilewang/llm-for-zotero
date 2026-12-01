@@ -184,7 +184,13 @@ export function renderAgentActionsInSlashMenu(
   const ownerDoc = context.body.ownerDocument;
   const list = context.slashMenu?.querySelector(".llm-action-picker-list");
   if (!ownerDoc || !list) return;
-  const firstBase = list.firstChild;
+  // The menu reads top to bottom: this function's sections, the skills,
+  // then "Base actions" and the base items. A re-render (once a runtime's
+  // command list loads) can run while the skills already show, so each
+  // part is placed by what follows it, not by the list's first row.
+  const firstBase = list.querySelector("[data-slash-base-item]");
+  const beforeSkills =
+    list.querySelector("[data-slash-skill-item]") || firstBase;
   const mkAgentEl = (tag: string, className: string): HTMLElement => {
     const element = ownerDoc.createElement(tag);
     element.className = className;
@@ -203,7 +209,7 @@ export function renderAgentActionsInSlashMenu(
       const loading = mkAgentEl("div", "llm-slash-menu-section");
       loading.setAttribute("aria-hidden", "true");
       loading.textContent = commandSource.loadingText;
-      list.insertBefore(loading, firstBase);
+      list.insertBefore(loading, beforeSkills);
       void commandSource
         .refresh()
         .then(() => {
@@ -219,6 +225,7 @@ export function renderAgentActionsInSlashMenu(
         });
       const baseLabel = mkAgentEl("div", "llm-slash-menu-section");
       baseLabel.setAttribute("aria-hidden", "true");
+      baseLabel.setAttribute("data-slash-section", "base");
       baseLabel.textContent = t("Base actions");
       list.insertBefore(baseLabel, firstBase);
       return;
@@ -234,7 +241,7 @@ export function renderAgentActionsInSlashMenu(
       const section = mkAgentEl("div", "llm-slash-menu-section");
       section.setAttribute("aria-hidden", "true");
       section.textContent = commandSource.label;
-      list.insertBefore(section, firstBase);
+      list.insertBefore(section, beforeSkills);
       filtered.forEach((command) => {
         const button = mkAgentEl(
           "button",
@@ -257,11 +264,13 @@ export function renderAgentActionsInSlashMenu(
             inputSchema: { type: "object", properties: {} },
           });
         });
-        list.insertBefore(button, firstBase);
+        list.insertBefore(button, beforeSkills);
       });
     }
     const baseLabel = mkAgentEl("div", "llm-slash-menu-section");
     baseLabel.setAttribute("aria-hidden", "true");
+    // The skill section places itself before this label (renderSkillsInSlashMenu).
+    baseLabel.setAttribute("data-slash-section", "base");
     baseLabel.textContent = t("Base actions");
     list.insertBefore(baseLabel, firstBase);
     return;
@@ -288,7 +297,7 @@ export function renderAgentActionsInSlashMenu(
           t(action.description).toLowerCase().includes(query),
       )
     : allActions;
-  const baseAnchor = list.querySelector("[data-slash-base-item]") || null;
+  const baseAnchor = firstBase;
   const baseLabel = mkAgentEl("div", "llm-slash-menu-section");
   baseLabel.setAttribute("aria-hidden", "true");
   baseLabel.setAttribute("data-slash-section", "base");
@@ -334,7 +343,9 @@ export function renderAgentActionsInSlashMenu(
   const agentLabel = mkAgentEl("div", "llm-slash-menu-section");
   agentLabel.setAttribute("aria-hidden", "true");
   agentLabel.textContent = t("Agent actions");
-  list.insertBefore(agentLabel, baseLabel);
+  const agentAnchor =
+    list.querySelector("[data-slash-skill-item]") || baseLabel;
+  list.insertBefore(agentLabel, agentAnchor);
   filtered.forEach((action) => {
     const button = mkAgentEl(
       "button",
@@ -374,6 +385,6 @@ export function renderAgentActionsInSlashMenu(
       }
       context.insertCommandToken(action);
     });
-    list.insertBefore(button, baseLabel);
+    list.insertBefore(button, agentAnchor);
   });
 }

@@ -113,6 +113,8 @@ export type AntigravityTurnScenario = {
   retry?: boolean;
   /** Past chats attached to the turn ("Add past conversation"). */
   attachedConversations?: AttachedConversationRef[];
+  /** Skills picked from the composer's slash menu for the turn. */
+  forcedSkillIds?: string[];
   /**
    * Sends the panel paper's PDF file with the turn, as the paper chip's
    * "PDF file" source does.
@@ -419,6 +421,9 @@ export async function exerciseAntigravityTurn(
           : {}),
         ...(scenario.attachedConversations
           ? { attachedConversations: scenario.attachedConversations }
+          : {}),
+        ...(scenario.forcedSkillIds
+          ? { forcedSkillIds: scenario.forcedSkillIds }
           : {}),
         ...(pdfPaperContexts ? { pdfPaperContexts, localDocuments } : {}),
         // As the composer's Antigravity entry sends the turn; Default is "".

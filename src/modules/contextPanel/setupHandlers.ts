@@ -296,10 +296,7 @@ import {
   filterManualPaperContextsAgainstAutoLoaded,
   resolveRuntimeModeForConversation,
 } from "./modeBehavior";
-import {
-  shouldRenderDynamicSlashMenu,
-  shouldRenderSkillSlashMenu,
-} from "./slashMenuBehavior";
+import { shouldRenderDynamicSlashMenu } from "./slashMenuBehavior";
 import { FULL_PDF_UNSUPPORTED_MESSAGE } from "./pdfSupportMessages";
 import { buildPaperKey } from "../../services/paperContent/pdfContext";
 import { ownerScopedPaperKey } from "../../shared/paperKey";
@@ -1075,13 +1072,6 @@ export function setupHandlers(
   };
   const shouldRenderDynamicSlashMenuForCurrentConversation = () =>
     shouldRenderDynamicSlashMenu({
-      itemPresent: Boolean(item),
-      isWebChat: isWebChatModeActive(),
-      runtimeMode: getCurrentRuntimeMode(),
-      conversationSystem: getConversationSystem(),
-    });
-  const shouldRenderSkillSlashMenuForCurrentConversation = () =>
-    shouldRenderSkillSlashMenu({
       itemPresent: Boolean(item),
       isWebChat: isWebChatModeActive(),
       runtimeMode: getCurrentRuntimeMode(),
@@ -8346,8 +8336,6 @@ export function setupHandlers(
     persistDraftInputForCurrentConversation,
     shouldRenderDynamicSlashMenu:
       shouldRenderDynamicSlashMenuForCurrentConversation,
-    shouldRenderSkillSlashMenu:
-      shouldRenderSkillSlashMenuForCurrentConversation,
     isWebChatMode,
     getRuntimeConversationSystem,
     getCurrentRuntimeMode,

@@ -32,6 +32,10 @@ import type { RuntimeConversationSystem } from "../../core/conversations/convers
 import { assertNeverConversationSystem } from "../../core/conversations/conversationSystems";
 import { AGENT_PERSONA_INSTRUCTIONS } from "../model/agentPersona";
 import { buildSkillInventory, getAllSkills } from "../skills";
+import type { AgentSkill } from "../skills";
+import { getSkillCustomizationNotice } from "../skills/managedBlock";
+import { SKILL_SCOPE_GUARD } from "../skills/scopeGuard";
+import { skillBodyForRuntime } from "../skills/runtimeSections";
 import {
   isSkillWithheldForEphemeralRequest,
   SIDE_CHAT_READ_ONLY_INSTRUCTION,
@@ -202,10 +206,9 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
     by: "Claude Code's own working directory",
   },
   toolGuidance: turn,
-  activeSkills: {
-    kind: "replaced",
-    by: "load_skill over Zotero MCP, chosen from the skill inventory",
-  },
+  // The skills the user picked from the slash menu; the model loads any
+  // other skill from the inventory with load_skill.
+  activeSkills: turn,
   paperContext: {
     kind: "transport",
     how: "prepareSinglePaperExternalContext on a fresh single-paper session; paper_read over Zotero MCP otherwise",
@@ -292,10 +295,9 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
     by: "agy's own working directory",
   },
   toolGuidance: turn,
-  activeSkills: {
-    kind: "replaced",
-    by: "load_skill over Zotero MCP, chosen from the skill inventory",
-  },
+  // The skills the user picked from the slash menu; the model loads any
+  // other skill from the inventory with load_skill.
+  activeSkills: turn,
   paperContext: {
     kind: "transport",
     how: "prepareSinglePaperExternalContext on a fresh single-paper session; paper_read over Zotero MCP otherwise",
@@ -456,6 +458,64 @@ export function renderSkillInventoryBlock(
       )
       .map(({ id, description }) => ({ id, description })),
   )}`;
+}
+
+function formatActiveSkillBlock(
+  skill: AgentSkill,
+  body: string,
+  activationSource: string,
+): string {
+  const customizationNotice = getSkillCustomizationNotice(skill.instruction);
+  const lines = [
+    `### Skill: ${skill.id}`,
+    customizationNotice || "",
+    `Description: ${skill.description || "No description provided."}`,
+    `Activation: ${activationSource}`,
+    "Instructions:",
+    body,
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+/**
+ * The full guidance of the skills active for this turn, as the original
+ * agent sends it. `runtime` names the external runtime that reads it, which
+ * keeps that runtime's sections of each body (runtimeSections.ts); the
+ * original agent passes none and reads no runtime section.
+ *
+ * A skill the user picked from the slash menu is active whatever its
+ * activation (a manual skill applies only this way), so this lists every
+ * matched skill the side-chat scope does not withhold.
+ */
+export function renderActiveSkillInstructions(
+  request: AgentRuntimeRequest,
+  matchedSkillIds: ReadonlyArray<string>,
+  runtime?: RuntimeConversationSystem,
+): string[] {
+  const blocks: string[] = [];
+  const activeSkillIds = new Set(matchedSkillIds);
+  const forcedSkillIds = new Set(request.forcedSkillIds || []);
+  for (const skill of getAllSkills()) {
+    if (!activeSkillIds.has(skill.id)) continue;
+    if (isSkillWithheldForEphemeralRequest(skill.id, request)) continue;
+    const body = skillBodyForRuntime(skill.instruction, runtime).trim();
+    if (!body) continue;
+    blocks.push(
+      formatActiveSkillBlock(
+        skill,
+        body,
+        forcedSkillIds.has(skill.id)
+          ? "explicit slash selection"
+          : "automatic match",
+      ),
+    );
+  }
+  if (!blocks.length) return [];
+  return [
+    "Active skills for this turn:",
+    `Apply the selected playbooks where relevant. Skills provide workflow guidance and never grant write authority. ${SKILL_SCOPE_GUARD}`,
+    ...blocks,
+  ];
 }
 
 export const SINGLE_PAPER_HINT =
@@ -738,7 +798,15 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
     workingDirectory: unrendered,
     toolGuidance: (_system, { toolGuidance }) =>
       renderToolGuidanceLines(toolGuidance).join("\n"),
-    activeSkills: unrendered,
+    // An external runtime routes no skills before the turn, so only the
+    // skills the user picked are active; each arrives whole, so it applies
+    // without a load_skill call.
+    activeSkills: (system, { request }) =>
+      renderActiveSkillInstructions(
+        request,
+        request.forcedSkillIds || [],
+        system,
+      ).join("\n\n"),
   };
 
 /** True for a text block that has a renderer for external runtimes. */

@@ -22,10 +22,6 @@ import {
   type AgentTurnMemory,
 } from "../store/conversationMemory";
 import { getAllSkills } from "../skills";
-import type { AgentSkill } from "../skills";
-import { getSkillCustomizationNotice } from "../skills/managedBlock";
-import { SKILL_SCOPE_GUARD } from "../skills/scopeGuard";
-import { skillBodyForRuntime } from "../skills/runtimeSections";
 import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import {
   SIDE_CHAT_READ_ONLY_INSTRUCTION,
@@ -57,6 +53,7 @@ import {
   renderToolGuidanceLines,
 } from "../tools/guidance";
 import {
+  renderActiveSkillInstructions,
   renderClarificationsBlock,
   renderSkillInventoryBlock,
   SINGLE_PAPER_HINT,
@@ -414,52 +411,6 @@ function buildSystemPrompt(sections: PromptSection[]): string {
     .join("\n\n");
 }
 
-function formatSkillGuidanceBlock(
-  skill: AgentSkill,
-  activationSource: string,
-): string {
-  const customizationNotice = getSkillCustomizationNotice(skill.instruction);
-  const lines = [
-    `### Skill: ${skill.id}`,
-    customizationNotice || "",
-    `Description: ${skill.description || "No description provided."}`,
-    `Activation: ${activationSource}`,
-    "Instructions:",
-    // The plugin's own Agent reads no runtime section (runtimeSections.ts).
-    skillBodyForRuntime(skill.instruction).trim(),
-  ];
-  return lines.filter(Boolean).join("\n");
-}
-
-function collectSkillGuidanceInstructions(
-  request: AgentRuntimeRequest,
-  matchedSkillIds: ReadonlyArray<string>,
-): string[] {
-  const blocks: string[] = [];
-  const activeSkillIds = new Set(matchedSkillIds);
-  const forcedSkillIds = new Set(request.forcedSkillIds || []);
-  for (const skill of getAllSkills()) {
-    if (!activeSkillIds.has(skill.id)) continue;
-    if (isSkillWithheldForEphemeralRequest(skill.id, request)) continue;
-    const instruction = skillBodyForRuntime(skill.instruction).trim();
-    if (!instruction) continue;
-    blocks.push(
-      formatSkillGuidanceBlock(
-        skill,
-        forcedSkillIds.has(skill.id)
-          ? "explicit slash selection"
-          : "automatic match",
-      ),
-    );
-  }
-  if (!blocks.length) return [];
-  return [
-    "Active skills for this turn:",
-    `Apply the selected playbooks where relevant. Skills provide workflow guidance and never grant write authority. ${SKILL_SCOPE_GUARD}`,
-    ...blocks,
-  ];
-}
-
 function buildTurnGuidanceBlock(instructions: string[]): string {
   const lines = instructions.map((entry) => entry.trim()).filter(Boolean);
   if (!lines.length) return "";
@@ -511,7 +462,7 @@ export async function renderAgentPromptEnvelope(
       : "",
     ...renderToolGuidanceLines(toolGuidanceInstructions),
   ];
-  const matchedSkillInstructions = collectSkillGuidanceInstructions(
+  const matchedSkillInstructions = renderActiveSkillInstructions(
     request,
     matchedSkillIds,
   );

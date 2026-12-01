@@ -1131,6 +1131,23 @@ describe("workflow: Antigravity turns", function () {
     assert.includeMembers(result.slashCommands, ["goal", "compact", "plan"]);
   });
 
+  it("applies a skill picked from the slash menu: its guidance goes with the turn", async function () {
+    const result = await run({
+      question: "Compare the two methods.",
+      mcp: true,
+      forcedSkillIds: ["compare-papers"],
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    const sentText = sentBlocks(result)
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n");
+    assert.include(sentText, "Active skills for this turn:");
+    assert.include(sentText, "### Skill: compare-papers");
+    assert.include(sentText, "Activation: explicit slash selection");
+    // The skill's own body, not only its name.
+    assert.include(sentText, "## Compare papers");
+  });
+
   it("steers a message into the running turn as a second agy prompt", async function () {
     const result = await run({
       question: "Read slowly so I can steer.",

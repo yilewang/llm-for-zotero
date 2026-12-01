@@ -1590,6 +1590,8 @@ export type WorkflowTestApi = {
   }) => { selectedKey: string; executionState: unknown };
   /** Runs the plugin's own `initUserSkills` against the real skills folder. */
   runUserSkillsInit: () => Promise<void>;
+  /** Reads the skills folder into the skill catalog, as startup does. */
+  reloadUserSkills: () => Promise<void>;
   /** The skill files shipped in this build, by filename. */
   readBuiltinSkillFiles: () => Record<string, string>;
   exercisePlanHistoryReplay: (input: {
@@ -2077,6 +2079,27 @@ export type WorkflowTestApi = {
   }>;
   /** Clears the composer so the @ picker closes. */
   closeAtPickerInPanel: (panelId: string) => Promise<void>;
+  /**
+   * Types `text` (such as "/" or "$compare") into the composer and reads the
+   * slash menu: the skill rows it shows, by skill id. With `pickSkillId`,
+   * then clicks that skill's row, as the reader does, and reads the
+   * composer's command chip.
+   */
+  openSlashMenuInPanel: (
+    panelId: string,
+    input: { text: string; pickSkillId?: string },
+  ) => Promise<{
+    open: boolean;
+    skillIds: string[];
+    /**
+     * The menu's shown rows, top to bottom: a section label as
+     * "section:<text>", a skill as "skill:<id>", a base item as "base", and
+     * any other row as "item".
+     */
+    rows: string[];
+    /** After a pick: the command chip's label, or "" when none shows. */
+    commandChip: string;
+  }>;
   pickPastConversationInPanel: (
     panelId: string,
     input?: { title?: string; rowIndex?: number },
@@ -3127,6 +3150,8 @@ export type RuntimePromptParityInput = {
   };
   /** Renders the turn with the Zotero MCP switch off. */
   zoteroToolsOff?: boolean;
+  /** Skills picked from the slash menu for this turn. */
+  forcedSkillIds?: string[];
 };
 
 /** A runtime's decision about one block (turnPromptBlocks.ts). */

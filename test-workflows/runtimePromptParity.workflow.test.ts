@@ -1,5 +1,9 @@
 import { assert } from "chai";
 import { AGENT_PERSONA_INSTRUCTIONS } from "../src/agent/model/agentPersona";
+import {
+  getCanonicalSkillDir,
+  getCanonicalSkillFilePath,
+} from "../src/agent/skills/nativeSkillPaths";
 import type {
   RuntimePromptParityInput,
   RuntimePromptParityResult,
@@ -455,6 +459,66 @@ describe("workflow: runtime prompt parity", function () {
         "read them with your own file tools",
         system,
       );
+    }
+  });
+
+  it("skills picked from the slash menu reach Claude Code and Antigravity whole, a manual one too", async function () {
+    // A manual skill is left out of the inventory, so load_skill is no way
+    // to it: picking it from the menu must deliver it with the turn.
+    const manualId = "workflow-parity-manual-skill";
+    const manualRule = "Parity manual rule: end with the word lantern.";
+    const manualPath = getCanonicalSkillFilePath(manualId);
+    await IOUtils.makeDirectory(getCanonicalSkillDir(manualId), {
+      createAncestors: true,
+      ignoreExisting: true,
+    });
+    await IOUtils.writeUTF8(
+      manualPath,
+      [
+        "---",
+        `id: ${manualId}`,
+        "description: Parity manual-only skill",
+        "version: 1",
+        "contexts: any",
+        "activation: manual",
+        "---",
+        "",
+        manualRule,
+      ].join("\n"),
+    );
+    try {
+      await api.reloadUserSkills();
+      const result = await render("pickedSkills", {
+        userText: "Compare these.",
+        conversationKind: "global",
+        forcedSkillIds: [manualId, "compare-papers"],
+      });
+      assert.include(result.native.turn, manualRule, "the original agent");
+      for (const system of ["claude_code", "antigravity"] as const) {
+        const runtime = result.runtimes[system];
+        assert.equal(runtime.deliveries.activeSkills.placement, "turn");
+        assert.include(runtime.turn, "Active skills for this turn:", system);
+        assert.include(runtime.turn, `### Skill: ${manualId}`, system);
+        assert.include(runtime.turn, manualRule, system);
+        assert.include(runtime.turn, "### Skill: compare-papers", system);
+        assert.include(
+          runtime.turn,
+          "Activation: explicit slash selection",
+          system,
+        );
+        // The inventory still lists only skills that can load on their own.
+        assert.notInclude(runtime.standing, manualId, system);
+      }
+      // Codex gets picked skills as native skill inputs, not this block.
+      assert.notProperty(result.runtimes.codex.blocks, "activeSkills");
+      assertDeclaredBlocksSent(result);
+      assertSharedWithNative(result, ["activeSkills"]);
+    } finally {
+      await IOUtils.remove(getCanonicalSkillDir(manualId), {
+        recursive: true,
+        ignoreAbsent: true,
+      });
+      await api.reloadUserSkills();
     }
   });
 
