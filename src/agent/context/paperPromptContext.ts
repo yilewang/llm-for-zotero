@@ -23,6 +23,7 @@ import { estimateTextTokens } from "../../utils/modelInputCap";
 import { formatPageReadCall } from "../../services/context/selectedTextAnchorFormatting";
 import { documentPageMap } from "../tools/read/documentSectionReads";
 import { resolveAgentPromptBudgetLimits } from "./promptBudget";
+import { isSinglePaperConversation } from "./requestTurnPaperScope";
 import { buildTurnPaperKey } from "./turnPaperScope";
 
 /**
@@ -399,4 +400,45 @@ export async function preparePaperPromptContext(
   }
   if (selectionLocations.length) result.selectionLocations = selectionLocations;
   return result;
+}
+
+/**
+ * Token ceiling for preloading a single paper into an external runtime's
+ * fresh session. Covers typical research papers in full while preventing
+ * very long books or theses from bloating one turn (those fall back to their
+ * chapter, bookmark, or page map via `preparePaperPromptContext`).
+ */
+export const EXTERNAL_SINGLE_PAPER_PRELOAD_MAX_TOKENS = 45_000;
+
+/**
+ * Single-paper context for external runtimes (Claude Code, Codex,
+ * Antigravity), reusing `preparePaperPromptContext`: full passage-tagged
+ * text with Q_ citation IDs when it fits, or its structural map when too
+ * large. Returns null for multi-paper or raw-PDF turns.
+ */
+export async function prepareSinglePaperExternalContext(
+  request: AgentRuntimeRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<PaperPromptContext | null> {
+  if (!isSinglePaperConversation(request)) return null;
+  if (
+    request.turnPaperScope.papers.some(({ roles }) => roles.includes("raw_pdf"))
+  ) {
+    return null;
+  }
+  const limits = resolveAgentPromptBudgetLimits({
+    ...request,
+    inputTokenCap: request.advanced?.inputTokenCap,
+    profileOverride: request.advanced?.profileOverride,
+    outputTokenLimit: request.advanced?.outputTokenLimit,
+  });
+  const tokenBudget = Math.min(
+    EXTERNAL_SINGLE_PAPER_PRELOAD_MAX_TOKENS,
+    Math.floor(limits.softLimitTokens * 0.45),
+  );
+  const context = await preparePaperPromptContext(request, {
+    tokenBudget,
+    signal: options.signal,
+  });
+  return context.blocks.length ? context : null;
 }

@@ -24,6 +24,18 @@ import { collapseWhitespace } from "../core/values";
 export const FULL_READ_BATCH_CONCURRENCY = 3;
 
 /**
+ * Minimum number of papers before multi-paper reading always uses the
+ * sub-reader. Single-paper reads (1 paper) never invoke a sub-reader; 2 to
+ * `SUB_READER_MIN_PAPER_COUNT - 1` papers also stay direct whenever their
+ * combined text fits within `DIRECT_MULTI_PAPER_MAX_TOKENS` (and 35% of the
+ * model's soft input limit).
+ */
+export const SUB_READER_MIN_PAPER_COUNT = 4;
+
+/** Token ceiling for direct (no sub-reader) multi-paper reads (< 4 papers). */
+export const DIRECT_MULTI_PAPER_MAX_TOKENS = 40_000;
+
+/**
  * The pause before retrying a batch the provider rate-limited: long enough
  * for a per-minute token budget to refill by about one batch.
  */
@@ -224,7 +236,7 @@ export function buildDocumentFingerprint(
   return hashText(signature);
 }
 
-function buildSourceChunks(
+export function buildSourceChunks(
   paperContext: PaperContextRef,
   pdfContext: PdfContext,
 ): ExhaustiveSourceChunk[] {

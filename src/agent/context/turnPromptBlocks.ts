@@ -207,8 +207,8 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
     by: "load_skill over Zotero MCP, chosen from the skill inventory",
   },
   paperContext: {
-    kind: "replaced",
-    by: "paper_read over Zotero MCP (no preloaded paper text, D1)",
+    kind: "transport",
+    how: "prepareSinglePaperExternalContext on a fresh single-paper session; paper_read over Zotero MCP otherwise",
   },
   stableResources: {
     kind: "replaced",
@@ -297,8 +297,8 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
     by: "load_skill over Zotero MCP, chosen from the skill inventory",
   },
   paperContext: {
-    kind: "replaced",
-    by: "paper_read over Zotero MCP (no preloaded paper text, D1)",
+    kind: "transport",
+    how: "prepareSinglePaperExternalContext on a fresh single-paper session; paper_read over Zotero MCP otherwise",
   },
   stableResources: {
     kind: "replaced",
@@ -402,8 +402,8 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
     by: "Codex native skill inputs, or the manifest's skill block",
   },
   paperContext: {
-    kind: "replaced",
-    by: "paper_read over Zotero MCP (light context plan, D1)",
+    kind: "transport",
+    how: "prepareSinglePaperExternalContext on a fresh single-paper session; paper_read over Zotero MCP otherwise",
   },
   stableResources: {
     kind: "replaced",
@@ -461,9 +461,9 @@ export function renderSkillInventoryBlock(
 export const SINGLE_PAPER_HINT =
   "Single-paper chat: answer directly using the supplied paper context; questions about the paper need no skill, so do not load evidence-based-qa for them. You may freely choose additional snippet, section, full, figure, or targeted reads of this paper when useful. For whole-paper explanations, consider the argument, methods, results, and limitations throughout the available source.";
 
-/** For a runtime with no preloaded paper text (D1). */
+/** For an external runtime in a single-paper chat. */
 const EXTERNAL_SINGLE_PAPER_HINT =
-  "Single-paper chat: questions about this paper need no skill, so do not load evidence-based-qa for them; read the paper with paper_read (snippet, section, full, figure, or targeted reads) as the question needs. For whole-paper explanations, consider the argument, methods, results, and limitations throughout the paper.";
+  "Single-paper chat: when the paper text (or its map) is supplied in this conversation, answer directly from it without re-reading it with paper_read; questions about this paper need no skill, so do not load evidence-based-qa for them. Call paper_read (targeted, outline, figures, visual, or capture) only when you need parts not already supplied or extracted figures. For whole-paper explanations, consider the argument, methods, results, and limitations throughout the paper.";
 
 /** For a runtime whose Zotero tools are off: the paper's file is listed. */
 const EXTERNAL_SINGLE_PAPER_HINT_WITHOUT_TOOLS =

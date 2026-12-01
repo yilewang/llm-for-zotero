@@ -2481,6 +2481,7 @@ export function createExternalBackendBridgeRuntime(options: {
     prepare: async ({
       request,
       offersZoteroTools,
+      preloadedPaperContext,
       recordProfiling,
       writeAllowed,
     }) => {
@@ -2500,9 +2501,23 @@ export function createExternalBackendBridgeRuntime(options: {
         request,
         { zoteroTools: offersZoteroTools },
       );
+      const existingClaudeSession =
+        request.metadata?.forceFreshSession === true
+          ? null
+          : await getClaudeConversationSummary(request.conversationKey).catch(
+              () => null,
+            );
+      const preloadedPaperText =
+        !existingClaudeSession?.providerSessionId &&
+        preloadedPaperContext?.blocks.length
+          ? preloadedPaperContext.blocks.join("\n\n")
+          : "";
+      const turnContextText = [preloadedPaperText, runtimePrompt.turn]
+        .filter(Boolean)
+        .join("\n\n");
       const runtimeRequest = await buildBridgeRuntimeRequest(
         request,
-        runtimePrompt.turn,
+        turnContextText,
         offersZoteroTools,
       );
       await recordProfiling("frontend.bridge_runtime_request.ready");

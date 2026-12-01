@@ -1964,10 +1964,33 @@ function scopeHasReader(scope: ZoteroMcpActiveScope | null): boolean {
   );
 }
 
-/** A scope with no reader (`scopeHasReader`) cannot run a full read. */
+function isSinglePaperMcpScope(scope: ZoteroMcpActiveScope | null): boolean {
+  if (!scope) return false;
+  if (scope.turnPaperScope) {
+    return (
+      scope.turnPaperScope.papers.length === 1 &&
+      !scope.turnPaperScope.collections.length &&
+      !scope.turnPaperScope.tags.length
+    );
+  }
+  return (
+    Boolean(scope.paperContext) &&
+    !scope.selectedCollectionContexts?.length &&
+    !scope.selectedTagContexts?.length &&
+    (scope.selectedPaperContexts?.length ?? 0) <= 1
+  );
+}
+
+/**
+ * A scope with no reader (`scopeHasReader`) cannot run multi-paper full reads;
+ * single-paper full reads run directly without a sub-reader.
+ */
 function isFullPaperReadUnavailable(
   scope: ZoteroMcpActiveScope | null,
 ): boolean {
+  if (isSinglePaperMcpScope(scope)) {
+    return false;
+  }
   return (
     scope?.exhaustiveReadBackend === "unavailable" && !scopeHasReader(scope)
   );
