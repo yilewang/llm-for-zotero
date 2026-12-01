@@ -1,5 +1,8 @@
 import { getSelectedTextWithinBubble } from "./textUtils";
-import { clearStandaloneSelection } from "./conversationSelection";
+import {
+  clearStandaloneSelection,
+  forgetPersistedLibrarySelections,
+} from "./conversationSelection";
 import { provisionDefaultPaperConversation } from "./conversationProvisioning";
 import { setStandaloneSidePanelSlideDurationForTest } from "./standaloneSidePanel";
 import {
@@ -800,10 +803,6 @@ async function clickStandalonePermissionOption(
   const doc = await waitForStandaloneReady();
   return clickPermissionOption(doc, permissionId);
 }
-import {
-  removeLastUsedUpstreamConversationMode,
-  removeLastUsedUpstreamGlobalConversationKey,
-} from "./prefHelpers";
 import { positiveIntOrUndefined } from "../../core/values";
 
 async function appendWorkflowStoredMessage(
@@ -11030,10 +11029,7 @@ async function reset(): Promise<void> {
   const userLibraryID = Math.floor(
     Number(Zotero.Libraries?.userLibraryID || 0),
   );
-  if (userLibraryID > 0) {
-    removeLastUsedUpstreamConversationMode(userLibraryID);
-    removeLastUsedUpstreamGlobalConversationKey(userLibraryID);
-  }
+  if (userLibraryID > 0) forgetPersistedLibrarySelections(userLibraryID);
   // Workflow cases use fresh Zotero items but the isolated runner can retain
   // the same numeric item IDs across process launches.  Clear persisted
   // paper-selection maps at the test boundary so a stale preference from an

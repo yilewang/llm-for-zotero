@@ -725,6 +725,18 @@ export function clearStandaloneSelection(): void {
   standalonePaperConversationByPaper.clear();
 }
 
+/**
+ * Drop every runtime's persisted mode and library-chat pointer for a library,
+ * so the next panel starts from no remembered chat. Paper pointers live in
+ * the paper restore registry, which clears its own.
+ */
+export function forgetPersistedLibrarySelections(libraryID: number): void {
+  for (const adapter of Object.values(ADAPTERS)) {
+    adapter.removeMode(libraryID);
+    adapter.removeGlobal(libraryID);
+  }
+}
+
 /** Drop everything one torn window has chosen; other windows keep theirs. */
 export function clearTornSelection(surface: TornSurface): void {
   for (const map of [
