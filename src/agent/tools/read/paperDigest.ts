@@ -779,7 +779,7 @@ export function createPaperDigestTool(
     spec: {
       name: PAPER_DIGEST_TOOL_NAME,
       description: [
-        `Digest papers with the host's reader: it reads up to ${DIGEST_TEXT_MAX_CHARS_LABEL} characters of each paper with this chat's own model (in batches when long) and returns per paper the answer to \`instruction\`, relevance and stance when a question or claim is named, facets, verified quotes, gaps, and source.complete.`,
+        `Digest multiple papers (4+ papers, or large multi-paper comparisons; never use for a single paper — use preloaded context or paper_read directly instead) with the host's reader: it reads up to ${DIGEST_TEXT_MAX_CHARS_LABEL} characters of each paper with this chat's own model (in batches when long) and returns per paper the answer to \`instruction\`, relevance and stance when a question or claim is named, facets, verified quotes, gaps, and source.complete.`,
         "A longer item, such as a book or a thesis, is read only up to that limit and comes back with source.complete false; paper_read mode:'full' reads a whole text when the user asks for it.",
         `One call reads at most ${PAPER_DIGEST_MAX_PAPERS_PER_CALL} papers; the rest come back in \`pending\`: call again with the same instruction and question until nothing is pending (digested papers are not read again).`,
         `If the user limits what to read, set \`read\`, e.g. {source:'abstract'} (as written, no model call, up to ${PAPER_DIGEST_MAX_ABSTRACTS_PER_CALL} a call) or {source:'sections', sections:['abstract','结果']}.`,

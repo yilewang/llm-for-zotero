@@ -127,6 +127,8 @@ import {
   renderRuntimePromptBlocks,
   type RuntimePromptInput,
 } from "../agent/context/turnPromptBlocks";
+import { prepareSinglePaperExternalContext } from "../agent/context/paperPromptContext";
+import type { QuoteCitation } from "../shared/types";
 import { resolveTurnUserRequestText } from "../agent/context/turnMaterial";
 import { renderAttachedFilesPromptBlocks } from "../shared/attachedFilesPromptText";
 import {
@@ -1687,6 +1689,7 @@ export function buildCodexTurnUserText(
   request: AgentRuntimeRequest,
   rawPdfMode: boolean,
   zoteroTools: boolean,
+  preloadedPaperText = "",
 ): string {
   const { turn } = renderRuntimePromptBlocks(
     "codex",
@@ -1694,7 +1697,7 @@ export function buildCodexTurnUserText(
   );
   const userRequest = `User request:\n${resolveTurnUserRequestText(request)}`;
   return [
-    [turn, userRequest].filter(Boolean).join("\n\n"),
+    [preloadedPaperText, turn, userRequest].filter(Boolean).join("\n\n"),
     ...renderAttachedFilesPromptBlocks(
       (request.attachments || []).filter(
         (attachment) => attachment.category !== "image",
@@ -3279,6 +3282,7 @@ type CodexAppServerNativeTurnInput = {
     event: import("../agent/types").AgentEvent,
   ) => void | Promise<void>;
   onMcpToolActivity?: (event: CodexNativeMcpToolActivityEvent) => void;
+  onPreloadedQuoteCitations?: (quoteCitations: QuoteCitation[]) => void;
   onTurnCompleted?: (event: { turnId: string; status?: string }) => void;
   onMcpSetupWarning?: (message: string) => void;
   onDiagnostics?: (diagnostics: CodexNativeDiagnostics) => void;
@@ -4175,6 +4179,31 @@ async function runRegisteredCodexAppServerNativeTurn(
           }
         }
         const contextPlacement = resolveNativeContextPlacement(thread);
+        const preloadedPaperContext = !rawPdfMode
+          ? await prepareSinglePaperExternalContext(params.executionRequest, {
+              signal: params.signal,
+            })
+          : null;
+        if (preloadedPaperContext?.quoteCitations.length) {
+          params.onPreloadedQuoteCitations?.(
+            preloadedPaperContext.quoteCitations,
+          );
+        }
+        const preloadedPaperText =
+          !thread.resumed && preloadedPaperContext?.blocks.length
+            ? preloadedPaperContext.blocks.join("\n\n")
+            : "";
+        const messagesWithPreloadedPaper = preloadedPaperText
+          ? replaceLatestUserText(
+              messagesForNativeTurn,
+              buildCodexTurnUserText(
+                params.executionRequest,
+                rawPdfMode,
+                mcpEnabled,
+                preloadedPaperText,
+              ),
+            )
+          : messagesForNativeTurn;
         const latestUserFallbackContextText = buildZoteroEnvironmentManifest({
           scope: scopeWithProfile,
           mcpEnabled,
@@ -4185,7 +4214,7 @@ async function runRegisteredCodexAppServerNativeTurn(
           rawPdfMode,
         });
         const nativeMessages = buildNativeMessages({
-          messages: messagesForNativeTurn,
+          messages: messagesWithPreloadedPaper,
           includeVisibleHistory: true,
           zoteroEnvironmentText: buildZoteroEnvironmentManifest({
             scope: scopeWithProfile,

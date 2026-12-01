@@ -32,6 +32,11 @@ import {
   type RenderedRuntimePrompt,
   type RuntimePromptInput,
 } from "./context/turnPromptBlocks";
+import {
+  prepareSinglePaperExternalContext,
+  type PaperPromptContext,
+} from "./context/paperPromptContext";
+import { mergeQuoteCitations } from "../services/quotes/quoteCitations";
 import type { RuntimeConversationSystem } from "../core/conversations/conversationSystems";
 import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
 import { buildAgentFilesInstructionForScope } from "../utils/agentFilesDirectory";
@@ -279,6 +284,11 @@ export type ExternalTurnPrepareContext = {
    * among them); decided once, before the prompt is built.
    */
   offersZoteroTools: boolean;
+  /**
+   * Preloaded single-paper text (or structural map) and its Q_ quote citations,
+   * reused from `preparePaperPromptContext`. Null for multi-paper or raw-PDF turns.
+   */
+  preloadedPaperContext: PaperPromptContext | null;
   /** Records and delivers a profiling stage before the run exists. */
   recordProfiling(stage: string): Promise<void>;
   writeAllowed(): boolean;
@@ -306,6 +316,8 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
   params: ResolvedExternalRunTurnParams;
   request: AgentRuntimeRequest;
   prepared: TPrepared;
+  /** Preloaded single-paper text (or map) for fresh sessions and citation resolution. */
+  preloadedPaperContext: PaperPromptContext | null;
   /** The turn's Zotero MCP servers, when the native tools are on. */
   zoteroMcp?: { servers: TServers; allowedTools?: string[] };
   /** Records the run and tells the panel the turn started. */
@@ -567,9 +579,14 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
     await recordProfiling("frontend.run_turn.enter");
     const offersZoteroTools =
       Boolean(transport.zoteroMcp) && isNativeZoteroMcpToolsEnabled();
+    const preloadedPaperContext = await prepareSinglePaperExternalContext(
+      params.request,
+      { signal: params.signal },
+    );
     const prepared = await transport.prepare({
       request: params.request,
       offersZoteroTools,
+      preloadedPaperContext,
       recordProfiling,
       writeAllowed,
     });
@@ -736,6 +753,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         params,
         request: params.request,
         prepared,
+        preloadedPaperContext,
         zoteroMcp,
         onStart: async (runId) => {
           if (scopedMcpToken) {
@@ -801,11 +819,24 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         await appendPersistedEvent(redactedEvent);
         await notifyIfLive(redactedEvent);
       }
+      const mergedPreloadedCitations =
+        outcome.kind === "completed" &&
+        preloadedPaperContext?.quoteCitations.length
+          ? mergeQuoteCitations(
+              outcome.quoteCitations,
+              preloadedPaperContext.quoteCitations,
+            )
+          : outcome.kind === "completed"
+            ? outcome.quoteCitations
+            : undefined;
       const safeOutcome: ExternalTurnOutcome =
         outcome.kind === "completed"
           ? {
               ...outcome,
               text: turnPathRedactor.redactTerminalText(outcome.text),
+              ...(mergedPreloadedCitations?.length
+                ? { quoteCitations: mergedPreloadedCitations }
+                : {}),
             }
           : {
               ...outcome,

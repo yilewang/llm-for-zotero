@@ -76,6 +76,10 @@ import {
 import type { PdfTarget } from "./pdfToolUtils";
 import { createPdfPageRenderer } from "./pdfPageRenderer";
 import {
+  DIRECT_MULTI_PAPER_MAX_TOKENS,
+  SUB_READER_MIN_PAPER_COUNT,
+  buildDocumentFingerprint,
+  buildSourceChunks,
   readDocumentsExhaustively,
   resolveFullReadBatchTokenBudget,
   type ExhaustiveBatchAnalyzer,
@@ -83,7 +87,11 @@ import {
   type FullReadCoverageReceipt,
   type FullReadPaperResult,
 } from "../../../shared/exhaustiveDocumentReader";
-import { getTurnPapersWithRoles } from "../../context/requestTurnPaperScope";
+import {
+  getTurnPapersWithRoles,
+  isSinglePaperConversation,
+} from "../../context/requestTurnPaperScope";
+import { resolveAgentPromptBudgetLimits } from "../../context/promptBudget";
 import {
   buildFullReadModelView,
   type PaperReadFullResult,
@@ -236,6 +244,21 @@ function paperReadSectionPicker(
   fallbackNote: () => ReaderFallbackNote | undefined;
 } {
   const request = context.request;
+  // Single-paper chats never invoke a sub-reader; return the outline directly
+  // so the main model picks sectionIds itself without a secondary LLM call.
+  if (isSinglePaperConversation(request)) {
+    const detail =
+      "Single-paper chats read sections directly from the outline without a sub-reader.";
+    return {
+      picker: async () => {
+        throw new SectionPickError(
+          detail,
+          new ReaderCompletionError({ reason: "not_configured", detail }),
+        );
+      },
+      fallbackNote: () => undefined,
+    };
+  }
   const { resolution, fallbackNote } = resolveReaderWithFallback({
     request,
     choice: readerOptions.readerChoice
@@ -3650,6 +3673,127 @@ export function createPaperReadTool(
         return artifacts?.length ? { content, artifacts } : content;
       }
       if (mode === "full") {
+        const paperInputs = [];
+        for (const paperContext of targets) {
+          paperInputs.push({
+            paperContext,
+            pdfContext: await pdfService.ensurePaperContext(paperContext),
+          });
+        }
+        const totalDirectTokens = paperInputs.reduce(
+          (sum, entry) =>
+            sum +
+            (entry.pdfContext?.chunks || []).reduce(
+              (chunkSum, chunk) => chunkSum + estimateTextTokens(chunk),
+              0,
+            ),
+          0,
+        );
+        const promptLimits = resolveAgentPromptBudgetLimits({
+          ...context.request,
+          inputTokenCap: context.request.advanced?.inputTokenCap,
+          profileOverride: context.request.advanced?.profileOverride,
+          outputTokenLimit: context.request.advanced?.outputTokenLimit,
+        });
+        const directMultiPaperBudget = Math.min(
+          DIRECT_MULTI_PAPER_MAX_TOKENS,
+          Math.floor(promptLimits.softLimitTokens * 0.35),
+        );
+        // Single-paper reads never invoke a sub-reader. Small multi-paper
+        // comparisons (< SUB_READER_MIN_PAPER_COUNT papers) also stay direct
+        // whenever their combined text fits within the direct token budget.
+        const useDirectFullRead =
+          !fullReadAnalyzer &&
+          (paperInputs.length === 1 ||
+            isSinglePaperConversation(context.request) ||
+            (paperInputs.length < SUB_READER_MIN_PAPER_COUNT &&
+              totalDirectTokens <= directMultiPaperBudget));
+        if (useDirectFullRead) {
+          const fullQuoteCitations: QuoteCitation[] = [];
+          const warnings: string[] = [];
+          let totalChunks = 0;
+          let processedChunks = 0;
+          let completePaperCount = 0;
+          const directPapers: PaperReadFullResult["papers"] = paperInputs.map(
+            ({ paperContext, pdfContext }) => {
+              const paperKey = `${paperContext.itemId}:${paperContext.contextItemId}`;
+              const displayLabel = displayLabelFor(paperContext);
+              if (!pdfContext?.chunks.length) {
+                const warning = `No extractable text available for ${displayLabel}.`;
+                warnings.push(warning);
+                return {
+                  paperContext,
+                  paperKey,
+                  documentFingerprint: "",
+                  status: "unreadable" as const,
+                  processedChunks: 0,
+                  totalChunks: 0,
+                  missingChunkRanges: [],
+                  digests: [],
+                  exactEvidence: [],
+                  warnings: [warning],
+                  displayLabel,
+                };
+              }
+              const chunks = buildSourceChunks(paperContext, pdfContext);
+              const fingerprint = buildDocumentFingerprint(
+                paperContext,
+                pdfContext,
+              );
+              totalChunks += chunks.length;
+              processedChunks += chunks.length;
+              completePaperCount += 1;
+              const paperResult: FullReadPaperResult = {
+                paperContext,
+                paperKey,
+                documentFingerprint: fingerprint,
+                status: "complete",
+                processedChunks: chunks.length,
+                totalChunks: chunks.length,
+                missingChunkRanges: [],
+                digests: [],
+                exactEvidence: chunks,
+                warnings: [],
+              };
+              return {
+                ...paperResult,
+                exactEvidence: withFullReadQuoteCitations(
+                  paperResult,
+                  fullQuoteCitations,
+                ),
+                displayLabel,
+              };
+            },
+          );
+          const allComplete =
+            completePaperCount === directPapers.length && totalChunks > 0;
+          const status: PaperReadFullResult["status"] = allComplete
+            ? "complete"
+            : completePaperCount > 0
+              ? "partial"
+              : "unreadable";
+          const coverageReceipt: FullReadCoverageReceipt = {
+            text:
+              totalChunks > 0
+                ? `Read ${processedChunks}/${totalChunks} chunks directly across ${completePaperCount}/${directPapers.length} paper(s) without sub-reader digestion.`
+                : "No extractable text.",
+            complete: allComplete,
+            processedChunks,
+            totalChunks,
+            missingChunkRanges: [],
+            paperCount: directPapers.length,
+            completePaperCount,
+          };
+          const output: PaperReadFullResult = {
+            mode: "full",
+            status,
+            papers: directPapers,
+            quoteCitations: mergeQuoteCitations(fullQuoteCitations),
+            coverageReceipt,
+            warnings,
+          };
+          return output;
+        }
         if (
           !fullReadAnalyzer &&
           context.request.exhaustiveReadBackend === "unavailable"
@@ -3672,7 +3816,8 @@ export function createPaperReadTool(
               });
         const isNativeRuntime =
           context.request.authMode === "codex_app_server" ||
-          context.request.exhaustiveReadBackend === "claude_bridge";
+          context.request.exhaustiveReadBackend === "claude_bridge" ||
+          context.request.exhaustiveReadBackend === "antigravity_session";
         const resolvedReader = fullReadAnalyzer
           ? null
           : resolveReaderWithFallback({
@@ -3685,13 +3830,6 @@ export function createPaperReadTool(
           throw new Error(
             `Exhaustive paper reading cannot run: ${resolvedReader.resolution.detail}`,
           );
-        }
-        const paperInputs = [];
-        for (const paperContext of targets) {
-          paperInputs.push({
-            paperContext,
-            pdfContext: await pdfService.ensurePaperContext(paperContext),
-          });
         }
         const resolverReader =
           resolvedReader && resolvedReader.resolution.ok

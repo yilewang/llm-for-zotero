@@ -770,9 +770,15 @@ export function createAntigravityTransport(
           "this Antigravity session starts without it",
         )
       : "";
+    const preloadedPaperText =
+      session.isNew && ctx.preloadedPaperContext?.blocks.length
+        ? ctx.preloadedPaperContext.blocks.join("\n\n")
+        : "";
     const input = await buildAntigravityPromptInput(
       request,
-      [historyTranscript, prepared.prompt.turn].filter(Boolean).join("\n\n"),
+      [historyTranscript, preloadedPaperText, prepared.prompt.turn]
+        .filter(Boolean)
+        .join("\n\n"),
     );
     // The session's mode now; a mode picked mid-turn changes it.
     let sessionMode = prepared.sessionMode;

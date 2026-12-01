@@ -555,6 +555,7 @@ type CodexNativeTurnCallbacks = Pick<
   | "onItemCompleted"
   | "onPlanUpdated"
   | "onMcpToolActivity"
+  | "onPreloadedQuoteCitations"
   | "onHostEvent"
   | "onMcpSetupWarning"
   | "onDiagnostics"
@@ -711,6 +712,13 @@ function buildCodexNativeTurnCallbacks(ctx: {
       // A paper a running Zotero call finished (paper_digest), for Task
       // progress while the call runs.
       if (event.type === "paper_ledger_update") applyTaskProgress(event);
+    },
+    onPreloadedQuoteCitations: (quoteCitations) => {
+      if (!isLive() || !quoteCitations.length) return;
+      assistantMessage.quoteCitations = mergeQuoteCitations(
+        assistantMessage.quoteCitations,
+        quoteCitations,
+      );
     },
     onMcpToolActivity: (event) => {
       if (!isLive()) return;

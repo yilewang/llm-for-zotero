@@ -882,6 +882,12 @@ async function finalizeAgentTurnOutcome(ctx: {
     assistantMessage.pendingFinalText ||
     assistantMessage.text ||
     "No response.";
+  if (outcome.kind === "completed" && outcome.quoteCitations?.length) {
+    assistantMessage.quoteCitations = mergeQuoteCitations(
+      assistantMessage.quoteCitations,
+      outcome.quoteCitations,
+    );
+  }
   await deps.finalizeAssistantQuoteCitations(
     assistantMessage,
     pairedUserMessage,

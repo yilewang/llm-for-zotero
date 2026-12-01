@@ -46,19 +46,26 @@ const page = (topic: string) =>
 describe("workflow: the host reader reads at the reader's reasoning level", function () {
   this.timeout(180000);
   let api: WorkflowTestApi;
-  let fixture: WorkflowTestFixture;
+  const fixtures: WorkflowTestFixture[] = [];
 
   before(async function () {
     api = Zotero.LLMForZotero.api.workflowTest;
     await api.reset();
-    fixture = await api.createPaperWithPdfFixture({
-      title: `Reader reasoning ${Date.now()}`,
-      pages: [`Abstract. ${page("aim")}`, `Results. ${page("results")}`],
-    });
+    for (let i = 0; i < 4; i += 1) {
+      fixtures.push(
+        await api.createPaperWithPdfFixture({
+          title: `Reader reasoning ${i + 1} ${Date.now()}`,
+          pages: [
+            `Abstract. ${page(`aim ${i + 1}`)}`,
+            `Results. ${page(`results ${i + 1}`)}`,
+          ],
+        }),
+      );
+    }
   });
 
   after(async function () {
-    if (fixture) await api.cleanupFixture(fixture);
+    for (const fixture of fixtures) await api.cleanupFixture(fixture);
     await api.reset();
   });
 
@@ -89,6 +96,7 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
   async function fullRead(
     factories: ReaderAdapterFactories,
     request: Record<string, unknown>,
+    paperCount = 4,
   ): Promise<any> {
     const tool = createPaperReadTool(
       new PdfService(),
@@ -101,14 +109,16 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
     );
     const validated = tool.validate!({
       mode: "full",
-      targets: [{ itemId: fixture.parentItemId }],
+      targets: fixtures
+        .slice(0, paperCount)
+        .map((fixture) => ({ itemId: fixture.parentItemId })),
     });
     assert.isTrue(validated.ok, JSON.stringify(validated));
     if (!validated.ok) throw new Error("invalid input");
     const resolved = resolvedAgentRequest({
       conversationKey: 0,
       mode: "agent",
-      userText: "Summarize this paper.",
+      userText: "Summarize these papers.",
       libraryID: Zotero.Libraries.userLibraryID,
     });
     Object.assign(resolved, {
@@ -129,6 +139,24 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
     providerProtocol: "codex_responses",
     exhaustiveReadBackend: "codex_responses",
     reasoning: { provider: "openai", level: "xhigh" },
+  });
+
+  it("single-paper and small (< 4) direct full reads never invoke the host sub-reader", async function () {
+    for (const count of [1, 3]) {
+      const { calls, factories } = recordingFactories();
+      const result = await fullRead(
+        factories,
+        codexRequest("gpt-6-astra"),
+        count,
+      );
+      assert.equal(result.status, "complete", JSON.stringify(result.warnings));
+      assert.isEmpty(
+        calls,
+        `${count} paper(s) should read directly without calling the sub-reader`,
+      );
+      assert.lengthOf(result.papers, count);
+      assert.isNotEmpty(result.quoteCitations);
+    }
   });
 
   it("Codex reads at the registry's level for the Codex login, not the chat's xhigh", async function () {
