@@ -76,6 +76,7 @@ import { ensureDir } from "../utils/geckoFs";
 import { joinLocalPath } from "../utils/localPath";
 import { AcpClient, AcpNoRunningPromptError } from "./acpClient";
 import {
+  getAnyWarmAgyClient,
   getOrStartAgyClient,
   holdAgyProcess,
   type AgyLaunchOptions,
@@ -1034,7 +1035,8 @@ export function getAntigravityRuntime(
 
 /**
  * The model catalog for the pickers: the remembered one, or one loaded from
- * the pooled agy for the current permission setting.
+ * an already-warm agy client (so opening the picker never evicts an active
+ * conversation's process), falling back to the picker's pooled agy.
  */
 export async function loadAntigravityPickerModelCatalog(
   force = false,
@@ -1043,7 +1045,7 @@ export async function loadAntigravityPickerModelCatalog(
   return loadAntigravityModelCatalog({
     launch,
     startClient: async (next) => {
-      const client = await getOrStartAgyClient(next);
+      const client = getAnyWarmAgyClient() ?? (await getOrStartAgyClient(next));
       trackAntigravityCommands(client);
       return client;
     },
@@ -1063,7 +1065,10 @@ export async function loadAntigravityPickerSlashCommands(
 ): Promise<AntigravitySlashCommand[]> {
   const known = listAntigravitySlashCommands();
   if (known.length) return known;
-  const startClient = options.startClient ?? getOrStartAgyClient;
+  const startClient =
+    options.startClient ??
+    (async (next: AgyLaunchOptions) =>
+      getAnyWarmAgyClient() ?? (await getOrStartAgyClient(next)));
   const launch = await prepareAgyPickerLaunchOptions();
   const client = await startClient(launch);
   const announced = waitForAntigravityCommands(

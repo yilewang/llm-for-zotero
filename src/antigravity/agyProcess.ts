@@ -142,9 +142,13 @@ async function lookUpOnShellPath(
   }
 }
 
+let cachedAutoResolvedAgyBinary: string | null = null;
+
 /**
  * Finds agy: the configured path, then the `AGY_PATH` environment variable,
- * then the shell's PATH, then common install folders.
+ * then the shell's PATH, then common install folders. Auto-discovered paths
+ * are cached in memory (re-verified with `pathExists`) so cold starts do not
+ * spawn a subshell on every launch.
  */
 export async function resolveAgyBinary(
   configuredPath?: string,
@@ -155,8 +159,18 @@ export async function resolveAgyBinary(
     if (await pathExists(explicit)) return explicit;
     throw new AgyNotFoundError();
   }
+  if (
+    cachedAutoResolvedAgyBinary &&
+    (await pathExists(cachedAutoResolvedAgyBinary))
+  ) {
+    return cachedAutoResolvedAgyBinary;
+  }
+  cachedAutoResolvedAgyBinary = null;
   const found = await lookUpOnShellPath(loadGeckoSubprocess());
-  if (found) return found;
+  if (found) {
+    cachedAutoResolvedAgyBinary = found;
+    return found;
+  }
   const windows = getRuntimePlatformInfo().platform === "windows";
   for (const directory of commonAgyDirectories()) {
     const candidate = joinPath(
@@ -164,7 +178,10 @@ export async function resolveAgyBinary(
       directory,
       windows ? `${AGY_BINARY_NAME}.exe` : AGY_BINARY_NAME,
     );
-    if (await pathExists(candidate)) return candidate;
+    if (await pathExists(candidate)) {
+      cachedAutoResolvedAgyBinary = candidate;
+      return candidate;
+    }
   }
   throw new AgyNotFoundError();
 }
@@ -320,6 +337,20 @@ export async function getOrStartAgyClient(
     }
   }
   return agyPool.get(key, () => startAgyClient(options));
+}
+
+/**
+ * Returns any already-started, open `agy` client in the pool (if one exists)
+ * without starting a new process or evicting any pooled client. Used by
+ * metadata pickers (models, slash commands) so opening a menu never kills
+ * the active conversation's warm `agy` process.
+ */
+export function getAnyWarmAgyClient(): AcpClient | undefined {
+  for (const key of agyPool.keys()) {
+    const client = agyPool.current(key);
+    if (client && !client.isClosed()) return client;
+  }
+  return undefined;
 }
 
 /** Stops every pooled agy process; runs on shutdown and on quit. */

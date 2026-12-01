@@ -243,18 +243,18 @@ describe("workflow: runtime prompt parity", function () {
     // session's system prompt, not as a copy piled into every turn.
     assert.include(result.runtimes.antigravity.standing, custom);
     assert.notInclude(result.runtimes.antigravity.turn, custom);
-    // Claude Code re-sends its standing text every turn; agy keeps the one
-    // its session started with, so a skill added later goes with the turn.
+    // Both Claude Code and Antigravity keep the skill inventory in standing
+    // instructions so it is cached once instead of duplicated into every turn.
     assert.include(
       result.runtimes.claude_code.standing,
       "Installed skill inventory",
     );
     assert.include(
-      result.runtimes.antigravity.turn,
+      result.runtimes.antigravity.standing,
       "Installed skill inventory",
     );
     assert.notInclude(
-      result.runtimes.antigravity.standing,
+      result.runtimes.antigravity.turn,
       "Installed skill inventory",
     );
     assertDeclaredBlocksSent(result);

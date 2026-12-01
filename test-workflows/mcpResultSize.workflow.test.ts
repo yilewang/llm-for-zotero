@@ -285,22 +285,33 @@ describe("workflow: MCP tool result size", function () {
       const meta = Object.fromEntries(
         listing.map((entry) => [entry.name, entry._meta]),
       );
-      assert.deepEqual(meta.paper_read, {
-        "anthropic/alwaysLoad": true,
-        "anthropic/maxResultSizeChars": claudeChars,
-      });
-      for (const name of ["library_retrieve", "library_search", "context_read"])
+      for (const name of ["paper_read", "library_retrieve", "library_search"])
         assert.deepEqual(
           meta[name],
-          { "anthropic/maxResultSizeChars": claudeChars },
+          {
+            "anthropic/alwaysLoad": true,
+            "anthropic/maxResultSizeChars": claudeChars,
+          },
           name,
         );
+      assert.deepEqual(
+        meta.context_read,
+        { "anthropic/maxResultSizeChars": claudeChars },
+        "context_read",
+      );
+      for (const name of ["library_read", "paper_digest"]) {
+        if (name in meta) {
+          assert.deepEqual(meta[name], { "anthropic/alwaysLoad": true }, name);
+        }
+      }
       for (const [name, value] of Object.entries(meta))
         if (
           ![
             "paper_read",
             "library_retrieve",
             "library_search",
+            "library_read",
+            "paper_digest",
             "context_read",
           ].includes(name)
         )

@@ -236,30 +236,30 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
 };
 
 const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
-  // agy keeps standing text from session start only, so anything that can
-  // change between turns is sent with the turn. AGENTS.md and memory are
-  // fixed for the conversation (memoryForConversation), so they go once, in
-  // the session's system prompt: sending them every turn would pile a copy
-  // into the history each turn and defeat prompt caching. A session resumed
-  // after a restart keeps the memory it started with, as every chat does.
+  // agy keeps standing text from session start only, so conversation-level
+  // instructions (persona, Zotero access/routes, note/file rules, skill
+  // inventory, AGENTS.md, and user memory) go once in the session's system
+  // prompt instead of piling duplicate copies into every turn's history and
+  // defeating prompt caching. Only genuinely per-turn state (such as raw-PDF
+  // mode, turn context, and selected material) goes with each turn.
   customInstructions: standing,
   userMemory: standing,
   persona: standing,
-  zoteroAccess: turn,
-  // Both name Zotero tools, so they follow the turn's Zotero MCP switch.
-  searchRoutes: turn,
+  zoteroAccess: standing,
+  searchRoutes: standing,
   longToolResults: standing,
   directAgentWorkflow: {
     kind: "replaced",
     by: "agy's own agent loop; the Zotero MCP tool descriptions carry their rules",
   },
-  noteWriteRule: turn,
-  notesFolder: turn,
-  agentFiles: turn,
+  noteWriteRule: standing,
+  notesFolder: standing,
+  agentFiles: standing,
+  // Empty on normal turns; stays per-turn so attaching a raw PDF mid-chat
+  // still delivers the raw-PDF policy on an existing session.
   rawPdfPolicy: turn,
   sideChatReadOnly: standing,
-  // Skills are added, removed and refreshed while a chat goes on.
-  skillInventory: turn,
+  skillInventory: standing,
   runtimePlatform: {
     kind: "replaced",
     by: "agy's own environment description",

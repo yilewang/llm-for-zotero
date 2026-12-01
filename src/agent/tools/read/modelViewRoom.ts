@@ -14,12 +14,10 @@ export const MODEL_VIEW_ROOM_SHARE = 0.25;
 
 /**
  * The share of a runtime's tool-result limit a sized view may take. A view
- * is measured as compact JSON; what the runtime receives is longer: the
- * evidence refs of the rows it shows are added after it is sized, and the
- * MCP server sends it pretty-printed in its result envelope. A 25-paper
- * library_retrieve view of 6,962 tokens arrived as 10,528 (+51%).
+ * is measured as compact JSON; the MCP server also sends compact JSON, leaving
+ * headroom for the result envelope and the evidence refs added after sizing.
  */
-export const TOOL_RESULT_LIMIT_SHARE = 0.6;
+export const TOOL_RESULT_LIMIT_SHARE = 0.75;
 
 /**
  * The largest sized view, in tokens, the call can show its model: the

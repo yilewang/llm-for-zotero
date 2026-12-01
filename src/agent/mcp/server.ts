@@ -159,7 +159,6 @@ export const ZOTERO_MCP_SAFE_READ_TOOL_NAMES = [
   "library_search",
   "library_read",
   "library_retrieve",
-  "library_cite",
   "paper_read",
   "literature_search",
   // Reads one outside paper's abstract and open-access text; it stays
@@ -338,10 +337,16 @@ function isToolExposedByGroup(name: string): boolean {
 }
 /**
  * Tools a client should load up front. Claude Code otherwise defers every
- * MCP tool behind its tool search, so a paper question spends one model
- * round loading paper_read before it can read anything.
+ * MCP tool behind its tool search, so a paper or library question spends one
+ * extra model round loading the core reading/discovery tools before it can act.
  */
-const MCP_ALWAYS_LOADED_TOOL_NAMES = new Set<string>(["paper_read"]);
+const MCP_ALWAYS_LOADED_TOOL_NAMES = new Set<string>([
+  "paper_read",
+  "library_search",
+  "library_retrieve",
+  "library_read",
+  "paper_digest",
+]);
 /**
  * The characters of one result Claude Code keeps in its model's context for
  * a tool whose results are sized to Claude Code's tool-result limit
@@ -2281,17 +2286,16 @@ function decorateMcpToolSchema(inputSchema: object, toolName: string): object {
       libraryID: {
         type: "number",
         description:
-          "Optional Zotero library ID. Omit to use the exact turn-scoped chat library when available, otherwise the library currently selected in Zotero.",
+          "Optional Zotero library ID. Omit for the current scoped/selected library.",
       },
       activeItemId: {
         type: "number",
-        description:
-          "Optional active Zotero parent item ID. Omit to use the active paper/item for the current Codex Zotero chat.",
+        description: "Optional parent item ID. Omit for the active item.",
       },
       activeContextItemId: {
         type: "number",
         description:
-          "Optional active Zotero attachment/context item ID. Omit to use the active paper attachment for the current Codex Zotero chat.",
+          "Optional attachment item ID. Omit for the active attachment.",
       },
     },
   };
@@ -2851,20 +2855,18 @@ async function formatToolResult(params: {
     content: [
       {
         type: "text",
-        text: JSON.stringify(
-          {
-            ok: result.ok,
-            result: content,
-            effect: result.effect,
-            ...(result.actionReceipts.length
-              ? { actionReceipts: result.actionReceipts }
-              : {}),
-            artifacts: result.artifacts,
-            ...(documentEvidenceRefs.length ? { documentEvidenceRefs } : {}),
-          },
-          null,
-          2,
-        ),
+        text: JSON.stringify({
+          ok: result.ok,
+          result: content,
+          ...(result.effect && result.effect !== "none"
+            ? { effect: result.effect }
+            : {}),
+          ...(result.actionReceipts.length
+            ? { actionReceipts: result.actionReceipts }
+            : {}),
+          ...(result.artifacts?.length ? { artifacts: result.artifacts } : {}),
+          ...(documentEvidenceRefs.length ? { documentEvidenceRefs } : {}),
+        }),
       },
       ...(await buildMcpImageArtifactContent(
         result,

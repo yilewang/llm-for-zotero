@@ -183,8 +183,8 @@ describe("workflow: a full paper read is sized to the runtime that reads it", fu
       assert.isNumber(limit, `${system} names its tool-result limit`);
       const { view, stored } = await sizedView(system);
       assertViewShape(view);
-      // As the MCP server sends it: pretty-printed in its envelope.
-      const sent = JSON.stringify({ ok: true, result: view }, null, 2);
+      // As the MCP server sends it: compact JSON in its envelope.
+      const sent = JSON.stringify({ ok: true, result: view });
       assert.isAtMost(estimateTextTokens(sent), limit!, "under the limit");
       assert.isNotEmpty(view.evidence, "some chunks are shown");
       const all = chunkIds(

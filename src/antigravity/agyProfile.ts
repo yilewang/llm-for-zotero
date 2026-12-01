@@ -44,10 +44,10 @@ import { getRuntimePlatformInfo } from "../utils/runtimePlatform";
 /**
  * The Zotero tools agy offers the model directly, most needed first. They
  * cover reading (paper_digest when a reader model is picked), search, paging
- * a long result, citing, and note writing, and
- * fit agy's tool budget (about 42 KB of the 58 KB a profile without plugins
- * has). Every other Zotero tool stays reachable through agy's
- * `call_mcp_tool`.
+ * a long result, skills, document submission, citing, and note writing, and
+ * fit agy's tool budget (well under the 58 KB a profile without plugins
+ * has). Every other Zotero tool (including rarely used tools like `undo`)
+ * stays reachable through agy's `call_mcp_tool`.
  */
 export const ANTIGRAVITY_EAGER_ZOTERO_TOOL_NAMES = [
   "paper_read",
@@ -58,11 +58,12 @@ export const ANTIGRAVITY_EAGER_ZOTERO_TOOL_NAMES = [
   "library_search",
   "library_read",
   "context_read",
+  "load_skill",
+  "submit_document",
   "read_attachment",
   "literature_search",
   "literature_read",
   "note_write",
-  "undo",
   "library_cite",
 ] as const;
 

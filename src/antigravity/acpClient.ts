@@ -58,6 +58,12 @@ export const ACP_MINIMUM_AGENT_VERSION = "1.5.10";
 
 const DEFAULT_READINESS_TIMEOUT_MS = 15_000;
 const DEFAULT_READINESS_DELAY_MS = 500;
+const DEFAULT_READINESS_BACKOFF_MS = [
+  100,
+  200,
+  300,
+  DEFAULT_READINESS_DELAY_MS,
+];
 const SESSION_LIST_PAGE_LIMIT = 50;
 
 /** The agent is running but has no usable sign-in. */
@@ -258,14 +264,21 @@ export class AcpClient {
     readiness: AcpClientOptions["readiness"] = {},
   ): Promise<void> {
     const timeoutMs = readiness.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
-    const delayMs = readiness.delayMs ?? DEFAULT_READINESS_DELAY_MS;
+    const explicitDelayMs = readiness.delayMs;
     const deadline = Date.now() + timeoutMs;
+    let attempt = 0;
     for (;;) {
       try {
         await this.connection.sendRequest(ACP_METHODS.sessionList, {});
         return;
       } catch (error) {
         if (!isAcpAuthenticationPendingError(error)) throw error;
+        const delayMs =
+          explicitDelayMs ??
+          DEFAULT_READINESS_BACKOFF_MS[
+            Math.min(attempt, DEFAULT_READINESS_BACKOFF_MS.length - 1)
+          ];
+        attempt += 1;
         if (Date.now() + delayMs > deadline) {
           throw new AcpNotSignedInError(this.label);
         }

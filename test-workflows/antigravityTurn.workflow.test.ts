@@ -581,11 +581,12 @@ describe("workflow: Antigravity turns", function () {
       "library_search",
       "library_read",
       "context_read",
+      "load_skill",
+      "submit_document",
       "read_attachment",
       "literature_search",
       "literature_read",
       "note_write",
-      "undo",
       "library_cite",
     ]);
     // Every other tool stays reachable, as in Codex and Claude Code.
@@ -666,11 +667,12 @@ describe("workflow: Antigravity turns", function () {
       "library_search",
       "library_read",
       "context_read",
+      "load_skill",
+      "submit_document",
       "read_attachment",
       "literature_search",
       "literature_read",
       "note_write",
-      "undo",
       "library_cite",
     ];
     for (const readerSelections of [
