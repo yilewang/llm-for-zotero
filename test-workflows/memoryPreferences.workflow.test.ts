@@ -215,6 +215,47 @@ describe("workflow: Memory card in Settings", function () {
       "library totals show under the summary",
     );
     assert.isOk(buttonNamed("Refresh"), "Refresh is a link at the bottom");
+    // The Cards | Map switch: each label sits centred in its segment, with
+    // no part of a button outside the switch's border (Zotero's default
+    // button margins once pushed both labels low and to the side).
+    (
+      win!.document.querySelector(
+        '[data-pref-tab="customization"]',
+      ) as HTMLButtonElement
+    ).click();
+    const seg = win!.document.querySelector(".llm-memory-seg") as HTMLElement;
+    await waitFor(
+      () => seg.getBoundingClientRect().height > 0,
+      5000,
+      "the switch is laid out",
+    );
+    const segBox = seg.getBoundingClientRect();
+    const segStyle = win!.getComputedStyle(seg);
+    const border = (side: string) =>
+      parseFloat(segStyle.getPropertyValue(`border-${side}-width`)) || 0;
+    const inner = {
+      top: segBox.top + border("top"),
+      bottom: segBox.bottom - border("bottom"),
+      left: segBox.left + border("left"),
+      right: segBox.right - border("right"),
+    };
+    for (const option of Array.from(seg.querySelectorAll("button"))) {
+      const box = option.getBoundingClientRect();
+      const range = win!.document.createRange();
+      range.selectNodeContents(option);
+      const text = range.getBoundingClientRect();
+      const label = option.textContent;
+      assert.isAtLeast(box.top, inner.top - 0.01, `${label} top`);
+      assert.isAtMost(box.bottom, inner.bottom + 0.01, `${label} bottom`);
+      assert.isAtLeast(box.left, inner.left - 0.01, `${label} left`);
+      assert.isAtMost(box.right, inner.right + 0.01, `${label} right`);
+      assert.closeTo(
+        text.top - inner.top,
+        inner.bottom - text.bottom,
+        0.5,
+        `${label} is centred vertically`,
+      );
+    }
     buttonNamed("Map")!.click();
     await waitFor(
       () => Boolean(win!.document.querySelector(".llm-memory-map")),
