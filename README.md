@@ -59,6 +59,7 @@ Documentation:
 - [Roadmap](#roadmap)
 - [FAQ](#faq)
 - [Contributing](#contributing)
+- [Community Plugins](#community-plugins)
 
 ## At a Glance
 
@@ -991,6 +992,19 @@ improvements, and pull requests are all useful. Please
 [open an issue](https://github.com/yilewang/llm-for-zotero/issues) or submit a
 PR.
 
+## Community Plugins
+
+- [Canvas Chat](https://github.com/ForsakenDelusion/zotero-canvas-chat) by [@ForsakenDelusion](https://github.com/ForsakenDelusion) adds a visual reading canvas where you can branch from paper chats or PDF excerpts and save selected paths as Zotero notes.
+  It reuses LLM-for-Zotero's chat controls and the current chat's model.
+  Updates to LLM-for-Zotero may affect compatibility.
+- [Paper Translate for Zotero](https://github.com/Woif-sha/paper-translate-for-zotero) by [@Woif-sha](https://github.com/Woif-sha) translates selected text into Chinese in the Zotero reader.
+  It reads the MinerU Markdown produced by LLM-for-Zotero for paper context and can translate selected or pasted text without a parsed paper.
+  It can use the same local Codex CLI login as LLM-for-Zotero or use an API key.
+
+These third-party plugins are maintained by their authors.
+
+If you've built a plugin that works with LLM-for-Zotero, [open an issue](https://github.com/yilewang/llm-for-zotero/issues) or submit a PR to have it listed here.
+
 ## Roadmap
 
 - [x] Agent mode (beta)
@@ -1004,4 +1018,5 @@ PR.
 - [x] Local MinerU support
 - [x] Customized skills
 - [x] Cross-device synchronization (MinerU cache)
-- [ ] Agent memory system
+- [x] Agent memory system
+- [ ] Multiple-device chat history sync
