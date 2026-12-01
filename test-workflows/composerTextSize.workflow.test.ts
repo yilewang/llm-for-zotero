@@ -7,7 +7,8 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
  * Cmd/Ctrl + - 0 also change, marks the default (120%) and resets to it;
  * the button shows only while the pointer is over it and Send, or while its
  * menu is open, and is the first control the action row hides when it runs
- * short.
+ * short. Under the Text size block, a folded Advanced section changes the
+ * message typography that Settings › Message typography also changes.
  */
 
 declare const Zotero: any;
@@ -21,6 +22,13 @@ describe("workflow: composer text size menu", function () {
     ReturnType<WorkflowTestApi["createPaperWithPdfFixture"]>
   >;
   let savedFontScale: unknown;
+  const TYPOGRAPHY_PREFS = [
+    "messageLineSpacing",
+    "messageParagraphSpacing",
+    "messageWordSpacing",
+    "messageFontFamily",
+  ].map((key) => `extensions.zotero.llmforzotero.${key}`);
+  const savedTypography = new Map<string, unknown>();
   let savedPaneWidth = "";
 
   async function until<T>(
@@ -111,6 +119,9 @@ describe("workflow: composer text size menu", function () {
     await api.reset();
     win = Zotero.getMainWindow();
     savedFontScale = Zotero.Prefs.get(FONT_PREF, true);
+    for (const pref of TYPOGRAPHY_PREFS) {
+      savedTypography.set(pref, Zotero.Prefs.get(pref, true));
+    }
     const pane = win.document.getElementById("zotero-item-pane");
     savedPaneWidth = pane?.getAttribute("width") || "";
     // A sidebar wide enough for the full row, More included.
@@ -129,6 +140,11 @@ describe("workflow: composer text size menu", function () {
     else pane?.removeAttribute("width");
     if (savedFontScale === undefined) Zotero.Prefs.clear(FONT_PREF, true);
     else Zotero.Prefs.set(FONT_PREF, savedFontScale, true);
+    for (const pref of TYPOGRAPHY_PREFS) {
+      const saved = savedTypography.get(pref);
+      if (saved === undefined) Zotero.Prefs.clear(pref, true);
+      else Zotero.Prefs.set(pref, saved, true);
+    }
   });
 
   it("steps the chat's text size from the More menu, in step with the shortcut and the saved setting", async function () {
@@ -271,5 +287,188 @@ describe("workflow: composer text size menu", function () {
 
     const back = await rowAt(panel, "");
     assert.isTrue(back.more, "More comes back when the room does");
+  });
+
+  it("changes message spacing and font from the folded Advanced section", async function () {
+    const panel = await openPanel();
+    const more = await until(
+      () => (shown(moreButton(panel)) ? moreButton(panel) : null),
+      "the More button beside Send",
+    );
+    const q = <T extends Element>(selector: string) =>
+      menu(panel)?.querySelector(selector) as T | null;
+    const toggle = () =>
+      q<HTMLButtonElement>("[data-llm-composer-typography-toggle]")!;
+    const body = () => q<HTMLElement>("[data-llm-composer-typography-body]")!;
+    const changedDot = () =>
+      q<HTMLElement>("[data-llm-composer-typography-changed]")!;
+    const value = (key: string) =>
+      q(`[data-llm-composer-typography-value="${key}"]`)?.textContent || "";
+    const stepper = (key: string, direction: 1 | -1) =>
+      q<HTMLButtonElement>(
+        `[data-llm-composer-typography-step="${key}:${direction}"]`,
+      )!;
+    const preset = (name: string) =>
+      q<HTMLButtonElement>(`[data-llm-composer-typography-preset="${name}"]`)!;
+    const resetAll = () =>
+      q<HTMLButtonElement>("[data-llm-composer-typography-reset]")!;
+    const cssVar = (name: string) => panel.style.getPropertyValue(name).trim();
+
+    more.click();
+    await until(() => menu(panel), "the More menu");
+    // Start from the defaults.
+    toggle().click();
+    if (!resetAll().disabled) resetAll().click();
+    await until(() => resetAll().disabled, "the default typography");
+    toggle().click();
+
+    // Folded when the menu opens, below the Text size block.
+    assert.equal(toggle().getAttribute("aria-expanded"), "false");
+    assert.isFalse(shown(body()), "Advanced starts folded");
+    assert.isFalse(shown(changedDot()), "no dot at the defaults");
+    const textSizeValue = q('[data-llm-composer-text-size-value="true"]')!;
+    assert.isTrue(
+      Boolean(
+        textSizeValue.compareDocumentPosition(toggle()) &
+        win.Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+      "Advanced sits under Text size",
+    );
+
+    toggle().click();
+    await until(() => shown(body()), "Advanced to unfold");
+    assert.equal(toggle().getAttribute("aria-expanded"), "true");
+    assert.equal(value("lineSpacing"), "150%");
+    assert.equal(value("paragraphSpacing"), "12 px");
+    assert.equal(value("wordSpacing"), "0 px");
+    assert.isTrue(stepper("lineSpacing", -1).disabled, "150% is the minimum");
+    assert.isTrue(stepper("wordSpacing", -1).disabled, "0 px is the minimum");
+    assert.equal(preset("Default").getAttribute("aria-pressed"), "true");
+    // Each preset holds its picture and name inside its own border.
+    for (const name of ["Compact", "Default", "Airy"]) {
+      const button = preset(name);
+      const box = button.getBoundingClientRect();
+      const label = (
+        button.lastElementChild as HTMLElement
+      ).getBoundingClientRect();
+      const style = win.getComputedStyle(button);
+      assert.isAtMost(
+        label.bottom,
+        box.bottom,
+        `${name}'s name fits its button: ${JSON.stringify({
+          box: [box.top, box.bottom],
+          label: [label.top, label.bottom],
+          height: style.height,
+          minHeight: style.minHeight,
+          maxHeight: style.maxHeight,
+          display: style.display,
+          appearance: style.appearance,
+          overflow: style.overflow,
+        })}`,
+      );
+    }
+    const lineRow = stepper(
+      "lineSpacing",
+      1,
+    ).parentElement!.getBoundingClientRect();
+    assert.isAtMost(
+      preset("Airy").getBoundingClientRect().bottom,
+      lineRow.top,
+      "the presets sit above the Line spacing row",
+    );
+    const menuRight = menu(panel)!.getBoundingClientRect().right;
+
+    // A step changes the panel, the saved setting and the readout.
+    stepper("paragraphSpacing", 1).click();
+    await until(() => value("paragraphSpacing") === "14 px", "one step up");
+    assert.equal(cssVar("--llm-message-paragraph-spacing"), "14px");
+    await until(
+      () => Zotero.Prefs.get(TYPOGRAPHY_PREFS[1], true) === 14,
+      "the paragraph spacing to be saved",
+    );
+    assert.equal(preset("Default").getAttribute("aria-pressed"), "false");
+    assert.isFalse(resetAll().disabled);
+    assert.closeTo(
+      menu(panel)!.getBoundingClientRect().right,
+      menuRight,
+      1,
+      "the menu stays right-aligned to More",
+    );
+
+    // A preset sets all three spacings and leaves the font alone.
+    preset("Airy").click();
+    await until(() => value("lineSpacing") === "190%", "the Airy preset");
+    assert.equal(value("paragraphSpacing"), "20 px");
+    assert.equal(value("wordSpacing"), "1 px");
+    assert.equal(cssVar("--llm-message-line-height"), "1.9");
+    assert.equal(cssVar("--llm-message-word-spacing"), "1px");
+    assert.equal(preset("Airy").getAttribute("aria-pressed"), "true");
+
+    // The font list writes the message font.
+    const font = q<HTMLSelectElement>("[data-llm-composer-typography-font]")!;
+    // The font list opens in the window's own select popup, outside the
+    // menu: a press on one of its options must not close the menu (which
+    // would drop the dropdown before it picks the option).
+    font.focus();
+    // The window builds its select popup the first time a list opens.
+    const fontRect = font.getBoundingClientRect();
+    const fx = fontRect.left + fontRect.width / 2;
+    const fy = fontRect.top + fontRect.height / 2;
+    win.windowUtils.sendMouseEvent("mousedown", fx, fy, 0, 1, 0);
+    win.windowUtils.sendMouseEvent("mouseup", fx, fy, 0, 1, 0);
+    const dropdown = await until(
+      () => win.document.getElementById("ContentSelectDropdown"),
+      "the window's select popup",
+    );
+    assert.ok(dropdown, "the window has the select popup");
+    const option = (dropdown!.querySelector("menuitem") ??
+      dropdown!.querySelector("menupopup") ??
+      dropdown) as Element;
+    option.dispatchEvent(
+      new win.PointerEvent("pointerdown", { bubbles: true, composed: true }),
+    );
+    assert.ok(menu(panel), "a press in the font list keeps the menu open");
+    assert.isTrue(font.isConnected, "the font list stays in the menu");
+    font.value = "serif";
+    font.dispatchEvent(new win.Event("change", { bubbles: true }));
+    await until(
+      () => cssVar("--llm-message-font-family") === "serif",
+      "the serif font",
+    );
+    await until(
+      () => Zotero.Prefs.get(TYPOGRAPHY_PREFS[3], true) === "serif",
+      "the font to be saved",
+    );
+
+    panel.ownerDocument.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await until(() => !menu(panel), "Escape to close the menu");
+
+    // Reopened, Advanced is folded again and its dot shows the change.
+    more.click();
+    await until(() => menu(panel), "the menu again");
+    assert.isFalse(shown(body()), "folded again on reopen");
+    assert.isTrue(shown(changedDot()), "the dot marks changed settings");
+
+    toggle().click();
+    await until(() => shown(body()), "Advanced to unfold again");
+    resetAll().click();
+    await until(() => resetAll().disabled, "Reset all");
+    assert.equal(value("lineSpacing"), "150%");
+    assert.equal(value("paragraphSpacing"), "12 px");
+    assert.equal(value("wordSpacing"), "0 px");
+    assert.equal(font.isConnected ? font.value : "", "");
+    assert.equal(cssVar("--llm-message-line-height"), "1.5");
+    assert.equal(cssVar("--llm-message-font-family"), "inherit");
+    await until(
+      () => Zotero.Prefs.get(TYPOGRAPHY_PREFS[2], true) === 0,
+      "the defaults to be saved",
+    );
+    toggle().click();
+    assert.isFalse(shown(changedDot()), "no dot after Reset all");
+    panel.ownerDocument.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
   });
 });

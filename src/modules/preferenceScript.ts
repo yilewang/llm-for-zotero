@@ -18,8 +18,11 @@ import { DEFAULT_TEMPERATURE } from "../utils/llmDefaults";
 import { HTML_NS, createElement, el, iconBtn } from "../utils/domHelpers";
 import { registerAddonDialog } from "../utils/dialogRegistry";
 import {
-  applyPanelTypographyEverywhere,
-  onPanelFontScaleChange,
+  getMessageTypography,
+  MESSAGE_SPACING_RANGES,
+  type MessageSpacingKey,
+  onPanelTypographyChange,
+  setMessageTypography,
   setPanelFontScale,
 } from "./contextPanel/panelTypography";
 import {
@@ -132,36 +135,9 @@ import {
   type CodexDirectProviderCardController,
 } from "./preferences/providerCards/codexDirectProviderCardController";
 import { createProviderCardModeSpec } from "./preferences/providerCards/providerCardFactory";
-import {
-  FONT_SCALE_DEFAULT_PERCENT,
-  MESSAGE_LINE_SPACING_DEFAULT_PERCENT,
-  MESSAGE_LINE_SPACING_MAX_PERCENT,
-  MESSAGE_LINE_SPACING_MIN_PERCENT,
-  MESSAGE_PARAGRAPH_SPACING_DEFAULT_PX,
-  MESSAGE_PARAGRAPH_SPACING_MAX_PX,
-  MESSAGE_PARAGRAPH_SPACING_MIN_PX,
-  MESSAGE_WORD_SPACING_DEFAULT_PX,
-  MESSAGE_WORD_SPACING_MAX_PX,
-  MESSAGE_WORD_SPACING_MIN_PX,
-} from "./contextPanel/constants";
-import {
-  getFontScalePref,
-  getMessageFontFamilyPref,
-  getMessageLineSpacingPref,
-  getMessageParagraphSpacingPref,
-  getMessageWordSpacingPref,
-  setMessageFontFamilyPref,
-  setMessageLineSpacingPref,
-  setMessageParagraphSpacingPref,
-  setMessageWordSpacingPref,
-} from "./contextPanel/prefHelpers";
-import {
-  panelFontScalePercent,
-  setMessageFontFamily,
-  setMessageLineSpacingPercent,
-  setMessageParagraphSpacingPx,
-  setMessageWordSpacingPx,
-} from "./contextPanel/state";
+import { FONT_SCALE_DEFAULT_PERCENT } from "./contextPanel/constants";
+import { getFontScalePref } from "./contextPanel/prefHelpers";
+import { panelFontScalePercent } from "./contextPanel/state";
 import { getAgentTraceExportPath } from "../agent/store/traceStore";
 import { joinLocalPath } from "../utils/localPath";
 import {
@@ -3634,8 +3610,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     `#${config.addonRef}-message-font-family-reset`,
   ) as HTMLButtonElement | null;
 
-  const applyTypographyTargets = applyPanelTypographyEverywhere;
-
   if (fontScaleSlider) {
     const showFontScale = (value: number) => {
       fontScaleSlider.value = String(value);
@@ -3649,7 +3623,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
 
     showFontScale(getFontScalePref());
     // The composer's More menu and Cmd/Ctrl + - 0 change it too.
-    const stopFollowingFontScale = onPanelFontScaleChange(() =>
+    const stopFollowingFontScale = onPanelTypographyChange(() =>
       showFontScale(panelFontScalePercent),
     );
     doc.defaultView?.addEventListener("unload", stopFollowingFontScale, {
@@ -3669,133 +3643,83 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     }
   }
 
-  if (messageLineSpacingSlider) {
-    const applyMessageLineSpacing = (value: number) => {
-      const clamped = Math.max(
-        MESSAGE_LINE_SPACING_MIN_PERCENT,
-        Math.min(value, MESSAGE_LINE_SPACING_MAX_PERCENT),
-      );
-      setMessageLineSpacingPercent(clamped);
-      setMessageLineSpacingPref(clamped);
-      applyTypographyTargets();
-      messageLineSpacingSlider.value = String(clamped);
-      if (messageLineSpacingReadout) {
-        messageLineSpacingReadout.textContent = `${clamped}%`;
-      }
-    };
-
-    const initial = getMessageLineSpacingPref();
-    messageLineSpacingSlider.value = String(initial);
-    if (messageLineSpacingReadout) {
-      messageLineSpacingReadout.textContent = `${initial}%`;
+  // Message typography: the composer's More menu changes it too, so each
+  // control shows the current value after every change.
+  const formatPx = (value: number) =>
+    `${Number.isInteger(value) ? String(value) : value.toFixed(1)}px`;
+  const spacingControls: {
+    key: MessageSpacingKey;
+    slider: HTMLInputElement | null;
+    readout: HTMLSpanElement | null;
+    reset: HTMLButtonElement | null;
+    format: (value: number) => string;
+  }[] = [
+    {
+      key: "lineSpacing",
+      slider: messageLineSpacingSlider,
+      readout: messageLineSpacingReadout,
+      reset: messageLineSpacingResetBtn,
+      format: (value) => `${value}%`,
+    },
+    {
+      key: "paragraphSpacing",
+      slider: messageParagraphSpacingSlider,
+      readout: messageParagraphSpacingReadout,
+      reset: messageParagraphSpacingResetBtn,
+      format: formatPx,
+    },
+    {
+      key: "wordSpacing",
+      slider: messageWordSpacingSlider,
+      readout: messageWordSpacingReadout,
+      reset: messageWordSpacingResetBtn,
+      format: formatPx,
+    },
+  ];
+  const showMessageTypography = () => {
+    const current = getMessageTypography();
+    for (const { key, slider, readout, format } of spacingControls) {
+      if (slider) slider.value = String(current[key]);
+      if (readout) readout.textContent = format(current[key]);
     }
-
-    messageLineSpacingSlider.addEventListener("input", () => {
-      const next = Number(messageLineSpacingSlider.value);
+    // The field is not rewritten while it is being typed in.
+    if (
+      messageFontFamilyInput &&
+      doc.activeElement !== messageFontFamilyInput &&
+      messageFontFamilyInput.value !== current.fontFamily
+    ) {
+      messageFontFamilyInput.value = current.fontFamily;
+    }
+  };
+  for (const { key, slider, reset } of spacingControls) {
+    if (!slider) continue;
+    slider.addEventListener("input", () => {
+      const next = Number(slider.value);
       if (!Number.isFinite(next)) return;
-      applyMessageLineSpacing(next);
+      setMessageTypography({ [key]: next });
     });
-
-    if (messageLineSpacingResetBtn) {
-      messageLineSpacingResetBtn.addEventListener("click", () => {
-        applyMessageLineSpacing(MESSAGE_LINE_SPACING_DEFAULT_PERCENT);
+    reset?.addEventListener("click", () => {
+      setMessageTypography({
+        [key]: MESSAGE_SPACING_RANGES[key].defaultValue,
       });
-    }
-  }
-
-  if (messageParagraphSpacingSlider) {
-    const formatParagraphSpacing = (value: number) =>
-      `${Number.isInteger(value) ? String(value) : value.toFixed(1)}px`;
-    const applyMessageParagraphSpacing = (value: number) => {
-      const clamped = Math.max(
-        MESSAGE_PARAGRAPH_SPACING_MIN_PX,
-        Math.min(value, MESSAGE_PARAGRAPH_SPACING_MAX_PX),
-      );
-      setMessageParagraphSpacingPx(clamped);
-      setMessageParagraphSpacingPref(clamped);
-      applyTypographyTargets();
-      messageParagraphSpacingSlider.value = String(clamped);
-      if (messageParagraphSpacingReadout) {
-        messageParagraphSpacingReadout.textContent =
-          formatParagraphSpacing(clamped);
-      }
-    };
-
-    const initial = getMessageParagraphSpacingPref();
-    messageParagraphSpacingSlider.value = String(initial);
-    if (messageParagraphSpacingReadout) {
-      messageParagraphSpacingReadout.textContent =
-        formatParagraphSpacing(initial);
-    }
-
-    messageParagraphSpacingSlider.addEventListener("input", () => {
-      const next = Number(messageParagraphSpacingSlider.value);
-      if (!Number.isFinite(next)) return;
-      applyMessageParagraphSpacing(next);
     });
-
-    if (messageParagraphSpacingResetBtn) {
-      messageParagraphSpacingResetBtn.addEventListener("click", () => {
-        applyMessageParagraphSpacing(MESSAGE_PARAGRAPH_SPACING_DEFAULT_PX);
-      });
-    }
   }
-
-  if (messageWordSpacingSlider) {
-    const formatWordSpacing = (value: number) =>
-      `${Number.isInteger(value) ? String(value) : value.toFixed(1)}px`;
-    const applyMessageWordSpacing = (value: number) => {
-      const clamped = Math.max(
-        MESSAGE_WORD_SPACING_MIN_PX,
-        Math.min(value, MESSAGE_WORD_SPACING_MAX_PX),
-      );
-      setMessageWordSpacingPx(clamped);
-      setMessageWordSpacingPref(clamped);
-      applyTypographyTargets();
-      messageWordSpacingSlider.value = String(clamped);
-      if (messageWordSpacingReadout) {
-        messageWordSpacingReadout.textContent = formatWordSpacing(clamped);
-      }
-    };
-
-    const initial = getMessageWordSpacingPref();
-    messageWordSpacingSlider.value = String(initial);
-    if (messageWordSpacingReadout) {
-      messageWordSpacingReadout.textContent = formatWordSpacing(initial);
-    }
-
-    messageWordSpacingSlider.addEventListener("input", () => {
-      const next = Number(messageWordSpacingSlider.value);
-      if (!Number.isFinite(next)) return;
-      applyMessageWordSpacing(next);
-    });
-
-    if (messageWordSpacingResetBtn) {
-      messageWordSpacingResetBtn.addEventListener("click", () => {
-        applyMessageWordSpacing(MESSAGE_WORD_SPACING_DEFAULT_PX);
-      });
-    }
-  }
-
   if (messageFontFamilyInput) {
-    const applyMessageFontFamily = (value: string) => {
-      setMessageFontFamily(value);
-      setMessageFontFamilyPref(value);
-      applyTypographyTargets();
-      messageFontFamilyInput.value = value;
-    };
-
-    messageFontFamilyInput.value = getMessageFontFamilyPref();
     messageFontFamilyInput.addEventListener("input", () => {
-      applyMessageFontFamily(messageFontFamilyInput.value);
+      setMessageTypography({ fontFamily: messageFontFamilyInput.value });
     });
-
-    if (messageFontFamilyResetBtn) {
-      messageFontFamilyResetBtn.addEventListener("click", () => {
-        applyMessageFontFamily("");
-      });
-    }
+    messageFontFamilyResetBtn?.addEventListener("click", () => {
+      setMessageTypography({ fontFamily: "" });
+      messageFontFamilyInput.value = "";
+    });
   }
+  showMessageTypography();
+  const stopFollowingMessageTypography = onPanelTypographyChange(
+    showMessageTypography,
+  );
+  doc.defaultView?.addEventListener("unload", stopFollowingMessageTypography, {
+    once: true,
+  });
 
   // Every collapsed Agent row carries a summary line, so the tab answers "how
   // is this set up?" without opening anything. The real implementation is

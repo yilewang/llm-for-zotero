@@ -992,6 +992,23 @@ const zhCN: Record<string, string> = {
   "Text size": "文字大小",
   "Reset to 100%": "恢复为 100%",
   "Reset to 120%": "恢复为 120%",
+  // Composer More menu: message typography
+  "Some settings differ from their defaults": "部分设置与默认值不同",
+  Compact: "紧凑",
+  Airy: "宽松",
+  "Line spacing": "行距",
+  "Paragraph spacing": "段落间距",
+  "Word spacing": "词间距",
+  Increase: "增加",
+  Decrease: "减少",
+  Font: "字体",
+  Serif: "衬线",
+  "Sans-serif": "无衬线",
+  Monospace: "等宽",
+  "Reset all": "全部重置",
+  "All settings…": "所有设置…",
+  Default: "默认",
+  "System default": "系统默认",
   "customized for this model": "已为该模型自定义",
   // Label / Auto / Yes / No are already defined above.
   "codex auth reuses local `codex login` credentials from ~/.codex/auth.json":
