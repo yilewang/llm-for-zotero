@@ -378,6 +378,11 @@ import {
   activeCodexGlobalConversationByLibrary,
   activeCodexPaperConversationByPaper,
 } from "../../codexAppServer/state";
+import {
+  activeAntigravityConversationModeByLibrary,
+  activeAntigravityGlobalConversationByLibrary,
+  activeAntigravityPaperConversationByPaper,
+} from "../../antigravity/state";
 
 /** Scope tokens a workflow test registered in the MCP server, by token. */
 const workflowMcpScopes = new Map<string, () => void>();
@@ -1674,6 +1679,9 @@ function clearWorkflowConversationRuntimeState(): void {
   activeCodexConversationModeByLibrary.clear();
   activeCodexGlobalConversationByLibrary.clear();
   activeCodexPaperConversationByPaper.clear();
+  activeAntigravityConversationModeByLibrary.clear();
+  activeAntigravityGlobalConversationByLibrary.clear();
+  activeAntigravityPaperConversationByPaper.clear();
   clearStandaloneSelection();
   clearStandaloneSurfaceChoices();
   selectedPaperContextCache.clear();

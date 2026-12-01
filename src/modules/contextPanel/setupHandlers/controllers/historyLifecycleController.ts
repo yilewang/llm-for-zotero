@@ -4436,42 +4436,38 @@ export function createHistoryLifecycleController(
   // A tab click navigates exactly like picking a conversation in the history
   // menu: prime the target mode, switch, and roll the priming back on failure.
   // The library lock is the sidebar's; the standalone window has none.
-  const resolveRememberedGlobalConversationKey = (libraryID: number): number =>
-    isClaudeConversationSystem()
-      ? recall({
-          system: "claude_code",
-          libraryID,
-          kind: "global",
-          surface: selectionSurface(),
-        })
-      : isCodexConversationSystem()
-        ? recall({
-            system: "codex",
-            libraryID,
-            kind: "global",
-            surface: selectionSurface(),
-          })
-        : (() => {
-            // The library lock is the sidebar's; the window and its side
-            // chat have none.
-            const lockedKey =
-              selectionSurface() !== "embedded"
-                ? null
-                : getLockedGlobalConversationKey(libraryID);
-            if (lockedKey !== null) return lockedKey;
-            const activeKey = Number(
-              recall({
-                system: "upstream",
-                libraryID,
-                kind: "global",
-                surface: selectionSurface(),
-              }),
-            );
-            if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
-            return activeKey === GLOBAL_CONVERSATION_KEY_BASE
-              ? buildDefaultUpstreamGlobalConversationKey(libraryID)
-              : Math.floor(activeKey);
-          })();
+  const resolveRememberedGlobalConversationKey = (
+    libraryID: number,
+  ): number => {
+    const system = getConversationSystem();
+    if (isRuntimeSystem(system)) {
+      return recall({
+        system,
+        libraryID,
+        kind: "global",
+        surface: selectionSurface(),
+      });
+    }
+    // The library lock is the sidebar's; the window and its side
+    // chat have none.
+    const lockedKey =
+      selectionSurface() !== "embedded"
+        ? null
+        : getLockedGlobalConversationKey(libraryID);
+    if (lockedKey !== null) return lockedKey;
+    const activeKey = Number(
+      recall({
+        system: "upstream",
+        libraryID,
+        kind: "global",
+        surface: selectionSurface(),
+      }),
+    );
+    if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
+    return activeKey === GLOBAL_CONVERSATION_KEY_BASE
+      ? buildDefaultUpstreamGlobalConversationKey(libraryID)
+      : Math.floor(activeKey);
+  };
 
   const switchSidebarChatMode = async (
     requested: SidebarChatModeTab,

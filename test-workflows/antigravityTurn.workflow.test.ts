@@ -1238,4 +1238,94 @@ describe("workflow: Antigravity turns", function () {
     assert.includeMembers(result.deliveredEvents, ["status", "fallback"]);
     assert.equal(result.runStatus, "failed", JSON.stringify(result));
   });
+
+  it("reopens the same Antigravity library chat after switching tabs and remounting", async function () {
+    const prefix = "extensions.zotero.llmforzotero.";
+    const prevEnabled = Zotero.Prefs.get(
+      prefix + "enableAntigravityMode",
+      true,
+    );
+    const prevSystem = Zotero.Prefs.get(prefix + "conversationSystem", true);
+    Zotero.Prefs.set(prefix + "enableAntigravityMode", true, true);
+    Zotero.Prefs.set(prefix + "conversationSystem", "antigravity", true);
+    try {
+      let panel = await api.renderPanelForItem(fixture.parentItemId);
+      let diag = await api.getDiagnostics(panel.panelId);
+      assert.equal(diag.conversationSystem, "antigravity");
+      if (diag.conversationKind !== "global") {
+        diag = await api.togglePanelConversationMode(panel.panelId);
+      }
+      assert.equal(diag.conversationKind, "global");
+      const libraryKey = Number(diag.conversationKey);
+      assert.isAbove(libraryKey, 0);
+
+      // Switching away to paper chat and back to library chat must reopen the
+      // same library conversation instead of creating a new one (...0001).
+      diag = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(diag.conversationKind, "paper");
+      diag = await api.togglePanelConversationMode(panel.panelId);
+      assert.equal(diag.conversationKind, "global");
+      assert.equal(
+        Number(diag.conversationKey),
+        libraryKey,
+        "switching back to library chat must reopen the same Antigravity conversation",
+      );
+
+      // Remounting the panel must also reopen that exact library conversation.
+      panel = await api.remountPanel(panel.panelId);
+      diag = await api.getDiagnostics(panel.panelId);
+      if (diag.conversationKind !== "global") {
+        diag = await api.togglePanelConversationMode(panel.panelId);
+      }
+      assert.equal(
+        Number(diag.conversationKey),
+        libraryKey,
+        "remounted panel must reopen the same Antigravity library conversation",
+      );
+    } finally {
+      if (prevEnabled === undefined)
+        Zotero.Prefs.clear(prefix + "enableAntigravityMode", true);
+      else
+        Zotero.Prefs.set(prefix + "enableAntigravityMode", prevEnabled, true);
+      if (prevSystem === undefined)
+        Zotero.Prefs.clear(prefix + "conversationSystem", true);
+      else Zotero.Prefs.set(prefix + "conversationSystem", prevSystem, true);
+    }
+  });
+
+  it("delivers updated standing instructions only when they change mid-chat", async function () {
+    const first = await run({ question: "Say hello.", mcp: true });
+    assert.equal(first.outcomeKind, "completed", JSON.stringify(first));
+    const afterFirst = sentBlocks(first).length;
+
+    // Unchanged standing instructions: turn 2 sends no duplicate standing block.
+    const second = await run({
+      question: "Follow up.",
+      conversationKey: first.conversationKey,
+      mcp: true,
+    });
+    assert.equal(second.outcomeKind, "completed", JSON.stringify(second));
+    const secondBlocks = sentBlocks(second).slice(afterFirst);
+    const secondText = secondBlocks
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n");
+    assert.notInclude(secondText, "Updated session instructions");
+    assert.notInclude(secondText, "Installed skill inventory");
+
+    // Toggle Zotero MCP off mid-chat: turn 3 detects the standing change and
+    // delivers the updated instructions (including the tools-off notice).
+    const afterSecond = sentBlocks(second).length;
+    const third = await run({
+      question: "Search my library.",
+      conversationKey: first.conversationKey,
+      mcp: false,
+    });
+    assert.equal(third.outcomeKind, "completed", JSON.stringify(third));
+    const thirdBlocks = sentBlocks(third).slice(afterSecond);
+    const thirdText = thirdBlocks
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n");
+    assert.include(thirdText, "Updated session instructions");
+    assert.include(thirdText, "Zotero tools are off for this turn");
+  });
 });

@@ -46,6 +46,10 @@ import {
   resolveDisplayConversationKind,
   resolvePreferredConversationSystem,
 } from "./portalScope";
+import {
+  isAnyRuntimeGlobalPortalItem,
+  runtimePaperPortalSystemOf,
+} from "../../services/context/runtimePortalItems";
 import { positiveIntOrNull } from "../../core/values";
 
 type ConversationKind = "global" | "paper";
@@ -107,19 +111,13 @@ function bindSyntheticPortalItemToEntry(
   const candidate = item as Zotero.Item & {
     __llmGlobalPortalItem?: boolean;
     __llmPaperPortalItem?: boolean;
-    __llmClaudeGlobalPortalItem?: boolean;
-    __llmClaudePaperPortalItem?: boolean;
-    __llmCodexGlobalPortalItem?: boolean;
-    __llmCodexPaperPortalItem?: boolean;
     id: number;
   };
   if (
     candidate.__llmGlobalPortalItem ||
     candidate.__llmPaperPortalItem ||
-    candidate.__llmClaudeGlobalPortalItem ||
-    candidate.__llmClaudePaperPortalItem ||
-    candidate.__llmCodexGlobalPortalItem ||
-    candidate.__llmCodexPaperPortalItem
+    isAnyRuntimeGlobalPortalItem(candidate) ||
+    Boolean(runtimePaperPortalSystemOf(candidate))
   ) {
     candidate.id = entry.conversationKey;
   }

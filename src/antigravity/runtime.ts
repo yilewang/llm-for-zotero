@@ -72,6 +72,7 @@ import {
 } from "../codexAppServer/mcpSetup";
 import { withConversationWriteLock } from "../shared/conversationWriteFence";
 import { JsonRpcResponseError } from "../utils/stdioJsonRpcConnection";
+import { fnv1a32 } from "../utils/fnv1a";
 import { ensureDir } from "../utils/geckoFs";
 import { joinLocalPath } from "../utils/localPath";
 import { AcpClient, AcpNoRunningPromptError } from "./acpClient";
@@ -384,6 +385,26 @@ const openSessionsByClient = new WeakMap<
   AcpClient,
   Map<string, ClientSessionState>
 >();
+
+/**
+ * Hash of the last standing instructions delivered to each ACP session.
+ * Persists across `agy` process restarts within the same Zotero session so
+ * mid-chat changes (toggling Zotero MCP, editing skills, changing notes
+ * folder, or attaching a raw PDF) are sent once as a turn update while
+ * unchanged turns pay zero extra tokens.
+ */
+const lastStandingSignatureBySession = new Map<string, string>();
+
+function rememberSessionStandingSignature(
+  sessionId: string,
+  signature: string,
+): void {
+  if (lastStandingSignatureBySession.size >= 256) {
+    const oldest = lastStandingSignatureBySession.keys().next().value;
+    if (oldest !== undefined) lastStandingSignatureBySession.delete(oldest);
+  }
+  lastStandingSignatureBySession.set(sessionId, signature);
+}
 
 function openSessions(client: AcpClient): Map<string, ClientSessionState> {
   let sessions = openSessionsByClient.get(client);
@@ -761,6 +782,18 @@ export function createAntigravityTransport(
         mapping = mapping.then(() => mapper.handle(notification));
       },
     );
+    const standingSignature = fnv1a32(prepared.prompt.standing);
+    const previousStandingSignature = lastStandingSignatureBySession.get(
+      session.sessionId,
+    );
+    const standingUpdateBlock =
+      !session.isNew &&
+      previousStandingSignature !== undefined &&
+      previousStandingSignature !== standingSignature &&
+      prepared.prompt.standing.trim()
+        ? `Updated session instructions (superseding earlier session instructions):\n\n${prepared.prompt.standing}`
+        : "";
+    rememberSessionStandingSignature(session.sessionId, standingSignature);
     // A new session holds none of the chat: the history goes first, chosen
     // to fit the model (A7 in the runtime parity plan).
     const historyTranscript = session.isNew
@@ -777,7 +810,12 @@ export function createAntigravityTransport(
         : "";
     const input = await buildAntigravityPromptInput(
       request,
-      [historyTranscript, preloadedPaperText, prepared.prompt.turn]
+      [
+        historyTranscript,
+        preloadedPaperText,
+        standingUpdateBlock,
+        prepared.prompt.turn,
+      ]
         .filter(Boolean)
         .join("\n\n"),
     );

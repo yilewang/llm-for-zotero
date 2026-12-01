@@ -205,7 +205,9 @@ import {
 import {
   createRuntimeGlobalPortalItem,
   createRuntimePaperPortalItem,
+  isRuntimeGlobalPortalItem,
 } from "../../services/context/runtimePortalItems";
+import { buildDefaultAntigravityGlobalConversationKey } from "../../antigravity/conversationKeys";
 import {
   countAllRuntimeConversationHistory,
   loadAllRuntimeConversationHistory,
@@ -882,6 +884,14 @@ export function openStandaloneChat(options?: {
       : sourceItem && (sourceItem as any).__llmCodexGlobalPortalItem === true
         ? Number(sourceItem.id || 0)
         : 0;
+  const sourceAntigravityGlobalKey = isRuntimeGlobalPortalItem(
+    "antigravity",
+    resolvedSourceState.item,
+  )
+    ? Number(resolvedSourceState.item?.id || 0)
+    : isRuntimeGlobalPortalItem("antigravity", sourceItem)
+      ? Number(sourceItem?.id || 0)
+      : 0;
   const sourceUpstreamGlobalKey = isGlobalPortalItem(resolvedSourceState.item)
     ? Number(resolvedSourceState.item?.id || 0)
     : isGlobalPortalItem(sourceItem)
@@ -902,13 +912,18 @@ export function openStandaloneChat(options?: {
         ? sourceCodexGlobalKey
         : recall({ system: "codex", libraryID, kind: "global" }) ||
           buildDefaultCodexGlobalConversationKey(libraryID)
-      : sourceUpstreamGlobalKey > 0
-        ? sourceUpstreamGlobalKey
-        : (lockedKey ??
-          (rememberedUpstreamGlobalKey === GLOBAL_CONVERSATION_KEY_BASE
-            ? buildDefaultUpstreamGlobalConversationKey(libraryID)
-            : rememberedUpstreamGlobalKey) ??
-          buildDefaultUpstreamGlobalConversationKey(libraryID));
+      : currentConversationSystem === "antigravity"
+        ? sourceAntigravityGlobalKey > 0
+          ? sourceAntigravityGlobalKey
+          : recall({ system: "antigravity", libraryID, kind: "global" }) ||
+            buildDefaultAntigravityGlobalConversationKey(libraryID)
+        : sourceUpstreamGlobalKey > 0
+          ? sourceUpstreamGlobalKey
+          : (lockedKey ??
+            (rememberedUpstreamGlobalKey === GLOBAL_CONVERSATION_KEY_BASE
+              ? buildDefaultUpstreamGlobalConversationKey(libraryID)
+              : rememberedUpstreamGlobalKey) ??
+            buildDefaultUpstreamGlobalConversationKey(libraryID));
   const globalPortalItem = createGlobalPortalItemForSystem(
     currentConversationSystem,
     libraryID,
