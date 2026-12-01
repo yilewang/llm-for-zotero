@@ -1096,9 +1096,6 @@ const zhCN: Record<string, string> = {
   Reset: "重置",
   "Adjusts text size in the chat panel and standalone window. You can also use Cmd/Ctrl + and Cmd/Ctrl − while a panel is focused (Cmd/Ctrl 0 to reset).":
     "调整聊天面板和独立窗口中的文字大小。面板聚焦时，也可以使用 Cmd/Ctrl + 和 Cmd/Ctrl −（Cmd/Ctrl 0 重置）。",
-  "Semantic Search": "语义搜索",
-  "Uses vector embeddings for meaning-aware search. When disabled, only keyword matching (BM25) is used.":
-    "使用向量嵌入进行语义搜索。禁用后仅使用关键词匹配（BM25）。",
   "Library index": "文献库索引",
   "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.":
     "在本地保存文献库的全文索引，使针对整个文献库的问题直接从索引中作答，而无需重新读取 PDF。索引会随你的提问逐步填充，并在 Zotero 空闲时于后台补全。",
@@ -1108,8 +1105,8 @@ const zhCN: Record<string, string> = {
   "Rebuild index": "重建索引",
   "Clear index": "清除索引",
   "Clear library index": "清除文献库索引",
-  "This deletes the local index database and all embedding files. Your library and PDFs are not touched. Library questions will be slower until the index refills.":
-    "这将删除本地索引数据库和所有嵌入文件。你的文献库和 PDF 不受影响。在索引重新填充之前，文献库问答会变慢。",
+  "This deletes the local index database. Your library and PDFs are not touched. Library questions will be slower until the index refills.":
+    "这将删除本地索引数据库。你的文献库和 PDF 不受影响。在索引重新填充之前，文献库问答会变慢。",
   "Index is off": "索引已关闭",
   "Indexed {indexed} of {eligible} papers":
     "已索引 {indexed}/{eligible} 篇论文",
@@ -1412,7 +1409,7 @@ const zhCN: Record<string, string> = {
   "Zotero MCP": "Zotero MCP",
   "Built-in runtimes": "内置运行时",
 
-  // Notes and embedding preferences
+  // Notes preferences
   "Notes Directory": "笔记目录",
   "Configure a local directory for saving notes as files. Note format and templates are managed through skills — type":
     "配置用于将笔记保存为文件的本地目录。笔记格式和模板由 skills 管理 — 在聊天中输入",
@@ -1428,15 +1425,6 @@ const zhCN: Record<string, string> = {
   "Folder for images, relative to vault root (e.g., assets, Notes/imgs)":
     "图片文件夹，相对于知识库根目录（例如 assets、Notes/imgs）",
   "Enter a directory path first": "请先输入目录路径",
-  "Embedding Provider": "嵌入模型服务商",
-  "Using API key from your %provider% provider":
-    "使用 %provider% 服务商的 API 密钥",
-  "API key configured": "API 密钥已配置",
-  "No %provider% provider found. Enter an API key for embeddings.":
-    "未找到 %provider% 服务商。请输入用于嵌入模型的 API 密钥。",
-  "Estimated cost": "预估费用",
-  "No embedding provider is available yet; configure one below.":
-    "尚无可用的嵌入模型服务商，请在下方配置。",
 
   // MinerU preference filters
   "Sync existing MinerU caches now": "立即同步已有 MinerU 缓存",

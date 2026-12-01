@@ -4,12 +4,7 @@ import type {
   ChatParams,
   ReasoningConfig,
 } from "../../utils/llmClient";
-import {
-  estimateAvailableContextBudget,
-  callEmbeddings,
-  getResolvedEmbeddingConfig,
-  resolveSemanticSearchState,
-} from "../../utils/llmClient";
+import { estimateAvailableContextBudget } from "../../utils/llmClient";
 import { estimateTextTokens } from "../../utils/modelInputCap";
 import {
   COLLECTION_RETRIEVAL_MAX_PAPERS,
@@ -35,7 +30,6 @@ import {
   buildFullPaperContext,
   buildTruncatedFullPaperContext,
   buildPaperKey,
-  preGenerateEmbeddings,
   ensurePDFTextCached,
   ensureNoteTextCached,
   buildEvidencePack,
@@ -63,8 +57,10 @@ import {
   resolveLibraryChatReadStrategy,
   type LibraryChatReadStrategyDiagnostics,
 } from "../../shared/libraryChatReadStrategy";
-import { compareEvidenceCandidatesForSections } from "../../shared/libraryChatEvidencePolicy";
-import { createSectionIntent } from "../../services/retrieval/sectionIntent";
+import {
+  compareEvidenceCandidatesForSections,
+  wantedSectionKinds,
+} from "../../shared/libraryChatEvidencePolicy";
 import {
   readDocumentsExhaustively,
   type ExhaustiveBatchAnalyzer,
@@ -76,21 +72,6 @@ import { renderSelectedTextPageFallbackContext } from "../../services/context/se
 import { createZoteroMetadataResolver } from "../../services/zoteroMetadata/resolver";
 import { libraryIndexService } from "../../services/libraryIndexService";
 import { resolvePaperScope } from "../../services/libraryIndex/paperScope";
-
-/**
- * Which part of papers a plain-chat question asks about, in any language:
- * its English cue words, else its retrieval embedding compared with section
- * examples, which are embedded once per embedding model.
- */
-const sectionIntent = createSectionIntent((texts) => callEmbeddings(texts));
-
-function embeddingModelKey(): string {
-  try {
-    return getResolvedEmbeddingConfig().cacheKey;
-  } catch {
-    return "";
-  }
-}
 
 // ── Cross-turn retrieval cache ──────────────────────────────────────────────
 // Caches chunk candidates returned by buildPaperRetrievalCandidates so that
@@ -133,8 +114,7 @@ function setCachedRetrievalCandidates(
 /**
  * Evict retrieval candidates for a specific context item (PDF attachment
  * or note), or all entries if no contextItemId is given.
- * Called when chunks change (MinerU refresh) or when the embedding
- * provider changes (scores become stale).
+ * Called when chunks change (MinerU refresh).
  *
  * Paper keys are formatted as "${parentItemId}:${contextItemId}", so we
  * match on ":${contextItemId}::" to find the right entries.
@@ -152,7 +132,7 @@ export function clearRetrievalCandidateCache(contextItemId?: number): void {
 
 /**
  * Builds a richer retrieval query by appending a short excerpt of the most
- * recent assistant response.  This helps semantic search find chunks that are
+ * recent assistant response.  This helps retrieval find chunks that are
  * relevant to the evolving discussion rather than just the literal question.
  */
 function buildEnrichedRetrievalQuery(
@@ -1076,20 +1056,6 @@ export async function assembleRetrievedMultiPaperContext(params: {
     };
   }
 
-  // Pre-compute query embedding once so we don't make N identical API calls
-  // for N papers in the loop below. It is computed even when every paper hits
-  // the retrieval cache: the section-intent ranking below also uses it.
-  let precomputedQueryEmbedding: number[] | undefined;
-  if (queryPlan.semanticQuery.trim() && resolveSemanticSearchState().enabled) {
-    try {
-      precomputedQueryEmbedding = (
-        await callEmbeddings([queryPlan.semanticQuery])
-      )[0];
-    } catch {
-      // Embedding unavailable — fall back to BM25-only scoring per paper.
-    }
-  }
-
   const lockedChunkIndexesFor = (paper: PlannerPaperEntry): number[] =>
     options?.lockedChunkIndexesByContextItem?.get(
       paper.paperContext.contextItemId,
@@ -1107,12 +1073,10 @@ export async function assembleRetrievedMultiPaperContext(params: {
       get: getCachedRetrievalCandidates,
       set: setCachedRetrievalCandidates,
     },
-    resolveQueryEmbedding: async () => precomputedQueryEmbedding,
-    builderArguments: (paper, embedding) => ({
+    builderArguments: (paper) => ({
       options: {
         topK: RETRIEVAL_TOP_K_PER_PAPER,
         mode: "evidence",
-        precomputedQueryEmbedding: embedding,
         queryPlan,
         preferredChunkIndexes: lockedChunkIndexesFor(paper),
       },
@@ -1160,10 +1124,12 @@ export async function assembleRetrievedMultiPaperContext(params: {
     list.push(candidate);
     candidatesByPaper.set(candidate.paperKey, list);
   }
-  const wantedSections = await sectionIntent.wantedSections({
+  // The planner names the section for a question in any language; English
+  // cue words cover a plan made without the planner.
+  const wantedSections = wantedSectionKinds({
     question,
-    questionEmbedding: precomputedQueryEmbedding,
-    modelKey: precomputedQueryEmbedding ? embeddingModelKey() : "",
+    queryVariants: queryPlan.variants,
+    sections: queryPlan.sections,
   });
   for (const list of candidatesByPaper.values()) {
     list.sort(
@@ -1937,15 +1903,6 @@ export async function resolveMultiContextPlan(params: {
       const pinnedPapers = [activePaper, ...otherPinned];
       const full = assembleFullMultiPaperContext({ papers: pinnedPapers });
 
-      // Pre-generate embeddings in the background so they are cached for
-      // future retrieval queries (e.g. multi-paper or long conversations).
-      for (const paper of pinnedPapers) {
-        preGenerateEmbeddings(
-          paper.pdfContext,
-          paper.paperContext.contextItemId,
-        );
-      }
-
       // Include remaining @-referenced (unpinned) papers via retrieval if
       // there is token budget left.
       let extraRetrieved: RetrievedAssembly | null = null;
@@ -2018,12 +1975,6 @@ export async function resolveMultiContextPlan(params: {
         candidateContextText: cachePreferredFull.contextText,
       })
     ) {
-      for (const paper of [activePaper, ...otherPinned]) {
-        preGenerateEmbeddings(
-          paper.pdfContext,
-          paper.paperContext.contextItemId,
-        );
-      }
       let extraRetrieved: RetrievedAssembly | null = null;
       const extraRetrievalPapers = [...otherUnpinned, ...collectionPapers];
       const remainingTokens = Math.max(
@@ -2076,8 +2027,8 @@ export async function resolveMultiContextPlan(params: {
       );
     }
 
-    // Enrich the retrieval query with the last assistant response so semantic
-    // search finds chunks relevant to the evolving conversation.
+    // Enrich the retrieval query with the last assistant response so
+    // retrieval finds chunks relevant to the evolving conversation.
     const enrichedQuestion = buildEnrichedRetrievalQuery(
       params.question,
       params.history,
@@ -2130,11 +2081,6 @@ export async function resolveMultiContextPlan(params: {
 
   if (fullPreferredPapers.length) {
     const full = assembleFullMultiPaperContext({ papers: fullPreferredPapers });
-
-    // Pre-generate embeddings for full-text papers in background
-    for (const paper of fullPreferredPapers) {
-      preGenerateEmbeddings(paper.pdfContext, paper.paperContext.contextItemId);
-    }
 
     if (
       selectContextAssemblyMode({

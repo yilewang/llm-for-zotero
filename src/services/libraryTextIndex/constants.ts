@@ -22,7 +22,7 @@ export function isChunkerVersionStale(version: number): boolean {
  * `index_meta`): surface tokens. 2: index terms, the Porter stems of plain
  * English words (`toRetrievalIndexTerm`). A change re-posts every document
  * from its stored chunk text (tokenizerUpgrade.ts): no PDF read, the chunk
- * boundaries and vectors stay.
+ * boundaries stay.
  */
 export const LIBRARY_TEXT_INDEX_TOKENIZER_VERSION = 2;
 export const TOKENIZER_VERSION_META_KEY = "tokenizer_version";
@@ -35,7 +35,6 @@ export const MAX_UNINDEXED_FALLBACK_PAPERS = 5;
 export const INDEX_COVERAGE_SKIP_PROBES_RATIO = 0.9;
 export const INDEX_PLANNER_SOFT_DEADLINE_MS = 4000;
 export const MAX_QUERY_TERMS = 32;
-export const EMBEDDING_CONCURRENCY = 3;
 export const INDEX_BUDGET_MB_DEFAULT = 500;
 /** The smallest size limit the settings pane accepts and the scheduler honours. */
 export const INDEX_BUDGET_MB_MIN = 50;

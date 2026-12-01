@@ -18,7 +18,6 @@
 import { appLogger } from "../../core/logging";
 import type { PaperContentSourceMode } from "../../shared/types";
 import { invalidateRetrievalCandidates } from "../retrieval/cacheInvalidation";
-import { clearEmbeddingCache } from "../retrieval/embeddingCache";
 import type { TextAttachmentSourceMode } from "./contextAttachmentTypes";
 import {
   notifyPdfContextLoaded,
@@ -97,9 +96,8 @@ function entryText(itemId: number): string {
 
 /**
  * Drops an entry another source mode produced. The reload changes the chunks,
- * so the retrieval candidates built from the old chunks go too. The on-disk
- * embeddings stay: their chunk-hash check invalidates them when the chunks
- * really changed. The in-progress load (if any) is left for its waiters.
+ * so the retrieval candidates built from the old chunks go too. The
+ * in-progress load (if any) is left for its waiters.
  */
 function dropMismatchedEntry(itemId: number): void {
   pdfTextCache.delete(itemId);
@@ -196,20 +194,12 @@ function invalidate(itemId: number): void {
     .catch((error) =>
       appLogger.debug("LLM index: re-index enqueue failed", error),
     );
-  // Clear embedding cache — chunks will change when MinerU content is refreshed,
-  // so cached embeddings are stale. Do NOT delete MinerU files themselves:
-  // this is called right after writeMineruCacheFiles(), so deleting the
-  // MinerU directory would destroy the freshly written content.
-  void clearEmbeddingCache(normalizedItemId).catch((error) => {
-    appLogger.warn("Embedding cache invalidation failed:", error);
-  });
 }
 
 function invalidateMineruRuntimeText(attachmentId: number): void {
   pdfTextCache.delete(attachmentId);
   pdfTextLoadingTasks.delete(attachmentId);
   invalidateRetrievalCandidates(attachmentId);
-  void clearEmbeddingCache(attachmentId).catch(() => {});
 }
 
 function discardEmptyEntry(itemId: number): void {
@@ -261,7 +251,7 @@ export const paperTextStore = {
   loadNote,
   /**
    * Full clean-up after an item's text changed: the entry, its in-progress
-   * load, retrieval candidates, and the embedding cache, then a re-index.
+   * load and retrieval candidates, then a re-index.
    * Ignores ids that are not positive numbers and floors the rest.
    */
   invalidate,

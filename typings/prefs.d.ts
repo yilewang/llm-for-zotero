@@ -138,7 +138,6 @@ declare namespace _ZoteroTypes {
       "mineruMaxAutoPages": number;
       "mineruExcludePatterns": string;
       "libraryTextIndexEnabled": boolean;
-      "libraryTextIndexVectors": boolean;
       "libraryTextIndexBudgetMB": number;
       "lastSeenVersion": string;
       "codexZoteroMcpBearerToken": string;

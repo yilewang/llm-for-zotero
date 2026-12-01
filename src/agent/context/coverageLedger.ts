@@ -952,8 +952,6 @@ function buildLibraryReadCoverageEntries(
 function sourceKindFromLibraryRetrieveSnippet(
   snippet: Record<string, unknown>,
 ): AgentCoverageSourceKind {
-  const matchMethod = normalizeText(snippet.matchMethod, 40);
-  if (matchMethod === "semantic") return "embedding_retrieval";
   const sourceKind = normalizeText(snippet.sourceKind, 40);
   if (sourceKind === "mineru") return "mineru";
   if (sourceKind === "note") return "note";

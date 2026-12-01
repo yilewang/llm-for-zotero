@@ -575,7 +575,6 @@ Legacy notes:
 
 - Reads credentials from `~/.codex/auth.json` or `$CODEX_HOME/auth.json`.
 - Automatically attempts token refresh on 401 responses.
-- Embeddings are not supported in this legacy direct mode yet.
 - Local PDF/reference text grounding and screenshot/image inputs are supported.
 - The Responses `/files` upload plus `file_id` attachment flow is not supported
   yet.

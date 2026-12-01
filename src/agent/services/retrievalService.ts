@@ -7,12 +7,7 @@ import {
   resolveRetrievalQueryPlan,
   type RetrievalQueryPlan,
 } from "../../services/retrieval/retrievalQueryPlan";
-import {
-  callEmbeddings,
-  getResolvedEmbeddingConfig,
-  resolveSemanticSearchState,
-  type ChatParams,
-} from "../../utils/llmClient";
+import type { ChatParams } from "../../utils/llmClient";
 import { fnv1a32 } from "../../utils/fnv1a";
 import type { ProviderProtocol } from "../../utils/providerProtocol";
 import {
@@ -78,7 +73,6 @@ export function buildEvidenceCacheKey(params: {
   sectionIds: readonly string[];
   chunkIndexes?: readonly number[];
   source: Awaited<ReturnType<PdfService["ensurePaperContext"]>>;
-  embeddingKey: string;
   quotePolicy?: string;
 }): EvidenceCacheKey {
   const fingerprints = [
@@ -103,7 +97,6 @@ export function buildEvidenceCacheKey(params: {
     ...(params.chunkIndexes?.length
       ? [[...params.chunkIndexes].sort((a, b) => a - b)]
       : []),
-    params.embeddingKey,
     params.quotePolicy,
     fingerprints.length
       ? fingerprints
@@ -230,26 +223,9 @@ export class RetrievalService {
     const queryCacheKey = JSON.stringify([
       queryPlan.originalQuery,
       queryPlan.variants,
-      queryPlan.semanticQuery,
       queryPlan.lexicalTerms,
       queryPlan.references,
     ]);
-    let embeddingsAvailable = false;
-    try {
-      // Honour an explicit "off": never spend a query-embedding call on a user
-      // who turned semantic search off.
-      embeddingsAvailable = resolveSemanticSearchState().enabled;
-    } catch {
-      embeddingsAvailable = false;
-    }
-    let embeddingKey = "off";
-    if (embeddingsAvailable) {
-      try {
-        embeddingKey = getResolvedEmbeddingConfig().cacheKey;
-      } catch {
-        embeddingsAvailable = false;
-      }
-    }
     const targets = papers.map((paperContext) => ({
       paperContext,
       pdfContext: pdfContexts.get(paperContext.contextItemId),
@@ -274,7 +250,6 @@ export class RetrievalService {
             sectionIds: target.sectionIds,
             chunkIndexes: target.chunkIndexes,
             source: target.pdfContext,
-            embeddingKey,
             quotePolicy: queryPlan.quoteAnchorPolicy,
           }),
         get: (key) => this.evidenceCache.get(key),
@@ -282,21 +257,10 @@ export class RetrievalService {
           this.evidenceCache.set(key, entries);
         },
       },
-      // Shared across this read's papers, and never spent for a cache hit.
-      resolveQueryEmbedding: () =>
-        queryPlan.semanticQuery.trim() && embeddingsAvailable
-          ? callEmbeddings([queryPlan.semanticQuery])
-              .then((values) => values[0])
-              .catch(() => undefined)
-          : Promise.resolve(undefined),
-      builderArguments: (
-        { sectionIds, chunkIndexes },
-        precomputedQueryEmbedding,
-      ) => ({
+      builderArguments: ({ sectionIds, chunkIndexes }) => ({
         apiOverrides: {
           apiBase: params.apiBase,
           apiKey: params.apiKey,
-          precomputedQueryEmbedding,
           queryPlan,
           ...(sectionIds.length ? { sectionIds } : {}),
           ...(chunkIndexes.length ? { chunkIndexes } : {}),
@@ -304,7 +268,6 @@ export class RetrievalService {
         options: {
           topK: perPaperTopK,
           mode: "evidence",
-          precomputedQueryEmbedding,
           queryPlan,
           ...(sectionIds.length ? { sectionIds } : {}),
           ...(chunkIndexes.length ? { chunkIndexes } : {}),

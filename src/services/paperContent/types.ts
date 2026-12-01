@@ -6,11 +6,6 @@ export type PdfContext = {
   docFreq: Record<string, number>;
   avgChunkLength: number;
   fullLength: number;
-  embeddings?: number[][];
-  embeddingCacheKey?: string;
-  embeddingPromise?: Promise<number[][] | null>;
-  embeddingPromiseKey?: string;
-  embeddingFailureKey?: string;
   /**
    * The section structure of a chaptered plain PDF (bookmarks, else numbered
    * headings that open pages). Absent for papers and every other source.
@@ -210,17 +205,15 @@ export type RetrievalStructureRule =
   | "section_diverse_fallback";
 
 /**
- * Why a chunk is in the retrieved set, in the terms the ranker used: its two
- * input ranks, the bounded section prior applied to them, and the structure
- * rule that reserved or back-filled its slot.
+ * Why a chunk is in the retrieved set, in the terms the ranker used: its BM25
+ * rank, the bounded section prior applied to it, and the structure rule that
+ * reserved or back-filled its slot.
  */
 export type RetrievalExplanation = {
-  /** Retrieval signal only; neither lexical nor semantic ranking establishes claim support. */
-  querySignal?: "lexical" | "semantic" | "none";
+  /** Retrieval signal only; a lexical match does not establish claim support. */
+  querySignal?: "lexical" | "none";
   /** 1-based BM25 rank over the whole document. */
   bm25Rank: number;
-  /** 1-based embedding rank, absent when embeddings did not run. */
-  embeddingRank?: number;
   /**
    * Rank shift applied to the fused rank: `-2` for a boosted section kind,
    * `0` for neutral kinds and for demoted chunks, whose place is described by
@@ -266,7 +259,6 @@ export type PaperContextCandidate = {
   pageEnd?: number;
   estimatedTokens: number;
   bm25Score: number;
-  embeddingScore: number;
   hybridScore: number;
   evidenceScore: number;
   matchedQueryVariant?: string;

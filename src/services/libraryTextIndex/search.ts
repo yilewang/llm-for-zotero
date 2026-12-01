@@ -13,7 +13,6 @@ export type IndexCoverage = {
   unindexed: number[];
   failed: number[];
   stale: number[];
-  vectorIndexed?: number;
 };
 export type IndexedChunkHit = {
   attachmentId: number;
@@ -25,7 +24,6 @@ export type IndexedChunkHit = {
   sourceType: string;
   meta: StoredChunkMeta;
   bm25Score: number;
-  vectorScore?: number;
   hybridScore: number;
   rank: number;
   evidenceScore: number;

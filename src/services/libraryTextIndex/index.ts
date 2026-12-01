@@ -8,7 +8,6 @@ import { appLogger } from "../../core/logging";
 import { onPdfContextLoaded } from "../paperContent/contextCache";
 import { zoteroChangeDispatcher } from "../zoteroChangeDispatcher";
 import { INDEX_USER_IDLE_SECONDS } from "./constants";
-import { resolveSemanticSearchState } from "../../utils/llmClient";
 import type { LibraryIndexSnapshot } from "../libraryIndex/contracts";
 import { libraryIndexService } from "../libraryIndexService";
 import {
@@ -32,8 +31,6 @@ import {
   type LibraryTextIndexSearchResult,
 } from "./search";
 import { getLibraryTextIndexStore, resetLibraryTextIndexStore } from "./store";
-import { clearLoadedVectorState, isVectorsPrefOn } from "./vectorIndexer";
-import { removeAllVectorNamespaces } from "./vectorStore";
 
 export { libraryTextIndexScheduler, beginRetrievalActivity } from "./scheduler";
 export type { IndexedChunkHit, IndexedPaperHit } from "./search";
@@ -183,8 +180,6 @@ export async function stopLibraryTextIndex(): Promise<void> {
 
 export type LibraryTextIndexOverview = {
   enabled: boolean;
-  vectorsEnabled: boolean;
-  semanticAvailable: boolean;
   indexed: number;
   /** Context-eligible PDF attachments in the user library. */
   eligible: number;
@@ -194,8 +189,6 @@ export type LibraryTextIndexOverview = {
   usedBytes: number;
   budgetBytes: number;
   dbBytes: number;
-  vectorBytes: number;
-  vectorNamespace: string | null;
 };
 
 export type LibraryTextIndexOverviewOptions = {
@@ -207,14 +200,6 @@ function managedLibraryID(): number {
     (globalThis as { Zotero?: { Libraries?: { userLibraryID?: number } } })
       .Zotero?.Libraries?.userLibraryID ?? 1
   );
-}
-
-function isSemanticSearchAvailable(): boolean {
-  try {
-    return resolveSemanticSearchState().enabled;
-  } catch {
-    return false;
-  }
 }
 
 function countEligible(snapshot: LibraryIndexSnapshot): number {
@@ -238,8 +223,6 @@ export async function getLibraryTextIndexOverview(
   const enabled = isLibraryTextIndexEnabled();
   const overview: LibraryTextIndexOverview = {
     enabled,
-    vectorsEnabled: isVectorsPrefOn(),
-    semanticAvailable: isSemanticSearchAvailable(),
     indexed: 0,
     eligible: 0,
     queued: 0,
@@ -248,8 +231,6 @@ export async function getLibraryTextIndexOverview(
     usedBytes: 0,
     budgetBytes: getLibraryTextIndexBudgetBytes(),
     dbBytes: 0,
-    vectorBytes: 0,
-    vectorNamespace: null,
   };
   if (!enabled) return overview;
   const libraryID = managedLibraryID();
@@ -271,8 +252,6 @@ export async function getLibraryTextIndexOverview(
       usedBytes: status.usedBytes,
       budgetBytes: status.budgetBytes,
       dbBytes: status.dbBytes,
-      vectorBytes: status.vectorBytes,
-      vectorNamespace: status.vectorNamespace,
     });
   } catch (error) {
     appLogger.debug("LLM index: overview could not read the index", error);
@@ -308,19 +287,12 @@ async function clearNow(): Promise<void> {
   } catch (error) {
     note(error);
   }
-  // Best effort, each independently: a locked file must not keep the other.
-  for (const remove of [
-    deleteLibraryTextIndexDatabaseFiles,
-    removeAllVectorNamespaces,
-  ]) {
-    try {
-      await remove();
-    } catch (error) {
-      note(error);
-    }
+  try {
+    await deleteLibraryTextIndexDatabaseFiles();
+  } catch (error) {
+    note(error);
   }
   resetLibraryTextIndexStore();
-  clearLoadedVectorState();
   try {
     if (isLibraryTextIndexEnabled())
       await startLibraryTextIndex(lastEnvOverride);
@@ -332,7 +304,7 @@ async function clearNow(): Promise<void> {
 }
 
 /**
- * Deletes the index database and every embedding file, then (when the index
+ * Deletes the index database, then (when the index
  * is enabled) starts it again, which reconciles the library and refills.
  * Idempotent and safe when the index was never created. Rejects with the
  * first failure (a file in use, a failed restart) after trying every step.

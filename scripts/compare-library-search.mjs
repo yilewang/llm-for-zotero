@@ -75,9 +75,6 @@ function metrics(label) {
     "index db MB": median(
       runs.map((r) => Number(r.indexStatus?.dbBytes ?? NaN) / 1e6),
     ),
-    "index vectors MB": median(
-      runs.map((r) => Number(r.indexStatus?.vectorBytes ?? NaN) / 1e6),
-    ),
     "peak RSS MB": median(rss.map((b) => b / 1e6)),
     phases,
   };

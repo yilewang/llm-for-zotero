@@ -3,16 +3,14 @@
  * planner and the agent's evidence service.
  *
  * For each paper, in order: look the paper up in the caller's cache; on a
- * miss, resolve the query embedding (at most once per call, and never when
- * every paper hits), rank the paper's chunks with
- * `buildPaperRetrievalCandidates`, project the candidates into the caller's
- * entry type, and store them. The entries come back in paper order; any
- * cross-paper ranking is the caller's.
+ * miss, rank the paper's chunks with `buildPaperRetrievalCandidates`, project
+ * the candidates into the caller's entry type, and store them. The entries
+ * come back in paper order; any cross-paper ranking is the caller's.
  *
  * The caller owns every policy: the cache (its key, its bound, and whether a
- * paper bypasses it), when the query embedding is computed, the builder
- * options for each paper, and how a failure is handled. A builder failure
- * propagates; papers before it stay cached, the failing paper does not.
+ * paper bypasses it), the builder options for each paper, and how a failure
+ * is handled. A builder failure propagates; papers before it stay cached, the
+ * failing paper does not.
  */
 import { buildPaperRetrievalCandidates } from "../paperContent/pdfContext";
 import type { PaperContextCandidate, PdfContext } from "../paperContent/types";
@@ -55,21 +53,12 @@ export async function retrievePerPaper<
   targets: readonly Target[];
   question: string;
   cache: PaperRetrievalCachePolicy<Target, Entry>;
-  /**
-   * Called on the first cache miss only. A caller that wants the embedding
-   * computed up front resolves it before the call and returns it here.
-   */
-  resolveQueryEmbedding: () => Promise<number[] | undefined>;
-  builderArguments: (
-    target: Target,
-    precomputedQueryEmbedding: number[] | undefined,
-  ) => PaperRetrievalBuilderArguments;
+  builderArguments: (target: Target) => PaperRetrievalBuilderArguments;
   project: (target: Target, candidates: PaperContextCandidate[]) => Entry[];
   candidateBuilder?: PaperCandidateBuilder;
 }): Promise<Entry[]> {
   const candidateBuilder =
     params.candidateBuilder || buildPaperRetrievalCandidates;
-  let queryEmbedding: Promise<number[] | undefined> | undefined;
   const entries: Entry[] = [];
   for (const target of params.targets) {
     const cacheKey = params.cache.keyFor(target);
@@ -79,9 +68,7 @@ export async function retrievePerPaper<
       entries.push(...cached);
       continue;
     }
-    if (!queryEmbedding) queryEmbedding = params.resolveQueryEmbedding();
-    const precomputedQueryEmbedding = await queryEmbedding;
-    const args = params.builderArguments(target, precomputedQueryEmbedding);
+    const args = params.builderArguments(target);
     const candidates = args.apiOverrides
       ? await candidateBuilder(
           target.paperContext,
