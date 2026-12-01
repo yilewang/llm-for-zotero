@@ -4,6 +4,7 @@ import {
   getOrCreateZoteroMcpBearerToken,
   ZOTERO_MCP_ENDPOINT_PATH,
 } from "../src/agent/mcp/server";
+import { useMcpToolGroups } from "./helpers/mcpToolGroups";
 
 declare const Zotero: any;
 
@@ -54,6 +55,8 @@ function installedRecipe(
 
 describe("zotero-script skill against native Zotero", function () {
   this.timeout(120000);
+  // zotero_script and undo are write tools, load_skill an agent tool.
+  useMcpToolGroups("core,literature,write,agent");
   const libraryID = () => Zotero.Libraries.userLibraryID;
   const suffix = `W32-${Date.now()}`;
   const created: number[] = [];

@@ -20,6 +20,7 @@ import {
   setOriginalAgentPermissionMode,
 } from "../src/agent/originalAgentPermissionMode";
 import { resolvedAgentRequest } from "../test/helpers/resolvedAgentRequest";
+import { withMcpToolGroups } from "./helpers/mcpToolGroups";
 import type { AgentToolContext, AgentToolResult } from "../src/agent/types";
 
 declare const Zotero: any;
@@ -567,22 +568,27 @@ describe("workflow: checkpointed bulk edits", function () {
     const { batchId } = batchOf(first).checkpointedBatch;
     assert.include(batchOf(first).message, "30 of 60 done");
     assert.include(batchOf(first).message, "30 remain.");
+    // library_update is a write tool, opt-in for an outside client.
     const Endpoint = Zotero.Server.Endpoints[ZOTERO_MCP_ENDPOINT_PATH];
-    const [status, , body] = await new Endpoint().init({
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${getOrCreateZoteroMcpBearerToken()}`,
-      },
-      data: {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "library_update",
-          arguments: { kind: "tags", resumeBatchId: batchId },
-        },
-      },
-    });
+    const [status, , body]: [number, unknown, string] = await withMcpToolGroups(
+      "core,literature,write",
+      () =>
+        new Endpoint().init({
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${getOrCreateZoteroMcpBearerToken()}`,
+          },
+          data: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "library_update",
+              arguments: { kind: "tags", resumeBatchId: batchId },
+            },
+          },
+        }),
+    );
     assert.equal(status, 200);
     const payload = JSON.parse(body);
     assert.isNotTrue(payload.result?.isError, body);
