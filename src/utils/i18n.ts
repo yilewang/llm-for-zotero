@@ -750,7 +750,8 @@ const zhCN: Record<string, string> = {
   "Use local MinerU server": "使用本地 MinerU 服务",
   "Local API Base URL": "本地 API URL",
   "Server start command (optional)": "服务器启动命令（可选）",
-  "Idle shutdown timeout (minutes)": "空闲关闭时间（分钟）",
+  "Idle shutdown timeout": "空闲关闭时间",
+  min: "分钟",
   "Automatically stops the MinerU server after this many minutes of inactivity to release memory and GPU VRAM.":
     "无解析任务达到此分钟数后，自动停止本地 MinerU 服务以释放内存和显存。",
   "Server:": "服务状态：",
@@ -1099,7 +1100,7 @@ const zhCN: Record<string, string> = {
   "Library index": "文献库索引",
   "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.":
     "在本地保存文献库的全文索引，使针对整个文献库的问题直接从索引中作答，而无需重新读取 PDF。索引会随你的提问逐步填充，并在 Zotero 空闲时于后台补全。",
-  "Index size limit (MB)": "索引大小上限（MB）",
+  "Index size limit": "索引大小上限",
   "Least-recently-searched papers are dropped from the index above this size.":
     "超过此大小时，最久未被检索的论文会从索引中移除。",
   "Rebuild index": "重建索引",

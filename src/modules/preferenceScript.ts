@@ -1483,7 +1483,7 @@ export function bindLibraryTextIndexSettings(
     "-hint",
     "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.",
   );
-  setText("-budget-label", "Index size limit (MB)");
+  setText("-budget-label", "Index size limit");
   setText(
     "-budget-hint",
     "Least-recently-searched papers are dropped from the index above this size.",

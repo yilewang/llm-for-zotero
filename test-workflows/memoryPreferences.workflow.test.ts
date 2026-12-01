@@ -230,7 +230,7 @@ describe("workflow: Memory card in Settings", function () {
       "the switch is laid out",
     );
     const segBox = seg.getBoundingClientRect();
-    const segStyle = win!.getComputedStyle(seg);
+    const segStyle = win!.getComputedStyle(seg)!;
     const border = (side: string) =>
       parseFloat(segStyle.getPropertyValue(`border-${side}-width`)) || 0;
     const inner = {
@@ -239,7 +239,9 @@ describe("workflow: Memory card in Settings", function () {
       left: segBox.left + border("left"),
       right: segBox.right - border("right"),
     };
-    for (const option of Array.from(seg.querySelectorAll("button"))) {
+    for (const option of Array.from(
+      seg.querySelectorAll("button"),
+    ) as HTMLButtonElement[]) {
       const box = option.getBoundingClientRect();
       const range = win!.document.createRange();
       range.selectNodeContents(option);
