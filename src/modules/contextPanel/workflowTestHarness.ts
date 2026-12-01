@@ -10566,6 +10566,138 @@ async function exerciseAssistantSelectionInlinePrompt(input: {
   }
 }
 
+/**
+ * Cmd/Ctrl+Enter in the box that opens after quoting a model response
+ * attaches the question to the chip and sends the panel's message at once,
+ * as it does in the reader's Add Text box. With `sideChatPanelId` the box is
+ * the one "Quote in side chat" opens, and the side chat sends.
+ */
+async function exerciseAssistantSelectionModEnterSend(
+  input: Parameters<
+    WorkflowTestApi["exerciseAssistantSelectionModEnterSend"]
+  >[0],
+): ReturnType<WorkflowTestApi["exerciseAssistantSelectionModEnterSend"]> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(input.panelId);
+  const doc = panel.body.ownerDocument;
+  const win = doc.defaultView;
+  if (!win) throw new Error("Workflow panel window is unavailable");
+  const chatBox = panel.body.querySelector(
+    "#llm-chat-box",
+  ) as HTMLDivElement | null;
+  if (!chatBox) throw new Error("Workflow panel chat box was not rendered");
+  const offset = input.assistantText.indexOf(input.selectedText);
+  if (offset < 0) {
+    throw new Error("selectedText must occur inside assistantText");
+  }
+  // The side chat that "Quote in side chat" sends to, wired as the window's
+  // side panel wires it.
+  const sidePanel = input.sideChatPanelId
+    ? getPanel(input.sideChatPanelId)
+    : null;
+  if (sidePanel) {
+    updateChatPanelExtensions(panel.body, {
+      sideChatQuote: {
+        quote: (selection, question) => {
+          getPanelHandle(sidePanel.body)?.addTextContext(selection.text, {
+            source: "model",
+            focusInput: true,
+            question,
+            answerWords: selection.answerWords,
+          });
+          return sidePanel.body;
+        },
+      },
+    });
+  }
+  const previousInterceptor = getWorkflowTestSendInterceptor();
+  // Same shape as the assistant bubbles the chat renders.
+  const bubble = doc.createElement("div") as HTMLDivElement;
+  bubble.className = "llm-bubble assistant";
+  const paragraph = doc.createElement("p");
+  paragraph.textContent = input.assistantText;
+  bubble.appendChild(paragraph);
+  chatBox.appendChild(bubble);
+  try {
+    const textNode = paragraph.firstChild;
+    if (!textNode) throw new Error("Assistant bubble text was not rendered");
+    const range = doc.createRange();
+    range.setStart(textNode, offset);
+    range.setEnd(textNode, offset + input.selectedText.length);
+    const selection = win.getSelection();
+    if (!selection) throw new Error("Workflow panel selection is unavailable");
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const MouseEventCtor = win.MouseEvent;
+    paragraph.dispatchEvent(
+      new MouseEventCtor("mouseup", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      }),
+    );
+    await Zotero.Promise.delay(30);
+    const popup = panel.body.querySelector(
+      ".llm-assistant-selection-popup",
+    ) as HTMLElement | null;
+    if (!popup) throw new Error("Assistant selection popup was not rendered");
+    const quoteButton = popup.querySelector(
+      sidePanel
+        ? ".llm-assistant-selection-side-action"
+        : ".llm-assistant-selection-action",
+    ) as HTMLButtonElement | null;
+    if (!quoteButton) throw new Error("Quote button was not rendered");
+    quoteButton.dispatchEvent(
+      new MouseEventCtor("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      }),
+    );
+    await Zotero.Promise.delay(30);
+    const promptExpanded = popup.classList.contains("is-expanded");
+    const hint =
+      popup
+        .querySelector(".llm-assistant-selection-prompt-hint")
+        ?.textContent?.trim() || "";
+    const promptInput = popup.querySelector(
+      ".llm-assistant-selection-prompt-input",
+    ) as HTMLTextAreaElement | null;
+    if (!promptInput) throw new Error("Inline prompt input was not rendered");
+    installRecordingSendInterceptor();
+    promptInput.value = input.prompt;
+    promptInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...(Zotero.isMac ? { metaKey: true } : { ctrlKey: true }),
+      }),
+    );
+    const sent = await sentWithin(3000);
+    const send = lastSend as SendQuestionOptions | null;
+    return {
+      promptExpanded,
+      hint,
+      sent,
+      sentFromSideChat: Boolean(sidePanel && send?.body === sidePanel.body),
+      popupHidden:
+        !popup.classList.contains("is-visible") &&
+        !popup.classList.contains("is-expanded"),
+      sentQuestion: send?.question ?? "",
+      sentDisplayQuestion: send?.displayQuestion ?? "",
+      sentSelectedTexts: send?.selectedTexts ?? [],
+    };
+  } finally {
+    if (sidePanel) {
+      updateChatPanelExtensions(panel.body, { sideChatQuote: undefined });
+    }
+    setWorkflowTestSendInterceptor(previousInterceptor);
+    win.getSelection()?.removeAllRanges();
+    bubble.remove();
+  }
+}
+
 /** Where `needle` sits in one drawn text node of `root` (maths left out). */
 function findDrawnTextPosition(
   root: Element,
@@ -10614,6 +10746,7 @@ async function exerciseAssistantSelectionShowInAnswer(input: {
             question,
             answerWords: selection.answerWords,
           });
+          return chipPanel.body;
         },
       },
     });
@@ -13933,6 +14066,7 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseHighlightAwareContextRetrieval,
     exerciseContextChipCardVisibility,
     exerciseAssistantSelectionInlinePrompt,
+    exerciseAssistantSelectionModEnterSend,
     exerciseModelQuoteChipShowInAnswer,
     exerciseAssistantSelectionShowInAnswer,
     exerciseAssistantSelectionNoteSave,

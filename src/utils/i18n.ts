@@ -1808,8 +1808,6 @@ const zhCN: Record<string, string> = {
   "Selected text already included": "选中文字已包含",
   "Selected text": "选中文字",
   "Your question": "你的问题",
-  "Enter to add · Shift+Enter for a new line · Esc to close":
-    "Enter 添加 · Shift+Enter 换行 · Esc 关闭",
   "Enter to add · ⌘Enter to send · Shift+Enter for a new line · Esc to close":
     "Enter 添加 · ⌘Enter 发送 · Shift+Enter 换行 · Esc 关闭",
   "Enter to add · Ctrl+Enter to send · Shift+Enter for a new line · Esc to close":

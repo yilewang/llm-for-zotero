@@ -1988,12 +1988,13 @@ export function createStandaloneSidePanel(
     return view;
   };
 
+  /** Returns the side chat's panel body, or null when none took the text. */
   const askInSideChat = (
     text: string,
     question?: string,
     answerWords?: string,
-  ) => {
-    if (deps.readOnly) return;
+  ): Element | null => {
+    if (deps.readOnly) return null;
     const opened = openSidePanel(tabsState);
     const targetId = resolveAskInSideChatTab(opened);
     let view = sideChatView(targetId);
@@ -2002,13 +2003,14 @@ export function createStandaloneSidePanel(
     } else {
       view = openNewSideChat();
     }
-    if (!view) return;
+    if (!view) return null;
     getPanelHandle(view.body)?.addTextContext(text, {
       source: "model",
       focusInput: true,
       question,
       answerWords,
     });
+    return view.body;
   };
 
   // -- Item tabs -----------------------------------------------------------

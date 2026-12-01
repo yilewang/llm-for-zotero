@@ -13,7 +13,11 @@ import {
 } from "../../textUtils";
 import { sanitizeText } from "../../../../utils/textSanitization";
 import { readSelectedAnswerWords } from "../../answerQuoteHighlight";
-import { classifySelectionPromptKey } from "../../selectionPrompt/selectionPromptKeys";
+import {
+  classifySelectionPromptKey,
+  selectionPromptAttachHint,
+} from "../../selectionPrompt/selectionPromptKeys";
+import { sendPanelMessage } from "../../panelRequestUI";
 import { resizeTextareaToContent } from "../../textareaSizing";
 import { getChatPanelExtensions } from "../../chatPanelExtensions";
 
@@ -63,7 +67,8 @@ export function attachAssistantSelectionPopup(
   }
   // The wrapper is the positioned element; it holds the Quote buttons and the
   // inline box that opens after a quote. The box attaches a question to the
-  // quoted chip; it never sends. "Quote in side chat" shows only in a body
+  // quoted chip; Cmd/Ctrl+Enter also sends the panel's message, as the
+  // reader's Add Text box does. "Quote in side chat" shows only in a body
   // that registers a side chat target (the standalone window's main chat).
   const selectionPopup = createElement(
     panelDoc,
@@ -118,9 +123,7 @@ export function attachAssistantSelectionPopup(
     "llm-assistant-selection-prompt-input",
     { rows: 1, placeholder: t("Ask about this selection…") },
   );
-  const promptHintText = t(
-    "Enter to add · Shift+Enter for a new line · Esc to close",
-  );
+  const promptHintText = selectionPromptAttachHint();
   const promptHint = createElement(
     panelDoc,
     "span",
@@ -156,11 +159,12 @@ export function attachAssistantSelectionPopup(
   let disposeSelectionPopup: () => void = () => {};
   let promptExpanded = false;
   // The conversation and the quoted selection of the chip; Enter attaches
-  // the question to that chip.
+  // the question to that chip, Cmd/Ctrl+Enter attaches it and sends.
   let promptConversationKey: number | null = null;
   let promptSelection: AssistantSelection | null = null;
   // Set when the box was opened by "Quote in side chat": nothing is quoted
-  // here, and Enter sends the text and the question to the side chat.
+  // here; Enter moves the text and the question to the side chat, and
+  // Cmd/Ctrl+Enter also sends the side chat's message.
   let promptForSideChat = false;
   // Set when the prompt closes from the keyboard, so the keyup of that same
   // key does not reopen the Quote button over the still-selected text.
@@ -408,8 +412,12 @@ export function attachAssistantSelectionPopup(
     expandPrompt(null, selected, "", true);
   };
 
-  /** Sends the box's text and question to the side chat, then closes. */
-  const sendPromptToSideChat = (question: string) => {
+  /**
+   * Moves the box's text and question to the side chat, then closes. With
+   * `send` (Cmd/Ctrl+Enter) and a question, the side chat then sends its
+   * message, as the quote box does in this chat.
+   */
+  const sendPromptToSideChat = (question: string, send: boolean) => {
     const target = getSideChatQuote();
     const selected = promptSelection;
     hideSelectionPopup();
@@ -421,7 +429,8 @@ export function attachAssistantSelectionPopup(
     // reopen this popup on the next mouseup.
     panelWin?.getSelection?.()?.removeAllRanges?.();
     // The side chat focuses its own composer.
-    target.quote(selected, question || undefined);
+    const sideChatBody = target.quote(selected, question || undefined);
+    if (send && question && sideChatBody) sendPanelMessage(sideChatBody);
   };
 
   const quoteSelectedAssistantText = () => {
@@ -510,7 +519,7 @@ export function attachAssistantSelectionPopup(
     }
     const text = promptInput.value.trim();
     if (promptForSideChat) {
-      sendPromptToSideChat(text);
+      sendPromptToSideChat(text, action === "send");
       return;
     }
     const conversationKey = promptConversationKey;
@@ -527,6 +536,8 @@ export function attachAssistantSelectionPopup(
     hideSelectionPopup();
     // Move focus out of the hidden box so later typing lands in the composer.
     inputBox.focus({ preventScroll: true });
+    // As in the reader's Add Text box, an empty box closes without sending.
+    if (action === "send" && text) sendPanelMessage(body);
   };
   const stopPromptKeyPropagation = (e: Event) => {
     const ke = e as KeyboardEvent;

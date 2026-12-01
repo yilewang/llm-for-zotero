@@ -111,6 +111,8 @@ import {
   closeReaderOverlayForNewSelection,
   type ReaderOverlayAnchor,
 } from "./selectionPrompt/readerOverlayShared";
+import { selectionPromptAttachHint } from "./selectionPrompt/selectionPromptKeys";
+import { sendPanelMessage } from "./panelRequestUI";
 import { createInlineAskSparkIcon } from "./selectionPrompt/inlineAskOverlay";
 import { openInlineAskCardForReader } from "./selectionPrompt/inlineAskReader";
 import type { InlineAskPanelReach } from "./selectionPrompt/inlineAskContinue";
@@ -1417,13 +1419,7 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
                     ),
                     labels: {
                       placeholder: t("Ask about this selection…"),
-                      hint: (Zotero as { isMac?: boolean }).isMac
-                        ? t(
-                            "Enter to add · ⌘Enter to send · Shift+Enter for a new line · Esc to close",
-                          )
-                        : t(
-                            "Enter to add · Ctrl+Enter to send · Shift+Enter for a new line · Esc to close",
-                          ),
+                      hint: selectionPromptAttachHint(),
                       submit: t("Add"),
                       selectedTextLabel: t("Selected text"),
                       chipGone: t("Selected text is no longer in the context"),
@@ -1440,13 +1436,7 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
                       }),
                     // As the panel's own Send button: the chip's question is
                     // the prompt, plus any draft already in the composer.
-                    send: () => {
-                      (
-                        targetBody.querySelector(
-                          "#llm-send",
-                        ) as HTMLButtonElement | null
-                      )?.click();
-                    },
+                    send: () => sendPanelMessage(targetBody),
                   });
                   // The box now sits where the popup is; close the popup
                   // (the text selection stays). Without a box, or if the

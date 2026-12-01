@@ -2824,6 +2824,26 @@ export type WorkflowTestApi = {
     sentBubbleChipQuestions: string[];
     sentBubbleBarCount: number;
   }>;
+  exerciseAssistantSelectionModEnterSend: (input: {
+    panelId: string;
+    assistantText: string;
+    selectedText: string;
+    prompt: string;
+    /** Use "Quote in side chat", quoting into this side chat panel. */
+    sideChatPanelId?: string;
+  }) => Promise<{
+    promptExpanded: boolean;
+    /** The box's hint line. */
+    hint: string;
+    /** Whether Cmd/Ctrl+Enter sent within 3 s (it must). */
+    sent: boolean;
+    /** Whether the send came from the side chat panel. */
+    sentFromSideChat: boolean;
+    popupHidden: boolean;
+    sentQuestion: string;
+    sentDisplayQuestion: string;
+    sentSelectedTexts: string[];
+  }>;
   exerciseAssistantSelectionNoteSave: (input: {
     panelId: string;
     assistantText: string;

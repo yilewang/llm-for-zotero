@@ -217,7 +217,7 @@ export function openReaderSelectionPromptOverlay(
       return;
     }
     // Cmd/Ctrl+Enter attaches the question and sends it; Enter only attaches.
-    submit(Boolean(keyEvent.metaKey || keyEvent.ctrlKey));
+    submit(action === "send");
   };
   const onSubmitClick = (e: Event) => {
     e.preventDefault();

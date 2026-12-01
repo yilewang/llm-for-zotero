@@ -2337,8 +2337,7 @@ export function openInlineAskOverlay(
   const onKeyDown = (e: Event) => {
     const keyEvent = e as KeyboardEvent;
     const action = classifySelectionPromptKey(keyEvent);
-    const modEnter =
-      action === "submit" && Boolean(keyEvent.metaKey || keyEvent.ctrlKey);
+    const modEnter = action === "send";
     // Keeps bubble-phase listeners above the card out. The reader's window
     // capture listeners have already run; see createReaderOverlayEditor.
     e.stopPropagation();
@@ -2358,7 +2357,7 @@ export function openInlineAskOverlay(
       const target = e.target as Node | null;
       if (target && labelInput.contains(target)) {
         // Enter in Label saves; other keys type.
-        if (action === "submit") {
+        if (action === "submit" || modEnter) {
           e.preventDefault();
           savePrompt();
         }
@@ -2388,7 +2387,7 @@ export function openInlineAskOverlay(
       openSaveView();
       return;
     }
-    if (action !== "submit") return;
+    if (action !== "submit" && !modEnter) return;
     const target = e.target as Node | null;
     // Enter on a button belongs to the button.
     if (!target || !editor.contains(target)) return;

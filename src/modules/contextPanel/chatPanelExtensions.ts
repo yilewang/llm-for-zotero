@@ -44,12 +44,13 @@ export type ChatPanelSideChatQuote = {
    * Quotes a selection into the shown side chat, or a new one when none is
    * shown: its Markdown `text`, and its `answerWords` as drawn here, by
    * which its chip finds it in this chat. `question` becomes the chip's
-   * question.
+   * question. Returns the side chat's panel body, or null when no side chat
+   * took the quote.
    */
   quote(
     selection: { text: string; answerWords?: string },
     question?: string,
-  ): void;
+  ): Element | null;
 };
 
 export type ChatPanelExtensions = {
