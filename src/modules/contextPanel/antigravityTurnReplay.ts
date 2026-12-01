@@ -132,7 +132,13 @@ export type AntigravityTurnResult = {
   /** The run the turn started (or recorded its failure under). */
   runId: string;
   /** The chat's messages as the Antigravity store saved them. */
-  storedMessages: Array<{ role: string; text: string; agentRunId?: string }>;
+  storedMessages: Array<{
+    role: string;
+    text: string;
+    agentRunId?: string;
+    /** The model shown above the message. */
+    modelName?: string;
+  }>;
   /** With `retry`: the chat's agy session before the retry. */
   sessionIdBeforeRetry?: string;
   /** Review cards the turn showed. */
@@ -401,7 +407,10 @@ export async function exerciseAntigravityTurn(
           ? { attachedConversations: scenario.attachedConversations }
           : {}),
         ...(pdfPaperContexts ? { pdfPaperContexts, localDocuments } : {}),
-        ...(scenario.model ? { model: scenario.model } : {}),
+        // As the composer's Antigravity entry sends the turn; Default is "".
+        model: scenario.model || "",
+        modelEntryId: `antigravity_runtime::${scenario.model || ""}`,
+        modelProviderLabel: "Antigravity",
         ...(scenario.thoughtLevel
           ? {
               reasoning: {
@@ -472,6 +481,7 @@ export async function exerciseAntigravityTurn(
         role: stored.role,
         text: stored.text,
         agentRunId: stored.agentRunId,
+        modelName: stored.modelName,
       })),
       confirmations,
       withdrawnForModes,

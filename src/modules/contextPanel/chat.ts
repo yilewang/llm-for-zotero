@@ -75,6 +75,7 @@ import {
   updateLatestClaudeConversationUserMessageWithinWriteLock,
 } from "../../claudeCode/runtime";
 import { getAntigravityRuntime } from "../../antigravity/runtime";
+import { getRememberedAntigravityModelCatalog } from "../../antigravity/modelCatalog";
 import { getCodexProfileSignature } from "../../codexAppServer/constants";
 import { clearCodexNativeReadLedgerForConversation } from "../../codexAppServer/nativeContextLedger";
 import { resolveConversationStorageSystem } from "../../shared/conversationStorageRouting";
@@ -4299,6 +4300,23 @@ function isCodexAppServerConversationRequest(params: {
   );
 }
 
+const ANTIGRAVITY_PROVIDER_LABEL = "Antigravity";
+const ANTIGRAVITY_RUNTIME_ENTRY_PREFIX = "antigravity_runtime::";
+
+/** A turn for agy: an Antigravity chat, or a composer entry from agy's list. */
+function isAntigravityConversationRequest(params: {
+  item: Zotero.Item;
+  modelEntryId?: string;
+  modelProviderLabel?: string;
+}): boolean {
+  if (resolveConversationSystemForItem(params.item) === "antigravity")
+    return true;
+  return (
+    params.modelProviderLabel === ANTIGRAVITY_PROVIDER_LABEL ||
+    Boolean(params.modelEntryId?.startsWith(ANTIGRAVITY_RUNTIME_ENTRY_PREFIX))
+  );
+}
+
 function resolveEffectiveConversationSystem(params: {
   item: Zotero.Item;
   authMode?:
@@ -4379,6 +4397,29 @@ export function resolveEffectiveRequestConfig(params: {
       reasoning,
       advanced: params.advanced,
       codexServiceTier: surfaceChoices.codexServiceTier.get(resolveSurface()),
+    };
+  }
+
+  if (isAntigravityConversationRequest(params)) {
+    // agy's own model when the chat runs agy's default: the one agy last
+    // reported, or "" (no label) before agy has reported any.
+    const model = (
+      params.model ||
+      getRememberedAntigravityModelCatalog()?.defaultModel ||
+      ""
+    ).trim();
+    return {
+      model,
+      apiBase: "",
+      apiKey: "",
+      authMode: "api_key",
+      providerProtocol: params.providerProtocol || "openai_chat_compat",
+      modelEntryId:
+        params.modelEntryId ||
+        `${ANTIGRAVITY_RUNTIME_ENTRY_PREFIX}${(params.model || "").trim()}`,
+      modelProviderLabel: ANTIGRAVITY_PROVIDER_LABEL,
+      reasoning: params.reasoning,
+      advanced: params.advanced,
     };
   }
 

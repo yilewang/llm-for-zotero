@@ -931,6 +931,46 @@ describe("workflow: Antigravity turns", function () {
     assert.equal(session?.thoughtLevel, "xhigh");
   });
 
+  /** The model name saved on the chat's `index`th answer. */
+  function answerModel(result: AntigravityTurnResult, index: number): string {
+    const answers = result.storedMessages.filter(
+      (message) => message.role === "assistant",
+    );
+    return answers[index]?.modelName || "";
+  }
+
+  it("labels an answer on agy's default with agy's model, never the built-in agent's", async function () {
+    // No model agy has reported yet: the answer carries no model name.
+    api.configureAntigravityModelCatalog(null);
+    try {
+      const first = await run({ question: "Say hello." });
+      assert.equal(first.outcomeKind, "completed", JSON.stringify(first));
+      assert.equal(answerModel(first, 0), "");
+      // The turn's session reported agy's model; the next answer names it.
+      const agyModel = store.get(String(first.storedSessionId))?.model;
+      assert.isString(agyModel);
+      assert.isNotEmpty(agyModel);
+      const second = await run({
+        question: "Say hello.",
+        conversationKey: first.conversationKey,
+      });
+      assert.equal(second.outcomeKind, "completed", JSON.stringify(second));
+      assert.equal(answerModel(second, 1), agyModel);
+      assert.equal(store.get(String(second.storedSessionId))?.model, agyModel);
+    } finally {
+      api.configureAntigravityModelCatalog(null);
+    }
+  });
+
+  it("labels an answer with the agy model the chat picked", async function () {
+    const result = await run({
+      question: "Say hello.",
+      model: "gemini-4-hydrogen",
+    });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.equal(answerModel(result, 0), "gemini-4-hydrogen");
+  });
+
   it("gives a new agy session the Zotero instructions as its system prompt, not as prompt text", async function () {
     const result = await run({ question: "Say hello." });
     assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
