@@ -244,21 +244,6 @@ function paperReadSectionPicker(
   fallbackNote: () => ReaderFallbackNote | undefined;
 } {
   const request = context.request;
-  // Single-paper chats never invoke a sub-reader; return the outline directly
-  // so the main model picks sectionIds itself without a secondary LLM call.
-  if (isSinglePaperConversation(request)) {
-    const detail =
-      "Single-paper chats read sections directly from the outline without a sub-reader.";
-    return {
-      picker: async () => {
-        throw new SectionPickError(
-          detail,
-          new ReaderCompletionError({ reason: "not_configured", detail }),
-        );
-      },
-      fallbackNote: () => undefined,
-    };
-  }
   const { resolution, fallbackNote } = resolveReaderWithFallback({
     request,
     choice: readerOptions.readerChoice
