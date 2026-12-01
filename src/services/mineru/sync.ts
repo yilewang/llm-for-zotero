@@ -485,19 +485,9 @@ function getKnownLibraryIds(): number[] {
 function findItemByLibraryAndKey(key: string): Zotero.Item | null {
   const normalizedKey = key.trim();
   if (!normalizedKey) return null;
-  const getByLibraryAndKey = (
-    Zotero.Items as unknown as {
-      getByLibraryAndKey?: (
-        libraryID: number,
-        key: string,
-      ) => Zotero.Item | null;
-    }
-  ).getByLibraryAndKey;
-  if (typeof getByLibraryAndKey !== "function") return null;
-
   for (const libraryID of getKnownLibraryIds()) {
     try {
-      const item = getByLibraryAndKey(libraryID, normalizedKey);
+      const item = Zotero.Items.getByLibraryAndKey(libraryID, normalizedKey);
       if (item) return item;
     } catch {
       /* ignore lookup failures */
