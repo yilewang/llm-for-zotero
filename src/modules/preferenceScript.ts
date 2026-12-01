@@ -1,4 +1,5 @@
 import { bindMineruLocalPreferences } from "./mineruLocalPreferences";
+import { registerMemoryPreferencePanel } from "./preferences/memoryPanel";
 import { appLogger } from "../core/logging";
 import { createProviderRequestScope } from "../utils/providerTransport";
 import {
@@ -13,10 +14,7 @@ import {
 import { consumeRequestedPreferencesTab } from "../utils/preferencesStartTab";
 import { t } from "../utils/i18n";
 import { WEBCHAT_TARGETS } from "../webchat/types";
-import {
-  DEFAULT_SYSTEM_PROMPT,
-  DEFAULT_TEMPERATURE,
-} from "../utils/llmDefaults";
+import { DEFAULT_TEMPERATURE } from "../utils/llmDefaults";
 import { HTML_NS, createElement, el, iconBtn } from "../utils/domHelpers";
 import { registerAddonDialog } from "../utils/dialogRegistry";
 import {
@@ -367,18 +365,6 @@ import {
   readClaudeProjectManagedInstructionBlock,
   updateClaudeProjectManagedInstructionBlock,
 } from "../claudeCode/bootstrap";
-
-type PrefKey = "systemPrompt";
-
-const pref = (key: PrefKey) => `${config.prefsPrefix}.${key}`;
-
-const getPref = (key: PrefKey): string => {
-  const value = Zotero.Prefs.get(pref(key), true);
-  return typeof value === "string" ? value : "";
-};
-
-const setPref = (key: PrefKey, value: string) =>
-  Zotero.Prefs.set(pref(key), value, true);
 
 const CUSTOMIZED_API_HELPER_TEXT =
   "Choose a preset above, or switch to Customized to enter a full base URL or endpoint manually.";
@@ -1767,13 +1753,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     translateTextNodes(prefPanels[i]);
     translateAttributes(prefPanels[i]);
   }
-  // Translate textarea placeholder
-  const systemPrompt = doc.querySelector(
-    `#${config.addonRef}-system-prompt`,
-  ) as HTMLTextAreaElement | null;
-  if (systemPrompt?.placeholder) {
-    systemPrompt.placeholder = t(systemPrompt.placeholder);
-  }
   const mineruApiKeyEl = doc.querySelector(
     `#${config.addonRef}-mineru-api-key`,
   ) as HTMLInputElement | null;
@@ -1864,9 +1843,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   const modelSections = doc.querySelector(
     `#${config.addonRef}-model-sections`,
   ) as HTMLDivElement | null;
-  const systemPromptInput = doc.querySelector(
-    `#${config.addonRef}-system-prompt`,
-  ) as HTMLTextAreaElement | null;
   const popupAddTextEnabledInput = doc.querySelector(
     `#${config.addonRef}-popup-add-text-enabled`,
   ) as HTMLInputElement | null;
@@ -3499,20 +3475,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   rerender();
 
   // ── Global settings ────────────────────────────────────────────
-
-  if (systemPromptInput) {
-    systemPromptInput.value = getPref("systemPrompt") || "";
-    systemPromptInput.addEventListener("input", () => {
-      setPref("systemPrompt", systemPromptInput.value);
-    });
-
-    const defaultPromptPre = doc.querySelector(
-      `#${config.addonRef}-default-system-prompt`,
-    ) as HTMLPreElement | null;
-    if (defaultPromptPre) {
-      defaultPromptPre.textContent = DEFAULT_SYSTEM_PROMPT;
-    }
-  }
 
   if (popupAddTextEnabledInput) {
     const prefValue = Zotero.Prefs.get(
@@ -6560,5 +6522,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   // tab is opened, so the preferences window still opens immediately.
   if (_window) {
     registerUsagePreferencePanel(_window);
+  }
+
+  // ── Memory card (Customization tab) ─────────────────────────────
+  if (_window) {
+    registerMemoryPreferencePanel(_window);
   }
 }

@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { AGENT_PERSONA_INSTRUCTIONS } from "../src/agent/model/agentPersona";
 import type {
   RuntimePromptParityInput,
   RuntimePromptParityResult,
@@ -77,7 +78,9 @@ describe("workflow: runtime prompt parity", function () {
         const text = result.runtimes[system].blocks[id];
         if (!text) continue;
         const native =
-          id === "customInstructions" || id === "skillInventory"
+          id === "customInstructions" ||
+          id === "userMemory" ||
+          id === "skillInventory"
             ? result.native.system
             : result.native.turn;
         assert.include(
@@ -236,10 +239,10 @@ describe("workflow: runtime prompt parity", function () {
     });
     assert.include(result.native.system, custom);
     assert.include(result.runtimes.claude_code.standing, custom);
-    // agy keeps standing text from session start only: custom instructions
-    // can change between turns, so they go with each turn.
-    assert.include(result.runtimes.antigravity.turn, custom);
-    assert.notInclude(result.runtimes.antigravity.standing, custom);
+    // AGENTS.md is fixed for the conversation, so agy gets it once, in the
+    // session's system prompt, not as a copy piled into every turn.
+    assert.include(result.runtimes.antigravity.standing, custom);
+    assert.notInclude(result.runtimes.antigravity.turn, custom);
     // Claude Code re-sends its standing text every turn; agy keeps the one
     // its session started with, so a skill added later goes with the turn.
     assert.include(
@@ -256,6 +259,43 @@ describe("workflow: runtime prompt parity", function () {
     );
     assertDeclaredBlocksSent(result);
     assertSharedWithNative(result, ["customInstructions", "skillInventory"]);
+  });
+
+  it("the user's memory reaches every runtime once, in the cached part, after the shared instructions", async function () {
+    const memory =
+      "## Memory\n\n### About the user (user.md)\n- Plant biologist who studies drought.";
+    const custom = "Always answer in exactly three sentences.";
+    const result = await render("userMemory", {
+      userText: "Find drought papers.",
+      conversationKind: "global",
+      userMemory: memory,
+      systemPrompt: custom,
+    });
+    // Every runtime keeps memory in the text its prompt cache reuses, never
+    // as a copy added to each turn.
+    assert.include(result.native.system, memory);
+    assert.include(result.runtimes.claude_code.standing, memory);
+    assert.include(result.runtimes.antigravity.standing, memory);
+    assert.notInclude(result.runtimes.antigravity.turn, memory);
+    assert.notInclude(result.runtimes.claude_code.turn, memory);
+    // The user's files come after the shared instructions, so editing them
+    // leaves the longest prefix, which every chat repeats, unchanged.
+    // The persona's first contract opens the shared instructions everywhere.
+    const persona = AGENT_PERSONA_INSTRUCTIONS[0].slice(0, 80);
+    for (const text of [
+      result.native.system,
+      result.runtimes.claude_code.standing,
+      result.runtimes.antigravity.standing,
+    ]) {
+      assert.isAtLeast(text.indexOf(persona), 0, "the persona is sent");
+      assert.isBelow(text.indexOf(persona), text.indexOf(custom));
+      assert.isBelow(text.indexOf(custom), text.indexOf(memory));
+    }
+    // Codex gets memory in the panel's system message (getApiConfig), not
+    // through the turn blocks.
+    assert.equal(result.runtimes.codex.deliveries.userMemory.kind, "replaced");
+    assertDeclaredBlocksSent(result);
+    assertSharedWithNative(result, ["userMemory"]);
   });
 
   it("a selected collection's rules reach every runtime", async function () {
@@ -366,6 +406,56 @@ describe("workflow: runtime prompt parity", function () {
       );
     }
     assertDeclaredBlocksSent(result);
+  });
+
+  it("with Zotero MCP off, every runtime is told so and no block names a Zotero tool", async function () {
+    // The persona's shared contracts name a tool only "when available".
+    const ZOTERO_TOOL =
+      /\b(paper_read|library_search|library_retrieve|library_read|load_skill|note_write|file_io|submit_document|zotero_script|literature_search|literature_read|past_chat_read|context_read)\b/;
+    const turns = [
+      await render("mcpOffPaper", {
+        userText: "What is the main claim?",
+        conversationKind: "paper",
+        activeItemId: paperA.parentItemId,
+        selectedPaperContexts: [paperRef(paperA, "Parity Paper Alpha")],
+        selectedCollectionContexts: [
+          {
+            collectionId: 987654,
+            name: "Parity folder",
+            libraryID: Zotero.Libraries.userLibraryID,
+          },
+        ],
+        zoteroToolsOff: true,
+      }),
+      await render("mcpOffLibrary", {
+        userText: "Which papers in my library discuss lanterns?",
+        conversationKind: "global",
+        zoteroToolsOff: true,
+      }),
+    ];
+    for (const result of turns) {
+      for (const system of RUNTIMES) {
+        const runtime = result.runtimes[system];
+        assert.include(
+          runtime.blocks.zoteroAccess,
+          "turn on Zotero MCP",
+          `${system} says the Zotero tools are off`,
+        );
+        for (const [id, text] of Object.entries(runtime.blocks)) {
+          if (id === "persona") continue;
+          assert.notMatch(text, ZOTERO_TOOL, `${system} ${id} names a tool`);
+        }
+      }
+      assertDeclaredBlocksSent(result);
+    }
+    // The paper's local file is the way to its text.
+    for (const system of RUNTIMES) {
+      assert.include(
+        turns[0].runtimes[system].blocks.paperFiles,
+        "read them with your own file tools",
+        system,
+      );
+    }
   });
 
   it("no block a runtime sends renders empty in every turn above", function () {

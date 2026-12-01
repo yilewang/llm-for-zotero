@@ -20199,6 +20199,67 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   margin-top: 8px;
 }
 
+/* "Memory updated · View changes · Undo" under a reply (memoryChangeNote.ts). */
+.llm-memory-note-host {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.llm-memory-note {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--stroke-secondary, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: color-mix(
+    in srgb,
+    var(--fill-quinary, #888) 45%,
+    var(--material-background, transparent)
+  );
+  color: var(--fill-primary, inherit);
+  font-size: 12px;
+}
+
+.llm-memory-note-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.llm-memory-note-link {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.llm-memory-note-status {
+  color: var(--fill-secondary, #888);
+}
+
+.llm-memory-note-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+/* The flex rule above would otherwise show the changes before "View changes". */
+.llm-memory-note-diffs[hidden] {
+  display: none;
+}
+
+.llm-memory-note-diff-title {
+  font-weight: 600;
+  margin-top: 2px;
+}
+
 .llm-saved-file-card {
   position: relative;
   box-sizing: border-box;

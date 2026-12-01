@@ -12828,6 +12828,7 @@ export function installWorkflowTestHarness(targetAddon: {
           activeNoteContext: input.activeNoteContext,
           clarificationHistory: input.clarificationHistory,
           systemPrompt: input.systemPrompt,
+          userMemory: input.userMemory,
         });
         const rendered = await renderAgentPromptEnvelope(request, [], []);
         const runtimes = {} as Record<
@@ -12856,9 +12857,16 @@ export function installWorkflowTestHarness(targetAddon: {
           let standing = "";
           let turn = "";
           const rawPdfMode = Boolean(localPdf);
+          const zoteroTools = !input.zoteroToolsOff;
           switch (system) {
             case "claude_code": {
-              const prompt = await renderExternalRuntimePrompt(system, request);
+              const prompt = await renderExternalRuntimePrompt(
+                system,
+                request,
+                {
+                  zoteroTools,
+                },
+              );
               standing = prompt.standing;
               // The bridge puts the turn context before the user's words
               // (buildPromptText in the bridge package).
@@ -12868,7 +12876,13 @@ export function installWorkflowTestHarness(targetAddon: {
               break;
             }
             case "antigravity": {
-              const prompt = await renderExternalRuntimePrompt(system, request);
+              const prompt = await renderExternalRuntimePrompt(
+                system,
+                request,
+                {
+                  zoteroTools,
+                },
+              );
               standing = prompt.standing;
               const promptInput = await buildAntigravityPromptInput(
                 request,
@@ -12880,14 +12894,14 @@ export function installWorkflowTestHarness(targetAddon: {
               break;
             }
             case "codex":
-              turn = buildCodexTurnUserText(request, rawPdfMode);
+              turn = buildCodexTurnUserText(request, rawPdfMode, zoteroTools);
               break;
           }
           const blocks = blocksModule.renderRuntimePromptBlocksById(
             system,
             system === "codex"
-              ? buildCodexRuntimePromptInput(request, rawPdfMode)
-              : await buildExternalRuntimePromptInput(request),
+              ? buildCodexRuntimePromptInput(request, rawPdfMode, zoteroTools)
+              : await buildExternalRuntimePromptInput(request, { zoteroTools }),
           );
           runtimes[system] = {
             deliveries,
@@ -13096,6 +13110,30 @@ export function installWorkflowTestHarness(targetAddon: {
         conversationKey: input.conversationKey,
         itemId: input.itemId,
       });
+    },
+    memoryEditApprovals: async (paths) => {
+      assertWorkflowTestEnabled();
+      const { resolveSafeCodexNativeApprovalRequest } =
+        await import("../../codexAppServer/nativeClient");
+      const { isMemoryFileEdit } = await import("../../antigravity/runtime");
+      const codex = resolveSafeCodexNativeApprovalRequest({
+        method: "item/fileChange/requestApproval",
+        params: {
+          changes: Object.fromEntries(
+            paths.map((path) => [path, { type: "update" }]),
+          ),
+        },
+      } as Parameters<typeof resolveSafeCodexNativeApprovalRequest>[0]);
+      return {
+        codex: codex
+          ? { approved: codex.approved, reason: codex.reason }
+          : null,
+        antigravity: isMemoryFileEdit({
+          toolCallId: "memory-test",
+          kind: "edit",
+          locations: paths.map((path) => ({ path })),
+        } as Parameters<typeof isMemoryFileEdit>[0]),
+      };
     },
     exerciseCodexApprovalFailClosed: (input) => {
       assertWorkflowTestEnabled();

@@ -1056,7 +1056,13 @@ export type AgentRuntimeRequestInput = AgentRequest & {
    * request names the tier it resolves to for the model.
    */
   codexServiceTier?: string;
+  /** The user's instructions: the memory file AGENTS.md. */
   systemPrompt?: string;
+  /**
+   * The user's and library memory (user.md, library.md) with the rules for
+   * editing the memory files; fixed for the whole conversation.
+   */
+  userMemory?: string;
   /** Optional user-defined instructions injected between persona and tool guidance */
   customInstructions?: string;
   modelProviderLabel?: string;

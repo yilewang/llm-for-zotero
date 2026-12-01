@@ -30,6 +30,7 @@ import {
 import { ExecutionCheckpointFold } from "../../../agent/execution/checkpointEvents";
 import { unansweredTurnError } from "../../../agent/execution/unansweredTurn";
 import { taskProgressEffect } from "../taskProgress/runFold";
+import { recordTurnMemoryEdits } from "../memoryChangeNote";
 import type {
   AgentEvent,
   AgentPendingAction,
@@ -785,6 +786,7 @@ function startAgentTurnRun(
  * leaves the turn, as it did when the run threw instead of returning.
  */
 async function settleAgentTurn(ctx: {
+  conversationKey: number;
   run: () => Promise<AgentRuntimeOutcome>;
   finalize: (
     outcome: Exclude<AgentRuntimeOutcome, AgentRuntimeUnansweredOutcome>,
@@ -795,7 +797,11 @@ async function settleAgentTurn(ctx: {
 }): Promise<void> {
   let unanswered: AgentRuntimeUnansweredOutcome | undefined;
   try {
-    const outcome = await ctx.run();
+    // However the run ended, the agent's memory edits are recorded as its
+    // own before the reply is finalized and shown.
+    const outcome = await ctx
+      .run()
+      .finally(() => recordTurnMemoryEdits(ctx.conversationKey));
     if (outcome.kind === "cancelled" || outcome.kind === "failed") {
       unanswered = outcome;
     } else {
@@ -2076,6 +2082,7 @@ export async function sendAgentTurn(
   try {
     let compactEventHandled = false;
     await settleAgentTurn({
+      conversationKey,
       run: () => {
         if (ui.inputBox) ui.inputBox.disabled = false;
         opts.onProviderDispatch?.();
@@ -2664,6 +2671,7 @@ export async function retryAgentTurn(
   const agentRuntime = deps.getAgentRuntime();
   try {
     await settleAgentTurn({
+      conversationKey,
       run: () => {
         if (ui.inputBox) ui.inputBox.disabled = false;
         onProviderDispatch?.();

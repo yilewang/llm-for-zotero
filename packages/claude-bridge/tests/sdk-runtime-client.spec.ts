@@ -336,14 +336,6 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       conversationKey: "conv-pdf",
       userMessage: "compare them",
       runtimeRequest: {
-        selectedPaperContexts: [
-          {
-            itemId: 10,
-            contextItemId: 20,
-            title: "Legacy duplicate",
-            contentSourceMode: "pdf",
-          },
-        ],
         localDocuments: [
           {
             kind: "local_pdf",
@@ -2029,6 +2021,9 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       preset: "claude_code",
       append:
         "Use evidence-first reading style.\n\nCite passages as [[cite:ID]].",
+      // The per-chat parts of Claude Code's prompt move out of the system
+      // prompt, so it is the same for every chat and the cache reuses it.
+      excludeDynamicSections: true,
     });
     // The SDK reads no top-level appendSystemPrompt option.
     expect(seenOptions).not.toHaveProperty("appendSystemPrompt");
@@ -2144,7 +2139,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     ).toContain("/tmp/windows-home/.claude/settings.json");
   });
 
-  it("includes paper, attachment, and note context in prompt text", async () => {
+  it("includes attachment context in prompt text", async () => {
     let seenPrompt: unknown;
 
     const runtime = new ClaudeAgentSdkRuntimeClient({
@@ -2165,15 +2160,6 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       conversationKey: "conv-light",
       userMessage: "hello",
       runtimeRequest: {
-        selectedPaperContexts: [
-          { title: "Paper A", contextItemId: 1, contextFilePath: "/tmp/a.md" },
-        ],
-        fullTextPaperContexts: [
-          { title: "Paper B", contextItemId: 2, contextFilePath: "/tmp/b.md" },
-        ],
-        pinnedPaperContexts: [
-          { title: "Paper C", contextItemId: 3, contextFilePath: "/tmp/c.md" },
-        ],
         attachments: [
           {
             name: "notes.txt",
@@ -2185,14 +2171,6 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     });
 
     expect(typeof seenPrompt).toBe("string");
-    expect(String(seenPrompt)).toContain("Selected papers for this turn:");
-    expect(String(seenPrompt)).toContain("Paper A");
-    expect(String(seenPrompt)).toContain(
-      "Papers marked for full-text reading on this turn:",
-    );
-    expect(String(seenPrompt)).toContain("Paper B");
-    expect(String(seenPrompt)).toContain("Pinned papers:");
-    expect(String(seenPrompt)).toContain("Paper C");
     expect(String(seenPrompt)).toContain("Attachments:");
     expect(String(seenPrompt)).toContain("notes.txt");
   });

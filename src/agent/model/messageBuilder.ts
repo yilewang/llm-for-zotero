@@ -216,7 +216,11 @@ function buildFullUserMessage(
   // Volatile by nature (collection ids and counts change as the agent works),
   // so it lives here rather than in the cached system prefix.
   push("libraryOverview", renderLibraryOverviewSection(request.libraryID));
-  push("visibleTurnContext", buildVisibleTurnContextBlock(request));
+  push(
+    "visibleTurnContext",
+    // The built-in agent's Zotero tools are its own; no switch turns them off.
+    buildVisibleTurnContextBlock(request, { libraryTools: true }),
+  );
   push("executionCheckpoint", renderExecutionCheckpointBlock(request));
   for (const block of renderTurnMaterialForModel(request, {
     selectionLocations: options.selectionLocations,
@@ -523,10 +527,6 @@ export async function renderAgentPromptEnvelope(
 
   const sections: PromptSection[] = [
     {
-      id: "customInstructions",
-      lines: [(request.systemPrompt || "").trim()],
-    },
-    {
       id: "persona",
       lines: AGENT_PERSONA_INSTRUCTIONS,
     },
@@ -585,6 +585,17 @@ export async function renderAgentPromptEnvelope(
     {
       id: "agentFiles",
       lines: [agentFilesInstruction],
+    },
+    // The user's own files come last: the cached prompt prefix is reused up
+    // to the first change, so an edit to AGENTS.md or memory must not change
+    // the shared instructions above, which every chat repeats.
+    {
+      id: "customInstructions",
+      lines: [(request.systemPrompt || "").trim()],
+    },
+    {
+      id: "userMemory",
+      lines: [(request.userMemory || "").trim()],
     },
   ];
   // The library overview is deliberately NOT a system section.

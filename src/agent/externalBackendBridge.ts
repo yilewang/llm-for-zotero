@@ -1,5 +1,9 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
 import { recordClaudeFastModeResult } from "../claudeCode/fastModeStatus";
+import {
+  areMemoryFileWriteTargets,
+  claudeEditTargets,
+} from "./authorization/memoryFiles";
 import { appLogger } from "../core/logging";
 import {
   hasRuntimeHistory,
@@ -100,11 +104,7 @@ import type {
   AgentRuntimeRequest,
   AgentRuntimeRequestInput,
 } from "./types";
-import type {
-  LocalDocumentResource,
-  PaperContentSourceMode,
-  PaperContextRef,
-} from "../shared/types";
+import type { LocalDocumentResource, PaperContextRef } from "../shared/types";
 import {
   normalizeExcludedItemIds,
   synthesizeSelectedTextContexts,
@@ -368,20 +368,6 @@ type BridgeAttachment = {
   contentHash?: string;
 };
 
-type BridgePaperContext = {
-  itemId?: number;
-  contextItemId?: number;
-  title?: string;
-  attachmentTitle?: string;
-  citationKey?: string;
-  firstCreator?: string;
-  year?: string;
-  contentSourceMode?: PaperContentSourceMode;
-  mineruCacheDir?: string;
-  mineruFullMdPath?: string;
-  contextFilePath?: string;
-};
-
 type BridgeScopeType =
   | "paper"
   | "open"
@@ -448,9 +434,6 @@ type BridgeRuntimeRequest = {
    * them; the bridge places it before the user's words.
    */
   turnContext?: string;
-  selectedPaperContexts?: BridgePaperContext[];
-  fullTextPaperContexts?: BridgePaperContext[];
-  pinnedPaperContexts?: BridgePaperContext[];
   localDocuments?: readonly LocalDocumentResource[];
   attachments?: BridgeAttachment[];
   screenshots?: string[];
@@ -1329,6 +1312,19 @@ async function runExternalBridgeTurn(
       );
     }
     if (line.type === "event") {
+      // An edit to a memory file is approved without a card (the user's
+      // rule, see authorization/memoryFiles.ts); the reply shows it after.
+      if (
+        line.event.type === "confirmation_required" &&
+        params.resolveExternalConfirmation &&
+        areMemoryFileWriteTargets(claudeEditTargets(line.event.action))
+      ) {
+        const result = await params.resolveExternalConfirmation(
+          line.event.requestId,
+          { approved: true },
+        );
+        if (result?.ok && result.accepted) return;
+      }
       if (
         line.event.type === "confirmation_required" &&
         params.registerPendingConfirmation &&
@@ -1878,164 +1874,6 @@ async function buildBridgeRuntimeRequest(
   /** The turn has the Zotero tools (past_chat_read among them). */
   offersZoteroTools: boolean,
 ): Promise<BridgeRuntimeRequest> {
-  const joinPath = (base: string, segment: string): string => {
-    if (!base) return segment;
-    if (!segment) return base;
-    const normalizedBase = base.endsWith("/") ? base.slice(0, -1) : base;
-    const normalizedSegment = segment.startsWith("/")
-      ? segment.slice(1)
-      : segment;
-    return `${normalizedBase}/${normalizedSegment}`;
-  };
-
-  const resolveAttachmentAbsolutePath = async (
-    contextItemId: unknown,
-    fallbackItemId?: unknown,
-  ): Promise<string | undefined> => {
-    const normalizedId =
-      typeof contextItemId === "number" && Number.isFinite(contextItemId)
-        ? Math.floor(contextItemId)
-        : 0;
-    const readAttachmentPath = async (
-      attachmentId: number,
-    ): Promise<string | undefined> => {
-      if (attachmentId <= 0) return undefined;
-      const attachment = Zotero.Items.get(attachmentId);
-      if (!attachment?.isAttachment?.()) return undefined;
-      const asyncPath = await (
-        attachment as unknown as {
-          getFilePathAsync?: () => Promise<string | false>;
-        }
-      ).getFilePathAsync?.();
-      const directPath =
-        typeof asyncPath === "string" && asyncPath.trim()
-          ? asyncPath.trim()
-          : typeof (attachment as { getFilePath?: () => string | undefined })
-                .getFilePath === "function"
-            ? (
-                attachment as { getFilePath: () => string | undefined }
-              ).getFilePath()
-            : (attachment as unknown as { attachmentPath?: string })
-                .attachmentPath;
-      if (typeof directPath !== "string") return undefined;
-      const normalizedPath = directPath.trim();
-      return normalizedPath.startsWith("/") ? normalizedPath : undefined;
-    };
-
-    const normalizedFallbackItemId =
-      typeof fallbackItemId === "number" && Number.isFinite(fallbackItemId)
-        ? Math.floor(fallbackItemId)
-        : 0;
-    const scoreAttachment = (attachment: Zotero.Item): number => {
-      const contentType = String(
-        (attachment as unknown as { attachmentContentType?: string })
-          .attachmentContentType || "",
-      )
-        .trim()
-        .toLowerCase();
-      const pathHint = String(
-        (attachment as unknown as { attachmentFilename?: string })
-          .attachmentFilename || "",
-      )
-        .trim()
-        .toLowerCase();
-      if (contentType === "text/markdown" || pathHint.endsWith(".md"))
-        return 100;
-      if (contentType === "application/pdf" || pathHint.endsWith(".pdf"))
-        return 90;
-      if (
-        contentType === "text/html" ||
-        pathHint.endsWith(".html") ||
-        pathHint.endsWith(".htm")
-      )
-        return 80;
-      if (contentType.startsWith("text/")) return 70;
-      return 10;
-    };
-
-    try {
-      if (normalizedId > 0) {
-        const direct = await readAttachmentPath(normalizedId);
-        if (direct) return direct;
-      }
-      if (normalizedFallbackItemId > 0) {
-        const parentItem = Zotero.Items.get(normalizedFallbackItemId);
-        if (parentItem?.isRegularItem?.()) {
-          const attachmentIds = parentItem.getAttachments?.() || [];
-          const scoredAttachments = attachmentIds
-            .map((attachmentId) => Zotero.Items.get(attachmentId))
-            .filter((attachment): attachment is Zotero.Item =>
-              Boolean(attachment?.isAttachment?.()),
-            )
-            .map((attachment) => ({
-              attachment,
-              score: scoreAttachment(attachment),
-            }))
-            .sort((a, b) => b.score - a.score);
-          for (const { attachment } of scoredAttachments) {
-            const path = await readAttachmentPath(attachment.id);
-            if (path) return path;
-          }
-        }
-      }
-      return undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const enrichPaperContexts = async (
-    list: unknown,
-  ): Promise<BridgePaperContext[] | undefined> => {
-    if (!Array.isArray(list) || !list.length) return undefined;
-    const enriched: BridgePaperContext[] = [];
-    for (const raw of list) {
-      if (!raw || typeof raw !== "object") continue;
-      const paper = raw as Record<string, unknown>;
-      const mineruCacheDir =
-        typeof paper.mineruCacheDir === "string" && paper.mineruCacheDir.trim()
-          ? paper.mineruCacheDir.trim()
-          : undefined;
-      const contextFilePath = await resolveAttachmentAbsolutePath(
-        paper.contextItemId,
-        paper.itemId,
-      );
-      const context: BridgePaperContext = {
-        itemId:
-          typeof paper.itemId === "number" && Number.isFinite(paper.itemId)
-            ? Math.floor(paper.itemId)
-            : undefined,
-        contextItemId:
-          typeof paper.contextItemId === "number" &&
-          Number.isFinite(paper.contextItemId)
-            ? Math.floor(paper.contextItemId)
-            : undefined,
-        title: typeof paper.title === "string" ? paper.title : undefined,
-        attachmentTitle:
-          typeof paper.attachmentTitle === "string"
-            ? paper.attachmentTitle
-            : undefined,
-        citationKey:
-          typeof paper.citationKey === "string" ? paper.citationKey : undefined,
-        firstCreator:
-          typeof paper.firstCreator === "string"
-            ? paper.firstCreator
-            : undefined,
-        year: typeof paper.year === "string" ? paper.year : undefined,
-        contentSourceMode: normalizePaperContentSourceMode(
-          paper.contentSourceMode,
-        ),
-        mineruCacheDir,
-        mineruFullMdPath: mineruCacheDir
-          ? joinPath(mineruCacheDir, "full.md")
-          : undefined,
-        contextFilePath,
-      };
-      enriched.push(context);
-    }
-    return enriched.length ? enriched : undefined;
-  };
-
   const attachments = (
     Array.isArray(request.attachments) ? request.attachments : []
   )
@@ -2068,13 +1906,6 @@ async function buildBridgeRuntimeRequest(
       )
     : [];
 
-  const [selectedPaperContexts, fullTextPaperContexts, pinnedPaperContexts] =
-    await Promise.all([
-      enrichPaperContexts(requestPaperRefs(request, ["selected"])),
-      enrichPaperContexts(requestPaperRefs(request, ["full_text"])),
-      enrichPaperContexts(requestPaperRefs(request, ["pinned"])),
-    ]);
-
   return {
     conversationKey: request.conversationKey,
     userText: request.userText,
@@ -2086,9 +1917,6 @@ async function buildBridgeRuntimeRequest(
     providerProtocol: request.providerProtocol,
     executionContext: request.executionContext,
     turnContext: turnContext || undefined,
-    selectedPaperContexts,
-    fullTextPaperContexts,
-    pinnedPaperContexts,
     localDocuments: requestLocalDocuments(request).length
       ? requestLocalDocuments(request)
       : undefined,
@@ -2670,6 +2498,7 @@ export function createExternalBackendBridgeRuntime(options: {
       const runtimePrompt = await renderExternalRuntimePrompt(
         "claude_code",
         request,
+        { zoteroTools: offersZoteroTools },
       );
       const runtimeRequest = await buildBridgeRuntimeRequest(
         request,

@@ -33,6 +33,7 @@ export {
 } from "../../shared/conversationWriteFence";
 import { bumpConversationWriteGeneration } from "../../shared/conversationWriteFence";
 import { positiveIntOrZero } from "../../core/values";
+import { releaseConversationMemory } from "../../utils/memoryFiles";
 // =============================================================================
 // Module State
 // =============================================================================
@@ -351,6 +352,9 @@ export function clearConversationOwnedRuntimeState(
   bumpConversationWriteGeneration(key);
 
   chatHistory.delete(key);
+  // The memory this conversation started with goes with it; a newer
+  // conversation under the same key starts from the memory as it is then.
+  releaseConversationMemory(key);
   // The Task progress record goes with the conversation; a conversation
   // shown again rebuilds it from what it persisted.
   clearTaskProgress(key);
