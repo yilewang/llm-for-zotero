@@ -654,18 +654,8 @@ function resolveNoteItemFromContext(
     noteContext.noteItemKey.trim()
       ? noteContext.noteItemKey.trim().toUpperCase()
       : "";
-  const getByLibraryAndKey = (
-    items as unknown as {
-      getByLibraryAndKey?: (
-        libraryID: number,
-        key: string,
-      ) => Zotero.Item | null | undefined;
-    }
-  ).getByLibraryAndKey;
-  if (libraryID && noteItemKey && typeof getByLibraryAndKey === "function") {
-    return getByLibraryAndKey(libraryID, noteItemKey) || null;
-  }
-  return null;
+  if (!libraryID || !noteItemKey) return null;
+  return items.getByLibraryAndKey(libraryID, noteItemKey) || null;
 }
 
 function syncNoteBackedSelectedTextContexts(contexts: SelectedTextContext[]): {
