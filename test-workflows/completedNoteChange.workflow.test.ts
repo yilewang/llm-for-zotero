@@ -219,8 +219,16 @@ describe("workflow: completed native note change", function () {
       const [concurrentCard] = tool.presentation.buildResultCards(
         concurrentResult.content,
       ) as AgentNoteChangeResultCard[];
+      // The note is open in Zotero's note editor beside the chat, which
+      // re-saves a note in its own form; write the edit in that form, as a
+      // user typing in the editor would.
       notes[0].setNote(
-        notes[0].getNote() + "<p>Native edit after the action.</p>",
+        notes[0]
+          .getNote()
+          .replace(
+            /<\/div>\s*$/,
+            "<p>Native edit after the action.</p>\n</div>",
+          ),
       );
       await notes[0].saveTx();
       const concurrentHtml = notes[0].getNote();
