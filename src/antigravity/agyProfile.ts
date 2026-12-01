@@ -19,14 +19,18 @@
  *     data/                              agy's data folder (`--app-data-dir`)
  *     sessions/<name>/                   one per conversation (`--gemini-dir`)
  *       config/mcp_config.json
+ *       config/skills.json               the user's own skills
  *
  * agy's sign-in comes from the system keychain, so it is the user's own.
  * The user's agy plugins, rules, and settings live in their own profile and
  * do not apply here, which is what keeps the tool budget the same for
- * everyone.
+ * everyone. The user's skills do apply: a skill adds no tool definition, so
+ * `skills.json` points agy at the skills of the user's own profile
+ * (`buildAgySkillsConfig`).
  */
 
 import { getZoteroAgentRuntimeRootDir } from "../agent/skills/nativeSkillPaths";
+import { readRuntimeEnvValue } from "../utils/childProcessEnvironment";
 import { fnv1a32 } from "../utils/fnv1a";
 import {
   ensureDir,
@@ -70,6 +74,33 @@ export type AgyMcpServer = {
   /** The tools agy offers the model directly; the rest load on demand. */
   eagerTools: readonly string[];
 };
+
+/**
+ * The config folder of the user's own agy profile (`~/.gemini/config`), or
+ * empty when the home folder is unknown.
+ */
+export function getUserAgyConfigDir(): string {
+  const home =
+    readRuntimeEnvValue("HOME") || readRuntimeEnvValue("USERPROFILE") || "";
+  return home ? joinLocalPath(home, ".gemini", "config") : "";
+}
+
+/**
+ * The content of agy's `skills.json` that gives a plugin profile the skills
+ * of the user's own profile: the `skills/` folder agy scans there, and the
+ * folders the user's own `skills.json` declares. agy skips a path that does
+ * not exist. agy does not resolve the relative paths of an inherited
+ * `skills.json`, so only its absolute ones apply.
+ */
+export function buildAgySkillsConfig(userConfigDir: string): {
+  inherits: { path: string }[];
+  entries: { path: string }[];
+} {
+  return {
+    inherits: [{ path: joinLocalPath(userConfigDir, "skills.json") }],
+    entries: [{ path: joinLocalPath(userConfigDir, "skills") }],
+  };
+}
 
 /** What an agy process needs to run on a profile folder. */
 export type AgyProfile = {
@@ -153,6 +184,7 @@ export async function prepareAgyProfile(params: {
     configDir: getAgyConfigDir(params.conversationKey),
     dataFolder: DATA_FOLDER,
     servers: params.servers,
+    userConfigDir: getUserAgyConfigDir(),
   });
 }
 
@@ -180,6 +212,8 @@ export async function prepareAgyReaderProfile(): Promise<AgyProfile> {
     ),
     dataFolder: READER_DATA_FOLDER,
     servers: [],
+    // The reader only reads the text it is given; it needs no skill.
+    userConfigDir: "",
   });
 }
 
@@ -187,27 +221,27 @@ async function writeAgyProfile(params: {
   configDir: string;
   dataFolder: string;
   servers: readonly AgyMcpServer[];
+  /** The user's own agy config folder whose skills apply; empty for none. */
+  userConfigDir: string;
 }): Promise<AgyProfile> {
   const { configDir } = params;
   const dataDir = joinLocalPath(getAgyProfileRootDir(), params.dataFolder);
-  // agy reads `<gemini dir>/config/mcp_config.json`.
+  // agy reads `<gemini dir>/config/mcp_config.json` and `skills.json`.
   const agyConfigDir = joinLocalPath(configDir, "config");
-  const configFile = joinLocalPath(agyConfigDir, "mcp_config.json");
-  const text = `${JSON.stringify(buildAgyMcpConfig(params.servers), null, 2)}\n`;
+  const mcpText = `${JSON.stringify(buildAgyMcpConfig(params.servers), null, 2)}\n`;
+  const skillsFile = joinLocalPath(agyConfigDir, "skills.json");
   await ensureDir(agyConfigDir);
   await ensureDir(dataDir);
-  const existing = await readFileBytes(configFile);
-  if (!existing || new TextDecoder().decode(existing) !== text) {
-    const written = await writeFileBytes(
-      configFile,
-      new TextEncoder().encode(text),
-      { atomic: true },
-    );
-    if (!written) {
-      throw new Error(
-        `Could not write the Antigravity MCP config: ${configFile}`,
-      );
-    }
+  await writeConfigFile(
+    joinLocalPath(agyConfigDir, "mcp_config.json"),
+    mcpText,
+  );
+  let skillsText = "";
+  if (params.userConfigDir) {
+    skillsText = `${JSON.stringify(buildAgySkillsConfig(params.userConfigDir), null, 2)}\n`;
+    await writeConfigFile(skillsFile, skillsText);
+  } else {
+    await removePathQuietly(skillsFile);
   }
   const separator =
     getRuntimePlatformInfo().platform === "windows" ? "\\" : "/";
@@ -216,6 +250,18 @@ async function writeAgyProfile(params: {
     // agy takes its data folder only as a path relative to the config one.
     dataDirFromConfigDir: ["..", "..", params.dataFolder].join(separator),
     dataDir,
-    configSignature: fnv1a32(text),
+    configSignature: fnv1a32(mcpText + skillsText),
   };
+}
+
+/** Writes an agy config file, only when its content changes. */
+async function writeConfigFile(path: string, text: string): Promise<void> {
+  const existing = await readFileBytes(path);
+  if (existing && new TextDecoder().decode(existing) === text) return;
+  const written = await writeFileBytes(path, new TextEncoder().encode(text), {
+    atomic: true,
+  });
+  if (!written) {
+    throw new Error(`Could not write the Antigravity config: ${path}`);
+  }
 }

@@ -15,7 +15,14 @@ import {
   resolveAgyBinary,
   startAgyClient,
 } from "../src/antigravity/agyProcess";
-import { buildAgyMcpConfig } from "../src/antigravity/agyProfile";
+import {
+  buildAgyMcpConfig,
+  prepareAgyProfile,
+  prepareAgyReaderProfile,
+} from "../src/antigravity/agyProfile";
+import { readRuntimeEnvValue } from "../src/utils/childProcessEnvironment";
+import { readFileBytes } from "../src/utils/geckoFs";
+import { joinLocalPath } from "../src/utils/localPath";
 import {
   isAgyOwnFileRead,
   zoteroToolNameOf,
@@ -421,6 +428,50 @@ describe("workflow: ACP client", function () {
         ...args,
         "--dangerously-skip-permissions",
       ]);
+    });
+
+    it("gives a conversation's agy the user's own skills, and the reader none", async function () {
+      // agy reads its global skills from `<gemini dir>/config`, so the
+      // plugin's profile must point it at the user's own `~/.gemini/config`.
+      const readJson = async (path: string) => {
+        const bytes = await readFileBytes(path);
+        return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+      };
+      const home =
+        readRuntimeEnvValue("HOME") || readRuntimeEnvValue("USERPROFILE");
+      assert.isOk(home, "the test needs the home folder");
+      const userConfig = joinLocalPath(home, ".gemini", "config");
+
+      const conversation = await prepareAgyProfile({
+        conversationKey: 604_001,
+        servers: [],
+      });
+      assert.deepEqual(
+        await readJson(
+          joinLocalPath(conversation.configDir, "config", "skills.json"),
+        ),
+        {
+          inherits: [{ path: joinLocalPath(userConfig, "skills.json") }],
+          entries: [{ path: joinLocalPath(userConfig, "skills") }],
+        },
+      );
+      // The picker's agy lists the slash commands, skills among them.
+      const picker = await prepareAgyProfile({ servers: [] });
+      assert.isNotNull(
+        await readJson(
+          joinLocalPath(picker.configDir, "config", "skills.json"),
+        ),
+      );
+
+      const reader = await prepareAgyReaderProfile();
+      assert.isNull(
+        await readJson(
+          joinLocalPath(reader.configDir, "config", "skills.json"),
+        ),
+      );
+      // agy reads its config once, at start: a different config is a
+      // different process.
+      assert.notEqual(conversation.configSignature, reader.configSignature);
     });
 
     it("lists the Zotero server in agy's config with the core tools marked eager", function () {
