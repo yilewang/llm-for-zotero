@@ -145,6 +145,7 @@ import type { Message } from "../types";
 import { isClaudeBlockStreamingEnabled } from "../../../claudeCode/prefs";
 import {
   isRuntimeConversationSystem,
+  isRuntimeProviderLabel,
   sendsLocalPdfFiles,
 } from "../../../core/conversations/conversationSystems";
 import { recordContextCacheTelemetry } from "../../../contextCache/manager";
@@ -1811,16 +1812,16 @@ export async function sendAgentTurn(
     modelEntryId: effectiveRequestConfig.modelEntryId,
     modelProviderLabel: effectiveRequestConfig.modelProviderLabel,
     streaming: true,
-    waitingAnimationStartedAt:
-      effectiveRequestConfig.modelProviderLabel === "Claude Code" ||
-      effectiveRequestConfig.modelProviderLabel === "Codex"
-        ? Date.now()
-        : undefined,
-    pendingAgentTraceEvents:
-      effectiveRequestConfig.modelProviderLabel === "Claude Code" ||
-      effectiveRequestConfig.modelProviderLabel === "Codex"
-        ? buildPendingAgentTraceEvents(body)
-        : undefined,
+    waitingAnimationStartedAt: isRuntimeProviderLabel(
+      effectiveRequestConfig.modelProviderLabel,
+    )
+      ? Date.now()
+      : undefined,
+    pendingAgentTraceEvents: isRuntimeProviderLabel(
+      effectiveRequestConfig.modelProviderLabel,
+    )
+      ? buildPendingAgentTraceEvents(body)
+      : undefined,
     reasoningOpen: deps.isReasoningExpandedByDefault(),
     quoteCitations: selectedTextQuoteCitationsForMessage.length
       ? selectedTextQuoteCitationsForMessage
@@ -2411,19 +2412,19 @@ export async function retryAgentTurn(
   assistantMessage.modelEntryId = effectiveRequestConfig.modelEntryId;
   assistantMessage.modelProviderLabel =
     effectiveRequestConfig.modelProviderLabel;
-  assistantMessage.waitingAnimationStartedAt =
-    assistantMessage.modelProviderLabel === "Claude Code" ||
-    assistantMessage.modelProviderLabel === "Codex"
-      ? Date.now()
-      : undefined;
+  assistantMessage.waitingAnimationStartedAt = isRuntimeProviderLabel(
+    assistantMessage.modelProviderLabel,
+  )
+    ? Date.now()
+    : undefined;
   assistantMessage.reasoningSummary = undefined;
   assistantMessage.reasoningDetails = undefined;
   assistantMessage.reasoningOpen = deps.isReasoningExpandedByDefault();
-  assistantMessage.pendingAgentTraceEvents =
-    assistantMessage.modelProviderLabel === "Claude Code" ||
-    assistantMessage.modelProviderLabel === "Codex"
-      ? buildPendingAgentTraceEvents(body)
-      : undefined;
+  assistantMessage.pendingAgentTraceEvents = isRuntimeProviderLabel(
+    assistantMessage.modelProviderLabel,
+  )
+    ? buildPendingAgentTraceEvents(body)
+    : undefined;
 
   const { refreshChatSafely, refreshAssistantMessageSafely, setStatusSafely } =
     deps.createPanelUpdateHelpers(body, item, conversationKey, ui);

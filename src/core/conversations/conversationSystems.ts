@@ -190,6 +190,16 @@ export function usesExternalTurnHost(
   );
 }
 
+/**
+ * True for an answer from a runtime (Claude Code, Codex, Antigravity), known
+ * by the provider label its model entry carries: the runtime's label.
+ */
+export function isRuntimeProviderLabel(label: string | undefined): boolean {
+  return RUNTIME_CONVERSATION_SYSTEMS.some(
+    (system) => RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS[system].label === label,
+  );
+}
+
 /** True for a runtime that reads a raw-PDF paper from its local file. */
 export function sendsLocalPdfFiles(
   system: RuntimeConversationSystem | null | undefined,

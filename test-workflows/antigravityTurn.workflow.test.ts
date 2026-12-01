@@ -931,6 +931,18 @@ describe("workflow: Antigravity turns", function () {
     assert.equal(session?.thoughtLevel, "xhigh");
   });
 
+  it("starts an answer as Claude Code and Codex do: waiting animation and the request rows", async function () {
+    const result = await run({ question: "Say hello." });
+    assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+    assert.deepEqual(result.startingAnswer, {
+      waiting: true,
+      pendingStatusTexts: [
+        "Checking the request against the attached context.",
+        "Request and attached context received",
+      ],
+    });
+  });
+
   /** The model name saved on the chat's `index`th answer. */
   function answerModel(result: AntigravityTurnResult, index: number): string {
     const answers = result.storedMessages.filter(

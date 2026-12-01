@@ -82,6 +82,8 @@ import { resolveConversationStorageSystem } from "../../shared/conversationStora
 import {
   assertNeverConversationSystem,
   isRuntimeConversationSystem,
+  isRuntimeProviderLabel,
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
   sendsLocalPdfFiles,
 } from "../../core/conversations/conversationSystems";
 import { normalizeForcedSkillIds } from "../../shared/skillIds";
@@ -4300,7 +4302,8 @@ function isCodexAppServerConversationRequest(params: {
   );
 }
 
-const ANTIGRAVITY_PROVIDER_LABEL = "Antigravity";
+const ANTIGRAVITY_PROVIDER_LABEL =
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS.antigravity.label;
 const ANTIGRAVITY_RUNTIME_ENTRY_PREFIX = "antigravity_runtime::";
 
 /** A turn for agy: an Antigravity chat, or a composer entry from agy's list. */
@@ -6728,11 +6731,11 @@ export async function retryLatestAssistantResponse(
   assistantMessage.modelEntryId = effectiveRequestConfig.modelEntryId;
   assistantMessage.modelProviderLabel =
     effectiveRequestConfig.modelProviderLabel;
-  assistantMessage.waitingAnimationStartedAt =
-    assistantMessage.modelProviderLabel === "Claude Code" ||
-    assistantMessage.modelProviderLabel === "Codex"
-      ? Date.now()
-      : undefined;
+  assistantMessage.waitingAnimationStartedAt = isRuntimeProviderLabel(
+    assistantMessage.modelProviderLabel,
+  )
+    ? Date.now()
+    : undefined;
   const {
     refreshChatSafely,
     refreshAssistantMessageSafely,
@@ -9662,11 +9665,11 @@ export async function sendQuestion(
     modelName: effectiveRequestConfig.model,
     modelEntryId: effectiveRequestConfig.modelEntryId,
     modelProviderLabel: effectiveRequestConfig.modelProviderLabel,
-    waitingAnimationStartedAt:
-      effectiveRequestConfig.modelProviderLabel === "Claude Code" ||
-      effectiveRequestConfig.modelProviderLabel === "Codex"
-        ? optimisticAssistantMessage.waitingAnimationStartedAt || Date.now()
-        : undefined,
+    waitingAnimationStartedAt: isRuntimeProviderLabel(
+      effectiveRequestConfig.modelProviderLabel,
+    )
+      ? optimisticAssistantMessage.waitingAnimationStartedAt || Date.now()
+      : undefined,
     reasoningOpen: isReasoningExpandedByDefault(),
   };
   if (reuseOptimisticPair) {

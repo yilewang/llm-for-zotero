@@ -164,6 +164,11 @@ export type AntigravityTurnResult = {
   steeredTexts: string[];
   /** The local PDF files each runtime turn's request carried, in order. */
   localDocumentPaths: string[][];
+  /**
+   * The answer as the turn started it, before agy replied: whether it shows
+   * the waiting animation, and its placeholder activity rows.
+   */
+  startingAnswer?: { waiting: boolean; pendingStatusTexts: string[] };
 };
 
 let replayClient: AcpClient | null = null;
@@ -265,11 +270,20 @@ export async function exerciseAntigravityTurn(
   let steering: Promise<TurnSteerResult> | null = null;
   const steeredTexts: string[] = [];
   const localDocumentPaths: string[][] = [];
+  let startingAnswer: AntigravityTurnResult["startingAnswer"];
   deps.getAgentRuntime = () =>
     ({
       ...runtime,
       runTurn: async (params: Parameters<typeof runtime.runTurn>[0]) => {
         readerSelection = params.request.readerSelection;
+        const answer = deps.chatHistory.get(conversationKey)?.at(-1);
+        startingAnswer ??= {
+          waiting: Boolean(answer?.waitingAnimationStartedAt),
+          pendingStatusTexts: (answer?.pendingAgentTraceEvents || []).map(
+            (record) =>
+              record.payload.type === "status" ? record.payload.text : "",
+          ),
+        };
         localDocumentPaths.push(
           (params.request.localDocuments || []).map(
             (document) => document.absolutePath,
@@ -498,6 +512,7 @@ export async function exerciseAntigravityTurn(
       ...(steerResult ? { steerResult } : {}),
       steeredTexts,
       localDocumentPaths,
+      ...(startingAnswer ? { startingAnswer } : {}),
     };
   } finally {
     setAbortController(conversationKey, previousController);
