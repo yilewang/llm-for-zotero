@@ -100,7 +100,7 @@ pref("antigravityGlobalConversationMap", "");
 pref("antigravityLastAllocatedConversationKeyMap", "");
 pref("antigravityPermissionMode", "auto");
 pref("antigravityRuntimeModel", "");
-pref("antigravityThoughtLevel", "");
+pref("antigravityThoughtLevel", "medium");
 pref("antigravityBinaryPath", "");
 pref("claudeCodeConversationModeMap", "");
 pref("claudeCodeGlobalConversationMap", "");

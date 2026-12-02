@@ -933,6 +933,27 @@ describe("workflow: Antigravity turns", function () {
     assert.equal(session?.thoughtLevel, "xhigh");
   });
 
+  it("starts antigravityThoughtLevel pref at medium while preserving explicit Default (empty)", async function () {
+    const prefKey = "extensions.zotero.llmforzotero.antigravityThoughtLevel";
+    const previous = Zotero.Prefs.get(prefKey, true);
+    try {
+      Zotero.Prefs.clear(prefKey, true);
+      assert.equal(Zotero.Prefs.get(prefKey, true), "medium");
+      Zotero.Prefs.set(prefKey, "", true);
+      assert.equal(Zotero.Prefs.get(prefKey, true), "");
+      const result = await run({
+        question: "Say hello.",
+        thoughtLevel: "",
+      });
+      assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
+      const session = store.get(String(result.storedSessionId));
+      assert.equal(session?.thoughtLevel, "medium");
+    } finally {
+      if (previous === undefined) Zotero.Prefs.clear(prefKey, true);
+      else Zotero.Prefs.set(prefKey, previous, true);
+    }
+  });
+
   it("starts an answer as Claude Code and Codex do: waiting animation and the request rows", async function () {
     const result = await run({ question: "Say hello." });
     assert.equal(result.outcomeKind, "completed", JSON.stringify(result));

@@ -240,9 +240,15 @@ export function setAntigravityRuntimeModelPref(model: string): void {
   writeStringPref("antigravityRuntimeModel", model);
 }
 
-/** The thinking level (agy's `thought_level` option); empty: agy's own. */
+/**
+ * The thinking level (agy's `thought_level` option). Starts at `medium` for
+ * new installs so routine paper tasks are responsive; an explicit empty
+ * string (`""`) means "Default" (respect agy's own default without overriding).
+ */
 export function getAntigravityThoughtLevelPref(): string {
-  return readStringPref("antigravityThoughtLevel");
+  const raw = getZoteroPrefs()?.get?.(prefKey("antigravityThoughtLevel"), true);
+  if (raw === undefined || raw === null) return "medium";
+  return String(raw).trim();
 }
 
 export function setAntigravityThoughtLevelPref(level: string): void {
