@@ -2397,6 +2397,8 @@ export type WorkflowTestApi = {
   ) => void;
   /** Loads the installed agy's model catalog (live tests only). */
   loadAntigravityModelCatalogForTests: () => Promise<AntigravityModelCatalog>;
+  /** Stops every agy process the plugin started (picker and chats). */
+  stopAntigravityProcesses: () => Promise<void>;
   getCodexModelCatalogRequests: () => string[];
   resolveDelayedCodexModelCatalog: () => Promise<void>;
   resolveDelayedCodexPermissionCatalog: () => Promise<void>;

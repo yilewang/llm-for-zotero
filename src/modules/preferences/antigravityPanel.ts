@@ -3,9 +3,11 @@
  * and Claude Code rows: the enable switch, model and thinking, permission
  * level, a connection test, and the agy path.
  *
- * Opening Settings never starts agy: the model list comes from the catalog
- * remembered from earlier turns, and only Refresh or Test connection start
- * the Antigravity CLI.
+ * The model and thinking menus ask agy for its current list the first time
+ * the user opens the row or one of the menus (and when Antigravity is turned
+ * on), so the user never has to press Refresh to see them. Opening Settings
+ * alone does not start agy; until the fetch lands the menus show the list
+ * agy last reported in this Zotero session.
  */
 
 import { config } from "../../../package.json";
@@ -118,19 +120,38 @@ export function registerAntigravityPreferences(
     renderLevels();
   };
 
-  const refreshModels = async () => {
+  // One fetch at a time; Refresh, the row and the menus share it.
+  let fetchedOnUse = false;
+  let modelsInFlight: Promise<void> | null = null;
+  const refreshModels = (): Promise<void> => {
+    if (modelsInFlight) return modelsInFlight;
     if (modelStatus) modelStatus.textContent = t("Loading models…");
     if (modelRefresh) modelRefresh.disabled = true;
-    try {
-      catalog = await loadAntigravityPickerModelCatalog(true);
-      renderModels();
-      if (modelStatus)
-        modelStatus.textContent = `${catalog.models.length} ${t("models")}`;
-    } catch (error) {
-      if (modelStatus) modelStatus.textContent = errorText(error);
-    } finally {
-      if (modelRefresh) modelRefresh.disabled = false;
-    }
+    modelsInFlight = (async () => {
+      try {
+        catalog = await loadAntigravityPickerModelCatalog(true);
+        renderModels();
+        deps.onChange();
+        if (modelStatus)
+          modelStatus.textContent = `${catalog.models.length} ${t("models")}`;
+      } catch (error) {
+        // The next open of the row or a menu tries again.
+        fetchedOnUse = false;
+        if (modelStatus) modelStatus.textContent = errorText(error);
+      } finally {
+        if (modelRefresh) modelRefresh.disabled = false;
+        modelsInFlight = null;
+      }
+    })();
+    return modelsInFlight;
+  };
+
+  // The first time the user reaches for the model settings in this pane,
+  // ask agy for its current list, as the chat's model menu does.
+  const fetchModelsOnFirstUse = () => {
+    if (fetchedOnUse || !isAntigravityModeEnabled()) return;
+    fetchedOnUse = true;
+    void refreshModels();
   };
 
   const renderPermissions = () => {
@@ -163,6 +184,7 @@ export function registerAntigravityPreferences(
       try {
         await applyAntigravityModePreferenceChange(enabled);
         applyEnabledUi(enabled);
+        if (enabled) fetchModelsOnFirstUse();
       } catch (error) {
         // Storage could not be prepared: the mode stays off.
         applyEnabledUi(false);
@@ -183,6 +205,16 @@ export function registerAntigravityPreferences(
     setAntigravityThoughtLevelPref(levelSelect.value);
   });
   modelRefresh?.addEventListener("click", () => void refreshModels());
+  // Opening the row; the shared row toggle (preferenceScript) has already
+  // set data-open by the time this listener runs.
+  const card = byId<HTMLElement>(doc, "antigravity-card");
+  card?.querySelector(".llm-pref-row-toggle")?.addEventListener("click", () => {
+    if (card.getAttribute("data-open") === "true") fetchModelsOnFirstUse();
+  });
+  for (const menu of [modelSelect, levelSelect]) {
+    menu?.addEventListener("mousedown", fetchModelsOnFirstUse);
+    menu?.addEventListener("focus", fetchModelsOnFirstUse);
+  }
 
   permissionSelect?.addEventListener("change", () => {
     const mode = permissionSelect.value;

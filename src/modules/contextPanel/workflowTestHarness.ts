@@ -14077,6 +14077,12 @@ export function installWorkflowTestHarness(targetAddon: {
         await import("../../antigravity/runtime");
       return loadAntigravityPickerModelCatalog(true);
     },
+    stopAntigravityProcesses: async () => {
+      assertWorkflowTestEnabled();
+      const { destroyAllAgyClients } =
+        await import("../../antigravity/agyProcess");
+      await destroyAllAgyClients();
+    },
     getCodexModelCatalogRequests: () => [...codexModelCatalogRequests],
     resolveDelayedCodexModelCatalog: async () => {
       assertWorkflowTestEnabled();
