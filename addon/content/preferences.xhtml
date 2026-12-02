@@ -393,18 +393,26 @@
     } @media (prefers-color-scheme: dark) { #__addonRef__-prefs {
     --llm-memory-data: #a8a8a8; --llm-memory-badge-ink: #1f1f1f; } }
     .llm-memory-card { border: 1px solid var(--llm-pref-stroke); border-radius:
-    10px; background: var(--llm-pref-head); overflow: hidden; } .llm-memory-head
-    { display: flex; align-items: center; gap: 10px; padding: 9px 12px 6px; }
-    .llm-memory-head > div { flex: 1; min-width: 0; } .llm-memory-name {
-    font-size: 12.5px; font-weight: 600; } .llm-memory-sub, .llm-memory-who,
-    .llm-memory-hint { font-size: 11px; color: var(--fill-secondary, #888); }
-    .llm-memory-error { color: #c77c1e; } .llm-memory-switch { appearance: none;
-    -moz-appearance: none; position: relative; flex: none; width: 32px; height:
-    18px; margin: 0; border: none; border-radius: 999px; background:
-    var(--fill-secondary, #9aa1a9); cursor: pointer; transition: background
-    0.15s ease; } .llm-memory-switch::before { content: ""; position: absolute;
-    top: 2px; inset-inline-start: 2px; width: 14px; height: 14px; border-radius:
-    50%; background: #fff; transition: transform 0.15s ease; }
+    10px; background: var(--llm-pref-head); overflow: hidden; } /* A section
+    opened from elsewhere (preferencesStartTab.ts) is ringed briefly. */
+    [data-pref-highlight] { border-radius: 10px; animation:
+    llm-pref-section-ring 1.6s ease-out; } @keyframes llm-pref-section-ring {
+    0%, 45% { box-shadow: 0 0 0 2px var(--color-accent, #2f6fdf); } 100% {
+    box-shadow: 0 0 0 2px transparent; } } .llm-memory-head { display: flex;
+    align-items: center; gap: 10px; padding: 9px 12px 6px; } .llm-memory-head >
+    div { flex: 1; min-width: 0; } .llm-memory-name { font-size: 12.5px;
+    font-weight: 600; } .llm-memory-icon { flex: none; width: 26px; height:
+    26px; background: currentColor; mask:
+    url("chrome://__addonRef__/content/icons/action-memory.svg") center /
+    contain no-repeat; } .llm-memory-sub, .llm-memory-who, .llm-memory-hint {
+    font-size: 11px; color: var(--fill-secondary, #888); } .llm-memory-error {
+    color: #c77c1e; } .llm-memory-switch { appearance: none; -moz-appearance:
+    none; position: relative; flex: none; width: 32px; height: 18px; margin: 0;
+    border: none; border-radius: 999px; background: var(--fill-secondary,
+    #9aa1a9); cursor: pointer; transition: background 0.15s ease; }
+    .llm-memory-switch::before { content: ""; position: absolute; top: 2px;
+    inset-inline-start: 2px; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; transition: transform 0.15s ease; }
     .llm-memory-switch:checked { background: var(--accent-green, #3aa76d); }
     .llm-memory-switch:checked::before { transform: translateX(14px); }
     .llm-memory-tabs { display: flex; gap: 18px; padding: 0 14px; border-bottom:

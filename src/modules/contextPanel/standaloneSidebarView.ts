@@ -33,6 +33,9 @@ export type StandaloneSidebarView = {
   searchButton: HTMLButtonElement;
   skillsButton: HTMLButtonElement;
   skillsLabel: HTMLSpanElement;
+  /** Opens Preferences at the Memory card; its end says whether memory is on. */
+  memoryButton: HTMLButtonElement;
+  memoryStatus: HTMLSpanElement;
   refreshButton: HTMLButtonElement;
   /** "Pinned papers": its label and rows; hidden while nothing is pinned. */
   pinnedRegion: HTMLDivElement;
@@ -159,6 +162,20 @@ export function createStandaloneSidebarView(
     "llm-standalone-nav-icon-skills",
   );
 
+  const memory = createNavRow(
+    doc,
+    "memory",
+    translate("Memory"),
+    "llm-standalone-nav-icon-memory",
+  );
+  const memoryStatus = createHtmlElement(
+    doc,
+    "span",
+    "llm-standalone-nav-status",
+  );
+  memoryStatus.setAttribute("aria-hidden", "true");
+  memory.button.append(memoryStatus);
+
   const refreshButton = createHtmlElement(
     doc,
     "button",
@@ -176,7 +193,12 @@ export function createStandaloneSidebarView(
     "llm-standalone-primary-action-group",
   );
   searchNavigationRow.append(search.button, refreshButton);
-  primaryNavigation.append(newChat.button, searchNavigationRow, skills.button);
+  primaryNavigation.append(
+    newChat.button,
+    searchNavigationRow,
+    skills.button,
+    memory.button,
+  );
 
   const pinnedRegion = createHtmlElement(
     doc,
@@ -355,6 +377,8 @@ export function createStandaloneSidebarView(
     searchButton: search.button,
     skillsButton: skills.button,
     skillsLabel: skills.label,
+    memoryButton: memory.button,
+    memoryStatus,
     refreshButton,
     pinnedRegion,
     pinnedList,
@@ -379,6 +403,19 @@ export function createStandaloneSidebarView(
   };
   setStandaloneSidebarState(view, "expanded");
   return view;
+}
+
+/** Shows "On" or "Off" at the end of the Memory row. */
+export function setStandaloneSidebarMemoryEnabled(
+  view: StandaloneSidebarView,
+  enabled: boolean,
+): void {
+  const state = view.translate(enabled ? "On" : "Off");
+  view.memoryStatus.dataset.state = enabled ? "on" : "off";
+  view.memoryStatus.textContent = state;
+  const label = `${view.translate("Memory")} (${state})`;
+  view.memoryButton.title = label;
+  view.memoryButton.setAttribute("aria-label", label);
 }
 
 export function setStandaloneSidebarState(

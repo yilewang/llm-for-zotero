@@ -20,6 +20,7 @@ import { t } from "../../utils/i18n";
 import {
   isMemoryEnabled,
   listMemoryHistory,
+  MEMORY_FILE_LABELS,
   onMemoryChanged,
   readMemoryFile,
   setMemoryEnabled,
@@ -45,11 +46,13 @@ import { AREA_DOT_X, layoutBriefingMap, mapLinkPath } from "./memoryMapLayout";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const TABS: ReadonlyArray<{ id: MemoryFileId; name: string }> = [
-  { id: "user", name: "User" },
-  { id: "agents", name: "AGENTS.md" },
-  { id: "library", name: "Library" },
-];
+const TAB_ORDER: ReadonlyArray<MemoryFileId> = ["user", "library", "agents"];
+/** The card opens on Library wiki; User and AGENTS.md are a click away. */
+const DEFAULT_TAB: MemoryFileId = "library";
+
+const TABS: ReadonlyArray<{ id: MemoryFileId; name: string }> = TAB_ORDER.map(
+  (id) => ({ id, name: MEMORY_FILE_LABELS[id] }),
+);
 
 const EMPTY_HINTS: Readonly<Record<MemoryFileId, string>> = {
   user: "Nothing here yet. Click Edit to describe yourself, or tell the agent about you in a chat.",
@@ -73,7 +76,7 @@ export function registerMemoryPreferencePanel(win: Window): void {
   ) as HTMLElement | null;
   if (!root) return;
   const state: PanelState = {
-    tab: "user",
+    tab: DEFAULT_TAB,
     view: "cards",
     mode: "read",
     expanded: new Set(),
@@ -213,11 +216,15 @@ async function renderMemoryCard(
   toggle.setAttribute("role", "switch");
   toggle.setAttribute("aria-label", t("Memory"));
   toggle.title = t(
-    "When off, the agent no longer reads or updates User and Library. AGENTS.md is always followed.",
+    "When off, the agent no longer reads or updates User and Library wiki. AGENTS.md is always followed.",
   );
   toggle.checked = isMemoryEnabled();
   toggle.addEventListener("change", () => setMemoryEnabled(toggle.checked));
-  head.append(titleBox, toggle);
+  // Same brain icon as the sidebar's Memory row that opens this card,
+  // as tall as the name and the line under it.
+  const icon = h(doc, "span", "llm-memory-icon");
+  icon.setAttribute("aria-hidden", "true");
+  head.append(icon, titleBox, toggle);
 
   // Underlined tabs.
   const tabs = h(doc, "div", "llm-memory-tabs");

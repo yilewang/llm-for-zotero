@@ -32,6 +32,13 @@ export const MEMORY_FILE_NAMES: Readonly<Record<MemoryFileId, string>> = {
   library: "library.md",
 };
 
+/** What the Memory card and the chat note call each file. */
+export const MEMORY_FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
+  user: "User",
+  agents: "AGENTS.md",
+  library: "Library wiki",
+};
+
 /** Who made a change, as the Memory card and the chat note say it. */
 export type MemoryEditSource = "user" | "agent" | "refresh" | "undo";
 

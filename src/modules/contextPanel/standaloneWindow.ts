@@ -2,6 +2,7 @@ import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
   GLOBAL_CONVERSATION_KEY_BASE,
+  PREFERENCES_PANE_ID,
 } from "./constants";
 import { appLogger } from "../../core/logging";
 import {
@@ -240,8 +241,11 @@ import {
   setStandaloneFollowerChromeHost,
   setStandaloneSidebarCollapsedChromeHost,
   setStandaloneSidebarFlyoutOpen,
+  setStandaloneSidebarMemoryEnabled,
   setStandaloneSidebarState,
 } from "./standaloneSidebarView";
+import { isMemoryEnabled, onMemoryChanged } from "../../utils/memoryFiles";
+import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
 import { installStandaloneSidebarFlyout } from "./standaloneSidebarFlyout";
 import {
   formatStandaloneSidebarShortDate,
@@ -1267,6 +1271,7 @@ function openChatWindowInstance(
   let unsubscribeStandalonePendingDeletions: (() => void) | null = null;
   let disposeHistoryActivity: (() => void) | null = null;
   let disposePluginUpdate: (() => void) | null = null;
+  let unsubscribeMemoryStatus: (() => void) | null = null;
   let themeObserver: {
     observe(target: Node, options: MutationObserverInit): void;
     disconnect(): void;
@@ -1627,6 +1632,17 @@ function openChatWindowInstance(
       const iconNewChat = sidebarView.newChatButton;
       const iconSearch = sidebarView.searchButton;
       const iconSkill = sidebarView.skillsButton;
+      setStandaloneSidebarMemoryEnabled(sidebarView, isMemoryEnabled());
+      unsubscribeMemoryStatus = onMemoryChanged(() =>
+        setStandaloneSidebarMemoryEnabled(sidebarView, isMemoryEnabled()),
+      );
+      sidebarView.memoryButton.addEventListener("click", () =>
+        openPluginPreferencesTab(
+          PREFERENCES_PANE_ID,
+          "customization",
+          "memory-root",
+        ),
+      );
       const iconSettings = sidebarView.preferencesButton;
       const webHistoryRefreshBtn = sidebarView.refreshButton;
       const standaloneHistoryUndo = sidebarView.undo;
@@ -6977,6 +6993,8 @@ function openChatWindowInstance(
     disposePinnedPaperActivity = null;
     disposePluginUpdate?.();
     disposePluginUpdate = null;
+    unsubscribeMemoryStatus?.();
+    unsubscribeMemoryStatus = null;
     unsubscribeStandalonePendingDeletions?.();
     unsubscribeStandalonePendingDeletions = null;
     cleanupStandalonePrefObserver?.();

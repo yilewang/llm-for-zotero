@@ -3,9 +3,9 @@ import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { t } from "../../utils/i18n";
 import {
   listMemoryHistory,
+  MEMORY_FILE_LABELS,
   reconcileMemoryFiles,
   undoMemoryVersion,
-  type MemoryFileId,
   type MemoryVersion,
 } from "../../utils/memoryFiles";
 import { renderDiffPreviewField } from "./agentTrace/diffPreviewField";
@@ -21,12 +21,6 @@ import type { TurnWindow } from "./savedFileCards";
  * is on screen. The note lists the agent's changes made inside the turn's
  * window. The same works for every runtime, as saved-file cards do.
  */
-
-const FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
-  user: "User",
-  agents: "AGENTS.md",
-  library: "Library",
-};
 
 /**
  * Records what the agent changed in the memory files during a turn. Called
@@ -110,7 +104,7 @@ export function renderMemoryChangeNote(
   const strong = doc.createElement("b");
   strong.textContent = t("Memory updated");
   const files = Array.from(new Set(versions.map((v) => v.file)))
-    .map((file) => t(FILE_LABELS[file]))
+    .map((file) => t(MEMORY_FILE_LABELS[file]))
     .join(", ");
   label.append(strong, ` · ${files}`);
   row.appendChild(label);
@@ -138,7 +132,7 @@ export function renderMemoryChangeNote(
   for (const version of versions) {
     const heading = doc.createElement("div");
     heading.className = "llm-memory-note-diff-title";
-    heading.textContent = t(FILE_LABELS[version.file]);
+    heading.textContent = t(MEMORY_FILE_LABELS[version.file]);
     const { element } = renderDiffPreviewField(doc, {
       id: `memory-${version.id}`,
       type: "diff_preview",

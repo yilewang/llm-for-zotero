@@ -572,9 +572,10 @@ const zhCN: Record<string, string> = {
   // Memory card (memoryPanel.ts) and the chat note (memoryChangeNote.ts)
   Memory: "记忆",
   "Read by the agent at the start of every chat": "每次对话开始时由 Agent 读取",
-  "When off, the agent no longer reads or updates User and Library. AGENTS.md is always followed.":
-    "关闭后，Agent 不再读取或更新“用户”和“文献库”。AGENTS.md 始终生效。",
+  "When off, the agent no longer reads or updates User and Library wiki. AGENTS.md is always followed.":
+    "关闭后，Agent 不再读取或更新“用户”和“文献库 Wiki”。AGENTS.md 始终生效。",
   Library: "文献库",
+  "Library wiki": "文献库 Wiki",
   "Nothing here yet. Click Edit to describe yourself, or tell the agent about you in a chat.":
     "这里还没有内容。点击“编辑”介绍你自己，或在对话中告诉 Agent。",
   "Nothing here yet. Click Edit to say how you want the agent to work: language, citation style, length.":

@@ -113,8 +113,18 @@ describe("workflow: Memory card in Settings", function () {
     const names = Array.from(
       win.document.querySelectorAll(".llm-memory-tab"),
     ).map((node) => node?.textContent);
-    assert.deepEqual(names, ["User", "AGENTS.md", "Library"]);
-    assert.equal(tab("user").getAttribute("aria-selected"), "true");
+    assert.deepEqual(names, ["User", "Library wiki", "AGENTS.md"]);
+    assert.equal(
+      tab("library").getAttribute("aria-selected"),
+      "true",
+      "the card opens on Library wiki",
+    );
+    tab("user").click();
+    await waitFor(
+      () => tab("user").getAttribute("aria-selected") === "true",
+      5000,
+      "User is selected",
+    );
     assert.include(card()!.textContent || "", "Nothing here yet");
     const toggle = win.document.querySelector(
       ".llm-memory-switch",

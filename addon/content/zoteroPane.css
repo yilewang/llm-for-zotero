@@ -1985,6 +1985,11 @@
   -webkit-mask-image: url("icons/action-skill.svg");
 }
 
+.llm-standalone-nav-icon-memory::before {
+  mask-image: url("icons/action-memory.svg");
+  -webkit-mask-image: url("icons/action-memory.svg");
+}
+
 .llm-standalone-nav-icon-preferences::before {
   mask-image: url("icons/action-settings.svg");
   -webkit-mask-image: url("icons/action-settings.svg");
@@ -2555,7 +2560,7 @@
 }
 
 .llm-standalone-skill-label {
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   color: var(--fill-secondary);
   text-align: center;
   word-break: break-all;
@@ -2976,6 +2981,30 @@
     transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* "On" / "Off" at the end of the Memory row, after a small dot. */
+.llm-standalone-nav-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  font-size: var(--llm-fs-11);
+  font-weight: 500;
+  color: var(--fill-secondary);
+  white-space: nowrap;
+}
+
+.llm-standalone-nav-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fill-tertiary);
+}
+
+.llm-standalone-nav-status[data-state="on"]::before {
+  background: var(--accent-green, #3aa76d);
+}
+
 .llm-standalone-nav-divider {
   height: 1px;
   flex: 0 0 1px;
@@ -3095,7 +3124,7 @@
   color: var(--fill-tertiary);
   cursor: pointer;
   font: inherit;
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   line-height: 1;
   white-space: nowrap;
   transition:
@@ -3377,7 +3406,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--color-accent) 16%, transparent);
   color: var(--color-accent);
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-weight: 600;
 }
 
@@ -3677,7 +3706,7 @@
 }
 
 .llm-standalone-day-label {
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-weight: 600;
   color: var(--fill-tertiary);
   text-transform: uppercase;
@@ -3707,7 +3736,7 @@
 .llm-standalone-history-sort-menu-title {
   padding: 5px 8px 3px;
   color: var(--fill-tertiary);
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-weight: 600;
 }
 
@@ -3815,7 +3844,7 @@
 
 .llm-standalone-conv-group-count {
   color: var(--fill-tertiary);
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -3910,7 +3939,7 @@
 
 .llm-standalone-pinned-label .llm-standalone-pinned-clear {
   margin-inline-start: auto;
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
 }
 
 .llm-standalone-group-dragging,
@@ -4005,7 +4034,7 @@
   flex: 0 0 auto;
   margin-inline-start: 6px;
   color: var(--fill-tertiary);
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -7016,7 +7045,7 @@
 }
 
 .llm-inline-edit-header-label {
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-weight: 600;
   color: var(--color-accent);
 }
@@ -7027,7 +7056,7 @@
   border: none;
   border-radius: 999px;
   cursor: pointer;
-  font-size: var(--llm-fs-11, 11px);
+  font-size: var(--llm-fs-11);
   font-weight: 500;
   padding: 2px 10px;
   font-family: inherit;

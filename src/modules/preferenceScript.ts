@@ -11,7 +11,10 @@ import {
   NOTE_INCLUDE_USER_PROMPT_PREF,
   includeUserPromptInSavedNotes,
 } from "./contextPanel/notes";
-import { consumeRequestedPreferencesTab } from "../utils/preferencesStartTab";
+import {
+  consumeRequestedPreferencesTarget,
+  revealPreferencesSection,
+} from "../utils/preferencesStartTab";
 import { t } from "../utils/i18n";
 import { WEBCHAT_TARGETS } from "../webchat/types";
 import { DEFAULT_TEMPERATURE } from "../utils/llmDefaults";
@@ -1808,12 +1811,15 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       });
     }
     // Activate first tab
-    const requestedTab = consumeRequestedPreferencesTab();
-    switchTab(
-      requestedTab && tabBar.querySelector(`[data-pref-tab="${requestedTab}"]`)
-        ? requestedTab
-        : "models",
-    );
+    const requested = consumeRequestedPreferencesTarget();
+    const requestedTab =
+      requested && tabBar.querySelector(`[data-pref-tab="${requested.tab}"]`)
+        ? requested.tab
+        : null;
+    switchTab(requestedTab || "models");
+    if (requestedTab && requested?.section) {
+      revealPreferencesSection(doc, requested.section);
+    }
   }
 
   const modelSections = doc.querySelector(
