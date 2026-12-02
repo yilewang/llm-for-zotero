@@ -179,14 +179,17 @@
     var(--llm-pref-field); color: FieldText; } .llm-pref-panel
     textarea.llm-pref-input { height: auto; padding: 6px 8px; font-family:
     monospace; line-height: 1.5; } .llm-pref-panel .llm-pref-button {
-    flex-shrink: 0; padding: 4px 10px; font-size: 11.5px; font-weight: 500;
-    white-space: nowrap; border: 1px solid var(--llm-pref-stroke);
-    border-radius: 6px; background: var(--llm-pref-field); color: FieldText;
-    cursor: pointer; } .llm-pref-panel .llm-pref-button--accent { border-color:
-    var(--color-accent, #2563eb); color: var(--color-accent, #2563eb);
-    background: transparent; } .llm-pref-panel .llm-pref-check { display: flex;
-    gap: 8px; align-items: flex-start; font-size: 12px; color: FieldText; }
-    .llm-pref-panel .llm-pref-check > input { margin: 2px 0 0; } .llm-pref-panel
+    flex-shrink: 0; display: inline-flex; align-items: center; justify-content:
+    center; text-align: center; padding: 4px 10px; font-size: 11.5px;
+    font-weight: 500; white-space: nowrap; border: 1px solid
+    var(--llm-pref-stroke); border-radius: 6px; background:
+    var(--llm-pref-field); color: FieldText; cursor: pointer; } .llm-pref-panel
+    .llm-pref-button[hidden] { display: none; } .llm-pref-panel
+    .llm-pref-button--accent { border-color: var(--color-accent, #2563eb);
+    color: var(--color-accent, #2563eb); background: transparent; }
+    .llm-pref-panel .llm-pref-check { display: flex; gap: 8px; align-items:
+    flex-start; font-size: 12px; color: FieldText; } .llm-pref-panel
+    .llm-pref-check > input { margin: 2px 0 0; } .llm-pref-panel
     .llm-pref-toggle { display: grid; grid-template-columns: minmax(0, 1fr)
     auto; gap: 2px 12px; align-items: center; font-size: 12px; color: FieldText;
     } .llm-pref-panel .llm-pref-toggle > .llm-pref-switch { grid-column: 2;
@@ -197,8 +200,17 @@
     monospace; font-size: 10.5px; line-height: 1.5; white-space: pre;
     overflow-x: auto; } .llm-pref-panel .llm-pref-link { width: fit-content;
     font-size: 11px; color: var(--color-accent, #2563eb); cursor: pointer; }
-    .llm-pref-panel .llm-pref-advanced { border-top: 1px solid
-    var(--llm-pref-stroke); padding-top: 10px; } .llm-pref-panel
+    .llm-pref-panel .llm-pref-section.llm-pref-fold { display: block; }
+    .llm-pref-panel .llm-pref-fold > summary { display: flex; align-items:
+    center; gap: 6px; list-style: none; font-size: 11px; font-weight: 700;
+    color: FieldText; cursor: pointer; } .llm-pref-panel .llm-pref-fold >
+    summary::marker { content: ""; } .llm-pref-panel .llm-pref-fold-chevron {
+    font-size: 12px; line-height: 1; color: var(--fill-secondary, #888);
+    transition: transform 0.15s ease; } .llm-pref-panel .llm-pref-fold[open]
+    .llm-pref-fold-chevron { transform: rotate(90deg); } .llm-pref-panel
+    .llm-pref-fold-body { display: flex; flex-direction: column; gap: 8px;
+    padding-top: 8px; } .llm-pref-panel .llm-pref-advanced { border-top: 1px
+    solid var(--llm-pref-stroke); padding-top: 10px; } .llm-pref-panel
     .llm-pref-advanced > summary { font-size: 11.5px; font-weight: 600; color:
     var(--fill-secondary, #888); cursor: pointer; } .llm-pref-panel
     .llm-pref-advanced-body { display: flex; flex-direction: column; gap: 9px;
@@ -2802,145 +2814,148 @@
                 </html:span>
               </html:div>
 
-              <html:div class="llm-pref-section">
-                <html:span class="llm-pref-section-title"
-                  >Other AI apps</html:span
+              <html:details class="llm-pref-section llm-pref-fold">
+                <html:summary
+                  ><html:span class="llm-pref-fold-chevron">›</html:span
+                  ><html:span>Other AI apps</html:span></html:summary
                 >
-                <html:span class="llm-pref-hint">
-                  Connect an app such as Cursor, Claude Code in a terminal, or
-                  AnythingLLM. Paste the copied settings into the app's MCP
-                  configuration. Anyone with this token can use the tools
-                  allowed below.
-                </html:span>
-                <html:div class="llm-pref-field">
-                  <html:label for="__addonRef__-mcp-client-preset"
-                    >Settings format</html:label
-                  >
-                  <html:div class="llm-pref-control">
-                    <html:div class="llm-pref-line">
-                      <html:select
-                        id="__addonRef__-mcp-client-preset"
-                        class="llm-pref-select"
-                      >
-                        <html:option value="http"
-                          >JSON (mcpServers)</html:option
+                <html:div class="llm-pref-fold-body">
+                  <html:span class="llm-pref-hint">
+                    Connect an app such as Cursor, Claude Code in a terminal, or
+                    AnythingLLM. Paste the copied settings into the app's MCP
+                    configuration. Anyone with this token can use the tools
+                    allowed below.
+                  </html:span>
+                  <html:div class="llm-pref-field">
+                    <html:label for="__addonRef__-mcp-client-preset"
+                      >Settings format</html:label
+                    >
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line">
+                        <html:select
+                          id="__addonRef__-mcp-client-preset"
+                          class="llm-pref-select"
                         >
-                        <html:option value="dsh">dsh (YAML)</html:option>
-                      </html:select>
-                      <html:button
-                        id="__addonRef__-mcp-copy-config"
-                        class="llm-pref-button llm-pref-button--accent"
-                        type="button"
-                      >
-                        Copy settings
-                      </html:button>
+                          <html:option value="http"
+                            >JSON (mcpServers)</html:option
+                          >
+                          <html:option value="dsh">dsh (YAML)</html:option>
+                        </html:select>
+                        <html:button
+                          id="__addonRef__-mcp-copy-config"
+                          class="llm-pref-button llm-pref-button--accent"
+                          type="button"
+                        >
+                          Copy settings
+                        </html:button>
+                      </html:div>
+                      <html:pre
+                        id="__addonRef__-mcp-config-preview"
+                        class="llm-pref-config"
+                      ></html:pre>
                     </html:div>
-                    <html:pre
-                      id="__addonRef__-mcp-config-preview"
-                      class="llm-pref-config"
-                    ></html:pre>
                   </html:div>
-                </html:div>
-                <html:div class="llm-pref-field">
-                  <html:label>Access token</html:label>
-                  <html:div class="llm-pref-control">
-                    <html:div class="llm-pref-line">
-                      <html:button
-                        id="__addonRef__-mcp-regenerate-token"
-                        class="llm-pref-button"
-                        type="button"
-                      >
-                        Regenerate token…
-                      </html:button>
-                      <html:span
-                        id="__addonRef__-mcp-regenerate-confirm"
-                        class="llm-pref-line"
-                        hidden="hidden"
-                      >
-                        <html:span class="llm-pref-hint"
-                          >Disconnect every app using the current
-                          token?</html:span
-                        >
+                  <html:div class="llm-pref-field">
+                    <html:label>Access token</html:label>
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line">
                         <html:button
-                          id="__addonRef__-mcp-regenerate-yes"
+                          id="__addonRef__-mcp-regenerate-token"
                           class="llm-pref-button"
                           type="button"
                         >
-                          Regenerate
+                          Regenerate token…
                         </html:button>
-                        <html:button
-                          id="__addonRef__-mcp-regenerate-no"
-                          class="llm-pref-button"
-                          type="button"
+                        <html:span
+                          id="__addonRef__-mcp-regenerate-confirm"
+                          class="llm-pref-line"
+                          hidden="hidden"
                         >
-                          Cancel
-                        </html:button>
+                          <html:span class="llm-pref-hint"
+                            >Disconnect every app using the current
+                            token?</html:span
+                          >
+                          <html:button
+                            id="__addonRef__-mcp-regenerate-yes"
+                            class="llm-pref-button"
+                            type="button"
+                          >
+                            Regenerate
+                          </html:button>
+                          <html:button
+                            id="__addonRef__-mcp-regenerate-no"
+                            class="llm-pref-button"
+                            type="button"
+                          >
+                            Cancel
+                          </html:button>
+                        </html:span>
+                      </html:div>
+                      <html:span class="llm-pref-hint">
+                        A new token disconnects every outside app that uses the
+                        old one. Built-in runtimes pick up the new token on
+                        their next turn.
                       </html:span>
                     </html:div>
-                    <html:span class="llm-pref-hint">
-                      A new token disconnects every outside app that uses the
-                      old one. Built-in runtimes pick up the new token on their
-                      next turn.
-                    </html:span>
                   </html:div>
+                  <html:span class="llm-pref-section-title"
+                    >What other apps can do</html:span
+                  >
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Search and read your library</html:span>
+                    <html:span class="llm-pref-hint">
+                      Search items, read PDFs and attachments, format citations.
+                    </html:span>
+                    <html:input
+                      class="llm-pref-switch"
+                      type="checkbox"
+                      checked="checked"
+                      disabled="disabled"
+                    ></html:input>
+                  </html:label>
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Search outside literature</html:span>
+                    <html:span class="llm-pref-hint">
+                      Look up papers that are not in your library.
+                    </html:span>
+                    <html:input
+                      id="__addonRef__-mcp-group-literature"
+                      class="llm-pref-switch"
+                      type="checkbox"
+                    ></html:input>
+                  </html:label>
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Change your library and files</html:span>
+                    <html:span class="llm-pref-hint">
+                      Edit items, write notes, import, tag, move, delete, run
+                      commands and scripts. The app's own approval prompts are
+                      the only check before a change.
+                    </html:span>
+                    <html:input
+                      id="__addonRef__-mcp-group-write"
+                      class="llm-pref-switch"
+                      type="checkbox"
+                    ></html:input>
+                  </html:label>
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Agent extras</html:span>
+                    <html:span class="llm-pref-hint">
+                      Planning, skills, paper digests and opening reader tabs.
+                      Most apps don't need these.
+                    </html:span>
+                    <html:input
+                      id="__addonRef__-mcp-group-agent"
+                      class="llm-pref-switch"
+                      type="checkbox"
+                    ></html:input>
+                  </html:label>
+                  <html:span
+                    id="__addonRef__-mcp-status"
+                    class="llm-pref-hint"
+                    aria-live="polite"
+                  ></html:span>
                 </html:div>
-                <html:span class="llm-pref-section-title"
-                  >What other apps can do</html:span
-                >
-                <html:label class="llm-pref-toggle">
-                  <html:span>Search and read your library</html:span>
-                  <html:span class="llm-pref-hint">
-                    Search items, read PDFs and attachments, format citations.
-                  </html:span>
-                  <html:input
-                    class="llm-pref-switch"
-                    type="checkbox"
-                    checked="checked"
-                    disabled="disabled"
-                  ></html:input>
-                </html:label>
-                <html:label class="llm-pref-toggle">
-                  <html:span>Search outside literature</html:span>
-                  <html:span class="llm-pref-hint">
-                    Look up papers that are not in your library.
-                  </html:span>
-                  <html:input
-                    id="__addonRef__-mcp-group-literature"
-                    class="llm-pref-switch"
-                    type="checkbox"
-                  ></html:input>
-                </html:label>
-                <html:label class="llm-pref-toggle">
-                  <html:span>Change your library and files</html:span>
-                  <html:span class="llm-pref-hint">
-                    Edit items, write notes, import, tag, move, delete, run
-                    commands and scripts. The app's own approval prompts are the
-                    only check before a change.
-                  </html:span>
-                  <html:input
-                    id="__addonRef__-mcp-group-write"
-                    class="llm-pref-switch"
-                    type="checkbox"
-                  ></html:input>
-                </html:label>
-                <html:label class="llm-pref-toggle">
-                  <html:span>Agent extras</html:span>
-                  <html:span class="llm-pref-hint">
-                    Planning, skills, paper digests and opening reader tabs.
-                    Most apps don't need these.
-                  </html:span>
-                  <html:input
-                    id="__addonRef__-mcp-group-agent"
-                    class="llm-pref-switch"
-                    type="checkbox"
-                  ></html:input>
-                </html:label>
-                <html:span
-                  id="__addonRef__-mcp-status"
-                  class="llm-pref-hint"
-                  aria-live="polite"
-                ></html:span>
-              </html:div>
+              </html:details>
             </html:div>
           </html:div>
         </html:div>
