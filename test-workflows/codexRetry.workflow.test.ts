@@ -118,6 +118,50 @@ describe("workflow: Codex retry", function () {
       )
       .join("\n");
 
+  for (const kind of ["paper", "global"] as const) {
+    it(`preserves the ${kind} chat title when a follow-up replaces the Codex thread`, async function () {
+      const server = createFakeCodexAppServer({ answers: ["FIRST", "SECOND"] });
+      const panelId = await openCodexPanel(server, ["A page for the panel."]);
+      if (kind === "global") {
+        const diagnostics = await api.togglePanelConversationMode(panelId);
+        openedChats.push(Number(diagnostics.conversationKey));
+      }
+      const diagnostics = await api.getDiagnostics(panelId);
+      assert.equal(diagnostics.conversationKind, kind);
+      const key = Number(diagnostics.conversationKey);
+      const readTitle = async () =>
+        (await api.listPanelHistory(panelId, { reopen: true })).find(
+          (row) => row.conversationKey === key,
+        )?.title;
+      const firstPrompt = "What should I read first?";
+      await sendTurn(panelId, firstPrompt, TIMEOUT_MS);
+      assert.equal(
+        await readTitle(),
+        firstPrompt,
+        "the first prompt seeds the title",
+      );
+
+      const title = "Reading notes";
+      const renamed = await api.renamePanelHistoryConversation(
+        panelId,
+        key,
+        title,
+      );
+      assert.equal(renamed.codex, title);
+
+      // The fake server cannot resume a thread, so this send persists a replacement.
+      const followUp = await sendTurn(
+        panelId,
+        "What should I read next?",
+        TIMEOUT_MS,
+      );
+      assert.include(followUp.text, "SECOND");
+      const [first, second] = server.turnStarts();
+      assert.notEqual(second.params.threadId, first.params.threadId);
+      assert.equal(await readTitle(), title);
+    });
+  }
+
   it("runs the retry on a new thread that never saw the replaced answer", async function () {
     const server = createFakeCodexAppServer({
       answers: ["OK", "OLD-ANSWER-4711", "NEW-ANSWER-9042"],
