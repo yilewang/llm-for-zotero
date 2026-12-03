@@ -92,6 +92,12 @@ export async function appendClaudeMessage(
   return store.appendMessage(...args);
 }
 
+export async function clearClaudeConversation(
+  ...args: Parameters<typeof store.clearConversation>
+) {
+  return store.clearConversation(...args);
+}
+
 export async function loadClaudeConversation(
   ...args: Parameters<typeof store.loadConversation>
 ) {

@@ -31,6 +31,8 @@ import { startLibraryBriefingWatcher } from "./services/memory/libraryBriefingUp
 
 /** Stops the library briefing watcher (see libraryBriefingUpdater.ts). */
 let stopLibraryBriefingWatcher: (() => void) | null = null;
+/** Stops multi-device sync and its sections (see scheduleSyncStartup). */
+let stopSync: (() => void) | null = null;
 import { registerZoteroItemContextMenu } from "./modules/contextPanel/zoteroItemContextMenu";
 import { initChatStore } from "./utils/chatStore";
 import { initUsageStore } from "./utils/usageStore";
@@ -405,6 +407,52 @@ function scheduleMineruAutoWatchRegistration(): void {
   });
 }
 
+/**
+ * Multi-device sync. The sections are registered here, the one place that
+ * may import every owner: the engine (services) must not import the skill
+ * owner (agent).
+ */
+function scheduleSyncStartup(): void {
+  runDeferredStartupTask("multi-device sync", async () => {
+    const [
+      { registerSyncSection },
+      { migrateMineruOnlySync },
+      { startSyncService },
+      { settingsSyncSection },
+      { memorySyncSection },
+      { skillsSyncSection },
+      { chatSyncSection },
+      { chatFilesSyncSection },
+    ] = await Promise.all([
+      import("./services/sync/syncSection"),
+      import("./services/sync/syncEngine"),
+      import("./services/sync/syncService"),
+      import("./services/sync/sections/settingsSection"),
+      import("./services/sync/sections/memorySection"),
+      import("./agent/skills/skillSync"),
+      import("./services/sync/sections/chatSection"),
+      import("./services/sync/sections/chatFilesSection"),
+    ]);
+    if (startupLifecycle.isStopped()) return;
+    // Skills must be seeded before they are compared with other computers'.
+    await ensureStartupUserSkillsLoaded();
+    migrateMineruOnlySync();
+    const unregister = [
+      registerSyncSection(settingsSyncSection),
+      registerSyncSection(memorySyncSection),
+      registerSyncSection(skillsSyncSection),
+      // After chats: it sends the files the chats just read name.
+      registerSyncSection(chatSyncSection),
+      registerSyncSection(chatFilesSyncSection),
+    ];
+    const stopService = startSyncService();
+    stopSync = () => {
+      stopService();
+      for (const stop of unregister) stop();
+    };
+  });
+}
+
 function scheduleLibraryTextIndexStartup(): void {
   runDeferredStartupTask("library text index", async () => {
     const { startLibraryTextIndex } =
@@ -449,6 +497,7 @@ function scheduleDeferredStartupWork(
   scheduleAttachmentMaintenance();
   scheduleWebChatRelayRegistration();
   scheduleMineruAutoWatchRegistration();
+  scheduleSyncStartup();
   scheduleLibraryTextIndexStartup();
   scheduleModelCapabilityRefresh();
 }
@@ -816,6 +865,10 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("dedicated chat panes", () => {
     for (const dispose of dedicatedChatPaneDisposers.values()) dispose();
     dedicatedChatPaneDisposers.clear();
+  });
+  await runShutdownStep("multi-device sync", () => {
+    stopSync?.();
+    stopSync = null;
   });
   await runShutdownStep("Zotero change dispatcher", async () => {
     stopLibraryBriefingWatcher?.();

@@ -172,7 +172,7 @@ function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
-async function computeSHA256Hex(bytes: Uint8Array): Promise<string> {
+export async function computeSHA256Hex(bytes: Uint8Array): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle?.digest) {
     throw new Error("WebCrypto subtle.digest unavailable");
@@ -362,6 +362,21 @@ export async function persistAttachmentBlob(
     contentHash,
     sizeBytes: bytes.byteLength,
   };
+}
+
+/** Where this computer keeps the file with this content hash, or "". */
+export async function findAttachmentBlobPath(
+  contentHash: string,
+): Promise<string> {
+  const hash = normalizeHash(contentHash);
+  if (!hash) return "";
+  await ensureBlobTable();
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT path FROM ${ATTACHMENT_BLOBS_TABLE} WHERE hash = ? LIMIT 1`,
+    [hash],
+  )) as Array<{ path?: unknown }> | undefined;
+  const path = typeof rows?.[0]?.path === "string" ? rows[0].path.trim() : "";
+  return path && (await pathExists(path)) ? path : "";
 }
 
 export async function ensureAttachmentBlobFromPath(
