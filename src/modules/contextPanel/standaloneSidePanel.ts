@@ -2019,6 +2019,8 @@ export function createStandaloneSidePanel(
     svg: "Figure",
     html: "HTML",
     code: "Code",
+    table: "Table",
+    equation: "Equation",
     // An agent-written document (a literature review, a report), whatever
     // the internal kind is called.
     plan: "Document",

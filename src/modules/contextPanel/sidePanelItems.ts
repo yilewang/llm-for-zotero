@@ -18,6 +18,8 @@ export type SidePanelItemKind =
   | "svg"
   | "html"
   | "code"
+  | "table"
+  | "equation"
   | "plan"
   | "figure"
   | "file";
@@ -78,6 +80,8 @@ export const SIDE_PANEL_ITEM_KINDS: readonly SidePanelItemKind[] = [
   "svg",
   "html",
   "code",
+  "table",
+  "equation",
   "plan",
   "figure",
   "file",
@@ -196,6 +200,10 @@ export function resolveItemTabTitle(
       return own || translate("HTML page");
     case "code":
       return own || String(request.lang || "").trim() || translate("Code");
+    case "table":
+      return own || translate("Table");
+    case "equation":
+      return own || translate("Equation");
     case "plan":
       return own || translate("Document");
     case "figure":

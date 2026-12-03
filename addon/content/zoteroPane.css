@@ -12691,6 +12691,47 @@ label.llm-search-results-item:hover {
   user-select: text;
 }
 
+/* Only prose needs the note's reading column. Let a single block fill the window. */
+.llm-viewer-window-markdown:has(.llm-block-larger-view),
+.llm-viewer-window-markdown.llm-block-larger-view {
+  max-width: none;
+}
+
+.llm-viewer-window-document:has(> .llm-block-larger-view) {
+  padding: 44px clamp(16px, 2.5vw, 40px) 24px;
+}
+
+.llm-block-larger-view > .llm-copyable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--fill-primary, CanvasText);
+}
+
+.llm-block-larger-view .llm-copyable > .llm-content-bar {
+  order: -1;
+  position: static;
+  align-self: flex-end;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.llm-block-larger-view .llm-copyable-flat-table table {
+  width: 100%;
+  font-size: inherit;
+}
+
+.llm-block-larger-view .llm-copyable-flat-table :is(th, td) {
+  max-width: none;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.llm-block-larger-view .llm-copyable-flat-table :is(a, code) {
+  overflow-wrap: anywhere;
+}
+
 .llm-mermaid-theme-dark .llm-viewer-window-markdown {
   --llm-flat-surface: color-mix(in srgb, #fff 4.5%, transparent);
   --llm-codeblock-bg: #202020;
@@ -20241,6 +20282,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 .llm-standalone-side-panel-icon-item-figure::before {
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Cpath d='M7 16v-4M12 16V8M17 16v-6'/%3E%3C/svg%3E");
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Cpath d='M7 16v-4M12 16V8M17 16v-6'/%3E%3C/svg%3E");
+}
+
+.llm-standalone-side-panel-icon-item-table::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Cpath d='M3 10h18M10 10v10'/%3E%3C/svg%3E");
+}
+
+.llm-standalone-side-panel-icon-item-equation::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M18 5H6l7 7-7 7h12'/%3E%3C/svg%3E");
 }
 
 .llm-standalone-side-panel-icon-item-code::before {
