@@ -319,10 +319,6 @@ export function isMineruSyncEnabled(): boolean {
   return value === true || `${value || ""}`.toLowerCase() === "true";
 }
 
-export function setMineruSyncEnabled(value: boolean): void {
-  Zotero.Prefs.set(MINERU_SYNC_ENABLED_KEY, value, true);
-}
-
 // ── Auto-Watch Collections Configuration ─────────────────────────────────────
 
 // ── Filename Exclusion Patterns ─────────────────────────────────────────────
