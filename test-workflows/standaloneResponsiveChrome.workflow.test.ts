@@ -235,6 +235,51 @@ describe("workflow: standalone responsive chrome", function () {
     assert.isAbove(hover.sidebarPanelWidthPx ?? 0, 100);
   });
 
+  it("pushes the loaded history with the conversation in both directions", async function () {
+    await api.resizeStandaloneWindow(1100, 650);
+    if (
+      win.document.querySelector<HTMLElement>(".llm-standalone-sidebar")
+        ?.dataset.sidebarState === "collapsed"
+    )
+      await api.toggleStandaloneSidebar();
+    await api.clickStandaloneTab("paper");
+    const paperTitle = "Read the paper methods";
+    const libraryTitle = "Compare library studies";
+    await api.seedStandaloneConversation([{ role: "user", text: paperTitle }]);
+    const root = win.document.querySelector<HTMLElement>(
+      "#llmforzotero-standalone-chat-root",
+    )!;
+    const list = root.querySelector<HTMLElement>(
+      ".llm-standalone-sidebar-list",
+    )!;
+    const library = await api.seedHistoryConversation({
+      system: "upstream",
+      kind: "global",
+      userText: libraryTitle,
+      assistantText: "Library summary",
+    });
+    try {
+      await checkChatPagePush(
+        root,
+        "left",
+        () => api.clickStandaloneTab("open"),
+        list,
+        libraryTitle,
+      );
+      assert.notInclude(list.textContent, paperTitle);
+      await checkChatPagePush(
+        root,
+        "right",
+        () => api.clickStandaloneTab("paper"),
+        list,
+        paperTitle,
+      );
+      assert.notInclude(list.textContent, libraryTitle);
+    } finally {
+      await api.deleteSeededHistoryConversation(library);
+    }
+  });
+
   it("opens the current paper chat in a separate window and exports from its More menu", async function () {
     await api.clickStandaloneTab("paper");
     const current = await api.seedStandaloneConversation([

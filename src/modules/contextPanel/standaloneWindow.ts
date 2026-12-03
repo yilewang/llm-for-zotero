@@ -1269,6 +1269,7 @@ function openChatWindowInstance(
   let isInWebChatMode = false;
   let currentChatHooks: SetupHandlersHooks | null = null;
   let standaloneSidebarRenderQueued = false;
+  let sidebarRowsReady = Promise.resolve();
   let standaloneMountGeneration = 0;
   let explicitNewChatInFlight = false;
   let initialRuntimeModeSeeded = false;
@@ -2999,13 +3000,14 @@ function openChatWindowInstance(
       const scheduleStandaloneSidebarRender = () => {
         if (cancelled || standaloneSidebarRenderQueued) return;
         standaloneSidebarRenderQueued = true;
-        newWin.setTimeout(() => {
-          standaloneSidebarRenderQueued = false;
-          void renderSidebar();
-          // A library chat's title can change with its history (its first
-          // question names it).
-          if (!linkedToReader) syncFollowerTitle();
-        }, 0);
+        sidebarRowsReady = new Promise<void>((resolve) => {
+          newWin.setTimeout(() => {
+            standaloneSidebarRenderQueued = false;
+            resolve(renderSidebar());
+            // A library chat's first question names it.
+            if (!linkedToReader) syncFollowerTitle();
+          }, 0);
+        });
       };
 
       // Timing for the debug log of each conversation switch.
@@ -6308,11 +6310,28 @@ function openChatWindowInstance(
         }
       };
 
+      const historyPage = linkedToReader
+        ? {
+            list: sidebarList,
+            rowsReady: async () => {
+              // A later scheduled read can supersede the one started by the switch.
+              let pending;
+              do {
+                pending = sidebarRowsReady;
+                await pending;
+              } while (pending !== sidebarRowsReady);
+            },
+          }
+        : undefined;
       for (const button of [paperTab, openTab]) {
         const library = button === openTab;
         button.addEventListener("click", () => {
-          void switchWithChatPagePush(contentArea, button, library, () =>
-            switchToMode(library ? "open" : "paper"),
+          void switchWithChatPagePush(
+            contentArea,
+            button,
+            library,
+            () => switchToMode(library ? "open" : "paper"),
+            historyPage,
           ).catch((err) =>
             appLogger.warn("LLM: standalone chat page push failed", err),
           );

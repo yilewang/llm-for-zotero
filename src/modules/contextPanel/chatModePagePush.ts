@@ -7,13 +7,12 @@ const active = new WeakMap<Element, () => void>();
  * Keep only the visible outgoing pixels. The incoming transcript stays live,
  * including its own scroll position, streaming text, and interactive controls.
  */
-function captureTranscript(host: Element, win: Window) {
-  const box = host.querySelector<HTMLElement>(".llm-messages");
+function capturePage(box: HTMLElement | null, win: Window) {
   const shell = box?.parentElement;
   if (!box || !shell) return null;
   const rect = box.getBoundingClientRect();
   const edge = shell.getBoundingClientRect();
-  const panel = box.closest(".llm-panel");
+  const panel = box.matches(".llm-messages") ? box.closest(".llm-panel") : null;
   const footer = panel?.querySelector<HTMLElement>(".llm-input-section");
   const shortcuts = panel?.querySelector<HTMLElement>(".llm-shortcuts");
   const header = panel?.querySelector<HTMLElement>(".llm-header");
@@ -34,7 +33,7 @@ function captureTranscript(host: Element, win: Window) {
   if (width < 1 || height < 1) return null;
 
   const canvas = createElement(
-    host.ownerDocument,
+    box.ownerDocument,
     "canvas",
     "llm-chat-page-outgoing",
   );
@@ -88,12 +87,13 @@ function captureTranscript(host: Element, win: Window) {
   return { canvas, place };
 }
 
-/** Slide the transcript after a successful mode selection. */
+/** Push the visible history and transcript together after a successful mode change. */
 export async function switchWithChatPagePush(
   host: Element,
   button: HTMLButtonElement,
   toLibrary: boolean,
   navigate: () => Promise<void>,
+  history?: { list: HTMLElement; rowsReady: () => Promise<void> },
 ): Promise<void> {
   const win = host.ownerDocument.defaultView;
   if (
@@ -104,57 +104,75 @@ export async function switchWithChatPagePush(
   ) {
     return navigate();
   }
-  let snapshot: ReturnType<typeof captureTranscript> = null;
-  try {
-    snapshot = captureTranscript(host, win);
-  } catch {
-    // Navigation also works in windows where Gecko cannot paint the outgoing view.
+  const transcript = () => host.querySelector<HTMLElement>(".llm-messages");
+  const pages: {
+    canvas: HTMLCanvasElement;
+    place: (parent: HTMLElement) => void;
+    getPage: () => HTMLElement | null;
+  }[] = [];
+  for (const getPage of history
+    ? [transcript, () => history.list]
+    : [transcript]) {
+    try {
+      const snapshot = capturePage(getPage(), win);
+      if (snapshot) pages.push({ ...snapshot, getPage });
+    } catch {
+      // Navigation still works when Gecko cannot capture a visible page.
+    }
   }
   active.get(host)?.();
-  if (!snapshot) return navigate();
-  const { canvas, place } = snapshot;
-  let incoming: Animation | undefined;
-  let outgoing: Animation | undefined;
+  if (!pages.length) return navigate();
+  const animations: Animation[] = [];
   const clear = () => {
-    canvas.remove();
-    incoming?.cancel();
-    outgoing?.cancel();
+    for (const page of pages) page.canvas.remove();
+    for (const animation of animations) animation.cancel();
     if (active.get(host) === clear) active.delete(host);
   };
   active.set(host, clear);
   let playing = false;
+  const selected = () =>
+    host.isConnected &&
+    active.get(host) === clear &&
+    button.getAttribute("aria-pressed") === "true" &&
+    transcript()?.closest<HTMLElement>(".llm-panel")?.dataset
+      .conversationKind === (toLibrary ? "global" : "paper");
   try {
     await navigate();
-    const box = host.querySelector<HTMLElement>(".llm-messages");
-    const shell = box?.parentElement;
-    if (
-      !box ||
-      !shell ||
-      !host.isConnected ||
-      active.get(host) !== clear ||
-      box.closest<HTMLElement>(".llm-panel")?.dataset.conversationKind !==
-        (toLibrary ? "global" : "paper") ||
-      button.getAttribute("aria-pressed") !== "true"
-    )
-      return;
-    const distance =
-      Math.round(box.getBoundingClientRect().width) * (toLibrary ? 1 : -1);
-    if (!distance) return;
-    place(shell);
+    if (!selected()) return;
+    // A standalone mode change can remount the transcript before its history loads.
+    for (const page of pages) {
+      const shell = page.getPage()?.parentElement;
+      if (shell) page.place(shell);
+    }
+    if (history) {
+      await history.rowsReady();
+      if (!selected()) return;
+    }
     const timing = {
       duration: CHAT_MODE_PUSH_MS,
       easing: "cubic-bezier(0.42, 0, 0.58, 1)",
     };
-    outgoing = canvas.animate(
-      [{ transform: "none" }, { transform: `translateX(${-distance}px)` }],
-      timing,
-    );
-    incoming = box.animate(
-      [{ transform: `translateX(${distance}px)` }, { transform: "none" }],
-      timing,
-    );
+    for (const { canvas, getPage } of pages) {
+      const box = getPage();
+      if (!box || !box.isConnected) continue;
+      const distance = Math.round(box.offsetWidth) * (toLibrary ? 1 : -1);
+      if (!distance) continue;
+      animations.push(
+        canvas.animate(
+          [{ transform: "none" }, { transform: `translateX(${-distance}px)` }],
+          timing,
+        ),
+        box.animate(
+          [{ transform: `translateX(${distance}px)` }, { transform: "none" }],
+          timing,
+        ),
+      );
+    }
     playing = true;
-    void incoming.finished.then(clear, clear);
+    void Promise.all(animations.map((animation) => animation.finished)).then(
+      clear,
+      clear,
+    );
   } finally {
     if (!playing) clear();
   }

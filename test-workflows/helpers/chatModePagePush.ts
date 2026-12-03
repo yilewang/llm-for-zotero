@@ -5,44 +5,118 @@ export async function checkChatPagePush(
   host: HTMLElement,
   direction: "left" | "right",
   pick: () => unknown,
+  historyList?: HTMLElement,
+  expectedRow?: string,
 ): Promise<void> {
   const win = host.ownerDocument.defaultView!;
   const reduced = win.matchMedia("(prefers-reduced-motion: reduce)")?.matches;
-  let motion: { leave: string; enter: string; duration: unknown } | undefined;
-  const observer = new win.MutationObserver(() => {
-    const page = host.querySelector(".llm-chat-page-outgoing");
-    const incoming = page?.parentElement?.querySelector(".llm-messages");
-    const outgoingEffect = page?.getAnimations()[0]?.effect as
-      | KeyframeEffect
-      | undefined;
-    const incomingEffect = incoming
+  const animation = (target?: Element | null) =>
+    target
       ?.getAnimations()
-      .map((animation) => animation.effect as KeyframeEffect)
-      .find((effect) => effect.getKeyframes()[0]?.transform);
-    if (outgoingEffect && incomingEffect) {
-      motion = {
-        leave: String(outgoingEffect.getKeyframes().at(-1)?.transform),
-        enter: String(incomingEffect.getKeyframes()[0].transform),
-        duration: incomingEffect.getTiming().duration,
+      .find((a) =>
+        (a.effect as KeyframeEffect)
+          .getKeyframes()
+          .some((frame) => frame.transform),
+      );
+  const movement = (page?: Element | null) => {
+    const canvas = page?.parentElement?.querySelector(
+      ":scope > .llm-chat-page-outgoing",
+    );
+    const outgoing = animation(canvas);
+    const incoming = animation(page);
+    if (!page || !canvas || !outgoing || !incoming) return;
+    const from = (incoming.effect as KeyframeEffect).getKeyframes()[0]
+      .transform;
+    const to = (outgoing.effect as KeyframeEffect)
+      .getKeyframes()
+      .at(-1)?.transform;
+    return {
+      enter: new win.DOMMatrix(String(from)).m41,
+      leave: new win.DOMMatrix(String(to)).m41,
+      duration: incoming.effect!.getTiming().duration,
+      start: incoming.startTime,
+      topOffset:
+        canvas.getBoundingClientRect().top - page.getBoundingClientRect().top,
+      bottomOffset:
+        canvas.getBoundingClientRect().bottom -
+        page.getBoundingClientRect().bottom,
+    };
+  };
+  type Motion = NonNullable<ReturnType<typeof movement>>;
+  let sample:
+    | { transcript: Motion; history?: Motion; rows?: string }
+    | undefined;
+  let captured = false;
+  const sampleFrame = () => {
+    captured ||= Boolean(host.querySelector(".llm-chat-page-outgoing"));
+    const transcript = movement(host.querySelector(".llm-messages"));
+    const history = movement(historyList);
+    if (transcript && (!historyList || history))
+      sample = {
+        transcript,
+        history,
+        rows: historyList?.textContent || undefined,
       };
-    }
-  });
+  };
+  const observer = new win.MutationObserver(sampleFrame);
   observer.observe(host, { childList: true, subtree: true });
   try {
     await pick();
     if (reduced) {
       await Zotero.Promise.delay(450);
-      assert.isUndefined(motion);
+      assert.isFalse(captured);
       return;
     }
     const deadline = Date.now() + 4000;
-    while (!motion && Date.now() < deadline) await Zotero.Promise.delay(15);
-    assert.isDefined(motion, "both pages should travel on a mode change");
-    const enter = new win.DOMMatrix(motion!.enter).m41;
-    const leave = new win.DOMMatrix(motion!.leave).m41;
-    assert.equal(motion!.duration, 400);
-    assert.isAbove(direction === "left" ? enter : -enter, 0);
-    assert.closeTo(leave, -enter, 1, "the pages meet edge to edge");
+    while (!sample && Date.now() < deadline) {
+      sampleFrame();
+      await Zotero.Promise.delay(15);
+    }
+    assert.isDefined(
+      sample,
+      "the visible pages should travel on a mode change",
+    );
+    for (const motion of [sample!.transcript, sample!.history]) {
+      if (!motion) continue;
+      assert.equal(motion.duration, 400);
+      assert.isAbove(direction === "left" ? motion.enter : -motion.enter, 0);
+      assert.closeTo(
+        motion.leave,
+        -motion.enter,
+        1,
+        "the pages meet edge to edge",
+      );
+    }
+    if (historyList) {
+      assert.closeTo(
+        sample!.history!.topOffset,
+        0,
+        1,
+        "the outgoing history stays below the navigation",
+      );
+      assert.closeTo(
+        sample!.history!.bottomOffset,
+        0,
+        1,
+        "the outgoing history stays above Preferences",
+      );
+      assert.closeTo(
+        Math.abs(sample!.history!.enter),
+        historyList.offsetWidth,
+        1,
+      );
+      assert.equal(
+        sample!.history!.start,
+        sample!.transcript.start,
+        "history and conversation move together",
+      );
+      if (expectedRow)
+        assert.include(
+          sample!.rows,
+          expectedRow,
+          "incoming history already contains the new rows",
+        );
+    }
     while (
       host.querySelector(".llm-chat-page-outgoing") &&
       Date.now() < deadline
