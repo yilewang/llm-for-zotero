@@ -421,25 +421,36 @@ function setSeededSkillsDir(value: string): void {
   }
 }
 
-// The canonical skills folder that already received the user's own skills
-// from the folder of the profile's earlier path (see
-// copyOwnSkillsFromOtherProfileFolder). The copy runs once per folder.
-const OWN_SKILLS_COPIED_DIR_PREF_KEY =
-  "extensions.zotero.llmForZotero.ownSkillsCopiedDir";
+// A copy of the user's own skills that this profile still owes: from the
+// folder its last finished start used (its own seededSkillsDir) to the folder
+// of its new path. Only this profile's own record names the source, so the
+// folder of another profile that shares the data directory never is one.
+// Cleared once every skill is in the new folder.
+const OWN_SKILLS_COPY_PREF_KEY = "extensions.zotero.llmForZotero.ownSkillsCopy";
 
-function getOwnSkillsCopiedDir(): string | undefined {
+type OwnSkillsCopy = { from: string; to: string };
+
+function getOwnSkillsCopy(): OwnSkillsCopy | undefined {
   try {
-    const raw = Zotero.Prefs?.get(OWN_SKILLS_COPIED_DIR_PREF_KEY, true);
-    if (typeof raw === "string") return raw;
+    const raw = Zotero.Prefs?.get(OWN_SKILLS_COPY_PREF_KEY, true);
+    if (typeof raw !== "string" || !raw) return undefined;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.from === "string" && typeof parsed?.to === "string") {
+      return { from: parsed.from, to: parsed.to };
+    }
   } catch {
     /* */
   }
   return undefined;
 }
 
-function setOwnSkillsCopiedDir(value: string): void {
+function setOwnSkillsCopy(value: OwnSkillsCopy | undefined): void {
   try {
-    Zotero.Prefs?.set(OWN_SKILLS_COPIED_DIR_PREF_KEY, value, true);
+    if (value) {
+      Zotero.Prefs?.set(OWN_SKILLS_COPY_PREF_KEY, JSON.stringify(value), true);
+    } else {
+      Zotero.Prefs?.clear(OWN_SKILLS_COPY_PREF_KEY, true);
+    }
   } catch {
     /* */
   }
@@ -525,134 +536,90 @@ function upgradeKnownCopy(
 }
 
 /**
- * The skill folders (`.agents/skills`) of the other profile folders under the
- * same data directory (`agent-runtime/profile-*`). A profile folder's name is
- * a hash of the Zotero profile path, so a profile that was moved, restored or
- * copied to another path left its earlier folder here.
- */
-async function otherProfileSkillDirs(io: GeckoIOUtils): Promise<string[]> {
-  if (!io.getChildren) return [];
-  const currentRoot = getZoteroAgentRuntimeRootDir();
-  let children: string[];
-  try {
-    children = await io.getChildren(dirname(currentRoot));
-  } catch {
-    return [];
-  }
-  return children
-    .filter((child) => {
-      const name = basename(child);
-      return name.startsWith("profile-") && name !== basename(currentRoot);
-    })
-    .map((child) => joinLocalPath(child, ".agents", "skills"));
-}
-
-/**
  * Ids of the skills that another profile folder under the same data
- * directory holds as `.agents/skills/<id>/SKILL.md`.
+ * directory (`agent-runtime/profile-*`, a profile's earlier path) holds as
+ * `.agents/skills/<id>/SKILL.md`.
  */
 async function skillIdsInOtherProfileFolders(
   io: GeckoIOUtils,
   skillIds: ReadonlyArray<string>,
 ): Promise<Set<string>> {
   const found = new Set<string>();
-  if (!io.exists) return found;
-  for (const skillsDir of await otherProfileSkillDirs(io)) {
+  if (!io.exists || !io.getChildren) return found;
+  const currentRoot = getZoteroAgentRuntimeRootDir();
+  let children: string[];
+  try {
+    children = await io.getChildren(dirname(currentRoot));
+  } catch {
+    return found;
+  }
+  for (const child of children) {
+    const name = basename(child);
+    if (!name.startsWith("profile-") || name === basename(currentRoot)) {
+      continue;
+    }
     for (const id of skillIds) {
       if (found.has(id)) continue;
-      const skillFile = joinLocalPath(skillsDir, id, NATIVE_SKILL_FILE_NAME);
+      const skillFile = joinLocalPath(
+        child,
+        ".agents",
+        "skills",
+        id,
+        NATIVE_SKILL_FILE_NAME,
+      );
       if (await io.exists(skillFile).catch(() => false)) found.add(id);
     }
   }
   return found;
 }
 
-/** Copies a file, or a folder with everything in it, to a new path. */
-async function copyToNewPath(
-  io: GeckoIOUtils,
-  source: string,
-  target: string,
-): Promise<void> {
-  if (
-    !io.exists ||
-    !io.stat ||
-    !io.copy ||
-    !io.getChildren ||
-    !io.makeDirectory
-  ) {
-    throw new Error("File copying is unavailable");
-  }
-  if (await io.exists(target)) throw new Error(`${target} already exists`);
-  if ((await io.stat(source)).type !== "directory") {
-    await io.copy(source, target);
-    return;
-  }
-  await io.makeDirectory(target, { createAncestors: true });
-  for (const child of await io.getChildren(source)) {
-    await copyToNewPath(io, child, joinLocalPath(target, basename(child)));
-  }
-}
-
 /**
- * Copies the user's own skills (not the built-ins) from another profile
- * folder into the current skills folder, which is new. Without it, a profile
- * that moved to another path shows only the built-ins again: its own skills
- * stay in the folder it used before, which the plugin no longer reads.
+ * Copies the user's own skills (not the built-ins) from the skills folder
+ * this profile used before its path changed into the current folder. Without
+ * it, a profile that was moved, restored or copied to another path shows only
+ * the built-ins: its own skills stay in the earlier folder, which the plugin
+ * no longer reads.
  *
- * The source is the other folder whose own skills changed last. A skill is
- * copied whole (every file in its folder), and only when neither its folder
- * name nor its id is here yet. The earlier folder is only read.
+ * A skill is copied whole (every file in its folder), and only when neither
+ * its folder name nor its id is here yet. Each copy is made in a temporary
+ * folder first and moved into place only once complete, so a failed copy
+ * never leaves a partial skill that looks finished. The earlier folder is
+ * only read.
  *
  * Returns false when a skill could not be copied, so the next start tries
  * again.
  */
-async function copyOwnSkillsFromOtherProfileFolder(
+async function copyOwnSkillsFromFolder(
   io: GeckoIOUtils,
+  source: string,
 ): Promise<boolean> {
-  if (!io.exists || !io.getChildren || !io.stat) return true;
-  type OwnSkill = { folder: string; id: string };
-  let source: { skills: OwnSkill[]; lastModified: number } | null = null;
-  for (const skillsDir of await otherProfileSkillDirs(io)) {
-    let folders: string[];
-    try {
-      folders = await io.getChildren(skillsDir);
-    } catch {
-      continue;
-    }
-    const skills: OwnSkill[] = [];
-    let lastModified = 0;
-    for (const folder of folders) {
-      const skillFile = joinLocalPath(folder, NATIVE_SKILL_FILE_NAME);
-      const id = (await readSkillFile(io, skillFile))?.skill.id;
-      if (
-        !id ||
-        id === "unknown" ||
-        resolveBuiltinFilenameForSkillId(id) ||
-        OBSOLETE_SKILL_IDS.has(id)
-      ) {
-        continue;
-      }
-      skills.push({ folder, id });
-      const modified = await io
-        .stat(skillFile)
-        .then((info) => info.lastModified || 0)
-        .catch(() => 0);
-      lastModified = Math.max(lastModified, modified);
-    }
-    if (skills.length && (!source || lastModified > source.lastModified)) {
-      source = { skills, lastModified };
-    }
+  if (!io.exists || !io.getChildren || !io.copy || !io.move) return true;
+  let folders: string[];
+  try {
+    if (!(await io.exists(source))) return true;
+    folders = await io.getChildren(source);
+  } catch {
+    return false;
   }
-  if (!source) return true;
-
   const dir = getUserSkillsDir();
-  let allCopied = true;
   const idsHere = new Set<string>();
   for (const filePath of await listCanonicalSkillFiles(io)) {
     const loaded = await readSkillFile(io, filePath);
     if (loaded) idsHere.add(loaded.skill.id);
   }
-  for (const { folder, id } of source.skills) {
+  let allCopied = true;
+  for (const folder of folders) {
+    const id = (
+      await readSkillFile(io, joinLocalPath(folder, NATIVE_SKILL_FILE_NAME))
+    )?.skill.id;
+    if (
+      !id ||
+      id === "unknown" ||
+      resolveBuiltinFilenameForSkillId(id) ||
+      OBSOLETE_SKILL_IDS.has(id)
+    ) {
+      continue;
+    }
     const target = joinLocalPath(dir, basename(folder));
     try {
       if (idsHere.has(id) || (await io.exists(target))) {
@@ -661,7 +628,14 @@ async function copyOwnSkillsFromOtherProfileFolder(
         );
         continue;
       }
-      await copyToNewPath(io, folder, target);
+      // Outside the skills folder, so a copy that fails part way is never
+      // loaded as a skill. A failed one is left where it is.
+      const staging = joinLocalPath(
+        dirname(dir),
+        `.skill-copy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      );
+      await io.copy(folder, staging, { recursive: true, noOverwrite: true });
+      await io.move(staging, target, { noOverwrite: true });
       idsHere.add(id);
       appLogger.info(
         `[llm-for-zotero] Copied skill ${id} from ${folder} to ${target}`,
@@ -700,9 +674,21 @@ export async function initUserSkills(): Promise<void> {
   try {
     const dirExisted = await io.exists(dir);
     folderKnown = seededDir === dir || (seededDir === undefined && dirExisted);
-    // Mark the first start in this folder until it finishes, so a start
-    // interrupted after it made the folder runs again in full.
-    if (!folderKnown) setSeededSkillsDir(`pending:${dir}`);
+    if (!folderKnown) {
+      // This profile's last finished start used another folder, so its path
+      // changed: owe a copy of its own skills from that folder. Recorded
+      // before the record below is replaced, which a retry then keeps.
+      if (
+        seededDir !== undefined &&
+        seededDir !== dir &&
+        !seededDir.startsWith("pending:")
+      ) {
+        setOwnSkillsCopy({ from: seededDir, to: dir });
+      }
+      // Mark the first start in this folder until it finishes, so a start
+      // interrupted after it made the folder runs again in full.
+      setSeededSkillsDir(`pending:${dir}`);
+    }
     if (!dirExisted) {
       await io.makeDirectory(dir, {
         createAncestors: true,
@@ -723,12 +709,10 @@ export async function initUserSkills(): Promise<void> {
   // known. Every later start leaves it alone, so a skill the user deletes
   // from a known folder stays deleted although its legacy copy remains.
   if (!folderKnown) await migrateLegacyFlatSkills(io, seeded);
-  // Once per folder, a profile that moved to another path gets its own skills
-  // from the folder it used before. A folder that is already known gets them
-  // too, once: its profile may have moved before this step existed.
-  if (getOwnSkillsCopiedDir() !== dir) {
-    if (await copyOwnSkillsFromOtherProfileFolder(io)) {
-      setOwnSkillsCopiedDir(dir);
+  const owedCopy = getOwnSkillsCopy();
+  if (owedCopy?.to === dir) {
+    if (await copyOwnSkillsFromFolder(io, owedCopy.from)) {
+      setOwnSkillsCopy(undefined);
     }
   }
 

@@ -29,7 +29,16 @@ export type GeckoIOUtils = {
     options?: { recursive?: boolean; ignoreAbsent?: boolean },
   ) => Promise<void>;
   getChildren?: (path: string) => Promise<string[]>;
-  copy?: (sourcePath: string, destPath: string) => Promise<void>;
+  copy?: (
+    sourcePath: string,
+    destPath: string,
+    options?: { recursive?: boolean; noOverwrite?: boolean },
+  ) => Promise<void>;
+  move?: (
+    sourcePath: string,
+    destPath: string,
+    options?: { noOverwrite?: boolean },
+  ) => Promise<void>;
   stat?: (path: string) => Promise<{
     size?: number;
     type?: string;
