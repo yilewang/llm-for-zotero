@@ -4227,6 +4227,10 @@
   -webkit-mask-image: url("icons/action-history-new.svg");
 }
 
+.llm-standalone-side-panel-icon-open-file::before {
+  mask-image: url("icons/folder-open.svg");
+}
+
 /* The New tab tab: a house outline (roof and walls, no door), the new-tab
  * page being the panel's home. The strip's separate "+" button keeps the plus. */
 .llm-standalone-side-panel-icon-home::before {
@@ -4285,97 +4289,46 @@
   display: none !important;
 }
 
-/* Browser-style tabs. The bar is a strip a step darker than the panel. It
- * ends where the main row's 32px buttons (the ⇤ toggle) end, so it is no
- * deeper than they are. A tab starts a small gap below the strip's top and
- * runs to its bottom, where the panel surface starts, so the active tab (in
- * the surface colour) runs straight into the content. The tabs' icons and
- * titles, the "+" and the close button are centred in that band. */
-.llm-standalone-side-panel {
-  --llm-side-tab-height: 28px;
-  --llm-side-strip-height: calc(
-    (var(--llm-standalone-toolbar-row-height) + 32px) / 2
-  );
-  /* Match the mode switch's top inset when it shares the toolbar. */
-  --llm-side-tab-top: calc(
-    (
-        var(--llm-standalone-toolbar-row-height) - 4px -
-          var(--llm-standalone-ui-line-height)
-      ) /
-      2
-  );
-  --llm-side-tab-radius: 8px;
-  --llm-side-strip-bg: color-mix(
-    in srgb,
-    var(--llm-standalone-side-panel-surface-bg) 95%,
-    black 5%
-  );
-}
-
-/* The dark theme needs a slightly deeper strip for the raised tab to read;
- * both stay light so the strip does not read as a heavy band. */
-@media (prefers-color-scheme: dark) {
-  .llm-standalone-side-panel {
-    --llm-side-strip-bg: color-mix(
-      in srgb,
-      var(--llm-standalone-side-panel-surface-bg) 88%,
-      black 12%
-    );
-  }
-}
-
+/* Inline tabs share the toolbar's centreline and the panel's surface. */
 .llm-standalone-side-panel-bar {
   display: flex;
-  column-gap: var(--llm-standalone-chrome-gap);
   align-items: center;
-  height: var(--llm-side-strip-height);
-  min-height: var(--llm-side-strip-height);
-  padding: var(--llm-side-tab-top) 12px 0 0;
+  gap: var(--llm-standalone-chrome-gap);
+  height: var(--llm-standalone-toolbar-row-height);
+  min-height: var(--llm-standalone-toolbar-row-height);
+  padding: 0 8px;
   box-sizing: border-box;
   flex-shrink: 0;
-  background: var(--llm-side-strip-bg);
 }
 
-.llm-standalone-side-panel-bar > .llm-standalone-title-action {
-  height: var(--llm-side-tab-height);
-  min-height: var(--llm-side-tab-height);
+.llm-standalone-side-panel-bar[data-file-drag] {
+  outline: 2px dashed var(--color-accent);
+  outline-offset: -3px;
 }
 
 .llm-standalone-side-panel-close {
   margin-inline-start: auto;
 }
 
-/* The tabs scroll sideways when they overflow. The first tab sits 8px
- * in, as the content does, so its left flare has the same room as its
- * right one. */
 .llm-standalone-side-panel-tabs {
   display: flex;
-  align-self: stretch;
-  align-items: flex-end;
+  align-items: center;
   gap: 2px;
-  flex: 0 1 auto;
   min-width: 0;
-  padding: 0 var(--llm-side-tab-radius);
-  box-sizing: border-box;
   overflow-x: auto;
-  overflow-y: hidden;
   scrollbar-width: none;
 }
 
-/* Tabs share the strip's width equally, down to a minimum; past that the
- * strip scrolls. Inactive tabs have no fill and muted text. */
 .llm-standalone-side-panel-tab {
-  position: relative;
-  isolation: isolate;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 180px;
-  gap: 6px;
-  min-width: 84px;
-  height: calc(var(--llm-side-strip-height) - var(--llm-side-tab-top));
-  padding: 0 4px 0 10px;
+  gap: 5px;
+  min-width: 64px;
+  max-width: 12em;
+  height: max(28px, calc(var(--llm-standalone-ui-line-height) + 6px));
+  padding: 0 7px;
   box-sizing: border-box;
-  border-radius: var(--llm-side-tab-radius);
+  border-radius: 6px;
   color: var(--fill-secondary);
   font-size: var(--llm-standalone-ui-font-size);
   line-height: var(--llm-standalone-ui-line-height);
@@ -4387,24 +4340,9 @@
     color 0.15s;
 }
 
-/* An inactive tab's hover fill is a pill the tab's own size. */
-.llm-standalone-side-panel-tab:not(.active)::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: var(--llm-side-tab-radius);
-  background: transparent;
-  pointer-events: none;
-  transition: background 0.15s;
-}
-
-.llm-standalone-side-panel-tab:hover:not(.active) {
-  color: var(--fill-primary);
-}
-
-.llm-standalone-side-panel-tab:hover:not(.active)::before {
+.llm-standalone-side-panel-tab:hover {
   background: var(--fill-quinary);
+  color: var(--fill-primary);
 }
 
 .llm-standalone-side-panel-tab:focus-visible {
@@ -4412,41 +4350,14 @@
   outline-offset: -2px;
 }
 
-/* The active tab is raised: the panel surface, rounded top corners, and
- * a concave flare at each bottom corner, so it joins the content with no
- * seam or step. */
 .llm-standalone-side-panel-tab.active {
-  background: var(--llm-standalone-side-panel-surface-bg);
+  background: color-mix(
+    in srgb,
+    var(--llm-standalone-side-panel-surface-bg) 90%,
+    var(--fill-primary) 10%
+  );
   color: var(--fill-primary);
-  border-radius: var(--llm-side-tab-radius) var(--llm-side-tab-radius) 0 0;
-}
-
-.llm-standalone-side-panel-tab.active::before,
-.llm-standalone-side-panel-tab.active::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  width: var(--llm-side-tab-radius);
-  height: var(--llm-side-tab-radius);
-  pointer-events: none;
-}
-
-.llm-standalone-side-panel-tab.active::before {
-  right: 100%;
-  background: radial-gradient(
-    circle at 0 0,
-    transparent calc(var(--llm-side-tab-radius) - 0.5px),
-    var(--llm-standalone-side-panel-surface-bg) var(--llm-side-tab-radius)
-  );
-}
-
-.llm-standalone-side-panel-tab.active::after {
-  left: 100%;
-  background: radial-gradient(
-    circle at 100% 0,
-    transparent calc(var(--llm-side-tab-radius) - 0.5px),
-    var(--llm-standalone-side-panel-surface-bg) var(--llm-side-tab-radius)
-  );
+  font-weight: 600;
 }
 
 .llm-standalone-side-panel-tab-icon {
@@ -4457,8 +4368,8 @@
 .llm-standalone-side-panel-tab-icon::before {
   content: "";
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 1em;
+  height: 1em;
   background-color: currentColor;
   mask-repeat: no-repeat;
   mask-position: center;
@@ -4524,18 +4435,12 @@
   flex-shrink: 0;
 }
 
-/* The strip is shorter than the main tab row, so the view starts with the
- * difference: its title rows and the History search field stay on the main
- * title's line. */
 .llm-standalone-side-panel-view {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  padding-top: calc(
-    var(--llm-standalone-toolbar-row-height) - var(--llm-side-strip-height)
-  );
   box-sizing: border-box;
 }
 
@@ -4549,7 +4454,8 @@
 
 /* Title rows reuse .llm-standalone-content-title; a pill sits after the
  * title, the actions at the end. */
-.llm-standalone-side-panel-title {
+.llm-standalone-content-title.llm-standalone-side-panel-title {
+  box-shadow: none;
   gap: 8px;
 }
 
@@ -4913,6 +4819,7 @@
 /* The main window puts its mode, title and conversation actions on one
  * centreline. The available space belongs to the window drag area. */
 .llm-standalone-tab-row.llm-standalone-content-title {
+  box-shadow: none;
   justify-content: flex-start;
   gap: calc(4px + var(--llm-standalone-chrome-gap));
   height: var(--llm-standalone-toolbar-row-height);
@@ -5002,14 +4909,13 @@
 /* --- Follower window: one chat under one compact row ---------------------
  * Left: window buttons, the unlinked icon and the chat's title. Right:
  * History, side panel toggle, Open in main window and More. The row is the
- * one that moves the window. Under its divider, at the top left of the chat,
+ * one that moves the window. Below it, at the top left of the chat,
  * the kind line names the paper or the library.
  */
 #llmforzotero-standalone-chat-root[data-window-role="follower"]
   .llm-standalone-tab-row {
   display: flex;
   justify-content: space-between;
-  box-shadow: inset 0 -1px var(--stroke-secondary);
 }
 
 #llmforzotero-standalone-chat-root[data-window-role="follower"]

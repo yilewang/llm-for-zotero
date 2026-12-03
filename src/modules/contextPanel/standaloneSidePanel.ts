@@ -167,7 +167,16 @@ import {
 import { copyTextToClipboard } from "./clipboard";
 import { flushPendingChatRender } from "./progressiveChatRender";
 import { renderRenderedMarkdownInto } from "./renderedMarkdown";
-import { renderSavedFileInto, savedFilePreviewKind } from "./savedFileCards";
+import {
+  fileBaseName,
+  renderSavedFileInto,
+  savedFilePreviewKind,
+} from "./savedFileCards";
+import {
+  isSidePanelFileDrag,
+  pickSidePanelFiles,
+  sidePanelDroppedPaths,
+} from "./standaloneSidePanelFiles";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { resolveMineruHint } from "./taskProgress/mineruHint";
 import {
@@ -523,8 +532,7 @@ export function createStandaloneSidePanel(
   column.setAttribute("aria-label", t("Side panel"));
   column.hidden = true;
 
-  // The bar: browser-style tabs on a darker strip, the "+" button after
-  // the last tab, and the panel's close button at the far right.
+  // Keep the tab list scrollable and its two actions within reach.
   const bar = createElement(doc, "div", "llm-standalone-side-panel-bar");
   const strip = createElement(doc, "div", "llm-standalone-side-panel-tabs");
   strip.setAttribute("role", "tablist");
@@ -989,15 +997,50 @@ export function createStandaloneSidePanel(
     }
   };
 
+  const reportFileError = (message: string) => {
+    const status = mainBody.querySelector<HTMLElement>("#llm-status");
+    if (status) setStatus(status, message, "warning");
+  };
+  const openFiles = (paths: readonly string[]) => {
+    const skipped: string[] = [];
+    for (const path of paths) {
+      const title = fileBaseName(path);
+      if (savedFilePreviewKind(path) === "none") skipped.push(title);
+      else openItem({ kind: "file", title, source: path, filePath: path });
+    }
+    if (skipped.length)
+      reportFileError(
+        t("Cannot preview {files}").replace("{files}", skipped.join(", ")),
+      );
+  };
+
+  bar.addEventListener("dragover", (event) => {
+    if (!isSidePanelFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+    bar.dataset.fileDrag = "true";
+  });
+  bar.addEventListener("dragleave", (event) => {
+    if (!bar.contains(event.relatedTarget as Node | null))
+      delete bar.dataset.fileDrag;
+  });
+  bar.addEventListener("drop", (event) => {
+    delete bar.dataset.fileDrag;
+    if (!isSidePanelFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      openFiles(sidePanelDroppedPaths(event.dataTransfer));
+    } catch (error) {
+      appLogger.warn("LLM: could not read dropped files", error);
+      reportFileError(t("Could not open the selected files."));
+    }
+  });
+
   // -- New-tab page -----------------------------------------------------------
-  // The chat start page (its title and tagline, centred in the panel) with
-  // two nav rows in the window's nav-row style in place of its notes:
-  // "Side chat" opens a new side chat tab; "History" turns this tab into
-  // the History tab.
-  // Two nav rows, in the window's nav-row style: "Side chat" opens a new
-  // side chat tab; "History" turns this tab into the History tab.
   const createLaunchRow = (
-    kind: "sidechat" | "history" | "misc" | "progress",
+    kind: "file" | "sidechat" | "history" | "misc" | "progress",
     iconClass: string,
     label: string,
     hint: string,
@@ -1050,6 +1093,23 @@ export function createStandaloneSidePanel(
       "div",
       "llm-standalone-primary-nav llm-standalone-side-panel-newtab-nav",
     );
+    const fileRow = createLaunchRow(
+      "file",
+      "llm-standalone-side-panel-icon-open-file",
+      t("Open file…"),
+      "",
+    );
+    fileRow.addEventListener("click", async () => {
+      try {
+        const paths = await pickSidePanelFiles(win);
+        if (paths && root.isConnected && !root.hidden && isOpen())
+          openFiles(paths);
+      } catch (error) {
+        appLogger.warn("LLM: file picker failed", error);
+        reportFileError(t("Could not open the selected files."));
+      }
+    });
+    nav.append(fileRow);
     // A read-only panel starts no side chats.
     const sideChatRow = deps.readOnly
       ? null

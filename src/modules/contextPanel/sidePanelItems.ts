@@ -11,6 +11,7 @@
  * its target.
  */
 
+import { resolveRealPath } from "../../utils/geckoFs";
 import { t } from "../../utils/i18n";
 
 export type SidePanelItemKind =
@@ -156,6 +157,10 @@ export function resolveSidePanelItemIdentity(
 ): { messageIndex: number; itemKey: string } {
   const source = findSourceMessage(request.element);
   const messageIndex = source ? source.messageIndex : -1;
+  if (!source && request.kind === "file" && request.filePath) {
+    const path = resolveRealPath(request.filePath) || request.filePath;
+    return { messageIndex, itemKey: "local-file:" + path };
+  }
   const ordinal =
     source && request.element
       ? findItemOrdinal(source.wrapper, request.element, request.kind)

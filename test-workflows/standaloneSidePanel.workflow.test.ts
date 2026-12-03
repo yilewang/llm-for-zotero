@@ -100,7 +100,7 @@ describe("workflow: standalone side panel", function () {
     return waitForSide(
       (state) =>
         (state.design.browserTabs?.tabs || []).every(
-          (tab) => tab.active || tab.background === "rgba(0, 0, 0, 0)",
+          (tab) => tab.active === (tab.background !== "rgba(0, 0, 0, 0)"),
         ),
       `${label}: inactive tabs settle to no fill`,
     );
@@ -150,14 +150,7 @@ describe("workflow: standalone side panel", function () {
   /** The panel's bar and rows use the window's own metrics. */
   function assertSameDesign(state: WorkflowTestStandaloneSidePanelDiagnostics) {
     const { design } = state;
-    // The strip starts at the main tab row's top and ends where the row's
-    // 32px buttons end, halfway between the row's height and theirs.
-    assert.closeTo(
-      design.barHeightPx,
-      (design.tabRowHeightPx + 32) / 2,
-      0.5,
-      "bar height",
-    );
+    assert.closeTo(design.barHeightPx, design.tabRowHeightPx, 0.5);
     if (design.sideTitle && design.mainTitle) {
       assert.equal(design.sideTitle.fontSize, design.mainTitle.fontSize);
       assert.equal(design.sideTitle.fontWeight, design.mainTitle.fontWeight);
@@ -174,24 +167,12 @@ describe("workflow: standalone side panel", function () {
     }
   }
 
-  /**
-   * Browser-style tabs on a darker strip: the strip starts at the main tab
-   * row's top and ends with the 32px ⇤ toggle, every part of the strip is
-   * centred in the band the tabs fill, the first tab sits 8px in, the
-   * active one is the panel surface with matching flares on both sides and
-   * runs straight into the content, and inactive ones have no fill.
-   */
-  function assertBrowserTabs(
-    state: WorkflowTestStandaloneSidePanelDiagnostics,
-  ) {
+  /** Flat tabs stay on the main toolbar's centreline in both themes. */
+  function assertInlineTabs(state: WorkflowTestStandaloneSidePanelDiagnostics) {
     const strip = state.design.browserTabs;
     assert.isOk(strip, JSON.stringify(state.design));
     assert.isNotEmpty(strip!.tabs);
-    assert.isBelow(
-      luminance(strip!.stripBackground),
-      luminance(state.panelBackground),
-      "the strip is a step darker than the panel",
-    );
+    assert.equal(strip!.stripBackground, "rgba(0, 0, 0, 0)");
     assert.closeTo(
       strip!.tabs[0].leftPx - strip!.panelLeftPx,
       8,
@@ -205,13 +186,7 @@ describe("workflow: standalone side panel", function () {
       0.5,
       "the strip's top is the main tab row's",
     );
-    assert.isNotNull(strip!.navToggleBottomPx, "the ⇤ toggle is shown");
-    assert.closeTo(
-      strip!.stripBottomPx,
-      strip!.navToggleBottomPx!,
-      0.5,
-      "the strip's bottom is the 32px ⇤ toggle's",
-    );
+    assert.closeTo(strip!.stripBottomPx, strip!.tabRowBottomPx, 0.5);
     const centres = strip!.centres;
     assert.closeTo(
       centres.toggle,
@@ -222,8 +197,7 @@ describe("workflow: standalone side panel", function () {
     if (centres.mainSwitch !== null) {
       assert.closeTo(centres.mainSwitch, centres.tabRow, 0.5);
     }
-    // The band the tabs fill: from where they start to the strip's bottom.
-    const line = (strip!.tabs[0].topPx + strip!.stripBottomPx) / 2;
+    const line = centres.tabRow;
     const onLine = (value: number | null, label: string) => {
       assert.isNotNull(value, label);
       assert.closeTo(value!, line, 0.5, `${label} centred in the tab band`);
@@ -237,29 +211,13 @@ describe("workflow: standalone side panel", function () {
       if (strip!.tabs[index].active) onLine(tab.close, `tab ${index} ×`);
     }
     for (const tab of strip!.tabs) {
-      assert.closeTo(
-        tab.bottomPx,
-        strip!.stripBottomPx,
-        0.5,
-        "every tab runs to the strip's bottom",
-      );
-      assert.closeTo(tab.topPx, strip!.tabs[0].topPx, 0.5);
-      if (strip!.mainSwitchTopPx !== null) {
-        assert.closeTo(tab.topPx, strip!.mainSwitchTopPx, 0.5);
-      }
+      assert.closeTo((tab.topPx + tab.bottomPx) / 2, line, 0.5);
+      assert.isBelow(tab.bottomPx, strip!.stripBottomPx);
       if (tab.active) {
-        assert.equal(tab.background, state.panelBackground, "raised tab");
-        assert.closeTo(
-          tab.bottomPx,
-          strip!.stripBottomPx,
-          0.5,
-          "the active tab meets the content",
-        );
-        assert.match(tab.radius, /^8px 8px 0px 0px$/);
-        assert.equal(tab.flareBefore.widthPx, 8);
-        assert.equal(tab.flareAfter.widthPx, 8);
-        assert.include(tab.flareBefore.image, "radial-gradient");
-        assert.include(tab.flareAfter.image, "radial-gradient");
+        assert.notEqual(tab.background, "rgba(0, 0, 0, 0)");
+        assert.match(tab.radius, /^6px 6px 6px 6px$/);
+        assert.equal(tab.flareBefore.image, "none");
+        assert.equal(tab.flareAfter.image, "none");
       } else {
         assert.equal(tab.background, "rgba(0, 0, 0, 0)", "no fill");
       }
@@ -452,6 +410,95 @@ describe("workflow: standalone side panel", function () {
     await api.reset();
   });
 
+  it("opens dropped local files in distinct, reusable tabs", async function () {
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Standalone file previews",
+      pdfTitle: "File preview fixture",
+      pages: ["Preview attachments in a standalone window."],
+    });
+    fixtures.push(fixture);
+    await api.openStandaloneForItem(fixture.parentItemId);
+    await api.clickStandaloneSidePanelControl("toggle");
+    const win = standaloneWin()! as Window & typeof globalThis;
+    const doc = win.document;
+    const panel = doc.querySelector<HTMLElement>(".llm-standalone-side-panel")!;
+    const bar = panel.querySelector<HTMLElement>(
+      ".llm-standalone-side-panel-bar",
+    )!;
+    const row = panel.querySelector<HTMLButtonElement>(
+      '[data-side-launch="file"]',
+    )!;
+    assert.equal(row.textContent?.trim(), "Open file…");
+    for (const header of [
+      bar,
+      doc.querySelector<HTMLElement>(".llm-standalone-tab-row")!,
+    ]) {
+      assert.equal(win.getComputedStyle(header)?.boxShadow, "none");
+    }
+    const { IOUtils: io } = Zotero.getMainWindow();
+    const directory = Zotero.getTempDirectory().path;
+    const stem = directory + "/panel-preview-" + Date.now();
+    const paths = [stem + ".md", stem + ".html", stem + ".pdf"];
+    const drop = (path: string) => {
+      const transfer = new win.DataTransfer();
+      transfer.mozSetDataAt(
+        "application/x-moz-file",
+        Zotero.File.pathToFile(path),
+        0,
+      );
+      const event = new win.DragEvent("drop", {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+      });
+      bar.dispatchEvent(event);
+      assert.isTrue(event.defaultPrevented);
+    };
+    try {
+      await io.writeUTF8(paths[0], "# Local note");
+      await io.writeUTF8(paths[1], "<h1>Local report</h1>");
+      await io.writeUTF8(paths[2], "Unsupported preview fixture");
+      drop(paths[0]);
+      await until(
+        () =>
+          panel.querySelector('[data-side-view="item"]:not([hidden]) h2')
+            ?.textContent === "Local note",
+        () =>
+          "dropped Markdown rendered: " +
+          panel.querySelector(".llm-standalone-side-panel-item-body")
+            ?.textContent,
+      );
+      drop(paths[1]);
+      drop(paths[2]);
+      const visibleFrame = () =>
+        panel.querySelector<HTMLIFrameElement>(
+          '[data-side-view="item"]:not([hidden]) iframe',
+        );
+      await until(
+        () =>
+          visibleFrame()?.contentDocument?.querySelector("h1")?.textContent ===
+          "Local report",
+        () => "dropped HTML rendered",
+      );
+      assert.equal(visibleFrame()!.getAttribute("sandbox"), "allow-scripts");
+      assert.lengthOf(panel.querySelectorAll('[data-side-tab-kind="item"]'), 2);
+      assert.include(
+        doc.querySelector(".llm-standalone-content-wrapper #llm-status")
+          ?.textContent || "",
+        paths[2].split("/").pop()!,
+      );
+      drop(paths[0]);
+      assert.equal(
+        panel.querySelector('[data-side-view="item"]:not([hidden]) h2')
+          ?.textContent,
+        "Local note",
+      );
+      assert.lengthOf(panel.querySelectorAll('[data-side-tab-kind="item"]'), 2);
+    } finally {
+      for (const path of paths) await io.remove(path, { ignoreAbsent: true });
+    }
+  });
+
   it("holds past chats and side chats in tabs, opened from the new-tab page", async function () {
     const fixture = await api.createPaperWithPdfFixture({
       title: "Side panel workflow paper",
@@ -565,13 +612,14 @@ describe("workflow: standalone side panel", function () {
       "the new-tab page is itself the active tab",
     );
     assert.deepEqual(side.launchRows, [
+      "file",
       "sidechat",
       "history",
       "misc",
       "progress",
     ]);
     // The New tab page is the chat start page: its title and tagline, and
-    // the four rows (left-aligned together), centred in the panel.
+    // the launch rows (left-aligned together), centred in the panel.
     const newTabStart = side.design.newTabPage;
     assert.isOk(newTabStart, JSON.stringify(side.design));
     assert.equal(newTabStart!.title, "LLM-for-Zotero");
@@ -581,10 +629,10 @@ describe("workflow: standalone side panel", function () {
     // The main chat shows its start page, so the title and tagline sit on
     // the main title's and tagline's lines.
     assertOnMainTitleLine(newTabStart, "fresh main chat");
-    assert.lengthOf(newTabStart!.rowLefts, 4);
-    assert.closeTo(newTabStart!.rowLefts[0], newTabStart!.rowLefts[1], 0.5);
-    assert.closeTo(newTabStart!.rowLefts[0], newTabStart!.rowLefts[2], 0.5);
-    assert.closeTo(newTabStart!.rowLefts[0], newTabStart!.rowLefts[3], 0.5);
+    assert.lengthOf(newTabStart!.rowLefts, 5);
+    for (const left of newTabStart!.rowLefts) {
+      assert.closeTo(left, newTabStart!.rowLefts[0], 0.5);
+    }
     const newTabTitle = side.design.startTitle!;
     assert.isNull(side.design.searchField, "no search field on New tab");
     assert.deepEqual(side.historyKeys, [], "no history list on New tab");
@@ -808,7 +856,7 @@ describe("workflow: standalone side panel", function () {
       "the read-only tab renders the past answer",
     );
     assertSameDesign(side);
-    assertBrowserTabs(await waitForSettledTabs("browser tabs"));
+    assertInlineTabs(await waitForSettledTabs("inline tabs"));
     const readOnly = side.readOnly!;
     assert.equal(readOnly.conversationKey, pastKey);
     assert.equal(readOnly.title, PAST_TITLE);
@@ -903,7 +951,7 @@ describe("workflow: standalone side panel", function () {
       ],
     );
     assert.isFalse(side.tabs[0].closeVisible, "× only on the active tab");
-    assertBrowserTabs(side);
+    assertInlineTabs(side);
 
     // A side chat tab: the main chat's composer and footer, a Temporary pill.
     await api.clickStandaloneSidePanelControl("new-tab");
@@ -969,7 +1017,7 @@ describe("workflow: standalone side panel", function () {
     );
     assert.equal(side.titleText, "Side chat");
     assertSameDesign(side);
-    assertBrowserTabs(await waitForSettledTabs("browser tabs"));
+    assertInlineTabs(await waitForSettledTabs("inline tabs"));
     // The font-size shortcut scales every panel chat with the main chat.
     pressFontScaleShortcut("=");
     side = await waitForSide(

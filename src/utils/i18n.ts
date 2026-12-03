@@ -1931,6 +1931,10 @@ const zhCN: Record<string, string> = {
   "Ran again": "已重新运行",
   // Files the agent saved to disk.
   File: "文件",
+  "Supported files": "支持的文件",
+  "Could not open the selected files.": "无法打开所选文件。",
+  "Open file…": "打开文件…",
+  "Cannot preview {files}": "无法预览 {files}",
   "Show in folder": "在文件夹中显示",
   "More actions": "更多操作",
   "Web page": "网页",
