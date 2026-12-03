@@ -1,3 +1,4 @@
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
 import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
 import {
@@ -402,12 +403,8 @@ import {
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import { resolveSidebarChatModeToggleState } from "./sidebarChatModeToggle";
 import {
-  resolveSidebarChatModeToggleState,
-  type SidebarChatModeTab,
-} from "./sidebarChatModeToggle";
-import {
-  playSidebarModeChangeFade,
   removeSidebarModeSwitchDot,
   showSidebarModeSwitchDot,
   syncSidebarModeSwitch,
@@ -2063,7 +2060,6 @@ export function setupHandlers(
   // chip shows its site there.
   let webChatModeTabTitle = "";
   let webChatModeChipLabel = "";
-  let lastSyncedModeTab: SidebarChatModeTab | null = null;
   // One sync for both mode controls, the Independent tabs and the Stacked
   // chip, so whichever the layout shows always matches the panel's mode.
   const syncChatModeTabs = () => {
@@ -2074,18 +2070,15 @@ export function setupHandlers(
     const paperLabel = t(state.paperTabLabel);
     if (chatModeTabs && paperChatTabBtn && libraryChatTabBtn) {
       chatModeTabs.dataset.mode = state.activeTab;
-      const paperLabelEl = paperChatTabBtn.querySelector(
-        ".llm-header-mode-tab-label",
+      syncSegmentedChatModeTabs(
+        paperChatTabBtn,
+        libraryChatTabBtn,
+        state.activeTab === "paper",
+        state.showWebChatDot,
       );
-      if (paperLabelEl) paperLabelEl.textContent = paperLabel;
-      paperChatTabBtn.title =
-        state.showWebChatDot && webChatModeTabTitle
-          ? webChatModeTabTitle
-          : paperLabel;
+      if (state.showWebChatDot && webChatModeTabTitle)
+        paperChatTabBtn.title = webChatModeTabTitle;
       for (const tab of [paperChatTabBtn, libraryChatTabBtn]) {
-        const active = tab.dataset.tab === state.activeTab;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-pressed", active ? "true" : "false");
         tab.disabled = state.disabled;
         if (state.disabled) tab.setAttribute("aria-disabled", "true");
         else tab.removeAttribute("aria-disabled");
@@ -2101,11 +2094,6 @@ export function setupHandlers(
         paperTitle: webChatSite ? webChatModeTabTitle : "",
       });
     }
-    // The chat settles in on a mode change (CSS plays it in Stacked only).
-    if (chatBox && lastSyncedModeTab && lastSyncedModeTab !== state.activeTab) {
-      playSidebarModeChangeFade(chatBox);
-    }
-    lastSyncedModeTab = state.activeTab;
     // The Task progress row follows the conversation and mode shown.
     syncTaskProgressPanel(body);
   };

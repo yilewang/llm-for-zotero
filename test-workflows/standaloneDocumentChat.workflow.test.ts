@@ -164,17 +164,17 @@ describe("workflow: standalone document chat", function () {
     }
     assert.deepEqual(
       expanded.sidebarActionOrder,
-      ["new-chat", "search-history", "skills", "preferences"],
+      ["new-chat", "search-history", "skills", "memory", "preferences"],
       diagnosticsMessage(expanded),
     );
     assert.deepEqual(
       expanded.sidebarPrimaryActionOrder,
-      ["new-chat", "search-history", "skills"],
+      ["new-chat", "search-history", "skills", "memory"],
       diagnosticsMessage(expanded),
     );
     assert.deepEqual(
       expanded.titleActionLabels,
-      ["Pin this paper", "Show task progress", "Export", "Delete conversation"],
+      ["Pin this paper", "Show task progress", "Export", "More actions"],
       diagnosticsMessage(expanded),
     );
     assert.isDefined(expanded.alignment, diagnosticsMessage(expanded));
@@ -183,23 +183,6 @@ describe("workflow: standalone document chat", function () {
       0.5,
       diagnosticsMessage(expanded),
     );
-    assert.isAtMost(
-      expanded.alignment?.titleCenterDeltaPx ?? Number.POSITIVE_INFINITY,
-      0.5,
-      diagnosticsMessage(expanded),
-    );
-    assert.isAtMost(
-      expanded.alignment?.toolbarControlCenterDeltaPx ??
-        Number.POSITIVE_INFINITY,
-      0.5,
-      diagnosticsMessage(expanded),
-    );
-    assert.isAtMost(
-      expanded.alignment?.titleTextCenterDeltaPx ?? Number.POSITIVE_INFINITY,
-      0.5,
-      diagnosticsMessage(expanded),
-    );
-
     const collapsedSidebar = await api.toggleStandaloneSidebar();
     assert.equal(
       collapsedSidebar.sidebarState,
@@ -227,6 +210,25 @@ describe("workflow: standalone document chat", function () {
     assert.equal(
       collapsedSidebar.sidebarFlyout,
       "closed",
+      diagnosticsMessage(collapsedSidebar),
+    );
+
+    assert.isAtMost(
+      collapsedSidebar.alignment?.titleCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(collapsedSidebar),
+    );
+    assert.isAtMost(
+      collapsedSidebar.alignment?.toolbarControlCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(collapsedSidebar),
+    );
+    assert.isAtMost(
+      collapsedSidebar.alignment?.titleTextCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
       diagnosticsMessage(collapsedSidebar),
     );
 

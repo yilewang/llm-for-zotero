@@ -11,6 +11,10 @@
  * history menu does: each mode returns to the conversation it last showed.
  */
 import { assert } from "chai";
+import {
+  checkChatPagePush,
+  checkSelectedTabInsets,
+} from "./helpers/chatModePagePush";
 import { getReaderContextPanelForTab } from "../src/modules/contextPanel/readerPopupPanelRouting";
 import type {
   WorkflowTestApi,
@@ -368,8 +372,21 @@ describe("workflow: sidebar chat mode toggle", function () {
       const libraryTab = toggleRow!.querySelector<HTMLElement>(
         "#llm-library-chat-tab",
       )!;
-      assert.equal(paperTab.textContent!.trim(), "Paper chat");
-      assert.equal(libraryTab.textContent!.trim(), "Library chat");
+      const paperActive = paperTab.getAttribute("aria-pressed") === "true";
+      assert.equal(
+        paperTab.textContent!.trim(),
+        paperActive ? "Paper chat" : "Paper",
+      );
+      assert.equal(
+        libraryTab.textContent!.trim(),
+        paperActive ? "Library" : "Library chat",
+      );
+      assert.equal(paperTab.getAttribute("aria-label"), "Paper chat");
+      assert.equal(libraryTab.getAttribute("aria-label"), "Library chat");
+      assert.equal(
+        toggleRow!.querySelector(".llm-chat-mode-thumb")?.parentElement,
+        paperActive ? paperTab : libraryTab,
+      );
       const tabsRect = toggleRow!
         .querySelector(".llm-header-mode-tabs")!
         .getBoundingClientRect();
@@ -378,12 +395,6 @@ describe("workflow: sidebar chat mode toggle", function () {
         toggleRect.left + toggleRect.width / 2,
         1,
         "the toggle is centered",
-      );
-      assert.closeTo(
-        paperTab.getBoundingClientRect().width,
-        libraryTab.getBoundingClientRect().width,
-        12,
-        "the two tabs are balanced",
       );
       for (const tab of [paperTab, libraryTab]) {
         assert.isAtLeast(tab.getBoundingClientRect().width, 63.5);
@@ -619,22 +630,28 @@ describe("workflow: sidebar chat mode toggle", function () {
         "the header divider spans the whole panel",
       );
 
-      clickTab(root, "#llm-library-chat-tab");
+      await checkChatPagePush(root, "left", () =>
+        clickTab(root, "#llm-library-chat-tab"),
+      );
       await until(
         () => root.dataset.conversationKind === "global",
         "Library chat opens",
       );
       assertActiveTab(root, "library");
+      await checkSelectedTabInsets(root.querySelector("#llm-chat-mode-tabs")!);
       // The hidden chip follows too, ready for a switch to Stacked.
       assertChipShows(section, "library");
       assertToggleAndActionRows(section);
 
-      clickTab(root, "#llm-paper-chat-tab");
+      await checkChatPagePush(root, "right", () =>
+        clickTab(root, "#llm-paper-chat-tab"),
+      );
       await until(
         () => root.dataset.conversationKind === "paper",
         "Paper chat returns",
       );
       assertActiveTab(root, "paper");
+      await checkSelectedTabInsets(root.querySelector("#llm-chat-mode-tabs")!);
       assertChipShows(section, "paper");
     });
 
@@ -747,7 +764,7 @@ describe("workflow: sidebar chat mode toggle", function () {
         return { top: row.top - chip.top, left: row.left - chip.left };
       };
       const libraryRow = rowOffset();
-      clickOn(library);
+      await checkChatPagePush(root, "left", () => clickOn(library));
       await until(
         () => root.dataset.conversationKind === "global",
         "Library chat opens from the chip",
@@ -791,7 +808,9 @@ describe("workflow: sidebar chat mode toggle", function () {
       await until(() => capsule.dataset.expanded === "true", "hover reopens");
       await settleMotion();
       assertOpenSwitch(section, ["library", "paper"]);
-      clickOn(optionOf(section, "paper"));
+      await checkChatPagePush(root, "right", () =>
+        clickOn(optionOf(section, "paper")),
+      );
       await until(
         () => root.dataset.conversationKind === "paper",
         "Paper chat returns from the chip",

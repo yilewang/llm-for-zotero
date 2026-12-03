@@ -1,3 +1,4 @@
+import { switchWithChatPagePush } from "../../chatModePagePush";
 import { appLogger } from "../../../../core/logging";
 import { getWorkflowTestConversationOpenFailure } from "../../workflowTestHooks";
 import { createElement } from "../../../../utils/domHelpers";
@@ -4530,28 +4531,28 @@ export function createHistoryLifecycleController(
     }
   };
 
+  const pickChatMode = (
+    requested: SidebarChatModeTab,
+    button: HTMLButtonElement,
+  ) => {
+    void switchWithChatPagePush(body, button, requested === "library", () =>
+      switchSidebarChatMode(requested),
+    ).catch((err) =>
+      appLogger.warn("LLM: sidebar chat mode switch failed", err),
+    );
+  };
   for (const tabButton of [paperChatTabBtn, libraryChatTabBtn]) {
     if (!tabButton) continue;
-    const requested: SidebarChatModeTab =
-      tabButton === libraryChatTabBtn ? "library" : "paper";
     tabButton.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      void switchSidebarChatMode(requested).catch((err) => {
-        appLogger.warn("LLM: sidebar chat mode switch failed", err);
-      });
+      pickChatMode(
+        tabButton === libraryChatTabBtn ? "library" : "paper",
+        tabButton,
+      );
     });
   }
-
-  // The Stacked layout's mode chip: its hover switch picks a mode, and the
-  // pick takes exactly the tabs' path.
-  if (modeSwitch) {
-    installSidebarModeSwitch(modeSwitch, (requested) => {
-      void switchSidebarChatMode(requested).catch((err) => {
-        appLogger.warn("LLM: sidebar chat mode switch failed", err);
-      });
-    });
-  }
+  if (modeSwitch) installSidebarModeSwitch(modeSwitch, pickChatMode);
 
   if (historyToggleBtn) {
     historyToggleBtn.addEventListener("click", (e: Event) => {

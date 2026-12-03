@@ -31,6 +31,7 @@ const zhCN: Record<string, string> = {
   "Open the chat in the side pane first.": "请先在侧边栏打开对话。",
   "The note editor is not open.": "笔记编辑器未打开。",
   "Not in library": "不在文献库中",
+  Web: "网页",
   "Web search provider": "网页搜索服务",
   "AnySearch API key (optional)": "AnySearch API 密钥（可选）",
   "Test search (sends a public query)": "测试搜索（发送公开查询）",
@@ -175,7 +176,8 @@ const zhCN: Record<string, string> = {
   "Expand sidebar": "展开侧边栏",
   "Collapse sidebar": "折叠侧边栏",
   "Refresh web history": "刷新网页对话历史",
-  "Drag to resize chat sidebar": "拖动以调整对话侧边栏大小",
+  "Drag to resize. Drag farther left to hide chat history.":
+    "拖动以调整宽度。继续向左拖动可隐藏对话历史。",
   "Resize chat sidebar": "调整对话侧边栏大小",
   Orphan: "孤立对话",
   "Switch to paper chat": "切换到论文对话",

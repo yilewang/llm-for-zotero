@@ -12,6 +12,7 @@ export type StandaloneSidebarView = {
   panel: HTMLDivElement;
   header: HTMLDivElement;
   primaryNavigation: HTMLElement;
+  headerControls: HTMLDivElement;
   /**
    * Reserved box the platform draws its native window controls into once the
    * document opts out of the native title bar. Empty and hidden otherwise.
@@ -117,6 +118,7 @@ function createNavRow(
 export function createStandaloneSidebarView(
   doc: Document,
   translate: (value: string) => string,
+  modeSwitch: HTMLElement | null,
 ): StandaloneSidebarView {
   const root = createHtmlElement(doc, "aside", "llm-standalone-sidebar");
   root.setAttribute("aria-label", translate("Standalone navigation"));
@@ -134,7 +136,14 @@ export function createStandaloneSidebarView(
   );
   toggleButton.type = "button";
   toggleButton.setAttribute("aria-controls", panel.id);
-  header.append(windowButtons, toggleButton);
+  const headerControls = createHtmlElement(
+    doc,
+    "div",
+    "llm-standalone-sidebar-header-controls",
+  );
+  headerControls.append(windowButtons, toggleButton);
+  if (modeSwitch) headerControls.append(modeSwitch);
+  header.append(headerControls);
 
   const primaryNavigation = createHtmlElement(
     doc,
@@ -357,7 +366,10 @@ export function createStandaloneSidebarView(
     "llm-standalone-sidebar-resizer",
   );
   resizeHandle.tabIndex = 0;
-  resizeHandle.title = translate("Drag to resize chat sidebar");
+  resizeHandle.title = translate(
+    "Drag to resize. Drag farther left to hide chat history.",
+  );
+  resizeHandle.setAttribute("aria-controls", panel.id);
   resizeHandle.setAttribute("role", "separator");
   resizeHandle.setAttribute("aria-orientation", "vertical");
   resizeHandle.setAttribute("aria-label", translate("Resize chat sidebar"));
@@ -367,6 +379,7 @@ export function createStandaloneSidebarView(
     root,
     panel,
     header,
+    headerControls,
     primaryNavigation,
     windowButtons,
     toggleButton,
@@ -423,6 +436,9 @@ export function setStandaloneSidebarState(
   state: StandaloneSidebarState,
 ): void {
   const expanded = state === "expanded";
+  const focused = view.root.ownerDocument.activeElement;
+  const focusToggle =
+    focused === view.toggleButton || (!expanded && view.root.contains(focused));
   view.root.dataset.sidebarState = state;
   view.toggleButton.title = view.translate(
     expanded ? "Collapse sidebar" : "Expand sidebar",
@@ -431,6 +447,7 @@ export function setStandaloneSidebarState(
   placeWindowChrome(view, expanded);
   // A flyout belongs to one collapsed moment; any state change ends it.
   setStandaloneSidebarFlyoutOpen(view, false);
+  if (focusToggle) view.toggleButton.focus({ preventScroll: true });
 }
 
 /**
@@ -464,6 +481,7 @@ export function setStandaloneSidebarFlyoutOpen(
   open: boolean,
 ): void {
   view.root.dataset.sidebarFlyout = open ? "open" : "closed";
+  view.panel.inert = view.root.dataset.sidebarState === "collapsed" && !open;
   view.toggleButton.setAttribute(
     "aria-expanded",
     String(view.root.dataset.sidebarState === "expanded" || open),
@@ -478,10 +496,9 @@ function placeWindowChrome(
     view.followerChromeHost.prepend(view.windowButtons);
     return;
   }
-  const host = !expanded && view.collapsedChromeHost;
-  if (!host) {
-    view.header.append(view.windowButtons, view.toggleButton);
-    return;
+  const host = expanded ? null : view.collapsedChromeHost;
+  const controls = host ?? view.headerControls;
+  if (view.toggleButton.parentElement !== controls) {
+    controls.prepend(view.windowButtons, view.toggleButton);
   }
-  host.prepend(view.windowButtons, view.toggleButton);
 }

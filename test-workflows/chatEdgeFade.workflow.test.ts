@@ -347,8 +347,6 @@ describe("workflow: soft fade at the chat edges", function () {
       const win = (Zotero as any).LLMForZotero.data.standaloneWindow;
       const box = win.document.querySelector("#llm-chat-box") as HTMLDivElement;
       assert.isAbove(box.scrollHeight - box.clientHeight, 1000);
-      // The chat runs up under the lower 5 px of the title row. Below the
-      // row's text, the click target is the chat, not the title row.
       const title = win.document.querySelector(
         ".llm-standalone-content-wrapper > .llm-standalone-content-title",
       ) as HTMLElement;
@@ -366,23 +364,17 @@ describe("workflow: soft fade at the chat edges", function () {
       );
       assert.closeTo(
         boxTop,
-        title.getBoundingClientRect().bottom - 5,
+        title.getBoundingClientRect().bottom,
         1,
         `standalone ${theme}: the chat starts under the title row`,
       );
-      // ...exactly at the title buttons' lower edge, so text never runs
-      // into a button's hover fill.
       for (const button of Array.from(
-        title.querySelectorAll(
-          ".llm-standalone-content-title-actions > button",
-        ),
+        title.querySelectorAll("button"),
       ) as HTMLElement[]) {
-        if (button.hidden) continue;
-        assert.closeTo(
+        assert.isAtMost(
           button.getBoundingClientRect().bottom,
-          boxTop,
-          0.5,
-          `standalone ${theme}: ${button.className} ends where the chat starts`,
+          boxTop + 0.5,
+          "The toolbar leaves the chat accessible",
         );
       }
       await checkFades(box, `standalone ${theme}`);

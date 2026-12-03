@@ -3816,7 +3816,7 @@ async function waitForStandaloneReady(): Promise<Document> {
     const doc = win?.document;
     const root = doc?.getElementById("llmforzotero-standalone-chat-root");
     const paperTab = doc?.querySelector(
-      ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+      "#llm-standalone-mode-switch > button[data-tab='paper']",
     );
     const panelRoot = doc?.querySelector(".llm-standalone-content #llm-main");
     if (doc && root && paperTab && panelRoot) {
@@ -3831,13 +3831,13 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
   const win = getStandaloneWindowForTest();
   const doc = win?.document || null;
   const activeTab = doc?.querySelector(
-    ".llm-standalone-tab-row .llm-standalone-tab.active",
+    "#llm-standalone-mode-switch > button.active",
   ) as HTMLElement | null;
   const paperTab = doc?.querySelector(
-    ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+    "#llm-standalone-mode-switch > button[data-tab='paper']",
   ) as HTMLElement | null;
   const openTab = doc?.querySelector(
-    ".llm-standalone-tab-row .llm-standalone-tab[data-tab='open']",
+    "#llm-standalone-mode-switch > button[data-tab='open']",
   ) as HTMLElement | null;
   const contentArea = doc?.querySelector(
     ".llm-standalone-content",
@@ -3869,15 +3869,6 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
   const tabRow = doc?.querySelector(
     ".llm-standalone-tab-row",
   ) as HTMLElement | null;
-  const newChatAction = doc?.querySelector(
-    '[data-sidebar-action="new-chat"]',
-  ) as HTMLElement | null;
-  const newChatLabel = newChatAction?.querySelector(
-    ".llm-standalone-nav-label",
-  ) as HTMLElement | null;
-  const contentTitleRow = doc?.querySelector(
-    ".llm-standalone-content-title",
-  ) as HTMLElement | null;
   const chatBox = contentArea?.querySelector(
     "#llm-chat-box",
   ) as HTMLElement | null;
@@ -3906,11 +3897,11 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
     return rect.height > 0 ? rect.top + rect.height / 2 : centerY(element);
   };
   const toolbarCenters = [centerY(sidebarHeader), centerY(tabRow)];
-  const titleCenters = [centerY(newChatAction), centerY(contentTitleRow)];
+  const titleCenters = [centerY(activeTab), centerY(titleEl)];
   // The header carries no text of its own any more, so the collapse toggle is
   // what has to share a centreline with the tabs beside it.
   const toolbarControlCenters = [centerY(collapseToggle), centerY(activeTab)];
-  const titleTextCenters = [textCenterY(newChatLabel), textCenterY(titleEl)];
+  const titleTextCenters = [textCenterY(activeTab), textCenterY(titleEl)];
   const centerDelta = (centers: Array<number | null>): number | undefined => {
     if (centers.some((value) => value === null)) return undefined;
     return Math.abs((centers[0] as number) - (centers[1] as number));
@@ -4108,7 +4099,7 @@ async function clickStandaloneTab(
   assertWorkflowTestEnabled();
   const doc = await waitForStandaloneReady();
   const button = doc.querySelector(
-    `.llm-standalone-tab-row .llm-standalone-tab[data-tab='${tab}']`,
+    `#llm-standalone-mode-switch > button[data-tab='${tab}']`,
   ) as HTMLButtonElement | null;
   if (!button) throw new Error(`Standalone ${tab} tab was not rendered`);
   button.click();
@@ -5140,7 +5131,7 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
         sideFontScales: queryAll(column, "#llm-main").map(mainScale),
         mainTabs: segmentedMetrics(
           win,
-          query(doc, ".llm-standalone-tab-row .llm-standalone-tab-group"),
+          query(doc, "#llm-standalone-mode-switch"),
         ),
         browserTabs: (() => {
           const strip = query(column, ".llm-standalone-side-panel-tabs");
@@ -5176,17 +5167,16 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
               query(
                 doc,
                 ".llm-standalone-tab-row .llm-standalone-tab-group",
-              )?.getBoundingClientRect().top ?? 0,
+              )?.getBoundingClientRect().top ?? null,
             centres: {
               tabRow: middle(query(doc, ".llm-standalone-tab-row")) ?? 0,
               toggle: middle(toggle) ?? 0,
-              mainSwitch:
-                middle(
-                  query(
-                    doc,
-                    ".llm-standalone-tab-row .llm-standalone-tab-group",
-                  ),
-                ) ?? 0,
+              mainSwitch: middle(
+                query(
+                  doc,
+                  ".llm-standalone-tab-row > #llm-standalone-mode-switch",
+                ),
+              ),
               strip: middle(bar) ?? 0,
               newTabButton:
                 middle(

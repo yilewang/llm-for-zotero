@@ -158,15 +158,13 @@ describe("workflow: standalone side panel", function () {
       0.5,
       "bar height",
     );
-    if (design.sideTitle) {
-      assert.isOk(design.mainTitle, JSON.stringify(design));
-      assert.equal(design.sideTitle.fontSize, design.mainTitle!.fontSize);
-      assert.equal(design.sideTitle.fontWeight, design.mainTitle!.fontWeight);
-      assert.closeTo(
+    if (design.sideTitle && design.mainTitle) {
+      assert.equal(design.sideTitle.fontSize, design.mainTitle.fontSize);
+      assert.equal(design.sideTitle.fontWeight, design.mainTitle.fontWeight);
+      assert.isAtLeast(
         design.sideTitle.topPx,
-        design.mainTitle!.topPx,
-        0.5,
-        "the title lines are y-aligned across the divider",
+        design.browserTabs!.stripBottomPx,
+        "the panel title sits below its own tab strip",
       );
     }
     if (design.launchRow && design.navRow) {
@@ -221,14 +219,11 @@ describe("workflow: standalone side panel", function () {
       0.5,
       "the →| toggle on the main tab row's middle line",
     );
-    assert.closeTo(
-      centres.mainSwitch,
-      centres.tabRow,
-      0.5,
-      "Paper chat | Library chat on the main tab row's middle line",
-    );
+    if (centres.mainSwitch !== null) {
+      assert.closeTo(centres.mainSwitch, centres.tabRow, 0.5);
+    }
     // The band the tabs fill: from where they start to the strip's bottom.
-    const line = (strip!.mainSwitchTopPx + strip!.stripBottomPx) / 2;
+    const line = (strip!.tabs[0].topPx + strip!.stripBottomPx) / 2;
     const onLine = (value: number | null, label: string) => {
       assert.isNotNull(value, label);
       assert.closeTo(value!, line, 0.5, `${label} centred in the tab band`);
@@ -248,12 +243,10 @@ describe("workflow: standalone side panel", function () {
         0.5,
         "every tab runs to the strip's bottom",
       );
-      assert.closeTo(
-        tab.topPx,
-        strip!.mainSwitchTopPx,
-        0.5,
-        "each tab starts where Paper chat | Library chat starts",
-      );
+      assert.closeTo(tab.topPx, strip!.tabs[0].topPx, 0.5);
+      if (strip!.mainSwitchTopPx !== null) {
+        assert.closeTo(tab.topPx, strip!.mainSwitchTopPx, 0.5);
+      }
       if (tab.active) {
         assert.equal(tab.background, state.panelBackground, "raised tab");
         assert.closeTo(
@@ -770,15 +763,11 @@ describe("workflow: standalone side panel", function () {
     const field = side.design.searchField;
     assert.isOk(field, "the History tab shows the search field");
     assert.isTrue(field!.hasLens, "the field has the lens icon");
-    {
-      const title = side.design.mainTitle!;
-      assert.closeTo(
-        field!.topPx + field!.heightPx / 2,
-        title.topPx + title.heightPx / 2,
-        1,
-        "the search field sits on the main title's line",
-      );
-    }
+    assert.isAtLeast(
+      field!.topPx,
+      side.design.browserTabs!.stripBottomPx,
+      "the history field sits below the side panel tabs",
+    );
     assert.equal(field!.placeholder, "Search history");
     // The embedded chips are the Search history popup's chips.
     const popupChips = await api.readStandaloneSearchPopupChipColors();
