@@ -999,6 +999,20 @@ describe("workflow: standalone side panel", function () {
     const firstSideTab = side.activeTab!;
     const firstSideKey = side.sideChat!.conversationKey;
 
+    // A finished side answer can be handed off with More closed.
+    const handoff = standaloneWin()!.document.querySelector<HTMLElement>(
+      ".llm-standalone-side-panel-chat:not([hidden]) .llm-message-action-send-main",
+    );
+    assert.isTrue(
+      handoff?.parentElement?.classList.contains("llm-message-actions"),
+    );
+    assert.isAbove(handoff!.getBoundingClientRect().width, 0);
+    assert.exists(
+      handoff!.parentElement!.querySelector(
+        ".llm-message-actions-overflow .llm-message-action-note",
+      ),
+    );
+
     // Send to main chat adds the side answer to the main chat.
     side = await api.clickStandaloneChatMessageAction(
       "sidechat",
