@@ -392,6 +392,7 @@ function appendAgentActivityDisclosure(params: {
   const details =
     mounted || (doc.createElement("details") as HTMLDetailsElement);
   details.className = "llm-agent-activity-details";
+  details.toggleAttribute("data-working", working);
   details.open = params.forceOpen === true || state.open;
 
   const summary =
@@ -6142,7 +6143,7 @@ function renderAgentTraceStageShell(
 ): HTMLElement {
   const expandable = item.children.length > 0;
   const node = doc.createElement(expandable ? "details" : "div") as HTMLElement;
-  node.className = `llm-agent-process-stage${
+  node.className = `llm-trace-step llm-agent-process-stage${
     expandable ? " llm-agent-process-stage-expandable" : ""
   }`;
   node.setAttribute("data-stage", item.stage);
@@ -7055,8 +7056,6 @@ function updateReasoningText(target: HTMLElement, rawNext: string): void {
 
 /** Trace text that is the answer, drawn like the answer in the bubble. */
 const INLINE_ANSWER_CLASS = "llm-agent-inline-answer";
-/** A step list whose answer-look messages reach the answer's left edge. */
-const FLUSH_LIST_CLASS = "llm-agent-activity-list-flush";
 
 /**
  * A row's signature: the item itself, except where the projection shares a
@@ -7455,7 +7454,7 @@ export function renderAgentTrace({
 
       if (itemEntry.type === "reasoning") {
         const details = doc.createElement("details") as HTMLDetailsElement;
-        details.className = "llm-agent-reasoning";
+        details.className = "llm-trace-step llm-agent-reasoning";
         const expansionKey = `${runId}:${itemEntry.key}`;
         details.open = Boolean(agentReasoningExpandedCache.get(expansionKey));
 
@@ -7519,7 +7518,7 @@ export function renderAgentTrace({
       const actionWrap = doc.createElement(
         isExpandable ? "details" : "div",
       ) as HTMLElement;
-      actionWrap.className = `llm-agent-process-action${
+      actionWrap.className = `llm-trace-step llm-agent-process-action${
         isExpandable ? " llm-agent-process-action-expandable" : ""
       }`;
       if (itemEntry.workCategory) {
@@ -7602,12 +7601,6 @@ export function renderAgentTrace({
       cursor = next;
     }
   };
-  // Codex agent messages sit at the answer's left edge: the list drops its
-  // indent and each step row draws its own piece of the rail.
-  list.classList.toggle(
-    FLUSH_LIST_CLASS,
-    processItems.some((item) => item.type === "message" && item.agentMessage),
-  );
   renderTraceItemsInto(list, processItems, "");
   if (!answerPlaced) {
     view.answerHost?.remove();

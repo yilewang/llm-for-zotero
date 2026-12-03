@@ -500,7 +500,7 @@ describe("workflow: an open note joins the chats beside it", function () {
     fixture = standalone;
     const opened = await api.openStandaloneForItem(standalone.noteItemId);
     try {
-      assert.equal(opened.paperTabText, "Paper chat");
+      assert.equal(opened.paperTabText, "Paper");
       assert.equal(opened.conversationKind, "global");
       assertKey("upstream", "global", opened.conversationKey);
       assert.include(

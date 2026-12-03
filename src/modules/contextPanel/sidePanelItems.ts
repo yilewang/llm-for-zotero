@@ -11,6 +11,7 @@
  * its target.
  */
 
+import { resolveRealPath } from "../../utils/geckoFs";
 import { t } from "../../utils/i18n";
 
 export type SidePanelItemKind =
@@ -18,6 +19,8 @@ export type SidePanelItemKind =
   | "svg"
   | "html"
   | "code"
+  | "table"
+  | "equation"
   | "plan"
   | "figure"
   | "file";
@@ -78,6 +81,8 @@ export const SIDE_PANEL_ITEM_KINDS: readonly SidePanelItemKind[] = [
   "svg",
   "html",
   "code",
+  "table",
+  "equation",
   "plan",
   "figure",
   "file",
@@ -152,6 +157,10 @@ export function resolveSidePanelItemIdentity(
 ): { messageIndex: number; itemKey: string } {
   const source = findSourceMessage(request.element);
   const messageIndex = source ? source.messageIndex : -1;
+  if (!source && request.kind === "file" && request.filePath) {
+    const path = resolveRealPath(request.filePath) || request.filePath;
+    return { messageIndex, itemKey: "local-file:" + path };
+  }
   const ordinal =
     source && request.element
       ? findItemOrdinal(source.wrapper, request.element, request.kind)
@@ -196,6 +205,10 @@ export function resolveItemTabTitle(
       return own || translate("HTML page");
     case "code":
       return own || String(request.lang || "").trim() || translate("Code");
+    case "table":
+      return own || translate("Table");
+    case "equation":
+      return own || translate("Equation");
     case "plan":
       return own || translate("Document");
     case "figure":

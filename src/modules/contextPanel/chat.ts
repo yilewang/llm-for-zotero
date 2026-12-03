@@ -10976,7 +10976,8 @@ function renderChatForPanel(
   // to it or starts an edit; display toggles, copy, note, and expand stay.
   const readOnly = panelExtensions?.readOnly === true;
   // A side chat's turns are in memory only: no inline edit, retry, or fork.
-  const turnRewriteDisabled = readOnly || panelExtensions?.sideChat === true;
+  const sideChat = panelExtensions?.sideChat === true;
+  const turnRewriteDisabled = readOnly || sideChat;
   const extraAssistantActions = panelExtensions?.extraAssistantActions || [];
   setPromptMenuTarget(body, null);
   const paperContextDisplayCache: PaperContextDisplayCache = new Map();
@@ -12644,6 +12645,9 @@ function renderChatForPanel(
       const actions = doc.createElement("div") as HTMLDivElement;
       actions.className = "llm-message-actions";
 
+      const overflow = doc.createElement("span") as HTMLSpanElement;
+      overflow.className = "llm-message-actions-overflow";
+
       if (
         !turnRewriteDisabled &&
         index === latestAssistantIndex &&
@@ -12676,7 +12680,7 @@ function renderChatForPanel(
         appendMessageMetaActionButton({
           body,
           doc,
-          actions,
+          actions: sideChat ? overflow : actions,
           className: "llm-message-action-note",
           title: "Save as note",
           responseAction: "note",
@@ -12687,9 +12691,6 @@ function renderChatForPanel(
         });
       }
 
-      // Fork, delete, extras, and expand sit behind a "more" button.
-      const overflow = doc.createElement("span") as HTMLSpanElement;
-      overflow.className = "llm-message-actions-overflow";
       const canShowForkAction =
         !readOnly &&
         actionUserTimestamp > 0 &&
@@ -12736,11 +12737,11 @@ function renderChatForPanel(
               timestamp: actionAssistantTimestamp,
             }
           : null;
-      // Extra actions go before the expand button.
+      // The side chat's handoff takes the note button's place on the footer.
       if (extraAssistantActions.length && extraActionInfo) {
         appendExtraAssistantActionButtons({
           doc,
-          actions: overflow,
+          actions: sideChat ? actions : overflow,
           extraActions: extraAssistantActions,
           info: extraActionInfo,
         });
