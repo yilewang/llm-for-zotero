@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { defineConfig } from "zotero-plugin-scaffold";
 import pkg from "./package.json";
 import { writeClaudeBridgeNotices } from "./scripts/claude-bridge-notices.mjs";
+import { findPrefClassificationProblems } from "./scripts/check-pref-classification";
 import { writeVendorAssets } from "./scripts/vendor-assets.mjs";
 import { patchGeneratedFileTracker } from "./scripts/workflow-test-file-tracker.mjs";
 import { patchGeneratedWorkflowTestReporter } from "./scripts/workflow-test-reporter.mjs";
@@ -44,6 +45,15 @@ export default defineConfig({
 
   build: {
     hooks: {
+      // Every preference needs a sync class before anything is built.
+      "build:init": () => {
+        const problems = findPrefClassificationProblems(process.cwd());
+        if (problems.length) {
+          throw new Error(
+            `Preferences without a sync class in src/services/sync/prefClassification.ts:\n  - ${problems.join("\n  - ")}`,
+          );
+        }
+      },
       // Runs once the files under addon/ are copied to the build folder.
       "build:copyAssets": async (ctx) => {
         await writeVendorAssets(join(ctx.dist, "addon/content/vendor"));

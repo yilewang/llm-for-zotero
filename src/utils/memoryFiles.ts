@@ -39,8 +39,11 @@ export const MEMORY_FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
   library: "Library wiki",
 };
 
-/** Who made a change, as the Memory card and the chat note say it. */
-export type MemoryEditSource = "user" | "agent" | "refresh" | "undo";
+/**
+ * Who made a change, as the Memory card and the chat note say it. "sync" is
+ * a change that came from another computer.
+ */
+export type MemoryEditSource = "user" | "agent" | "refresh" | "undo" | "sync";
 
 export type MemoryVersion = {
   id: string;
@@ -48,6 +51,8 @@ export type MemoryVersion = {
   /** When the change happened (file modification time, or the save). */
   at: number;
   source: MemoryEditSource;
+  /** For "sync": the computer the change came from. */
+  computer?: string;
   before: string;
   after: string;
 };
@@ -223,6 +228,7 @@ export function writeMemoryFile(
   id: MemoryFileId,
   text: string,
   source: MemoryEditSource,
+  computer?: string,
 ): Promise<MemoryVersion | null> {
   return serialized(async () => {
     const path = memoryFilePath(id);
@@ -251,6 +257,7 @@ export function writeMemoryFile(
       file: id,
       at,
       source,
+      ...(computer ? { computer } : {}),
       before: current,
       after: text,
     };
@@ -261,6 +268,54 @@ export function writeMemoryFile(
     notifyMemoryChanged();
     return version;
   });
+}
+
+/**
+ * Keeps another computer's text that lost to this computer's newer edit,
+ * as a history entry: undoing it brings that text back. The file itself is
+ * not changed.
+ */
+export function recordMemoryTextFromAnotherComputer(
+  id: MemoryFileId,
+  text: string,
+  at: number,
+  computer: string,
+): Promise<void> {
+  return serialized(async () => {
+    const path = memoryFilePath(id);
+    if (!path) return;
+    const index = await loadHistory();
+    const current = (await readText(path)) ?? "";
+    if (current === text) return;
+    index.versions.push({
+      id: newVersionId(at),
+      file: id,
+      at,
+      source: "sync",
+      computer,
+      before: text,
+      after: current,
+    });
+    await saveHistory(index);
+    notifyMemoryChanged();
+  });
+}
+
+/** When a file last changed, as its history knows it; 0 when it never did. */
+export async function getMemoryFileChangedAt(
+  id: MemoryFileId,
+): Promise<number> {
+  const versions = await listMemoryHistory(id);
+  if (versions[0]?.at) return versions[0].at;
+  // No recorded edit yet (written by hand): the file's own time.
+  const path = memoryFilePath(id);
+  const io = getIOUtils();
+  if (!path || !io?.stat) return 0;
+  try {
+    return Number((await io.stat(path)).lastModified) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 function recordUnrecorded(

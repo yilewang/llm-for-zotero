@@ -153,6 +153,8 @@ function whoLine(version: MemoryVersion | undefined): string {
       return `${t("Updated by the agent")} · ${when}`;
     case "undo":
       return `${t("Restored")} · ${when}`;
+    case "sync":
+      return `${t("From")} ${version.computer || t("another computer")} · ${when}`;
     default:
       return `${t("Last edited by you")} · ${when}`;
   }
