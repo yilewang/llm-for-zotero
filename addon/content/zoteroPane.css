@@ -8263,15 +8263,16 @@
 
 .llm-agent-activity-details > .llm-agent-activity-list {
   margin-top: 4px;
-  padding-left: 10px;
-  border-left: 1px solid
-    color-mix(in srgb, var(--stroke-secondary) 72%, transparent);
+  padding-inline-start: 11px;
 }
 
 .llm-agent-activity-list {
+  --trace-gap: 10px;
+  --trace-stroke: var(--stroke-secondary, rgba(128, 128, 128, 0.4));
+  --trace-icon-column: max(16px, var(--llm-fs-12, 12px));
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--trace-gap);
 }
 
 .llm-agent-pending-action-shell {
@@ -8496,62 +8497,84 @@
   color: var(--fill-primary);
 }
 
-/* Codex agent messages stay among the steps at the answer's left edge. The
-   list drops its rail and each step draws its own piece of it, reaching half
-   way into the 10px gap on each side so neighbouring steps join. */
+/* Agent commentary uses the answer's left edge. Within the activity,
+   each segment belongs to the preceding step and grows with its details. */
 .llm-agent-activity-details
-  > .llm-agent-activity-list.llm-agent-activity-list-flush {
-  padding-left: 11px;
-  border-left: 0;
+  > .llm-agent-activity-list
+  > .llm-agent-inline-answer {
+  margin-inline-start: -11px;
 }
 
-.llm-agent-activity-list-flush > .llm-agent-inline-answer {
-  margin-left: -11px;
+.llm-trace-step > .llm-at-row,
+.llm-trace-step > summary > .llm-at-row {
+  display: grid;
+  grid-template-columns: var(--trace-icon-column) minmax(0, 1fr);
 }
 
-.llm-agent-activity-list-flush > :not(.llm-agent-inline-answer) {
+.llm-trace-step .llm-at-row > :first-child {
+  justify-self: center;
+}
+
+.llm-trace-step > .llm-agent-reasoning-summary::before {
+  flex-basis: var(--trace-icon-column);
+  mask-size: 16px;
+}
+
+/* Tool details extend the line between peer icons. An expanded stage turns
+   toward its children instead, leaving the parent column clear below the elbow. */
+.llm-trace-step {
   position: relative;
+  --trace-line-x: calc(var(--trace-icon-column) / 2 - 0.5px);
+  --trace-line-top: max(16px, 1.4 * var(--llm-fs-11, 11px));
 }
 
-.llm-agent-activity-list-flush > :not(.llm-agent-inline-answer)::before {
+.llm-trace-step.llm-agent-reasoning {
+  margin-block: 0;
+  --trace-line-top: 20px;
+}
+
+.llm-trace-step
+  ~ :not(.llm-trace-step, .llm-agent-inline-answer):has(~ .llm-trace-step) {
+  --trace-line-x: calc(-0.5 * var(--trace-icon-column) - 6.5px);
+  --trace-line-top: 0px;
+  position: relative;
+  margin-block: 0;
+  margin-inline-start: calc(var(--trace-icon-column) + 6px);
+}
+
+.llm-agent-activity-list
+  > :is(.llm-trace-step, .llm-trace-step ~ *):has(~ .llm-trace-step):not(
+    .llm-agent-inline-answer,
+    :has(+ .llm-agent-inline-answer),
+    .llm-agent-process-stage[open]:has(
+        > .llm-agent-process-stage-body > .llm-trace-step
+      )
+  )::before {
   content: "";
   position: absolute;
-  left: -11px;
-  top: -5px;
-  bottom: -5px;
-  border-left: 1px solid
-    color-mix(in srgb, var(--stroke-secondary) 72%, transparent);
+  inset-inline-start: var(--trace-line-x);
+  top: var(--trace-line-top);
+  bottom: calc(-1 * var(--trace-gap));
+  width: 1px;
+  background: var(--trace-stroke);
   pointer-events: none;
 }
 
-.llm-agent-activity-list-flush
-  > :not(.llm-agent-inline-answer):first-child::before {
-  top: 0;
+@media (prefers-reduced-motion: no-preference) {
+  .llm-agent-activity-details[data-working]
+    .llm-trace-step:has(+ .llm-trace-step:last-child)::before {
+    transform-origin: top;
+    animation: llm-trace-connect 220ms ease-out;
+  }
 }
 
-.llm-agent-activity-list-flush
-  > :not(.llm-agent-inline-answer):last-child::before {
-  bottom: 0;
-}
-
-/* Steps with their own margins reach across them to the same rail. */
-.llm-agent-activity-list-flush > .llm-agent-reasoning::before {
-  top: -9px;
-  bottom: -7px;
-}
-
-.llm-agent-activity-list-flush > .llm-agent-reasoning:first-child::before {
-  top: -4px;
-}
-
-.llm-agent-activity-list-flush > .llm-agent-reasoning:last-child::before {
-  bottom: -2px;
-}
-
-.llm-agent-activity-list-flush > .llm-agent-image-artifacts::before {
-  left: -29px;
-  top: -3px;
-  bottom: -7px;
+@keyframes llm-trace-connect {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
 }
 
 .llm-agent-inline-text.llm-plan-document-lead {
@@ -8592,6 +8615,7 @@
 }
 
 .llm-agent-process-stage-summary {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -8605,9 +8629,24 @@
 
 .llm-agent-process-stage-body {
   margin-top: 6px;
-  padding-left: 10px;
-  border-left: 1px solid
-    color-mix(in srgb, var(--stroke-secondary) 72%, transparent);
+  padding-inline-start: calc(var(--trace-icon-column) + 6px);
+}
+
+/* Join the stage icon to the first indented step when its group opens. */
+.llm-agent-process-stage[open]:has(
+    > .llm-agent-process-stage-body > .llm-trace-step:first-child
+  )
+  > .llm-agent-process-stage-summary::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--trace-line-x);
+  top: var(--trace-line-top);
+  bottom: calc(-6px - 0.7 * var(--llm-fs-11, 11px));
+  width: var(--trace-icon-column);
+  border-inline-start: 1px solid var(--trace-stroke);
+  border-block-end: 1px solid var(--trace-stroke);
+  border-end-start-radius: 3px;
+  pointer-events: none;
 }
 
 .llm-agent-process-stage-label {
