@@ -22461,3 +22461,49 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   background: color-mix(in srgb, var(--llm-diff-add-fg) 24%, transparent);
   color: inherit;
 }
+
+/* ---- Sync join notice (start page) ----
+   Shown once, on a computer where sync is off but another computer's sync
+   data is in the library. Sits above the start-page title. */
+.llm-sync-join-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(100%, calc(315px * var(--llm-font-scale)));
+  margin: 0 0 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 10px;
+  background: var(--material-background, transparent);
+  font-size: var(--llm-fs-12, 12px);
+  line-height: 1.4;
+  text-align: start;
+  color: var(--fill-primary);
+}
+
+.llm-sync-join-notice-text {
+  color: var(--fill-secondary);
+}
+
+.llm-sync-join-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.llm-sync-join-notice-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fill-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.llm-sync-join-notice-actions button[data-primary="true"] {
+  border-color: var(--accent-green, #3aa76d);
+  background: var(--accent-green, #3aa76d);
+  color: #fff;
+}

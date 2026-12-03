@@ -621,6 +621,25 @@
           >MinerU</html:button
         >
         <html:button
+          data-pref-tab="sync"
+          type="button"
+          style="
+            flex: 1;
+            padding: 6px 0;
+            font-size: 12px;
+            font-weight: 500;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--fill-secondary, #888);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          "
+          >Sync</html:button
+        >
+        <html:button
           data-pref-tab="usage"
           type="button"
           style="
@@ -3010,108 +3029,58 @@
           </html:label>
 
           <html:div
+            id="__addonRef__-mineru-sync-pointer"
             style="
-              display: flex;
-              flex-direction: column;
-              gap: 8px;
-              padding: 10px 12px;
+              display: grid;
+              grid-template-columns: minmax(0, 1fr) auto;
+              gap: 2px 12px;
+              align-items: center;
+              padding: 8px 12px;
               border: 1px solid
                 var(--stroke-secondary, rgba(128, 128, 128, 0.25));
               border-radius: 6px;
             "
           >
-            <html:label
+            <html:span
               style="
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
                 font-weight: 600;
                 font-size: 12px;
                 color: var(--fill-primary, inherit);
               "
+              >Sync</html:span
             >
-              <html:input
-                id="__addonRef__-mineru-sync-enabled"
-                type="checkbox"
-              ></html:input>
-              Sync MinerU cache with Zotero file sync
-            </html:label>
+            <html:a
+              id="__addonRef__-mineru-sync-open"
+              style="
+                grid-row: 1 / span 2;
+                grid-column: 2;
+                font-size: 11px;
+                color: var(--color-accent, #2563eb);
+                cursor: pointer;
+              "
+              >Open sync settings</html:a
+            >
             <html:span
               style="
+                display: flex;
+                align-items: center;
+                gap: 6px;
                 font-size: 10.5px;
                 color: var(--fill-secondary, #888);
-                line-height: 1.45;
-                margin-left: 26px;
               "
             >
-              Creates companion ZIP attachments for MinerU full.md,
-              manifest.json, content_list.json, and PDF figure crops. Requires
-              Zotero file sync or WebDAV.
-            </html:span>
-            <html:div
-              style="
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-                margin-left: 26px;
-              "
-            >
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 8px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:button
-                  id="__addonRef__-mineru-sync-prepare"
-                  type="button"
-                  style="
-                    padding: 4px 10px;
-                    font-size: 12px;
-                    font-weight: 500;
-                    white-space: nowrap;
-                    background: transparent;
-                    color: var(--fill-primary, inherit);
-                    border: 1px solid
-                      var(--stroke-secondary, rgba(128, 128, 128, 0.45));
-                    border-radius: 5px;
-                    cursor: pointer;
-                  "
-                >
-                  Sync existing MinerU caches now
-                </html:button>
-                <html:button
-                  id="__addonRef__-mineru-sync-clean"
-                  type="button"
-                  style="
-                    padding: 4px 10px;
-                    font-size: 12px;
-                    font-weight: 500;
-                    white-space: normal;
-                    max-width: 280px;
-                    text-align: center;
-                    background: transparent;
-                    color: #dc2626;
-                    border: 1px solid #dc2626;
-                    border-radius: 5px;
-                    cursor: pointer;
-                  "
-                >
-                  Delete synced MinerU packages
-                </html:button>
-              </html:div>
               <html:span
-                id="__addonRef__-mineru-sync-status"
+                id="__addonRef__-mineru-sync-dot"
                 style="
-                  font-size: 11.5px;
-                  display: none;
-                  color: var(--fill-secondary, #888);
-                  line-height: 1.35;
+                  flex: none;
+                  width: 6px;
+                  height: 6px;
+                  border-radius: 50%;
+                  background: var(--fill-secondary, #9aa1a9);
                 "
               ></html:span>
-            </html:div>
+              <html:span id="__addonRef__-mineru-sync-summary"></html:span>
+            </html:span>
           </html:div>
 
           <html:div
@@ -4127,7 +4096,20 @@
         </html:div>
       </html:div>
 
-      <!-- ═══ Tab 5: Usage ═══ -->
+      <!-- ═══ Tab 5: Sync ═══ -->
+      <html:div
+        id="__addonRef__-pref-panel-sync"
+        class="llm-pref-panel"
+        data-pref-panel="sync"
+        style="display: none; flex-direction: column"
+      >
+        <html:div
+          id="__addonRef__-sync-root"
+          style="display: flex; flex-direction: column; gap: 14px"
+        ></html:div>
+      </html:div>
+
+      <!-- ═══ Tab 6: Usage ═══ -->
       <html:div
         id="__addonRef__-pref-panel-usage"
         class="llm-pref-fields llm-pref-panel"
