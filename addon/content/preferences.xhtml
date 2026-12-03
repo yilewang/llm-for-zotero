@@ -687,6 +687,48 @@
           >
         </html:div>
 
+        <html:div style="display: flex; flex-direction: column; gap: 4px">
+          <html:label
+            for="__addonRef__-standalone-shortcut"
+            style="font-weight: 600; font-size: 12px"
+            >Shortcut to open the standalone window</html:label
+          >
+          <html:div style="display: flex; align-items: center; gap: 6px">
+            <html:input
+              id="__addonRef__-standalone-shortcut"
+              type="text"
+              readonly="true"
+              style="
+                width: 220px;
+                padding: 4px 8px;
+                font-size: 12px;
+                border-radius: 6px;
+                cursor: pointer;
+              "
+            ></html:input>
+            <html:button
+              id="__addonRef__-standalone-shortcut-reset"
+              type="button"
+              style="padding: 4px 10px; font-size: 12px; border-radius: 6px"
+              >Reset</html:button
+            >
+            <html:button
+              id="__addonRef__-standalone-shortcut-clear"
+              type="button"
+              style="padding: 4px 10px; font-size: 12px; border-radius: 6px"
+              >Turn off</html:button
+            >
+          </html:div>
+          <html:span
+            id="__addonRef__-standalone-shortcut-hint"
+            style="font-size: 11px; color: var(--fill-secondary, #888)"
+            >Click the box, then press the keys you want. Use Ctrl, Alt or Cmd
+            with a letter or number, or an F key. If the shortcut does nothing,
+            your system or input method may already use it (common with
+            Ctrl+Shift+L on Linux), so pick another one.</html:span
+          >
+        </html:div>
+
         <!-- Memory card: User, AGENTS.md and Library (memoryPanel.ts). -->
         <html:div id="__addonRef__-memory-root"></html:div>
 

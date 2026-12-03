@@ -1,6 +1,7 @@
 pref("enable", true);
 pref("logLevel", "warn");
 pref("sidebarLayout", "stacked");
+pref("standaloneShortcut", "Accel+Shift+L");
 pref("standaloneSidebarWidth", 220);
 pref("standalonePinnedPapers", "");
 pref("standaloneSidebarSectionOptions", "");

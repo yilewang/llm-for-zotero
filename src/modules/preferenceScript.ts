@@ -1,5 +1,6 @@
 import { bindMineruLocalPreferences } from "./mineruLocalPreferences";
 import { registerMemoryPreferencePanel } from "./preferences/memoryPanel";
+import { bindStandaloneShortcutPreference } from "./preferences/standaloneShortcutPreference";
 import { appLogger } from "../core/logging";
 import { createProviderRequestScope } from "../utils/providerTransport";
 import {
@@ -3457,6 +3458,8 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   rerender();
 
   // ── Global settings ────────────────────────────────────────────
+
+  bindStandaloneShortcutPreference(doc);
 
   if (popupAddTextEnabledInput) {
     const prefValue = Zotero.Prefs.get(

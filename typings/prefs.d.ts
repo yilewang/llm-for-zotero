@@ -10,6 +10,7 @@ declare namespace _ZoteroTypes {
       "enable": boolean;
       "logLevel": string;
       "sidebarLayout": string;
+      "standaloneShortcut": string;
       "standaloneSidebarWidth": number;
       "standalonePinnedPapers": string;
       "standaloneSidebarSectionOptions": string;
