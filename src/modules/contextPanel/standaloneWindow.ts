@@ -243,9 +243,11 @@ import { setStatus } from "./textUtils";
 import { getRegisteredConversationScope } from "../../shared/conversationRegistry";
 import {
   createStandaloneSidebarView,
+  measureStandaloneSidebarHeaderWidth,
   setStandaloneFollowerChromeHost,
   setStandaloneSidebarCollapsedChromeHost,
   setStandaloneSidebarFlyoutOpen,
+  setStandaloneSidebarHeaderFolded,
   setStandaloneSidebarMemoryEnabled,
   setStandaloneSidebarState,
 } from "./standaloneSidebarView";
@@ -2015,8 +2017,16 @@ function openChatWindowInstance(
         sidebarResizeHandle,
         {
           initialWidth: getStandaloneSidebarWidthPref(),
-          minimumWidthElement: linkedToReader
-            ? sidebarView.headerControls
+          controlRow: linkedToReader
+            ? {
+                element: sidebarView.headerControls,
+                foldedWidth: () =>
+                  measureStandaloneSidebarHeaderWidth(sidebarView, true),
+                fullWidth: () =>
+                  measureStandaloneSidebarHeaderWidth(sidebarView, false),
+                setFolded: (folded) =>
+                  setStandaloneSidebarHeaderFolded(sidebarView, folded),
+              }
             : undefined,
           onWidthCommit: setStandaloneSidebarWidthPref,
           onCollapse: linkedToReader

@@ -45,10 +45,7 @@ import {
   type ModelProviderGroup,
   type RuntimeModelEntry,
 } from "../../utils/modelProviders";
-import {
-  clampStandaloneSidebarPreferredWidth,
-  STANDALONE_SIDEBAR_DEFAULT_WIDTH_PX,
-} from "./standaloneWindowSizing";
+import { clampStandaloneSidebarPreferredWidth } from "./standaloneWindowSizing";
 import {
   parsePinnedPaperIDs,
   serializePinnedPaperIDs,
@@ -645,20 +642,32 @@ export function setSideReaderTextSizePref(value: number): number {
   return clamped;
 }
 
-export function getStandaloneSidebarWidthPref(): number {
-  const raw = getZoteroPrefs()?.get?.(
-    `${config.prefsPrefix}.${STANDALONE_SIDEBAR_WIDTH_PREF_KEY}`,
-    true,
-  );
-  if (typeof raw !== "number" && typeof raw !== "string") {
-    return STANDALONE_SIDEBAR_DEFAULT_WIDTH_PX;
+/**
+ * The History pane width the user chose, or undefined while they have not
+ * chosen one (the pref still holds its shipped default).
+ */
+export function getStandaloneSidebarWidthPref(): number | undefined {
+  const name = `${config.prefsPrefix}.${STANDALONE_SIDEBAR_WIDTH_PREF_KEY}`;
+  if (
+    typeof Services !== "undefined" &&
+    Services?.prefs?.prefHasUserValue &&
+    !Services.prefs.prefHasUserValue(name)
+  ) {
+    return undefined;
   }
+  const raw = getZoteroPrefs()?.get?.(name, true);
+  if (typeof raw !== "number" && typeof raw !== "string") return undefined;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) return STANDALONE_SIDEBAR_DEFAULT_WIDTH_PX;
+  if (!Number.isFinite(parsed)) return undefined;
   return clampStandaloneSidebarPreferredWidth(parsed);
 }
 
-export function setStandaloneSidebarWidthPref(value: number): void {
+/** Saves the user's History pane width; null goes back to the default. */
+export function setStandaloneSidebarWidthPref(value: number | null): void {
+  if (value === null) {
+    clearPref(STANDALONE_SIDEBAR_WIDTH_PREF_KEY);
+    return;
+  }
   getZoteroPrefs()?.set?.(
     `${config.prefsPrefix}.${STANDALONE_SIDEBAR_WIDTH_PREF_KEY}`,
     clampStandaloneSidebarPreferredWidth(value),

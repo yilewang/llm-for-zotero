@@ -14,6 +14,11 @@ export type StandaloneSidebarView = {
   primaryNavigation: HTMLElement;
   headerControls: HTMLDivElement;
   /**
+   * The Paper chat / Library chat switch in the header, if the window has
+   * one. A pane too narrow for both tabs folds it to the current chat.
+   */
+  modeSwitch: HTMLElement | null;
+  /**
    * Reserved box the platform draws its native window controls into once the
    * document opts out of the native title bar. Empty and hidden otherwise.
    */
@@ -380,6 +385,7 @@ export function createStandaloneSidebarView(
     panel,
     header,
     headerControls,
+    modeSwitch,
     primaryNavigation,
     windowButtons,
     toggleButton,
@@ -416,6 +422,37 @@ export function createStandaloneSidebarView(
   };
   setStandaloneSidebarState(view, "expanded");
   return view;
+}
+
+/**
+ * Width of the header's controls with the mode switch folded to the current
+ * chat or unfolded. Folded is the pane's minimum width; unfolded is the
+ * width below which the switch folds. Leaves the switch as it found it.
+ */
+export function measureStandaloneSidebarHeaderWidth(
+  view: StandaloneSidebarView,
+  folded: boolean,
+): number {
+  const switcher = view.modeSwitch;
+  const was = switcher?.dataset.folded;
+  if (switcher) switcher.dataset.folded = String(folded);
+  const width = Math.ceil(view.headerControls.getBoundingClientRect().width);
+  if (switcher) {
+    if (was === undefined) delete switcher.dataset.folded;
+    else switcher.dataset.folded = was;
+  }
+  return width;
+}
+
+/**
+ * Folds the mode switch to the current chat, or unfolds it. Folded, hovering
+ * the switch drops the other chat down beneath it (see the stylesheet).
+ */
+export function setStandaloneSidebarHeaderFolded(
+  view: StandaloneSidebarView,
+  folded: boolean,
+): void {
+  if (view.modeSwitch) view.modeSwitch.dataset.folded = String(folded);
 }
 
 /** Shows "On" or "Off" at the end of the Memory row. */

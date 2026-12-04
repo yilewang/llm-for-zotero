@@ -50,19 +50,35 @@ type StandaloneSidebarResizeOptions = {
   widthVariable?: string;
   /** Class on the container while dragging (default: the History pane's). */
   resizingClass?: string;
-  /** Width a double-click restores (default: the History pane's). */
+  /**
+   * Width a double-click restores (default: the History pane's), raised to
+   * fit the control row unfolded. Without an initialWidth the column
+   * follows this default until the user sizes it.
+   */
   defaultWidth?: number;
   /** Width other columns take from the container, read on every layout. */
   getReservedWidth?: () => number;
-  /** A naturally sized control row that must fit when the column is open. */
-  minimumWidthElement?: HTMLElement;
+  /**
+   * A control row that must fit while the column is open. Its size changes
+   * call for a new layout. It reports the narrowest width it can fold to
+   * and its unfolded width; after each layout it folds when the column is
+   * narrower than that unfolded width.
+   */
+  controlRow?: {
+    element: HTMLElement;
+    foldedWidth: () => number;
+    /** Width the row takes unfolded; the default width is at least this. */
+    fullWidth: () => number;
+    setFolded: (folded: boolean) => void;
+  };
   initialWidth?: number;
   minWidth?: number;
   maxWidth?: number;
   minContentWidth?: number;
   separatorWidth?: number;
   keyboardStep?: number;
-  onWidthCommit?: (width: number) => void;
+  /** A width the user chose; null when they went back to the default. */
+  onWidthCommit?: (width: number | null) => void;
   onCollapse?: () => void;
 };
 
@@ -192,12 +208,19 @@ export function installStandaloneColumnResizeBehavior(
     minWidth,
     maxWidth,
   );
+  // True until the user sizes the column: it then keeps the default width,
+  // which grows with the control row (a larger font, a longer name).
+  let followsDefault = options.initialWidth === undefined;
+  // The control row's unfolded width, read while the column is open (a
+  // closed column lends part of the row to the toolbar).
+  let controlRowFullWidth = 0;
   let renderedWidth = preferredWidth;
   let effectiveMaxWidth = maxWidth;
   let activeDrag: {
     startScreenX: number;
     startWidth: number;
     startPreferredWidth: number;
+    startFollowsDefault: boolean;
     moved: boolean;
   } | null = null;
   let pendingDragScreenX: number | null = null;
@@ -206,15 +229,21 @@ export function installStandaloneColumnResizeBehavior(
   let effectiveMinWidth = minWidth;
   const measureLayout = (requestedWidth: number) => {
     // Only the expanded header contains the full set of controls.
-    const controls = options.minimumWidthElement;
+    const controls = options.controlRow;
     if (
       controls &&
       sidebarPanel.parentElement?.dataset.sidebarState === "expanded"
     ) {
-      effectiveMinWidth = Math.max(
+      effectiveMinWidth = Math.max(minWidth, controls.foldedWidth());
+      controlRowFullWidth = controls.fullWidth();
+    }
+    if (followsDefault) {
+      preferredWidth = clampStandaloneSidebarPreferredWidth(
+        Math.max(defaultWidth, controlRowFullWidth),
         minWidth,
-        Math.ceil(controls.getBoundingClientRect().width),
+        maxWidth,
       );
+      requestedWidth = preferredWidth;
     }
     // Negative: room the window is about to gain (a pending resize).
     const reservedWidth = finiteNumber(options.getReservedWidth?.()) ?? 0;
@@ -237,6 +266,7 @@ export function installStandaloneColumnResizeBehavior(
     effectiveMaxWidth = layout.effectiveMaxWidth;
     // The layout sidebar and its floating panel inherit the same saved width.
     container.style.setProperty(widthVariable, `${renderedWidth}px`);
+    options.controlRow?.setFolded(controlRowFullWidth > renderedWidth);
     separator.setAttribute("aria-valuemin", `${effectiveMinWidth}`);
     separator.setAttribute("aria-valuemax", `${effectiveMaxWidth}`);
     separator.setAttribute("aria-valuenow", `${renderedWidth}`);
@@ -252,6 +282,7 @@ export function installStandaloneColumnResizeBehavior(
       minWidth,
       maxWidth,
     );
+    followsDefault = false;
     const layout = measureLayout(requestedWidth);
     preferredWidth = requestedWidth;
     applyLayout(layout);
@@ -288,6 +319,7 @@ export function installStandaloneColumnResizeBehavior(
       requestedWidth <= effectiveMinWidth - COLLAPSE_OVERSHOOT_PX
     ) {
       preferredWidth = activeDrag.startPreferredWidth;
+      followsDefault = activeDrag.startFollowsDefault;
       releaseDrag();
       options.onCollapse();
       renderPreferredWidth();
@@ -334,6 +366,7 @@ export function installStandaloneColumnResizeBehavior(
       startScreenX: event.screenX,
       startWidth: rect.width || renderedWidth,
       startPreferredWidth: preferredWidth,
+      startFollowsDefault: followsDefault,
       moved: false,
     };
     container.classList.add(resizingClass);
@@ -376,7 +409,9 @@ export function installStandaloneColumnResizeBehavior(
   };
 
   const onDoubleClick = (event: MouseEvent) => {
-    setUserPreferredWidth(defaultWidth, true);
+    followsDefault = true;
+    renderPreferredWidth();
+    options.onWidthCommit?.(null);
     event.preventDefault();
     event.stopPropagation();
   };
@@ -385,11 +420,10 @@ export function installStandaloneColumnResizeBehavior(
 
   const ResizeObserverCtor = (win as Window & typeof globalThis).ResizeObserver;
   const widthObserver =
-    options.minimumWidthElement && ResizeObserverCtor
+    options.controlRow && ResizeObserverCtor
       ? new ResizeObserverCtor(renderPreferredWidth)
       : null;
-  if (options.minimumWidthElement)
-    widthObserver?.observe(options.minimumWidthElement);
+  if (options.controlRow) widthObserver?.observe(options.controlRow.element);
   renderPreferredWidth();
   separator.addEventListener("mousedown", onMouseDown);
   separator.addEventListener("keydown", onKeyDown);

@@ -477,9 +477,15 @@ describe("workflow: standalone responsive chrome", function () {
         assert.isAtLeast(title.getBoundingClientRect().left, split.right - 0.5);
       }
 
-      for (const button of Array.from(
-        group.querySelectorAll("button"),
-      ) as HTMLButtonElement[]) {
+      // At the narrowest width the switch folds to the current chat; the
+      // other tab hides until hovered (see
+      // standaloneFoldedModeSwitch.workflow.test.ts).
+      for (const button of (
+        Array.from(group.querySelectorAll("button")) as HTMLButtonElement[]
+      ).filter(
+        (tab) =>
+          group.dataset.folded !== "true" || tab.classList.contains("active"),
+      )) {
         const range = doc.createRange();
         range.selectNodeContents(
           button.querySelector(".llm-header-mode-tab-label")!,

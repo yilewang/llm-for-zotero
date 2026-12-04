@@ -2903,6 +2903,65 @@
   max-width: none;
 }
 
+/* A History pane too narrow for both tabs folds the switch to the current
+   chat (the sidebar view sets data-folded). Both tabs share one grid cell,
+   so the switch keeps the width of the longer name; hovering or focusing it
+   drops the other chat down beneath, on the track's colour, like a menu. */
+.llm-standalone-tab-group[data-folded="true"] {
+  display: inline-grid;
+}
+
+.llm-standalone-tab-group[data-folded="true"] > .llm-standalone-tab {
+  grid-area: 1 / 1;
+  justify-content: flex-start;
+}
+
+.llm-standalone-tab-group[data-folded="true"]
+  > .llm-standalone-tab:not(.active) {
+  transform: translateY(calc(100% + var(--llm-tab-inset)));
+}
+
+/* Folded, every tab names its chat in full. */
+.llm-standalone-tab-group[data-folded="true"]
+  > .llm-standalone-tab:not(.active)
+  > .llm-header-mode-tab-label {
+  display: none;
+}
+
+.llm-standalone-tab-group[data-folded="true"]
+  > .llm-standalone-tab:not(.active)::after {
+  content: attr(aria-label);
+}
+
+.llm-standalone-tab-group[data-folded="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  bottom: calc(var(--llm-tab-inset) - 100%);
+  border-radius: inherit;
+  background: inherit;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.llm-standalone-tab-group[data-folded="true"]::before,
+.llm-standalone-tab-group[data-folded="true"]
+  > .llm-standalone-tab:not(.active) {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 0.12s,
+    visibility 0s 0.12s;
+}
+
+.llm-standalone-tab-group[data-folded="true"]:is(:hover, :focus-within)::before,
+.llm-standalone-tab-group[data-folded="true"]:is(:hover, :focus-within)
+  > .llm-standalone-tab:not(.active) {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.12s;
+}
+
 .llm-standalone-primary-nav {
   position: relative;
   display: flex;
