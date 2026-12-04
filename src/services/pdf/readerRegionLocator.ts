@@ -91,6 +91,47 @@ type PdfPageViewLike = {
   };
 };
 
+/**
+ * Zotero's sort key for an annotation at `pdfRect` (page | character offset
+ * | distance from the page's top), from the reader itself, as Zotero keys
+ * its own image annotations, so a saved screenshot sorts in reading order
+ * among the page's highlights and notes. `fallback` when the reader cannot
+ * say (no PDF view, or its page data does not load).
+ */
+async function readerSortIndex(
+  reader: unknown,
+  pageIndex: number,
+  pdfRect: number[],
+  fallback: () => string,
+): Promise<string> {
+  try {
+    const internal = unwrapWrappedJsObject(
+      (reader as { _internalReader?: unknown } | null)?._internalReader,
+    ) as { _primaryView?: unknown } | undefined;
+    const view = unwrapWrappedJsObject(internal?._primaryView) as
+      | {
+          _iframeWindow?: Window;
+          _ensureBasicPageData?: (pageIndex: number) => Promise<unknown>;
+          getAnnotationMeta?: (position: unknown) => { sortIndex?: unknown };
+        }
+      | undefined;
+    if (typeof view?.getAnnotationMeta !== "function") return fallback();
+    await view._ensureBasicPageData?.(pageIndex);
+    // Plain data recreated in the reader's realm, as its helpers expect.
+    const readerJSON = (
+      unwrapWrappedJsObject(view._iframeWindow) as Window | undefined
+    )?.JSON;
+    const position = { pageIndex, rects: [pdfRect] };
+    const meta = view.getAnnotationMeta(
+      readerJSON ? readerJSON.parse(JSON.stringify(position)) : position,
+    );
+    const sortIndex = String(meta?.sortIndex || "");
+    return /^\d{5}\|\d{6}\|\d{5}$/.test(sortIndex) ? sortIndex : fallback();
+  } catch {
+    return fallback();
+  }
+}
+
 function pad(value: number, width: number): string {
   return String(Math.max(0, Math.floor(value))).padStart(width, "0");
 }
@@ -100,11 +141,11 @@ function pad(value: number, width: number): string {
  * that page's PDF coordinates. Null when no page of the reader's PDF view
  * is under the box (another view, or no PDF view).
  */
-export function locateReaderRegion(
+export async function locateReaderRegion(
   reader: unknown,
   rect: ViewportRect,
   fromWin: Window,
-): ReaderRegionOnPage | null {
+): Promise<ReaderRegionOnPage | null> {
   const app = getPdfViewerApplication(reader);
   const viewer = unwrapWrappedJsObject(app?.pdfViewer) as
     | {
@@ -169,12 +210,13 @@ export function locateReaderRegion(
     ];
     if (pdfRect[2] - pdfRect[0] <= 0 || pdfRect[3] - pdfRect[1] <= 0)
       return { pageIndex, pageLabel, pdfRect: null, sortIndex: "" };
-    // Zotero's PDF sort key: page, distance from the page's top, left edge.
-    const sortIndex = [
-      pad(pageIndex, 5),
-      pad((viewBox[3] || 0) - pdfRect[3], 6),
-      pad(pdfRect[0] - (viewBox[0] || 0), 5),
-    ].join("|");
+    const sortIndex = await readerSortIndex(reader, pageIndex, pdfRect, () =>
+      [
+        pad(pageIndex, 5),
+        "000000",
+        pad((viewBox[3] || 0) - pdfRect[3], 5),
+      ].join("|"),
+    );
     return { pageIndex, pageLabel, pdfRect, sortIndex };
   }
   return null;
