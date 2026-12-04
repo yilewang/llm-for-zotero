@@ -91,6 +91,26 @@ describe("workflow: folded chat mode switch in a narrow History pane", function 
       assert.equal(group.dataset.folded, "true", "folded at the minimum");
       assert.isTrue(shown(tab("paper")), "the current chat shows");
       assert.isFalse(shown(tab("open")), "the other chat hides");
+
+      // Dragging re-measures the header every frame. Folded, that must not
+      // start the hidden tab's fade, or "Library chat" flickers while
+      // the divider moves.
+      for (const step of ["ArrowRight", "ArrowLeft", "ArrowRight"]) {
+        key(step);
+        await frame();
+        assert.equal(group.dataset.folded, "true", `still folded (${step})`);
+        assert.isEmpty(
+          tab("open").getAnimations(),
+          `no fade starts on the hidden tab (${step})`,
+        );
+        assert.equal(
+          win.getComputedStyle(tab("open")).opacity,
+          "0",
+          `the hidden tab stays hidden (${step})`,
+        );
+      }
+      key("Home");
+      await settle();
       const box = group.getBoundingClientRect();
       assert.isAtMost(
         box.right,

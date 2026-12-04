@@ -2954,6 +2954,12 @@
     visibility 0s 0.12s;
 }
 
+/* Measuring the header flips the fold for one layout; no fade may start. */
+.llm-standalone-tab-group[data-measuring="true"]::before,
+.llm-standalone-tab-group[data-measuring="true"] > .llm-standalone-tab {
+  transition: none !important;
+}
+
 .llm-standalone-tab-group[data-folded="true"]:is(:hover, :focus-within)::before,
 .llm-standalone-tab-group[data-folded="true"]:is(:hover, :focus-within)
   > .llm-standalone-tab:not(.active) {

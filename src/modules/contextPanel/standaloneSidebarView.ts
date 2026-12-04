@@ -434,13 +434,20 @@ export function measureStandaloneSidebarHeaderWidth(
   folded: boolean,
 ): number {
   const switcher = view.modeSwitch;
-  const was = switcher?.dataset.folded;
-  if (switcher) switcher.dataset.folded = String(folded);
-  const width = Math.ceil(view.headerControls.getBoundingClientRect().width);
-  if (switcher) {
-    if (was === undefined) delete switcher.dataset.folded;
-    else switcher.dataset.folded = was;
+  if (!switcher) {
+    return Math.ceil(view.headerControls.getBoundingClientRect().width);
   }
+  const was = switcher.dataset.folded;
+  // The measurement flips the switch for one layout. Its fades stay off
+  // until it is back as it was, so the flip never shows (a drag measures
+  // on every frame).
+  switcher.dataset.measuring = "true";
+  switcher.dataset.folded = String(folded);
+  const width = Math.ceil(view.headerControls.getBoundingClientRect().width);
+  if (was === undefined) delete switcher.dataset.folded;
+  else switcher.dataset.folded = was;
+  switcher.getBoundingClientRect();
+  delete switcher.dataset.measuring;
   return width;
 }
 
