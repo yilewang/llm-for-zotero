@@ -118,7 +118,7 @@ describe("workflow: shortcut button menu offers the row actions", function () {
     assert.isFalse(chip.disabled, "the menu button is enabled");
     // The row looks empty: the button draws nothing, but spans the row so
     // a right click anywhere on it reaches the menu.
-    const style = doc.defaultView!.getComputedStyle(chip);
+    const style = doc.defaultView!.getComputedStyle(chip)!;
     assert.equal(chip.textContent, "", "the button shows no text");
     assert.equal(
       style.backgroundColor,
@@ -132,7 +132,7 @@ describe("workflow: shortcut button menu offers the row actions", function () {
     );
     const row = body.querySelector<HTMLElement>("#llm-shortcuts")!;
     const rowBox = row.getBoundingClientRect();
-    const rowStyle = doc.defaultView!.getComputedStyle(row);
+    const rowStyle = doc.defaultView!.getComputedStyle(row)!;
     assert.closeTo(
       chip.getBoundingClientRect().width,
       rowBox.width -

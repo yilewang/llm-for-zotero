@@ -71,9 +71,11 @@ describe("workflow: turn navigator above the composer", function () {
             (rect.bottom > viewport.top && rect.top < viewport.bottom)),
       );
     const dashRight = Math.max(
-      ...Array.from(main.querySelectorAll(".llm-turn-navigator-dash")).map(
-        (dash) => dash.getBoundingClientRect().right,
-      ),
+      ...(
+        Array.from(
+          main.querySelectorAll(".llm-turn-navigator-dash"),
+        ) as HTMLElement[]
+      ).map((dash) => dash.getBoundingClientRect().right),
     );
     const answer = main.querySelector(".llm-bubble.assistant") as HTMLElement;
     return {
