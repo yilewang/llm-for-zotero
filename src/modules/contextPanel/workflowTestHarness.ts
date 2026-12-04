@@ -7886,6 +7886,15 @@ async function dispatchWorkflowReaderSelectionPopup(input: {
   };
 }
 
+/** A popup button's words, or its aria-label when it is icon-only. */
+function workflowButtonLabel(button: Element): string {
+  return (
+    button.textContent?.trim() ||
+    button.getAttribute("aria-label")?.trim() ||
+    ""
+  );
+}
+
 function readWorkflowPopupButtons(popupHost: HTMLElement): HTMLButtonElement[] {
   return Array.from(
     popupHost.querySelectorAll("button"),
@@ -7913,13 +7922,15 @@ async function readReaderPopupActionRow(input: {
     popupHost = popup.popupHost;
     selectionDoc = popup.selectionDoc;
     const buttons = readWorkflowPopupButtons(popupHost);
-    const row = buttons[0]?.parentElement || null;
+    // Ask and the screenshot button sit inside one pill in the row.
+    const ROW = "[data-llm-reader-popup-actions]";
+    const row = buttons[0]?.closest(ROW) || null;
     return {
       appendCalls: popup.appendCalls,
-      buttonLabels: buttons.map((button) => button.textContent?.trim() || ""),
+      buttonLabels: buttons.map(workflowButtonLabel),
       sharedRow:
         buttons.length > 0 &&
-        buttons.every((button) => button.parentElement === row),
+        buttons.every((button) => button.closest(ROW) === row),
       rowDisplay: row
         ? popup.popupDoc.defaultView?.getComputedStyle(row)?.display || ""
         : "",
@@ -7969,8 +7980,9 @@ async function readNativeReaderPopupGeometry(input: {
     const measure = (popup: Element): WorkflowTestNativePopupGeometry => {
       const rowNode = popup.querySelector(ROW);
       const toggleNode = popup.querySelector(".tool-toggle");
+      // The row's items: Add Text, and the Ask pill (Ask + screenshot).
       const buttonNodes: Element[] = rowNode
-        ? (Array.from(rowNode.querySelectorAll("button")) as Element[])
+        ? (Array.from(rowNode.children) as Element[])
         : [];
       return {
         colors: box(popup.querySelector(".colors")),
@@ -8616,9 +8628,7 @@ async function openReaderInlineAsk(
   );
   const editor = await waitForWorkflowInlineAskEditor(popupDoc);
   const card = popupDoc.querySelector(INLINE_ASK_CARD_SELECTOR);
-  const popupButtonLabels = buttons.map(
-    (button) => button.textContent?.trim() || "",
-  );
+  const popupButtonLabels = buttons.map(workflowButtonLabel);
   if (!editor || !card) {
     return {
       draft: popup.draft,

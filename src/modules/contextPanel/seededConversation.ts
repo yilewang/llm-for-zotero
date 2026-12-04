@@ -54,6 +54,12 @@ export type SeedConversationInput = {
   paperItemId?: number;
   /** The selection the first question was about (Inline Ask). */
   selectedTextContext?: SelectedTextContext;
+  /**
+   * The pictures the first question was about (an Inline Ask screenshot):
+   * stored on that question, and pinned in the composer so the next message
+   * sends them again (no runtime replays an earlier message's images).
+   */
+  images?: string[];
   turns: SeededConversationTurn[];
   model?: SeededConversationModel;
   /**
@@ -169,7 +175,10 @@ export function seededTurnsFromChatMessages(
  * millisecond apart, so the next sidebar message sorts after them.
  */
 export function buildSeededConversationMessages(
-  input: Pick<SeedConversationInput, "selectedTextContext" | "turns" | "model">,
+  input: Pick<
+    SeedConversationInput,
+    "selectedTextContext" | "images" | "turns" | "model"
+  >,
   now: number,
 ): StoredChatMessage[] {
   const turns = normalizeSeededTurns(input.turns);
@@ -181,8 +190,12 @@ export function buildSeededConversationMessages(
       timestamp: Math.floor(now) - (turns.length - 1 - index),
       runMode: "chat",
     };
-    if (index === 0 && input.selectedTextContext) {
+    // A screenshot's context has no passage: only its picture is shown.
+    if (index === 0 && input.selectedTextContext?.text?.trim()) {
       message.selectedTextContexts = [{ ...input.selectedTextContext }];
+    }
+    if (index === 0 && input.images?.length) {
+      message.screenshotImages = [...input.images];
     }
     const model = turn.model || inputModel;
     if (turn.role === "assistant" && model) {

@@ -1,5 +1,6 @@
 import { bindMineruLocalPreferences } from "./mineruLocalPreferences";
 import { registerMemoryPreferencePanel } from "./preferences/memoryPanel";
+import { registerKeyboardShortcutsPreferencePanel } from "./preferences/keyboardShortcutsPanel";
 import { appLogger } from "../core/logging";
 import { createProviderRequestScope } from "../utils/providerTransport";
 import {
@@ -6457,5 +6458,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   // ── Memory card (Customization tab) ─────────────────────────────
   if (_window) {
     registerMemoryPreferencePanel(_window);
+  }
+
+  // ── Keyboard shortcuts (Customization tab) ──────────────────────
+  if (_window) {
+    registerKeyboardShortcutsPreferencePanel(_window);
   }
 }

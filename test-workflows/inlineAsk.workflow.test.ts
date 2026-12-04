@@ -16,7 +16,8 @@ import {
 
 /**
  * Inline Ask in the real reader: the selection popup shows "Add Text" and
- * "Inline Ask" in one row; Inline Ask opens a card in the reader document
+ * the Ask pill (Ask and a screenshot button) in one row; Ask opens a card
+ * in the reader document
  * that streams an answer from the model the sidebar selected, takes
  * follow-ups and quick prompts, and saves nothing.
  *
@@ -149,7 +150,7 @@ describe("workflow: Inline Ask in the reader", function () {
     await api.reset();
   });
 
-  it("shows Add Text and Inline Ask side by side in one popup row", async function () {
+  it("shows Add Text and the Ask pill (Ask, screenshot) in one popup row", async function () {
     const fixture = await createFixture("Inline Ask popup row");
     const row = await api.readReaderPopupActionRow({
       attachmentItemId: fixture.pdfAttachmentId,
@@ -158,7 +159,11 @@ describe("workflow: Inline Ask in the reader", function () {
     });
     const message = JSON.stringify(row);
     assert.equal(row.appendCalls, 1, message);
-    assert.deepEqual(row.buttonLabels, ["Add Text", "Inline Ask"], message);
+    assert.deepEqual(
+      row.buttonLabels,
+      ["Add Text", "Ask", "Ask about a screenshot"],
+      message,
+    );
     assert.isTrue(row.sharedRow, message);
     assert.equal(row.rowDisplay, "flex", message);
   });
@@ -185,7 +190,7 @@ describe("workflow: Inline Ask in the reader", function () {
     assert.isOk(toggle && row, m);
     assert.deepEqual(
       buttons.map((b) => b.label),
-      ["Add Text", "Inline Ask"],
+      ["Add Text", "Ask"],
       m,
     );
     near(
@@ -295,7 +300,11 @@ describe("workflow: Inline Ask in the reader", function () {
       selectedText: SELECTED_TEXT,
     });
     const message = JSON.stringify(opened);
-    assert.deepEqual(opened.popupButtonLabels, ["Add Text", "Inline Ask"]);
+    assert.deepEqual(opened.popupButtonLabels, [
+      "Add Text",
+      "Ask",
+      "Ask about a screenshot",
+    ]);
     assert.isTrue(opened.mounted, message);
     assert.match(opened.overlayDocumentUrl, /reader\.html/, message);
     // The passage header starts with the paper's "Creator, year:" label.
