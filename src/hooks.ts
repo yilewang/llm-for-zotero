@@ -416,7 +416,7 @@ function scheduleSyncStartup(): void {
   runDeferredStartupTask("multi-device sync", async () => {
     const [
       { registerSyncSection },
-      { migrateMineruOnlySync },
+      { migrateMineruOnlySync, isSyncEnabled, isSyncDataEnabled },
       { startSyncService },
       { settingsSyncSection },
       { memorySyncSection },
@@ -424,6 +424,7 @@ function scheduleSyncStartup(): void {
       { chatSyncSection, setChatImportHooks },
       { chatFilesSyncSection },
       { shortcutsSyncSection },
+      { runtimeChoiceSyncSection, checkWishedRuntimes },
       { detachRuntimeSessionForSyncWithinWriteLock },
       { reloadConversationFromStore },
     ] = await Promise.all([
@@ -436,6 +437,7 @@ function scheduleSyncStartup(): void {
       import("./services/sync/sections/chatSection"),
       import("./services/sync/sections/chatFilesSection"),
       import("./modules/contextPanel/shortcutSync"),
+      import("./modules/runtimeChoiceSync"),
       import("./modules/contextPanel/runtimeSessionReset"),
       import("./modules/contextPanel/chat"),
     ]);
@@ -455,6 +457,7 @@ function scheduleSyncStartup(): void {
     const unregister = [
       registerSyncSection(settingsSyncSection),
       registerSyncSection(shortcutsSyncSection),
+      registerSyncSection(runtimeChoiceSyncSection),
       registerSyncSection(memorySyncSection),
       registerSyncSection(skillsSyncSection),
       // After chats: it sends the files the chats just read name.
@@ -462,6 +465,8 @@ function scheduleSyncStartup(): void {
       registerSyncSection(chatFilesSyncSection),
     ];
     const stopService = startSyncService();
+    // A runtime turned on elsewhere whose program was installed here since.
+    if (isSyncEnabled() && isSyncDataEnabled()) void checkWishedRuntimes();
     stopSync = () => {
       stopService();
       for (const stop of unregister) stop();

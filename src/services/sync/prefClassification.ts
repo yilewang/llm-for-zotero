@@ -95,7 +95,9 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   lastSeenVersion: "never",
 
   // Which agent runtime is in use and which are turned on: each needs its
-  // program installed on this computer.
+  // program installed on this computer. The on/off choice still travels, as
+  // a wish each computer applies where it finds the program (the "runtimes"
+  // section in modules/runtimeChoiceSync).
   conversationSystem: "device",
   addedRuntimeSystems: "device",
   enableClaudeCodeMode: "device",
@@ -207,6 +209,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   syncPeers: "never",
   syncPrefChangeTimes: "never",
   syncProviderOrderReceived: "never",
+  syncRuntimeWanted: "never",
   syncSectionLocations: "never",
   syncPaused: "never",
   syncLastResult: "never",

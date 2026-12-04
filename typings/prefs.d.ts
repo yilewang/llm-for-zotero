@@ -152,6 +152,7 @@ declare namespace _ZoteroTypes {
       "syncPeers": string;
       "syncPrefChangeTimes": string;
       "syncProviderOrderReceived": string;
+      "syncRuntimeWanted": string;
       "syncSectionLocations": string;
       "syncPaused": string;
       "syncLastResult": string;

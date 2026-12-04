@@ -155,6 +155,7 @@ pref("syncOwnFilesFile", "");
 pref("syncPeers", "");
 pref("syncPrefChangeTimes", "");
 pref("syncProviderOrderReceived", "");
+pref("syncRuntimeWanted", "");
 pref("syncSectionLocations", "");
 pref("syncPaused", "");
 pref("syncLastResult", "");

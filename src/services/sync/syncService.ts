@@ -15,6 +15,7 @@ import { subscribeConversationCatalogChanges } from "../../core/conversations/co
 import { appLogger } from "../../core/logging";
 import { onMemoryChanged } from "../../utils/memoryFiles";
 import { zoteroChangeDispatcher } from "../zoteroChangeDispatcher";
+import { RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS } from "../../core/conversations/conversationSystems";
 import { PREF_SYNC_CLASSES } from "./prefClassification";
 import {
   cancelScheduledSync,
@@ -28,6 +29,12 @@ import { isSyncAttachmentTitle } from "./zoteroSyncFiles";
 const LOCAL_CHANGE_DELAY_MS = 2 * 60 * 1000;
 const PERIODIC_MS = 10 * 60 * 1000;
 const STARTUP_DELAY_MS = 30 * 1000;
+/** Runtime switches: per computer, but the user's choice travels as a wish. */
+const RUNTIME_ENABLE_PREFS: ReadonlySet<string> = new Set(
+  Object.values(RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS).map(
+    (descriptor) => descriptor.enablePref,
+  ),
+);
 
 declare const Services: {
   prefs: {
@@ -70,7 +77,11 @@ export function startSyncService(): () => void {
       const name = data.slice(config.prefsPrefix.length + 1);
       const cls = PREF_SYNC_CLASSES[name];
       if (name === "syncIncludeApiKeys" || name === "syncData") return;
-      if (cls === "synced" || cls === "secret") {
+      if (
+        cls === "synced" ||
+        cls === "secret" ||
+        RUNTIME_ENABLE_PREFS.has(name)
+      ) {
         recordPrefChange(name, Date.now());
         scheduleSync("a setting changed", LOCAL_CHANGE_DELAY_MS);
       }
