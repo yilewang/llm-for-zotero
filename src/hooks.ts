@@ -423,6 +423,7 @@ function scheduleSyncStartup(): void {
       { skillsSyncSection },
       { chatSyncSection },
       { chatFilesSyncSection },
+      { shortcutsSyncSection },
     ] = await Promise.all([
       import("./services/sync/syncSection"),
       import("./services/sync/syncEngine"),
@@ -432,6 +433,7 @@ function scheduleSyncStartup(): void {
       import("./agent/skills/skillSync"),
       import("./services/sync/sections/chatSection"),
       import("./services/sync/sections/chatFilesSection"),
+      import("./modules/contextPanel/shortcutSync"),
     ]);
     if (startupLifecycle.isStopped()) return;
     // Skills must be seeded before they are compared with other computers'.
@@ -439,6 +441,7 @@ function scheduleSyncStartup(): void {
     migrateMineruOnlySync();
     const unregister = [
       registerSyncSection(settingsSyncSection),
+      registerSyncSection(shortcutsSyncSection),
       registerSyncSection(memorySyncSection),
       registerSyncSection(skillsSyncSection),
       // After chats: it sends the files the chats just read name.

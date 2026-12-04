@@ -205,6 +205,7 @@ import {
   registerMineruSyncPointer,
   registerSyncPreferencePanel,
 } from "./preferences/syncPanel";
+import { recordProviderRemovedByUser } from "../services/sync/sections/settingsSection";
 import { getRuntimePlatformInfo } from "../utils/runtimePlatform";
 import {
   describeLegacyClaudeBridgeRemoval,
@@ -2055,6 +2056,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         openProviderIds.delete(group.id);
         groups.splice(groupIndex, 1);
         persistGroups(groups);
+        recordProviderRemovedByUser(group.id);
         rerender();
       });
 

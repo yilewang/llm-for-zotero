@@ -44,11 +44,49 @@ function bump(vv: VersionVector, computerId: string): VersionVector {
   return { ...vv, [computerId]: (vv[computerId] || 0) + 1 };
 }
 
+/** The deletion of a known record, made on this computer now. */
+function deletionOf(
+  known: LocalSyncRecord,
+  computerId: string,
+  now: number,
+): LocalSyncRecord {
+  return {
+    ...known,
+    hash: "",
+    vv: bump(known.vv, computerId),
+    at: now,
+    by: computerId,
+    deleted: true,
+  };
+}
+
+/**
+ * The deletions of the records `ids` the user deleted on this computer, for
+ * a section whose deletions are explicit. A record this computer never
+ * exported or applied needs none: no other computer has it from here.
+ */
+export function userDeletionRecords(
+  stored: ReadonlyMap<string, LocalSyncRecord>,
+  ids: ReadonlyArray<string>,
+  computerId: string,
+  now: number,
+): LocalSyncRecord[] {
+  const records: LocalSyncRecord[] = [];
+  for (const id of new Set(ids)) {
+    const known = stored.get(id);
+    if (known && !known.deleted) {
+      records.push(deletionOf(known, computerId, now));
+    }
+  }
+  return records;
+}
+
 /**
  * Brings the stored records of one section up to date with its data: a new
- * or changed item gets this computer's next counter; a known item that is
- * gone becomes a deletion, but only when the snapshot is complete and was
- * read from the same place as before.
+ * or changed item gets this computer's next counter. In a section whose
+ * deletions are found by absence, a known item that is gone becomes a
+ * deletion, but only when the snapshot is complete and was read from the
+ * same place as before.
  */
 export async function refreshLocalRecords(
   section: SyncSection,
@@ -90,19 +128,12 @@ export async function refreshLocalRecords(
     records.set(id, record);
     changed.push(record);
   }
-  if (snapshot.complete && sameLocation) {
+  if (section.deletions !== "explicit" && snapshot.complete && sameLocation) {
     for (const [id, known] of stored) {
       if (known.deleted || snapshot.items.has(id)) continue;
       if (snapshot.present?.has(id)) continue;
       if (section.isWithheld?.(id, context)) continue;
-      const record: LocalSyncRecord = {
-        ...known,
-        hash: "",
-        vv: bump(known.vv, self),
-        at: now,
-        by: self,
-        deleted: true,
-      };
+      const record = deletionOf(known, self, now);
       records.set(id, record);
       changed.push(record);
     }

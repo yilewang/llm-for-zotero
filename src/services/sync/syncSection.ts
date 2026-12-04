@@ -71,6 +71,15 @@ export interface SyncSection {
    * or "files" for bulky content that rarely changes.
    */
   readonly part?: "data" | "files";
+  /**
+   * How a deletion arises. "missing" (the default): a record that was here
+   * and is gone from a complete snapshot was deleted. "explicit": a record
+   * that is gone was not deleted (code resets and empties such data on its
+   * own: a fresh install, a migration, a reset to the default); only a
+   * deletion the user made, reported with recordUserDeletion, removes it on
+   * the other computers.
+   */
+  readonly deletions?: "missing" | "explicit";
   /** Records the section leaves out now (API keys while that box is off). */
   isWithheld?(id: string, context: SyncSectionContext): boolean;
   readLocal(context: SyncSectionContext): Promise<LocalSyncSnapshot>;

@@ -3,9 +3,14 @@
  *
  * Only settings classed `synced` or `secret` in prefClassification.ts take
  * part; a setting from another computer that is not one of them is refused.
- * A setting at its default is not offered, so a new computer never sends
- * defaults over the user's choices; setting one back to its default on one
- * computer does the same on the others.
+ * The shortcut settings travel in their own section (shortcutSync.ts).
+ *
+ * A setting is never deleted on another computer: code resets and empties
+ * settings on its own (a fresh install, a migration), so a setting that is
+ * gone or empty here says nothing. A setting at its default is offered as
+ * dated before any change, so a new computer's defaults never replace
+ * another computer's choices, while setting one back to its default on one
+ * computer does the same on the others. An empty value is never offered.
  *
  * Model providers (modelProviderGroups) are split per provider entry:
  * - `provider:<id>`      the entry without its key
@@ -13,7 +18,9 @@
  * - `provider-order`     the order of the synced entries
  * An entry that only makes sense on this computer (a local Codex program, a
  * local model server) never leaves it, and a GitHub Copilot sign-in token
- * never syncs: on another computer the entry arrives without it.
+ * never syncs: on another computer the entry arrives without it. An entry
+ * leaves the other computers only when the user removes it in Settings
+ * (recordProviderRemovedByUser), by its ID.
  */
 import { config } from "../../../../package.json";
 import {
@@ -27,6 +34,7 @@ import {
   prefKey,
 } from "../../../utils/pluginPrefs";
 import { PREF_SYNC_CLASSES } from "../prefClassification";
+import { recordUserDeletion } from "../syncEngine";
 import type {
   LocalSyncItem,
   LocalSyncSnapshot,
@@ -40,6 +48,14 @@ const PREF_ID = "pref:";
 const PROVIDER_ID = "provider:";
 const PROVIDER_KEY_ID = "provider-key:";
 const PROVIDER_ORDER_ID = "provider-order";
+/** Synced in the shortcuts section (shortcutSync.ts), by shortcut ID. */
+const SHORTCUT_PREFS = new Set([
+  "shortcuts",
+  "shortcutLabels",
+  "shortcutDeleted",
+  "shortcutOrder",
+  "customShortcuts",
+]);
 
 declare const Services: {
   prefs: {
@@ -51,7 +67,7 @@ declare const Services: {
 };
 
 function syncedPrefClass(name: string): "synced" | "secret" | null {
-  if (name === PROVIDER_GROUPS_PREF) return null;
+  if (name === PROVIDER_GROUPS_PREF || SHORTCUT_PREFS.has(name)) return null;
   const cls = PREF_SYNC_CLASSES[name];
   return cls === "synced" || cls === "secret" ? cls : null;
 }
@@ -92,9 +108,8 @@ function groupWithoutKey(group: ModelProviderGroup): Record<string, unknown> {
 
 /**
  * An empty value says nothing worth sending: the plugin writes "[]" and "{}"
- * on a fresh install, and a fresh computer's empty lists must never replace
- * another computer's real ones. Emptying a list the other computers have
- * still reaches them, as a deletion that resets them to the default.
+ * on a fresh install, and an empty value must never replace another
+ * computer's real one.
  */
 function isEmptyValue(value: unknown): boolean {
   return typeof value === "string" && ["", "[]", "{}"].includes(value.trim());
@@ -161,8 +176,17 @@ function isValidProviderGroup(id: string, data: unknown): boolean {
   return !isDeviceOnlyGroup(group as ModelProviderGroup);
 }
 
+/** The user removed a provider in Settings: remove it everywhere. */
+export function recordProviderRemovedByUser(groupId: string): void {
+  void recordUserDeletion("settings", [
+    `${PROVIDER_ID}${groupId}`,
+    `${PROVIDER_KEY_ID}${groupId}`,
+  ]);
+}
+
 export const settingsSyncSection: SyncSection = {
   id: "settings",
+  deletions: "explicit",
 
   isWithheld(id: string, context: SyncSectionContext): boolean {
     return !context.includeApiKeys && isSecretId(id);
@@ -171,10 +195,13 @@ export const settingsSyncSection: SyncSection = {
   async readLocal(): Promise<LocalSyncSnapshot> {
     const items = new Map<string, LocalSyncItem>();
     for (const name of Object.keys(PREF_SYNC_CLASSES)) {
-      if (!syncedPrefClass(name) || !prefHasUserValue(name)) continue;
+      if (!syncedPrefClass(name)) continue;
       const value = readPref(name);
       if (value === undefined || isEmptyValue(value)) continue;
-      items.set(`${PREF_ID}${name}`, { data: value });
+      items.set(`${PREF_ID}${name}`, {
+        data: value,
+        changedAt: prefHasUserValue(name) ? undefined : 0,
+      });
     }
     // Providers still at their defaults never beat another computer's.
     const providersChanged = prefHasUserValue(PROVIDER_GROUPS_PREF);
@@ -226,9 +253,10 @@ export const settingsSyncSection: SyncSection = {
     for (const change of changes) {
       const { id } = change;
       if (id.startsWith(PREF_ID)) {
-        const key = prefKey(id.slice(PREF_ID.length));
-        if (change.kind === "write") prefs?.set?.(key, change.data, true);
-        else prefs?.clear?.(key, true);
+        // A deletion of a setting comes only from a file of an earlier build.
+        if (change.kind === "write") {
+          prefs?.set?.(prefKey(id.slice(PREF_ID.length)), change.data, true);
+        }
       } else if (id.startsWith(PROVIDER_KEY_ID)) {
         loadGroups(); // applied below, once every entry is in place
       } else if (id.startsWith(PROVIDER_ID)) {

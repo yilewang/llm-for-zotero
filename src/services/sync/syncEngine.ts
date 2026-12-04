@@ -42,6 +42,7 @@ import {
   hashSyncData,
   planSectionMerge,
   refreshLocalRecords,
+  userDeletionRecords,
   type PeerRecords,
   type SectionMergePlan,
 } from "./syncMerge";
@@ -972,6 +973,28 @@ export function setSyncChoice(choice: keyof SyncChoices, value: boolean): void {
   notifyStatus();
   // Turning API keys off rewrites the file without them at once.
   if (choice !== "mineru") scheduleSync(`${choice} changed`, 0);
+}
+
+/**
+ * The user deleted these records of a section whose deletions are explicit
+ * (a provider, a custom shortcut): the other computers delete them too.
+ * Waits for a cycle that is running, so the deletion is not overwritten.
+ * The change that removed the data schedules the next cycle. While sync is
+ * off nothing is recorded, and the other computers keep their copies.
+ */
+export function recordUserDeletion(
+  sectionId: string,
+  ids: string[],
+): Promise<void> {
+  if (!isSyncEnabled() || !ids.length) return Promise.resolve();
+  return runExclusive(async () => {
+    const stored = await loadLocalSyncRecords(sectionId);
+    await saveLocalSyncRecords(
+      userDeletionRecords(stored, ids, getComputerId(), Date.now()),
+    );
+  }).catch((err) => {
+    appLogger.error("LLM sync: could not record a deletion", err);
+  });
 }
 
 /** Takes this computer's sync file out of the trash and resumes. */
