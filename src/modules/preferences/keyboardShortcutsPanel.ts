@@ -17,11 +17,11 @@ import {
 } from "../keyboardShortcuts";
 
 /**
- * The Keyboard shortcuts section on the Customization tab (approved
- * prototype): one row per shortcut with its label, where it works, the key
- * box and a Reset link when it differs from the default; Reset all on top.
- * Folded by default, like Message typography; it stays open or closed
- * across the re-renders below.
+ * The body of the Keyboard shortcuts card on the Customization tab
+ * (approved prototype): one row per shortcut with its label, where it
+ * works, the key box and a Reset link when it differs from the default.
+ * The card's head shows how many shortcuts differ from their defaults and
+ * holds Reset all. The card starts folded; its head opens it.
  *
  * Click a key box, then press the new keys: Escape cancels, Delete or
  * Backspace turns the shortcut off. A combination Zotero or another of the
@@ -64,68 +64,64 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
     ? t("A shortcut needs ⌘, ⌃ or ⌥.")
     : t("A shortcut needs Ctrl or Alt.");
 
-  const fold = el(doc, "details", ["display:block"]);
-  const summary = el(
-    doc,
-    "summary",
-    [
-      "font-size:11px",
-      "color:var(--fill-secondary, #888)",
-      "cursor:pointer",
-      "user-select:none",
-    ],
-    t("Keyboard shortcuts"),
-  );
-  const body = el(doc, "div", ["margin-top:8px", "padding-left:14px"]);
-  fold.append(summary, body);
-  root.replaceChildren(fold);
+  // The card's head (preferences.xhtml) holds the summary line and Reset
+  // all; this module fills the card's body and keeps both current.
+  const summary = doc.querySelector(
+    `#${config.addonRef}-keyboard-shortcuts-summary`,
+  ) as HTMLElement | null;
+  const resetAll = doc.querySelector(
+    `#${config.addonRef}-keyboard-shortcuts-reset-all`,
+  ) as HTMLButtonElement | null;
+  resetAll?.addEventListener("click", () => {
+    states.clear();
+    for (const id of SHORTCUT_IDS) resetShortcut(id);
+    render();
+  });
 
   const render = () => {
-    body.replaceChildren();
+    const changed = SHORTCUT_IDS.filter((id) => !isDefaultShortcut(id)).length;
+    if (resetAll) resetAll.disabled = changed === 0;
+    if (summary) {
+      summary.textContent = (
+        changed === 0
+          ? t("{count} shortcuts · all at their defaults")
+          : t("{count} shortcuts · {changed} changed")
+      )
+        .replace("{count}", String(SHORTCUT_IDS.length))
+        .replace("{changed}", String(changed));
+    }
+
+    root.replaceChildren();
     const section = el(doc, "div", [
       "display:flex",
       "flex-direction:column",
-      "gap:6px",
+      "gap:8px",
     ]);
     section.setAttribute("data-llm-keyboard-shortcuts", "true");
 
-    // The hint, with Reset all at the end of its line.
-    const head = el(doc, "div", [
-      "display:flex",
-      "align-items:center",
-      "gap:10px",
-    ]);
-    const resetAll = el(doc, "button", [], t("Reset all"));
-    resetAll.type = "button";
-    resetAll.disabled = SHORTCUT_IDS.every((id) => isDefaultShortcut(id));
-    resetAll.addEventListener("click", () => {
-      states.clear();
-      for (const id of SHORTCUT_IDS) resetShortcut(id);
-      render();
-    });
     const hint = el(
       doc,
       "span",
-      ["flex:1", "font-size:11px", "color:var(--fill-secondary, #888)"],
+      ["font-size:11px", "color:var(--fill-secondary, #888)"],
       `${t("Click a shortcut and press the new keys. Esc cancels, Delete turns it off.")} ${modifierHint}`,
     );
 
     const table = el(doc, "div", [
       "display:flex",
       "flex-direction:column",
-      "border:1px solid var(--fill-quinary, rgba(0,0,0,0.12))",
+      "border:1px solid var(--llm-pref-stroke)",
       "border-radius:8px",
+      "background:var(--llm-pref-head)",
       "overflow:hidden",
     ]);
     SHORTCUT_IDS.forEach((id, index) => {
       table.append(renderRow(id, index === SHORTCUT_IDS.length - 1));
     });
 
-    head.append(hint, resetAll);
-    section.append(head, table);
-    body.append(section);
+    section.append(hint, table);
+    root.append(section);
     if (focusAfterRender) {
-      body
+      root
         .querySelector<HTMLElement>(
           `[data-llm-shortcut-box="${focusAfterRender}"]`,
         )
@@ -191,9 +187,7 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
       "align-items:center",
       "gap:10px",
       "padding:8px 12px",
-      ...(last
-        ? []
-        : ["border-bottom:1px solid var(--fill-quinary, rgba(0,0,0,0.08))"]),
+      ...(last ? [] : ["border-bottom:1px solid var(--llm-pref-stroke)"]),
     ]);
     row.setAttribute("data-llm-shortcut-row", id);
 
