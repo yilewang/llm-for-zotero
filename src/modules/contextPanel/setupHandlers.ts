@@ -7899,6 +7899,21 @@ export function setupHandlers(
       } else if (shown) {
         inputBox.focus({ preventScroll: true });
       }
+      if (shown && item && input.images?.length) {
+        // The next message sends the picture again: no runtime replays an
+        // earlier message's images.
+        const itemId = item.id;
+        const nextImages = [
+          ...composeContextStore.images.list(itemId),
+          ...input.images,
+        ].slice(0, MAX_SELECTED_IMAGES);
+        composeContextStore.images.set(itemId, nextImages);
+        composeContextStore.imagePreviewActiveIndex.set(
+          itemId,
+          nextImages.length - 1,
+        );
+        updateImagePreviewPreservingScroll();
+      }
       return { ok: true, conversationKey: created.conversationKey, handover };
     },
   };

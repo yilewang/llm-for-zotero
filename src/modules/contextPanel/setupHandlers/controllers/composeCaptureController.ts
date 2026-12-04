@@ -301,7 +301,7 @@ export function attachComposeCaptureController(
 
       try {
         deps.log("Screenshot: Starting capture selection...");
-        const dataUrl = await captureScreenshotSelection(mainWindow);
+        const dataUrl = (await captureScreenshotSelection(mainWindow))?.dataUrl;
         deps.log(
           "Screenshot: Capture returned:",
           dataUrl ? "image data" : "null",

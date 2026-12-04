@@ -35,6 +35,11 @@ declare namespace _ZoteroTypes {
       "memoryEnabled": boolean;
       "showPopupAddText": boolean;
       "showPopupInlineAsk": boolean;
+      "shortcutOpenStandalone": string;
+      "shortcutScreenshotAsk": string;
+      "shortcutZoomIn": string;
+      "shortcutZoomOut": string;
+      "shortcutZoomReset": string;
       "noteIncludeUserPrompt": boolean;
       "inlineAskPrompts": string;
       "inlineAskDeletedPrompts": string;

@@ -97,6 +97,13 @@ import {
   type ReaderSelectionTrackingReader,
 } from "./readerSelectionTracking";
 import { resolveReaderPopupPaperContext } from "./readerPopup";
+import { captureScreenshotSelection, optimizeImageDataUrl } from "./screenshot";
+import {
+  locateReaderRegion,
+  outermostWindowOf,
+  rectFromWindowToDocument,
+} from "../../services/pdf/readerRegionLocator";
+import { getActiveReaderForSelectedTab } from "../../services/pdf/zoteroReaderTabs";
 import { resolveReaderPopupPanelTarget } from "./readerPopupPanelRouting";
 import {
   includeReaderSelectedText,
@@ -123,6 +130,7 @@ import {
   type InlineAskPopupSnapshot,
 } from "./selectionPrompt/inlineAskSnapshot";
 import { t } from "../../utils/i18n";
+import { shortcutText } from "../keyboardShortcuts";
 import {
   resolveInitialPanelItemState,
   resolveConversationSystemForItem,
@@ -828,6 +836,12 @@ function warmPanelPaper(target: PaperWarmTarget): void {
 type ReaderTextSelectionPopupHandler =
   _ZoteroTypes.Reader.EventHandler<"renderTextSelectionPopup">;
 
+/** What the reader helpers below read from a reader event: its reader and document. */
+type ReaderEventContext = Pick<
+  Parameters<ReaderTextSelectionPopupHandler>[0],
+  "reader" | "doc"
+>;
+
 /** Add Text outcome plus the panel body it targeted, for the follow-up prompt. */
 type ReaderPopupAddTextActionResult = {
   result: IncludeReaderSelectedTextResult | null;
@@ -924,7 +938,7 @@ function attachReaderSelectionQuestion(input: {
  * the standalone window is open. Null when the tab has no mounted panel.
  */
 function resolveReaderPopupPanel(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
+  event: ReaderEventContext,
 ): ReturnType<typeof resolveReaderPopupPanelTarget> {
   return resolveReaderPopupPanelTarget({
     preferredDocument: event.doc.defaultView?.top?.document || null,
@@ -934,9 +948,7 @@ function resolveReaderPopupPanel(
 }
 
 /** The popup's documents and every main window's: where reader panes live. */
-function collectReaderPopupDocuments(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
-): Set<Document> {
+function collectReaderPopupDocuments(event: ReaderEventContext): Set<Document> {
   const docs = new Set<Document>();
   const pushDoc = (doc?: Document | null) => {
     if (doc) docs.add(doc);
@@ -959,9 +971,7 @@ function collectReaderPopupDocuments(
   return docs;
 }
 
-function readReaderTabID(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
-): string | number | null {
+function readReaderTabID(event: ReaderEventContext): string | number | null {
   const readerWithTab = event.reader as unknown as {
     tabID?: string | number | null;
     _tabID?: string | number | null;
@@ -978,7 +988,7 @@ const READER_PANEL_REACH_TIMEOUT_MS = 4000;
  * and runs the request there. Null when no panel answered in time.
  */
 function createReaderPanelReach(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
+  event: ReaderEventContext,
 ): InlineAskPanelReach {
   return async (input) => {
     // A collapsed pane still lays the panel out a few pixels wide, so only
@@ -1017,7 +1027,8 @@ function readPanelConversationKey(
 }
 
 /**
- * The reader popup's Inline Ask button. Like Add Text, it acts on the first
+ * The reader popup's Ask pill: Ask on the left, the screenshot button on
+ * the right (approved design B). Ask, like Add Text, acts on the first
  * pointerdown (Zotero may remove the popup before "click") and measures its
  * anchor then. It opens the Inline Ask card with the snapshot taken when the
  * popup appeared.
@@ -1038,7 +1049,7 @@ function createInlineAskPopupButton(input: {
   resolveConversationKey: () => number | null;
   /** Runs Continue in sidebar in the reader tab's panel. */
   reachPanel: InlineAskPanelReach;
-}): HTMLButtonElement {
+}): HTMLElement {
   const { event } = input;
   const button = event.doc.createElementNS(
     "http://www.w3.org/1999/xhtml",
@@ -1047,6 +1058,7 @@ function createInlineAskPopupButton(input: {
   button.type = "button";
   button.setAttribute("data-llm-inline-ask-button", "true");
   button.title = t("Ask about the selected text here");
+  // The left half of the Ask pill; the pill draws the outline.
   button.style.cssText = [
     "display:inline-flex",
     "align-items:center",
@@ -1057,9 +1069,9 @@ function createInlineAskPopupButton(input: {
     "margin:0",
     "padding:6px 8px",
     "box-sizing:border-box",
-    "border:1px solid rgba(130,130,130,0.38)",
-    "border-radius:6px",
-    "background:rgba(255,255,255,0.04)",
+    "border:none",
+    "border-radius:0",
+    "background:transparent",
     "color:inherit",
     "font-size:12px",
     "line-height:1.25",
@@ -1070,7 +1082,7 @@ function createInlineAskPopupButton(input: {
     "http://www.w3.org/1999/xhtml",
     "span",
   ) as HTMLSpanElement;
-  label.textContent = t("Inline Ask");
+  label.textContent = t("Ask");
   button.append(createInlineAskSparkIcon(event.doc), label);
   let handled = false;
   const open = (e: Event) => {
@@ -1140,7 +1152,183 @@ function createInlineAskPopupButton(input: {
   });
   button.addEventListener("click", open);
   button.addEventListener("command", open);
+  const pill = event.doc.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "span",
+  ) as HTMLSpanElement;
+  pill.setAttribute("data-llm-inline-ask-pill", "true");
+  pill.style.cssText = [
+    "display:inline-flex",
+    "align-items:stretch",
+    "flex:1 1 0",
+    "min-width:0",
+    "box-sizing:border-box",
+    "border:1px solid rgba(130,130,130,0.38)",
+    "border-radius:6px",
+    "background:rgba(255,255,255,0.04)",
+    "overflow:hidden",
+  ].join(";");
+  pill.append(button, createScreenshotAskPopupButton(event));
+  return pill;
+}
+
+/** "Ask about a screenshot (⇧⌘X)", or without keys when the shortcut is off. */
+function screenshotAskTitle(): string {
+  const keys = shortcutText("screenshotAsk");
+  const label = t("Ask about a screenshot");
+  return keys ? `${label} (${keys})` : label;
+}
+
+/** A capture frame with a plus: corner brackets around a small cross. */
+function createScreenshotAskIcon(doc: Document): Element {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of [
+    "M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7",
+    "M13 3h2.5A1.5 1.5 0 0 1 17 4.5V7",
+    "M17 13v2.5a1.5 1.5 0 0 1-1.5 1.5H13",
+    "M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13",
+    "M7.5 10h5M10 7.5v5",
+  ]) {
+    const path = doc.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/**
+ * The Ask pill's right half: closes the popup, then starts a screenshot
+ * question on this reader (the capture screen, then the card with the
+ * picture). The selected text only opened the popup; it is not sent.
+ */
+function createScreenshotAskPopupButton(
+  event: Parameters<ReaderTextSelectionPopupHandler>[0],
+): HTMLButtonElement {
+  const button = event.doc.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "button",
+  ) as HTMLButtonElement;
+  button.type = "button";
+  button.setAttribute("data-llm-screenshot-ask-button", "true");
+  button.title = screenshotAskTitle();
+  button.setAttribute("aria-label", t("Ask about a screenshot"));
+  button.style.cssText = [
+    "display:inline-flex",
+    "align-items:center",
+    "justify-content:center",
+    "flex:0 0 auto",
+    "margin:0",
+    "padding:0 7px",
+    "box-sizing:border-box",
+    "border:none",
+    "border-left:1px solid rgba(130,130,130,0.38)",
+    "border-radius:0",
+    "background:transparent",
+    "color:inherit",
+    "cursor:pointer",
+  ].join(";");
+  button.append(createScreenshotAskIcon(event.doc));
+  let handled = false;
+  const start = (e: Event) => {
+    if (handled) return;
+    const maybeMouse = e as MouseEvent;
+    if (typeof maybeMouse.button === "number" && maybeMouse.button !== 0) {
+      return;
+    }
+    handled = true;
+    e.preventDefault();
+    e.stopPropagation();
+    const nativePopup = button.closest(".selection-popup");
+    if (nativePopup) closeReaderSelectionPopup(event.reader, nativePopup);
+    void runReaderScreenshotAsk(event.reader);
+  };
+  button.addEventListener("pointerdown", start);
+  button.addEventListener("mousedown", start);
+  button.addEventListener("click", start);
+  button.addEventListener("command", start);
   return button;
+}
+
+/**
+ * Asks about a screenshot of a PDF reader: the capture screen the sidebar's
+ * camera uses, then an Inline Ask card with the picture, just below (or
+ * above) the box drawn. The card files Save and Continue in sidebar under
+ * the reader's panel, as the selection card does. Nothing happens when the
+ * reader is not a PDF or a capture screen is already up.
+ */
+async function runReaderScreenshotAsk(reader: unknown): Promise<void> {
+  const pdfReader = reader as {
+    type?: string;
+    itemID?: number;
+    _item?: { id?: number };
+    _iframeWindow?: Window;
+  } | null;
+  const doc = pdfReader?._iframeWindow?.document;
+  // The capture screen goes on the Zotero window that holds the reader, as
+  // the sidebar camera's does. The reader's own top (reader.html) is not it:
+  // there the reader's mouse handling takes the drag.
+  const topWin = doc ? outermostWindowOf(doc) : null;
+  if (!doc || !topWin || pdfReader?.type !== "pdf") return;
+  if (topWin.document.getElementById("llm-screenshot-overlay")) return;
+  const itemId = pdfReader._item?.id || pdfReader.itemID;
+  if (typeof itemId !== "number") return;
+  const capture = await captureScreenshotSelection(topWin);
+  if (!capture) return;
+  const dataUrl = await optimizeImageDataUrl(topWin, capture.dataUrl);
+  const region = await locateReaderRegion(reader, capture.rect, topWin);
+  const box =
+    rectFromWindowToDocument(capture.rect, topWin, doc) || capture.rect;
+  const item = Zotero.Items.get(itemId) || null;
+  const context: ReaderEventContext = {
+    reader: reader as ReaderEventContext["reader"],
+    doc,
+  };
+  try {
+    openInlineAskCardForReader({
+      doc,
+      anchor: {
+        left: box.left,
+        top: box.top,
+        right: box.left + box.width,
+        bottom: box.top + box.height,
+      },
+      snapshot: {
+        annotation: null,
+        readerItemId: itemId,
+        paperContext: resolveReaderPopupPaperContext(
+          item,
+          getActiveContextAttachmentFromTabs(),
+        ),
+        selectedText: "",
+        pageIndex: region?.pageIndex ?? null,
+        pageLabel: region?.pageLabel,
+      },
+      screenshot: { dataUrl, region },
+      reasoningItemId:
+        Number((item as { parentItemID?: unknown } | null)?.parentItemID) ||
+        itemId,
+      resolveConversationKey: () =>
+        readPanelConversationKey(resolveReaderPopupPanel(context)) ??
+        (item ? getConversationKey(item) : null),
+      reachPanel: createReaderPanelReach(context),
+    });
+  } catch (err) {
+    appLogger.warn("LLM: screenshot Inline Ask card failed", err);
+  }
+}
+
+/** The screenshot shortcut: acts on the PDF in the window's selected tab. */
+export async function startReaderScreenshotAsk(_win: Window): Promise<void> {
+  await runReaderScreenshotAsk(getActiveReaderForSelectedTab());
 }
 
 let readerSelectionTrackingHandler: ReaderTextSelectionPopupHandler | null =
@@ -1325,7 +1513,7 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
         if (isSeparator(prev)) prev.style.display = "none";
         if (isSeparator(next)) next.style.display = "none";
       };
-      const popupButtons: HTMLButtonElement[] = [];
+      const popupButtons: HTMLElement[] = [];
       let popupRow: HTMLDivElement | null = null;
       if (showAddTextInPopup) {
         try {
@@ -1338,11 +1526,13 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
           addTextBtn.title = "Add selected text to LLM panel";
           addTextBtn.style.cssText = [
             "display:block",
-            // Shares the popup row with Inline Ask.
+            // Shares the popup row with the Ask pill. No side padding, as
+            // the pill has none: flex counts padding before it splits the
+            // row, so equal padding keeps the two halves equal.
             "flex:1 1 0",
             "min-width:0",
             "margin:0",
-            "padding:6px 8px",
+            "padding:6px 0",
             "box-sizing:border-box",
             "border:1px solid rgba(130,130,130,0.38)",
             "border-radius:6px",

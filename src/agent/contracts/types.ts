@@ -89,7 +89,7 @@ export type AgentActionParameters = {
   /** The web address an attach saves. */
   url?: string;
   /** The kind of PDF annotation a write creates. */
-  annotationType?: "highlight" | "underline" | "note";
+  annotationType?: "highlight" | "underline" | "note" | "image";
   contentHash?: string;
   documentId?: string;
   /** Frozen with `documentId` and `contentHash` to name one exact material version. */
