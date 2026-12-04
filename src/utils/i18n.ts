@@ -2114,7 +2114,15 @@ const zhCN: Record<string, string> = {
   Computers: "电脑",
   "This computer": "本机",
   "can't be read": "无法读取",
-  "last seen": "上次出现",
+  "last synced": "上次同步于",
+  "Move the sync files of": "将",
+  "to the Zotero trash? If that computer is still in use, it will pause and offer to put them back.":
+    "的同步文件移到 Zotero 回收站？如果那台电脑仍在使用，它会暂停同步并提供恢复选项。",
+  "Move to trash": "移到回收站",
+  "was moved to the Zotero trash.": "已移到 Zotero 回收站。",
+  "Waiting for Zotero's first sync…": "正在等待 Zotero 首次同步…",
+  "Your library is still downloading. Sync starts by itself when Zotero finishes.":
+    "你的文库仍在下载。Zotero 完成后，同步会自动开始。",
   "No other computer yet. Turn on sync in LLM for Zotero on your other computers, signed in to the same Zotero account.":
     "还没有其他电脑。请在其他电脑的 LLM for Zotero 中开启同步，并登录同一个 Zotero 账户。",
   "Before sync replaces anything on this computer, it keeps a copy here. Restoring one puts that content back, and keeps a copy of what it replaces.":

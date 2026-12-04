@@ -31,8 +31,10 @@ import {
   isSyncEnabled,
   listSyncBackups,
   onSyncStatusChanged,
+  removeSyncComputer,
   restoreOwnSyncFile,
   restoreSyncBackup,
+  restoreSyncComputer,
   setSyncChoice,
   syncNowWithZotero,
   takeCloneNotice,
@@ -206,6 +208,12 @@ function describeStatus(status: SyncStatus): StatusView {
         colour: RED,
         on: true,
       };
+    case "first-sync":
+      return {
+        text: t("Waiting for Zotero's first sync…"),
+        colour: AMBER,
+        on: true,
+      };
     case "waiting": {
       const autoSync = getZoteroSyncReadiness();
       const text =
@@ -309,6 +317,10 @@ type PanelState = {
   message: string;
   cloneNotice: boolean;
   backups: SyncBackupInfo[] | null;
+  /** The computer whose Remove asks for confirmation, inline in its list. */
+  removing: SyncComputer | null;
+  /** The computer just moved to the trash, for Undo. */
+  removed: { name: string; keys: string[] } | null;
 };
 
 /** A first setup offers everything; turning sync on again offers MinerU as it was. */
@@ -368,6 +380,16 @@ function render(state: PanelState): void {
   summary.className = "llm-pref-row-summary";
   sub.append(dot, summary);
   titles.append(name, sub);
+  if (status.state === "first-sync") {
+    titles.appendChild(
+      hint(
+        doc,
+        t(
+          "Your library is still downloading. Sync starts by itself when Zotero finishes.",
+        ),
+      ),
+    );
+  }
   const toggle = el(doc, "input");
   toggle.type = "checkbox";
   toggle.className = "llm-pref-switch";
@@ -668,6 +690,17 @@ function renderOn(
   body.appendChild(foot);
 }
 
+/** "last synced 3 minutes ago", or why the computer's file can't be read. */
+function describeComputer(computer: SyncComputer): string {
+  if (computer.problem) return `${t("can't be read")}: ${computer.problem}`;
+  if (computer.self) {
+    return computer.sizeBytes ? formatSize(computer.sizeBytes) : "";
+  }
+  return computer.writtenAt
+    ? `${t("last synced")} ${formatSyncAgo(computer.writtenAt)}`
+    : "";
+}
+
 function renderComputers(
   state: PanelState,
   computers: SyncComputer[],
@@ -677,42 +710,62 @@ function renderComputers(
   const list = el(
     doc,
     "div",
-    "display: flex; flex-direction: column; gap: 4px;",
+    "display: flex; flex-direction: column; gap: 6px;",
   );
   for (const computer of computers) {
     const entry = el(
       doc,
       "div",
-      "display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: FieldText;",
+      "display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12px; color: FieldText;",
     );
-    const label = el(doc, "span");
+    const label = el(doc, "span", "flex: none;");
     if (computer.self) {
       label.append(`${t("This computer")}: `, el(doc, "b", "", computer.name));
     } else {
       label.textContent = computer.name;
     }
-    let detail = "";
-    if (computer.problem) detail = `${t("can't be read")}: ${computer.problem}`;
-    else if (computer.self) {
-      detail = computer.sizeBytes ? formatSize(computer.sizeBytes) : "";
-    } else if (computer.writtenAt) {
-      const days = (Date.now() - computer.writtenAt) / 86400000;
-      detail =
-        days >= 2
-          ? `${t("last seen")} ${formatSyncAgo(computer.writtenAt)}`
-          : `${t("synced")} ${formatSyncAgo(computer.writtenAt)}`;
-    }
+    const right = el(doc, "span", "display: flex; gap: 10px; min-width: 0;");
     const note = el(
       doc,
       "span",
       `color: ${computer.problem ? RED : "var(--fill-secondary, #888)"}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;`,
-      detail,
+      describeComputer(computer),
     );
     if (computer.problem) note.title = computer.problem;
-    entry.append(label, note);
+    right.appendChild(note);
+    if (!computer.self) {
+      const remove = link(doc, t("Remove"), () => {
+        state.removing = computer;
+        render(state);
+      });
+      remove.style.fontSize = "11px";
+      remove.style.flex = "none";
+      remove.setAttribute("aria-label", `${t("Remove")} ${computer.name}`);
+      right.appendChild(remove);
+    }
+    entry.append(label, right);
     list.appendChild(entry);
+    if (state.removing?.id === computer.id) {
+      list.appendChild(renderRemoveConfirm(state, computer));
+    }
   }
-  if (computers.length === 1) {
+  if (state.removed) {
+    const { name, keys } = state.removed;
+    const done = el(
+      doc,
+      "div",
+      "display: flex; gap: 8px; font-size: 11px; color: var(--fill-secondary, #888);",
+      `“${name}” ${t("was moved to the Zotero trash.")}`,
+    );
+    done.appendChild(
+      link(doc, t("Undo"), () => {
+        state.removed = null;
+        runAction(state, () => restoreSyncComputer(keys));
+      }),
+    );
+    list.appendChild(done);
+  }
+  if (computers.length === 1 && !state.removed) {
     list.appendChild(
       hint(
         doc,
@@ -723,6 +776,46 @@ function renderComputers(
     );
   }
   box.appendChild(list);
+  return box;
+}
+
+/** Asks once, inline under the computer, before moving its files. */
+function renderRemoveConfirm(
+  state: PanelState,
+  computer: SyncComputer,
+): HTMLElement {
+  const { doc } = state;
+  const box = el(
+    doc,
+    "div",
+    "display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--llm-pref-stroke); background: var(--llm-pref-surface); font-size: 12px; color: FieldText;",
+  );
+  box.appendChild(
+    el(
+      doc,
+      "span",
+      "",
+      `${t("Move the sync files of")} “${computer.name}” (${describeComputer(computer)}) ${t("to the Zotero trash? If that computer is still in use, it will pause and offer to put them back.")}`,
+    ),
+  );
+  const actions = line(doc);
+  const move = button(doc, t("Move to trash"), () => {
+    state.removing = null;
+    runAction(state, async () => {
+      const keys = await removeSyncComputer(computer.id);
+      state.removed = keys.length ? { name: computer.name, keys } : null;
+    });
+  });
+  move.style.color = RED;
+  move.style.borderColor = `color-mix(in srgb, ${RED} 45%, var(--llm-pref-stroke))`;
+  actions.append(
+    move,
+    button(doc, t("Cancel"), () => {
+      state.removing = null;
+      render(state);
+    }),
+  );
+  box.appendChild(actions);
   return box;
 }
 
@@ -859,6 +952,8 @@ export function registerSyncPreferencePanel(win: Window): void {
     message: "",
     cloneNotice: takeCloneNotice(),
     backups: null,
+    removing: null,
+    removed: null,
   };
   render(state);
   // The status changes with sync cycles and with Zotero's own sync settings,

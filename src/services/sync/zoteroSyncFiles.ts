@@ -97,6 +97,14 @@ function userLibraryID(): number {
   return Zotero.Libraries.userLibraryID;
 }
 
+/**
+ * Whether Zotero has synced My Library at least once on this computer.
+ * Before that, the other computers' sync files may not have arrived yet.
+ */
+export function hasZoteroSyncedLibrary(): boolean {
+  return Boolean(Zotero.Libraries.userLibrary.lastSync);
+}
+
 /** An attachment of ours by its saved key, trashed or not. */
 export function getSyncItemByKey(key: string): Zotero.Item | null {
   if (!key) return null;
@@ -134,7 +142,7 @@ export async function ensureSyncCollection(
       collection.name === SYNC_COLLECTION_NAME && !collection.deleted,
   );
   if (named) return named;
-  if (!Zotero.Libraries.userLibrary.lastSync) return null;
+  if (!hasZoteroSyncedLibrary()) return null;
   const collection = new Zotero.Collection({
     libraryID: lib,
     name: SYNC_COLLECTION_NAME,
@@ -199,9 +207,15 @@ export async function rewriteSyncItemFile(
   await item.saveTx();
 }
 
-/** Takes this computer's own attachment back out of the trash. */
+/** Takes a sync attachment back out of the trash. */
 export async function restoreSyncItem(item: Zotero.Item): Promise<void> {
   item.deleted = false;
+  await item.saveTx();
+}
+
+/** Moves a sync attachment to the Zotero trash. */
+export async function trashSyncItem(item: Zotero.Item): Promise<void> {
+  item.deleted = true;
   await item.saveTx();
 }
 

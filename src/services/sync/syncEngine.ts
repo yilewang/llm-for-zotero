@@ -61,6 +61,7 @@ import {
   ensureSyncCollection,
   getSyncItemByKey,
   getZoteroSyncReadiness,
+  hasZoteroSyncedLibrary,
   listSyncItems,
   readSyncItemFile,
   restoreSyncItem,
@@ -68,6 +69,7 @@ import {
   syncAttachmentTitle,
   syncItemNeedsDownload,
   syncItemWaitsForUpload,
+  trashSyncItem,
   SYNC_FILE_PARTS,
   type SyncFilePart,
 } from "./zoteroSyncFiles";
@@ -301,6 +303,8 @@ export type SyncStatus =
   | { state: "not-ready"; reason: "not-signed-in" | "file-sync-off" }
   | { state: "paused"; reason: SyncPauseReason }
   | { state: "problem"; message: string }
+  /** A new computer: Zotero has not yet synced the library here. */
+  | { state: "first-sync" }
   | { state: "waiting"; at: number }
   | { state: "synced"; at: number };
 
@@ -339,6 +343,7 @@ export function getSyncStatus(): SyncStatus {
     return { state: "problem", message: last.message || "" };
   }
   const own = getOwnFileState();
+  if (!own && !hasZoteroSyncedLibrary()) return { state: "first-sync" };
   const at = last?.at || own?.writtenAt || 0;
   if (
     !readiness.autoSync ||
@@ -364,10 +369,13 @@ export function getSyncComputers(): SyncComputer[] {
         : undefined,
     },
   ];
-  // A computer's two files are one computer.
+  // A computer's two files are one computer. Files in the trash (removed
+  // here or elsewhere) no longer count.
   const byComputer = new Map<string, SyncComputer>();
   for (const peer of Object.values(getPeerStates())) {
-    const id = peer.computerId || peer.itemKey;
+    const item = getSyncItemByKey(peer.itemKey);
+    if (!item || item.deleted) continue;
+    const id = peerComputerId(peer);
     const known = byComputer.get(id);
     byComputer.set(id, {
       id,
@@ -379,6 +387,40 @@ export function getSyncComputers(): SyncComputer[] {
   }
   computers.push(...byComputer.values());
   return computers;
+}
+
+function peerComputerId(peer: PeerState): string {
+  return peer.computerId || peer.itemKey;
+}
+
+/**
+ * Moves another computer's sync files to the Zotero trash, for a computer
+ * no longer in use. Returns their keys, for Undo. If that computer is
+ * still in use, it finds its files in the trash and pauses, offering to
+ * restore them (see the "trashed" pause).
+ */
+export async function removeSyncComputer(id: string): Promise<string[]> {
+  if (!id || id === getComputerId()) return [];
+  const own = new Set(ownSyncItems().map((item) => item.key));
+  const keys: string[] = [];
+  for (const peer of Object.values(getPeerStates())) {
+    if (peerComputerId(peer) !== id || own.has(peer.itemKey)) continue;
+    const item = getSyncItemByKey(peer.itemKey);
+    if (!item || item.deleted) continue;
+    await trashSyncItem(item);
+    keys.push(item.key);
+  }
+  notifyStatus();
+  return keys;
+}
+
+/** Undoes removeSyncComputer: takes those files back out of the trash. */
+export async function restoreSyncComputer(keys: string[]): Promise<void> {
+  for (const key of keys) {
+    const item = getSyncItemByKey(key);
+    if (item?.deleted) await restoreSyncItem(item);
+  }
+  notifyStatus();
 }
 
 // ---------------------------------------------------------------------------

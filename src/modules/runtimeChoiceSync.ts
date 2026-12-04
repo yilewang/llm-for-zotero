@@ -8,9 +8,9 @@
  * dated when the user flipped the switch (syncService records the time). A
  * computer applies a wish through the runtime's own switch owner, the same
  * path as Settings: it turns a runtime on only when it finds the runtime's
- * program here, and turns it off always. A runtime left off for a missing
- * program keeps its chats in History; the wish is kept, and the next start
- * of Zotero checks again, so installing the program later is enough.
+ * program here, and turns it off always. For a runtime left off for a
+ * missing program the wish is kept, and the next start of Zotero checks
+ * again, so installing the program later is enough.
  *
  * Codex's Zotero MCP entry in its own config file is never written here: the
  * user adds it once per computer from Settings.
