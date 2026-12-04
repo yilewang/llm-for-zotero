@@ -5369,15 +5369,6 @@
   padding-left: calc(10px + var(--llm-standalone-content-indent));
 }
 
-/* Comfortable reading measure for answer text; tables, code and images
-   keep the full column. */
-[data-standalone="true"]
-  .llm-message-wrapper.assistant
-  .llm-rendered-markdown
-  :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, .llm-quote-card) {
-  max-width: 70ch;
-}
-
 /* ---- Chat start page (shared layout for all modes) ---- */
 
 /* Center welcome content inside the default-sized shell so the chat-area
