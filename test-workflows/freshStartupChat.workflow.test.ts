@@ -547,6 +547,6 @@ describe("workflow: startup chat restoration", function () {
       "global",
       diagnosticsMessage(diagnostics),
     );
-    assert.equal(diagnostics.paperTabText, "Paper chat");
+    assert.equal(diagnostics.paperTabText, "Paper");
   });
 });

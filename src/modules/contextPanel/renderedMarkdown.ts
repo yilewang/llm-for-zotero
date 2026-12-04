@@ -2817,6 +2817,51 @@ function setFlatCodeFolded(
     : t("Show fewer lines");
 }
 
+/** Open just this block, using its original Markdown and the shared reading window. */
+function appendBlockLargerView(
+  block: HTMLElement,
+  bar: HTMLElement,
+  title: string,
+): void {
+  if (block.closest(".llm-block-larger-view")) return;
+  appendContentBarButton(bar, {
+    className: "llm-content-bar-fullview",
+    label: t("Open in larger view"),
+    onClick: () =>
+      openStandaloneViewerWindow(block.ownerDocument, {
+        kind: "markdown",
+        title,
+        contentLabel: title,
+        markdown: block.dataset.llmCopySource || "",
+        renderMarkdown(target, markdown) {
+          target.classList.add("llm-block-larger-view");
+          renderRenderedMarkdownInto(target, markdown, target.ownerDocument);
+        },
+      }),
+  });
+}
+
+/** Tables and equations carry their complete Markdown into either reading surface. */
+function appendTableOrEquationViews(
+  block: HTMLElement,
+  bar: HTMLElement,
+  kind: "table" | "equation",
+): void {
+  appendBlockLargerView(block, bar, t(kind === "table" ? "Table" : "Equation"));
+  if (hasNoSideItems(block)) return;
+  const move = appendMoveToSidePanelButton({
+    doc: block.ownerDocument,
+    parent: bar,
+    className: "llm-content-bar-btn llm-side-move-glyph",
+    buildRequest: () => ({
+      kind,
+      element: block,
+      source: block.dataset.llmCopySource || "",
+    }),
+  });
+  if (move) block.setAttribute(SIDE_ITEM_KIND_ATTRIBUTE, kind);
+}
+
 /**
  * The flat answer style for plain code blocks: the copy, wrap and move
  * buttons go into one hover bar, and a long block is folded behind a
@@ -2872,6 +2917,7 @@ export function attachFlatCodeBlockChrome(
       adoptContentBarButton(bar, copyButton);
       bindStandaloneCopyButton(copyButton);
     }
+    appendBlockLargerView(block, bar, t("Code"));
     const moveButton = getDirectChildWithClass(
       header,
       "llm-side-move-btn",
@@ -3430,12 +3476,13 @@ export function attachFlatTableChrome(root: ParentNode, doc: Document): void {
       },
       doc,
     );
+    appendTableOrEquationViews(block, bar, "table");
   }
 }
 
 /**
  * The flat answer style for display equations: no tinted box (CSS) and a
- * hover bar with one button, Copy LaTeX. Inline math is left alone.
+ * hover bar for copying or opening the equation. Inline math is left alone.
  */
 export function attachFlatMathChrome(root: ParentNode, doc: Document): void {
   const blocks = Array.from(
@@ -3459,6 +3506,7 @@ export function attachFlatMathChrome(root: ParentNode, doc: Document): void {
     copyButton.setAttribute("aria-label", label);
     adoptContentBarButton(bar, copyButton);
     bindStandaloneCopyButton(copyButton);
+    appendTableOrEquationViews(block, bar, "equation");
   }
 }
 

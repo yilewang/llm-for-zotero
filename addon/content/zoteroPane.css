@@ -982,32 +982,10 @@
   cursor: default;
 }
 
-/* The chat settles in when the mode changes, in the Stacked sidebar. */
-:root[data-llm-sidebar-layout="stacked"]
-  .llm-dedicated-chat-pane
-  .llm-messages.llm-mode-switch-fade {
-  animation: llm-mode-switch-fade 260ms ease both;
-}
-
-@keyframes llm-mode-switch-fade {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .llm-mode-switch,
   .llm-mode-switch * {
     transition-duration: 0ms !important;
-  }
-
-  .llm-messages.llm-mode-switch-fade {
-    animation: none !important;
   }
 }
 
@@ -1361,7 +1339,8 @@
   -webkit-mask-image: url("icons/action-task-progress.svg");
 }
 
-.llm-header-more-item-popout::before {
+.llm-header-more-item-popout::before,
+.llm-standalone-more-item[data-action="open-in-new-window"]::before {
   mask-image: url("icons/action-popout.svg");
   -webkit-mask-image: url("icons/action-popout.svg");
 }
@@ -1376,7 +1355,8 @@
   -webkit-mask-image: url("icons/action-export.svg");
 }
 
-.llm-header-more-item-delete::before {
+.llm-header-more-item-delete::before,
+.llm-standalone-more-item[data-action="delete"]::before {
   mask-image: url("icons/action-clear.svg");
   -webkit-mask-image: url("icons/action-clear.svg");
 }
@@ -1903,7 +1883,7 @@
   display: flex;
   flex-direction: row;
   flex-shrink: 0;
-  width: calc(var(--llm-standalone-sidebar-panel-width, 220px) + 5px);
+  width: calc(var(--llm-standalone-sidebar-panel-width, 266px) + 5px);
   background: var(--llm-standalone-sidebar-surface-bg);
   overflow: hidden;
   transition: width 280ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -1970,6 +1950,9 @@
 }
 
 .llm-standalone-nav-toggle::before {
+  /* Match the title's scale, keeping the 18px glyph at the default 120%. */
+  width: calc(15px * var(--llm-font-scale));
+  height: calc(15px * var(--llm-font-scale));
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Cline x1='9' y1='3' x2='9' y2='21'/%3E%3C/svg%3E");
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Cline x1='9' y1='3' x2='9' y2='21'/%3E%3C/svg%3E");
 }
@@ -1999,12 +1982,12 @@
   -webkit-mask-image: url("icons/action-settings.svg");
 }
 
-.llm-standalone-icon-export::before {
+.llm-standalone-icon-export::before,
+.llm-standalone-more-item[data-action="export"]::before {
   mask-image: url("icons/action-export.svg");
   -webkit-mask-image: url("icons/action-export.svg");
 }
 
-.llm-standalone-icon-clear::before,
 .llm-standalone-side-panel-icon-clear::before {
   mask-image: url("icons/action-clear.svg");
   -webkit-mask-image: url("icons/action-clear.svg");
@@ -2015,12 +1998,14 @@
   -webkit-mask-image: url("icons/action-continue-main.svg");
 }
 
-.llm-standalone-icon-task-progress::before {
+.llm-standalone-icon-task-progress::before,
+.llm-standalone-more-item[data-action="task-progress"]::before {
   mask-image: url("icons/action-task-progress.svg");
   -webkit-mask-image: url("icons/action-task-progress.svg");
 }
 
-.llm-standalone-icon-pin::before {
+.llm-standalone-icon-pin::before,
+.llm-standalone-more-item[data-action="pin"]::before {
   mask-image: url("icons/action-pin.svg");
   -webkit-mask-image: url("icons/action-pin.svg");
 }
@@ -2028,19 +2013,6 @@
 .llm-standalone-icon-pin[aria-pressed="true"]::before {
   mask-image: url("icons/action-pin-filled.svg");
   -webkit-mask-image: url("icons/action-pin-filled.svg");
-}
-
-.llm-standalone-icon-exit::before {
-  display: none;
-}
-.llm-standalone-title-action.llm-standalone-icon-exit {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  width: auto;
-  padding: 3px 6px;
-  height: auto;
-  min-height: 26px;
 }
 
 .llm-standalone-title-action {
@@ -2814,7 +2786,7 @@
   opacity: 1;
   display: flex;
   flex-direction: column;
-  width: var(--llm-standalone-sidebar-panel-width, 220px);
+  width: var(--llm-standalone-sidebar-panel-width, 266px);
   flex: 0 0 auto;
   min-width: 0;
   box-sizing: border-box;
@@ -2831,7 +2803,7 @@
   z-index: 2;
   flex: 0 0 5px;
   width: 5px;
-  margin-inline-start: var(--llm-standalone-sidebar-panel-width, 220px);
+  margin-inline-start: var(--llm-standalone-sidebar-panel-width, 266px);
   cursor: col-resize;
   outline: none;
 }
@@ -2900,17 +2872,35 @@
   display: none;
 }
 
+/* The controls sit on the sidebar side of the divider. Their intrinsic
+ * width is also the smallest width the drawer can be resized to. */
 .llm-standalone-sidebar-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex: 0 0 var(--llm-standalone-toolbar-row-height);
   height: var(--llm-standalone-toolbar-row-height);
   min-width: 0;
-  margin-bottom: 0;
-  padding: 6px 8px;
   box-sizing: border-box;
+  border-bottom: 1px solid var(--stroke-secondary);
+}
+.llm-standalone-sidebar[data-sidebar-state="collapsed"]
+  .llm-standalone-sidebar-header {
+  /* The floating history panel shares this row with the toolbar’s window controls. */
+  justify-content: flex-end;
+}
+.llm-standalone-sidebar-header-controls {
+  --llm-standalone-chrome-gap: 4px;
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: max-content;
   gap: 6px;
+  padding: 0 12px 0 8px;
+  box-sizing: border-box;
+}
+.llm-standalone-sidebar-header-controls > .llm-standalone-tab-group {
+  flex: none;
+  max-width: none;
 }
 
 .llm-standalone-primary-nav {
@@ -3069,6 +3059,7 @@
 }
 
 .llm-standalone-history-region {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -3718,7 +3709,8 @@
   padding: 14px 10px 6px;
 }
 
-.llm-standalone-history-sort-menu {
+.llm-standalone-history-sort-menu,
+.llm-standalone-more-menu {
   position: absolute;
   z-index: 20;
   display: flex;
@@ -3744,7 +3736,8 @@
   font-weight: 600;
 }
 
-.llm-standalone-history-sort-item {
+.llm-standalone-history-sort-item,
+.llm-standalone-more-item {
   appearance: none;
   -moz-appearance: none;
   display: flex;
@@ -3782,7 +3775,9 @@
 }
 
 .llm-standalone-history-sort-item:hover,
-.llm-standalone-history-sort-item:focus-visible {
+.llm-standalone-history-sort-item:focus-visible,
+.llm-standalone-more-item:enabled:hover,
+.llm-standalone-more-item:focus-visible {
   background: var(--fill-quinary);
   outline: none;
 }
@@ -4190,8 +4185,6 @@
 .llm-standalone-tab-row-trailing {
   position: relative;
   z-index: 21;
-  grid-column: 3;
-  justify-self: end;
   display: flex;
   align-items: center;
   gap: var(--llm-standalone-chrome-gap);
@@ -4236,6 +4229,10 @@
 .llm-standalone-side-panel-icon-new-tab::before {
   mask-image: url("icons/action-history-new.svg");
   -webkit-mask-image: url("icons/action-history-new.svg");
+}
+
+.llm-standalone-side-panel-icon-open-file::before {
+  mask-image: url("icons/folder-open.svg");
 }
 
 /* The New tab tab: a house outline (roof and walls, no door), the new-tab
@@ -4296,99 +4293,46 @@
   display: none !important;
 }
 
-/* Browser-style tabs. The bar is a strip a step darker than the panel. It
- * ends where the main row's 32px buttons (the ⇤ toggle) end, so it is no
- * deeper than they are. A tab starts a small gap below the strip's top and
- * runs to its bottom, where the panel surface starts, so the active tab (in
- * the surface colour) runs straight into the content. The tabs' icons and
- * titles, the "+" and the close button are centred in that band. */
-.llm-standalone-side-panel {
-  --llm-side-tab-height: 28px;
-  --llm-side-strip-height: calc(
-    (var(--llm-standalone-toolbar-row-height) + 32px) / 2
-  );
-  /* Tabs start where the Paper chat | Library chat toggle starts: the
-   * toggle is the line height plus 4px (its padding and border), centred in
-   * the row. */
-  --llm-side-tab-top: calc(
-    (
-        var(--llm-standalone-toolbar-row-height) - 4px -
-          var(--llm-standalone-ui-line-height)
-      ) /
-      2
-  );
-  --llm-side-tab-radius: 8px;
-  --llm-side-strip-bg: color-mix(
-    in srgb,
-    var(--llm-standalone-side-panel-surface-bg) 95%,
-    black 5%
-  );
-}
-
-/* The dark theme needs a slightly deeper strip for the raised tab to read;
- * both stay light so the strip does not read as a heavy band. */
-@media (prefers-color-scheme: dark) {
-  .llm-standalone-side-panel {
-    --llm-side-strip-bg: color-mix(
-      in srgb,
-      var(--llm-standalone-side-panel-surface-bg) 88%,
-      black 12%
-    );
-  }
-}
-
+/* Inline tabs share the toolbar's centreline and the panel's surface. */
 .llm-standalone-side-panel-bar {
   display: flex;
-  column-gap: var(--llm-standalone-chrome-gap);
   align-items: center;
-  height: var(--llm-side-strip-height);
-  min-height: var(--llm-side-strip-height);
-  padding: var(--llm-side-tab-top) 12px 0 0;
+  gap: var(--llm-standalone-chrome-gap);
+  height: var(--llm-standalone-toolbar-row-height);
+  min-height: var(--llm-standalone-toolbar-row-height);
+  padding: 0 8px;
   box-sizing: border-box;
   flex-shrink: 0;
-  background: var(--llm-side-strip-bg);
 }
 
-.llm-standalone-side-panel-bar > .llm-standalone-title-action {
-  height: var(--llm-side-tab-height);
-  min-height: var(--llm-side-tab-height);
+.llm-standalone-side-panel-bar[data-file-drag] {
+  outline: 2px dashed var(--color-accent);
+  outline-offset: -3px;
 }
 
 .llm-standalone-side-panel-close {
   margin-inline-start: auto;
 }
 
-/* The tabs scroll sideways when they overflow. The first tab sits 8px
- * in, as the content does, so its left flare has the same room as its
- * right one. */
 .llm-standalone-side-panel-tabs {
   display: flex;
-  align-self: stretch;
-  align-items: flex-end;
+  align-items: center;
   gap: 2px;
-  flex: 0 1 auto;
   min-width: 0;
-  padding: 0 var(--llm-side-tab-radius);
-  box-sizing: border-box;
   overflow-x: auto;
-  overflow-y: hidden;
   scrollbar-width: none;
 }
 
-/* Tabs share the strip's width equally, down to a minimum; past that the
- * strip scrolls. Inactive tabs have no fill and muted text. */
 .llm-standalone-side-panel-tab {
-  position: relative;
-  isolation: isolate;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 180px;
-  gap: 6px;
-  min-width: 84px;
-  height: calc(var(--llm-side-strip-height) - var(--llm-side-tab-top));
-  padding: 0 4px 0 10px;
+  gap: 5px;
+  min-width: 64px;
+  max-width: 12em;
+  height: max(28px, calc(var(--llm-standalone-ui-line-height) + 6px));
+  padding: 0 7px;
   box-sizing: border-box;
-  border-radius: var(--llm-side-tab-radius);
+  border-radius: 6px;
   color: var(--fill-secondary);
   font-size: var(--llm-standalone-ui-font-size);
   line-height: var(--llm-standalone-ui-line-height);
@@ -4400,24 +4344,9 @@
     color 0.15s;
 }
 
-/* An inactive tab's hover fill is a pill the tab's own size. */
-.llm-standalone-side-panel-tab:not(.active)::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: var(--llm-side-tab-radius);
-  background: transparent;
-  pointer-events: none;
-  transition: background 0.15s;
-}
-
-.llm-standalone-side-panel-tab:hover:not(.active) {
-  color: var(--fill-primary);
-}
-
-.llm-standalone-side-panel-tab:hover:not(.active)::before {
+.llm-standalone-side-panel-tab:hover {
   background: var(--fill-quinary);
+  color: var(--fill-primary);
 }
 
 .llm-standalone-side-panel-tab:focus-visible {
@@ -4425,41 +4354,14 @@
   outline-offset: -2px;
 }
 
-/* The active tab is raised: the panel surface, rounded top corners, and
- * a concave flare at each bottom corner, so it joins the content with no
- * seam or step. */
 .llm-standalone-side-panel-tab.active {
-  background: var(--llm-standalone-side-panel-surface-bg);
+  background: color-mix(
+    in srgb,
+    var(--llm-standalone-side-panel-surface-bg) 90%,
+    var(--fill-primary) 10%
+  );
   color: var(--fill-primary);
-  border-radius: var(--llm-side-tab-radius) var(--llm-side-tab-radius) 0 0;
-}
-
-.llm-standalone-side-panel-tab.active::before,
-.llm-standalone-side-panel-tab.active::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  width: var(--llm-side-tab-radius);
-  height: var(--llm-side-tab-radius);
-  pointer-events: none;
-}
-
-.llm-standalone-side-panel-tab.active::before {
-  right: 100%;
-  background: radial-gradient(
-    circle at 0 0,
-    transparent calc(var(--llm-side-tab-radius) - 0.5px),
-    var(--llm-standalone-side-panel-surface-bg) var(--llm-side-tab-radius)
-  );
-}
-
-.llm-standalone-side-panel-tab.active::after {
-  left: 100%;
-  background: radial-gradient(
-    circle at 100% 0,
-    transparent calc(var(--llm-side-tab-radius) - 0.5px),
-    var(--llm-standalone-side-panel-surface-bg) var(--llm-side-tab-radius)
-  );
+  font-weight: 600;
 }
 
 .llm-standalone-side-panel-tab-icon {
@@ -4470,8 +4372,8 @@
 .llm-standalone-side-panel-tab-icon::before {
   content: "";
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 1em;
+  height: 1em;
   background-color: currentColor;
   mask-repeat: no-repeat;
   mask-position: center;
@@ -4537,18 +4439,12 @@
   flex-shrink: 0;
 }
 
-/* The strip is shorter than the main tab row, so the view starts with the
- * difference: its title rows and the History search field stay on the main
- * title's line. */
 .llm-standalone-side-panel-view {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  padding-top: calc(
-    var(--llm-standalone-toolbar-row-height) - var(--llm-side-strip-height)
-  );
   box-sizing: border-box;
 }
 
@@ -4562,7 +4458,8 @@
 
 /* Title rows reuse .llm-standalone-content-title; a pill sits after the
  * title, the actions at the end. */
-.llm-standalone-side-panel-title {
+.llm-standalone-content-title.llm-standalone-side-panel-title {
+  box-shadow: none;
   gap: 8px;
 }
 
@@ -4756,15 +4653,9 @@
 
 /* --- Main area (content) --- */
 
-/* Tab row — centers the tab group at top of content area */
+/* Main and torn-off windows share the native titlebar height. */
 .llm-standalone-tab-row {
-  display: grid;
-  /* Center when there is room; reserve the controls' actual width before
-   * giving spare space to the empty trailing track. */
-  grid-template-columns: minmax(max-content, 1fr) max-content minmax(
-      max-content,
-      1fr
-    );
+  display: flex;
   column-gap: var(--llm-standalone-chrome-gap);
   align-items: center;
   height: var(--llm-standalone-toolbar-row-height);
@@ -4778,46 +4669,47 @@
   /* The flyout keeps its header surface behind these relocated controls. */
   position: relative;
   z-index: 21;
-  grid-column: 1;
-  justify-self: start;
   display: flex;
   align-items: center;
   gap: var(--llm-standalone-chrome-gap);
   min-width: 0;
 }
 
-/* Segmented control container */
+/* The selected tab follows the track's curve with the same inset on each edge. */
 .llm-standalone-tab-group {
   position: relative;
+  isolation: isolate;
   z-index: 21;
-  grid-column: 2;
-  justify-self: center;
   display: inline-flex;
   align-items: center;
+  --llm-tab-inset: 2px;
+  --llm-tab-radius: 10px;
   gap: 2px;
-  padding: 1px;
-  border-radius: 10px;
+  padding: var(--llm-tab-inset);
+  border-radius: var(--llm-tab-radius);
   background: var(
     --llm-standalone-tab-track-bg,
     color-mix(in srgb, var(--material-background) 80%, black 20%)
   );
-  border: 1px solid color-mix(in srgb, var(--stroke-secondary) 60%, transparent);
   min-width: 0;
   max-width: 100%;
 }
 
 .llm-standalone-tab {
+  position: relative;
   appearance: none;
   -moz-appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: calc(2px + var(--llm-standalone-ui-line-height));
+  /* Zotero's item-pane buttons otherwise extend past the tab track. */
+  margin: 0;
   padding: 0 calc(2px + 2 * var(--llm-standalone-chrome-gap));
   white-space: nowrap;
   box-sizing: border-box;
   border: none;
-  border-radius: 7px;
+  border-radius: calc(var(--llm-tab-radius) - var(--llm-tab-inset));
   background: none;
   color: var(--fill-secondary);
   font-size: var(--llm-standalone-ui-font-size);
@@ -4834,10 +4726,24 @@
 }
 
 .llm-standalone-tab.active {
-  background: var(--llm-standalone-tab-active-bg, var(--fill-quinary));
   color: var(--fill-primary);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.llm-chat-page-outgoing {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  margin: 0;
+}
+
+.llm-chat-mode-thumb {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  transform-origin: left center;
+  background: var(--llm-standalone-tab-active-bg, var(--fill-quinary));
 }
 
 /* Light surfaces for the segmented tabs, shared by the standalone window and
@@ -4914,22 +4820,60 @@
   min-width: 0;
 }
 
-/* The chat runs up under the lower part of its title row, with no rule
-   between them, and starts exactly at the lower edge of the title buttons'
-   box, so chat text never runs into a button's hover fill. The row paints
-   above the chat and the task-progress card (z-index 8), so the chat never
-   cuts off a button's lower edge; only the row's own controls take clicks,
-   and the strip between them belongs to the chat. */
-.llm-standalone-content-wrapper > .llm-standalone-content-title {
-  position: relative;
-  z-index: 9;
-  margin-bottom: -5px;
+/* The main window puts its mode, title and conversation actions on one
+ * centreline. The available space belongs to the window drag area. */
+.llm-standalone-tab-row.llm-standalone-content-title {
   box-shadow: none;
-  pointer-events: none;
+  justify-content: flex-start;
+  gap: calc(4px + var(--llm-standalone-chrome-gap));
+  height: var(--llm-standalone-toolbar-row-height);
+  min-height: var(--llm-standalone-toolbar-row-height);
+  padding: 6px 12px;
 }
-
-.llm-standalone-content-wrapper > .llm-standalone-content-title > * {
-  pointer-events: auto;
+.llm-standalone-content-title > .llm-standalone-tab-row-leading {
+  flex: none;
+}
+.llm-standalone-tab-row-leading:empty {
+  display: none;
+}
+.llm-standalone-tab-row .llm-standalone-content-title-text {
+  flex: 0 1 auto;
+}
+.llm-standalone-tab-row .llm-standalone-tab-row-trailing {
+  flex: none;
+  margin-inline-start: auto;
+}
+.llm-standalone-content-title-actions {
+  border-inline-end: 1px solid var(--stroke-secondary);
+  padding-inline-end: var(--llm-standalone-chrome-gap);
+}
+.llm-standalone-tab-row-leading:has(.llm-standalone-nav-toggle) {
+  border-inline-end: 1px solid var(--stroke-secondary);
+  padding-inline-end: var(--llm-standalone-chrome-gap);
+}
+.llm-standalone-tab-row [hidden] {
+  display: none;
+}
+.llm-standalone-tab-row > .llm-standalone-title-icon:not([hidden]) {
+  display: block;
+  color: var(--fill-secondary);
+}
+.llm-standalone-more-title {
+  max-width: 24em;
+  padding: 4px 8px;
+  color: var(--fill-secondary);
+  overflow-wrap: anywhere;
+}
+@container (max-width: 620px) {
+  .llm-standalone-content-title-actions .llm-standalone-icon-export {
+    display: none;
+  }
+}
+@container (max-width: 480px) {
+  .llm-standalone-content-title-actions .llm-standalone-icon-task-progress,
+  .llm-standalone-content-title-actions .llm-standalone-icon-pin {
+    display: none;
+  }
 }
 
 .llm-standalone-content-title-text {
@@ -4969,14 +4913,13 @@
 /* --- Follower window: one chat under one compact row ---------------------
  * Left: window buttons, the unlinked icon and the chat's title. Right:
  * History, side panel toggle, Open in main window and More. The row is the
- * one that moves the window. Under its divider, at the top left of the chat,
+ * one that moves the window. Below it, at the top left of the chat,
  * the kind line names the paper or the library.
  */
 #llmforzotero-standalone-chat-root[data-window-role="follower"]
   .llm-standalone-tab-row {
   display: flex;
   justify-content: space-between;
-  box-shadow: inset 0 -1px var(--stroke-secondary);
 }
 
 #llmforzotero-standalone-chat-root[data-window-role="follower"]
@@ -5130,23 +5073,55 @@
   color: var(--fill-primary);
 }
 
-/* The More menu reuses the chat row menu's look; this only places it and
- * marks Task progress while it shows. */
-.llm-follower-more-menu [aria-checked="true"]::after {
-  content: "\2713";
-  float: right;
-  margin-left: 12px;
+/* More shares the History menu surface and inset rows, anchored to the header. */
+.llm-standalone-more-menu {
+  position: fixed;
+  z-index: 40;
+  width: max-content;
 }
 
-.llm-follower-more-menu [disabled] {
+.llm-standalone-more-item {
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.llm-standalone-more-item::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
+.llm-standalone-more-item[data-action="delete"] {
+  color: var(--accent-red, var(--color-red, #c83c3c));
+}
+
+@media (forced-colors: active) {
+  .llm-standalone-more-item:focus-visible {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+.llm-standalone-more-menu [aria-checked="true"]::after {
+  content: "\2713";
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+}
+
+.llm-standalone-more-menu [disabled] {
   opacity: 0.45;
   cursor: default;
 }
 
-.llm-follower-menu-separator {
+.llm-standalone-menu-separator {
   height: 1px;
-  margin: 4px 0;
-  background: var(--stroke-secondary);
+  margin: 3px 4px;
+  background: var(--llm-popup-surface-border);
 }
 
 /* The picture under the pointer while a chat is torn off: a small window
@@ -5203,10 +5178,9 @@
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17 7 7 17'/%3E%3Cpath d='M17 17H7V7'/%3E%3C/svg%3E");
 }
 
-/* lucide "ellipsis": the More menu. */
-.llm-follower-more::before {
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 12h.01M19 12h.01M5 12h.01'/%3E%3C/svg%3E");
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 12h.01M19 12h.01M5 12h.01'/%3E%3C/svg%3E");
+.llm-standalone-more::before {
+  mask-image: url("icons/action-more.svg");
+  -webkit-mask-image: url("icons/action-more.svg");
 }
 
 /* The kind line: lucide "file-text" for a paper chat, "library" for a
@@ -5228,15 +5202,15 @@
   flex: 0 0 auto;
 }
 
-/* Compact horizontal hit-area padding together; icon artwork stays unchanged. */
+/* Allow the toggle to fit its glyph even when the toolbar spacing contracts. */
 .llm-standalone-tab-row .llm-standalone-nav-toggle {
-  width: calc(24px + 2 * var(--llm-standalone-chrome-gap));
+  width: max-content;
   min-width: calc(24px + 2 * var(--llm-standalone-chrome-gap));
 }
 
 .llm-standalone-content-title-actions .llm-standalone-icon-task-progress,
 .llm-standalone-content-title-actions .llm-standalone-icon-export,
-.llm-standalone-content-title-actions .llm-standalone-icon-clear {
+.llm-standalone-content-title-actions .llm-standalone-more {
   width: calc(24px + var(--llm-standalone-chrome-gap));
   min-width: calc(24px + var(--llm-standalone-chrome-gap));
 }
@@ -5317,11 +5291,6 @@
      wrapper clips, so the panel need not. */
   --llm-shell-overhang: var(--llm-standalone-box-edge);
   overflow: visible;
-}
-
-/* Title row: the chat's title starts on L and its last action ends on R. */
-.llm-standalone-content-wrapper > .llm-standalone-content-title {
-  padding-inline: var(--llm-standalone-text-edge);
 }
 
 /* The answer column always keeps the B–L gutter on the left, whether or
@@ -8280,15 +8249,16 @@
 
 .llm-agent-activity-details > .llm-agent-activity-list {
   margin-top: 4px;
-  padding-left: 10px;
-  border-left: 1px solid
-    color-mix(in srgb, var(--stroke-secondary) 72%, transparent);
+  padding-inline-start: 11px;
 }
 
 .llm-agent-activity-list {
+  --trace-gap: 10px;
+  --trace-stroke: var(--stroke-secondary, rgba(128, 128, 128, 0.4));
+  --trace-icon-column: max(16px, var(--llm-fs-12, 12px));
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--trace-gap);
 }
 
 .llm-agent-pending-action-shell {
@@ -8513,62 +8483,84 @@
   color: var(--fill-primary);
 }
 
-/* Codex agent messages stay among the steps at the answer's left edge. The
-   list drops its rail and each step draws its own piece of it, reaching half
-   way into the 10px gap on each side so neighbouring steps join. */
+/* Agent commentary uses the answer's left edge. Within the activity,
+   each segment belongs to the preceding step and grows with its details. */
 .llm-agent-activity-details
-  > .llm-agent-activity-list.llm-agent-activity-list-flush {
-  padding-left: 11px;
-  border-left: 0;
+  > .llm-agent-activity-list
+  > .llm-agent-inline-answer {
+  margin-inline-start: -11px;
 }
 
-.llm-agent-activity-list-flush > .llm-agent-inline-answer {
-  margin-left: -11px;
+.llm-trace-step > .llm-at-row,
+.llm-trace-step > summary > .llm-at-row {
+  display: grid;
+  grid-template-columns: var(--trace-icon-column) minmax(0, 1fr);
 }
 
-.llm-agent-activity-list-flush > :not(.llm-agent-inline-answer) {
+.llm-trace-step .llm-at-row > :first-child {
+  justify-self: center;
+}
+
+.llm-trace-step > .llm-agent-reasoning-summary::before {
+  flex-basis: var(--trace-icon-column);
+  mask-size: 16px;
+}
+
+/* Tool details extend the line between peer icons. An expanded stage turns
+   toward its children instead, leaving the parent column clear below the elbow. */
+.llm-trace-step {
   position: relative;
+  --trace-line-x: calc(var(--trace-icon-column) / 2 - 0.5px);
+  --trace-line-top: max(16px, 1.4 * var(--llm-fs-11, 11px));
 }
 
-.llm-agent-activity-list-flush > :not(.llm-agent-inline-answer)::before {
+.llm-trace-step.llm-agent-reasoning {
+  margin-block: 0;
+  --trace-line-top: 20px;
+}
+
+.llm-trace-step
+  ~ :not(.llm-trace-step, .llm-agent-inline-answer):has(~ .llm-trace-step) {
+  --trace-line-x: calc(-0.5 * var(--trace-icon-column) - 6.5px);
+  --trace-line-top: 0px;
+  position: relative;
+  margin-block: 0;
+  margin-inline-start: calc(var(--trace-icon-column) + 6px);
+}
+
+.llm-agent-activity-list
+  > :is(.llm-trace-step, .llm-trace-step ~ *):has(~ .llm-trace-step):not(
+    .llm-agent-inline-answer,
+    :has(+ .llm-agent-inline-answer),
+    .llm-agent-process-stage[open]:has(
+        > .llm-agent-process-stage-body > .llm-trace-step
+      )
+  )::before {
   content: "";
   position: absolute;
-  left: -11px;
-  top: -5px;
-  bottom: -5px;
-  border-left: 1px solid
-    color-mix(in srgb, var(--stroke-secondary) 72%, transparent);
+  inset-inline-start: var(--trace-line-x);
+  top: var(--trace-line-top);
+  bottom: calc(-1 * var(--trace-gap));
+  width: 1px;
+  background: var(--trace-stroke);
   pointer-events: none;
 }
 
-.llm-agent-activity-list-flush
-  > :not(.llm-agent-inline-answer):first-child::before {
-  top: 0;
+@media (prefers-reduced-motion: no-preference) {
+  .llm-agent-activity-details[data-working]
+    .llm-trace-step:has(+ .llm-trace-step:last-child)::before {
+    transform-origin: top;
+    animation: llm-trace-connect 220ms ease-out;
+  }
 }
 
-.llm-agent-activity-list-flush
-  > :not(.llm-agent-inline-answer):last-child::before {
-  bottom: 0;
-}
-
-/* Steps with their own margins reach across them to the same rail. */
-.llm-agent-activity-list-flush > .llm-agent-reasoning::before {
-  top: -9px;
-  bottom: -7px;
-}
-
-.llm-agent-activity-list-flush > .llm-agent-reasoning:first-child::before {
-  top: -4px;
-}
-
-.llm-agent-activity-list-flush > .llm-agent-reasoning:last-child::before {
-  bottom: -2px;
-}
-
-.llm-agent-activity-list-flush > .llm-agent-image-artifacts::before {
-  left: -29px;
-  top: -3px;
-  bottom: -7px;
+@keyframes llm-trace-connect {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
 }
 
 .llm-agent-inline-text.llm-plan-document-lead {
@@ -8609,6 +8601,7 @@
 }
 
 .llm-agent-process-stage-summary {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -8622,9 +8615,24 @@
 
 .llm-agent-process-stage-body {
   margin-top: 6px;
-  padding-left: 10px;
-  border-left: 1px solid
-    color-mix(in srgb, var(--stroke-secondary) 72%, transparent);
+  padding-inline-start: calc(var(--trace-icon-column) + 6px);
+}
+
+/* Join the stage icon to the first indented step when its group opens. */
+.llm-agent-process-stage[open]:has(
+    > .llm-agent-process-stage-body > .llm-trace-step:first-child
+  )
+  > .llm-agent-process-stage-summary::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--trace-line-x);
+  top: var(--trace-line-top);
+  bottom: calc(-6px - 0.7 * var(--llm-fs-11, 11px));
+  width: var(--trace-icon-column);
+  border-inline-start: 1px solid var(--trace-stroke);
+  border-block-end: 1px solid var(--trace-stroke);
+  border-end-start-radius: 3px;
+  pointer-events: none;
 }
 
 .llm-agent-process-stage-label {
@@ -12667,6 +12675,47 @@ label.llm-search-results-item:hover {
   font-size: 15px;
   line-height: 1.6;
   user-select: text;
+}
+
+/* Only prose needs the note's reading column. Let a single block fill the window. */
+.llm-viewer-window-markdown:has(.llm-block-larger-view),
+.llm-viewer-window-markdown.llm-block-larger-view {
+  max-width: none;
+}
+
+.llm-viewer-window-document:has(> .llm-block-larger-view) {
+  padding: 44px clamp(16px, 2.5vw, 40px) 24px;
+}
+
+.llm-block-larger-view > .llm-copyable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--fill-primary, CanvasText);
+}
+
+.llm-block-larger-view .llm-copyable > .llm-content-bar {
+  order: -1;
+  position: static;
+  align-self: flex-end;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.llm-block-larger-view .llm-copyable-flat-table table {
+  width: 100%;
+  font-size: inherit;
+}
+
+.llm-block-larger-view .llm-copyable-flat-table :is(th, td) {
+  max-width: none;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.llm-block-larger-view .llm-copyable-flat-table :is(a, code) {
+  overflow-wrap: anywhere;
 }
 
 .llm-mermaid-theme-dark .llm-viewer-window-markdown {
@@ -19001,7 +19050,8 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 :root[customtitlebar] .llm-follower-kind-link,
 :root[customtitlebar] .llm-standalone-unlinked-icon,
 :root[customtitlebar] .llm-follower-history,
-:root[customtitlebar] .llm-follower-more,
+:root[customtitlebar] .llm-standalone-content-title-actions,
+:root[customtitlebar] .llm-standalone-more,
 :root[customtitlebar] .llm-standalone-side-panel-tab,
 :root[customtitlebar] .llm-standalone-side-panel-bar button {
   -moz-window-dragging: no-drag;
@@ -19516,29 +19566,24 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   margin-top: -8px;
 }
 
-/* In the standalone window the row lines up with the History pane's second
-   row (Search history), as the title row does with New chat: the card's
-   header sits on that row's 38px band, its border just outside. The
-   shell's top depends on the chat's state:
-   - Start page: the header is hidden, so the shell starts at the panel's 5px
-     padding. 1px more puts the card's border 1px below the title row's lower
-     edge.
-   - With turns: the header shows, runs 5px up under the title row
-     (margin-top -5px) and the panel's gap under it is taken back
-     (margin-bottom -10px), so the shell starts 5px higher; 6px puts the card
-     at the same place. */
+/* The main window's first task row aligns with New chat in the sidebar.
+ * A chat with turns starts 5px higher than the start page. Other windows
+ * and side chats retain their own inset. */
+.llm-standalone-tab-row.llm-standalone-content-title + .llm-standalone-content {
+  --llm-task-progress-top: -6px;
+}
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 1px;
+  margin-top: var(--llm-task-progress-top, 1px);
 }
 
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 6px;
+  margin-top: calc(var(--llm-task-progress-top, 1px) + 5px);
 }
 
 :root:not([data-llm-pane-view="stacked"])
@@ -20219,6 +20264,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 .llm-standalone-side-panel-icon-item-figure::before {
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Cpath d='M7 16v-4M12 16V8M17 16v-6'/%3E%3C/svg%3E");
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Cpath d='M7 16v-4M12 16V8M17 16v-6'/%3E%3C/svg%3E");
+}
+
+.llm-standalone-side-panel-icon-item-table::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Cpath d='M3 10h18M10 10v10'/%3E%3C/svg%3E");
+}
+
+.llm-standalone-side-panel-icon-item-equation::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M18 5H6l7 7-7 7h12'/%3E%3C/svg%3E");
 }
 
 .llm-standalone-side-panel-icon-item-code::before {

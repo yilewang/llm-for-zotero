@@ -1,3 +1,4 @@
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
 import {
@@ -228,40 +229,30 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     { id: "llm-chat-mode-tabs" },
   );
   chatModeTabs.dataset.mode = chatModeToggle.activeTab;
-  const createChatModeTab = (
-    tab: SidebarChatModeTab,
-    id: string,
-    label: string,
-  ): HTMLButtonElement => {
+  chatModeTabs.setAttribute("role", "group");
+  chatModeTabs.setAttribute("aria-label", t("Chat mode"));
+  const createChatModeTab = (tab: SidebarChatModeTab): HTMLButtonElement => {
     const button = createElement(
       doc,
       "button",
       "llm-standalone-tab llm-header-mode-tab",
-      { id, type: "button", title: label },
+      {
+        id: `llm-${tab}-chat-tab`,
+        type: "button",
+      },
     );
     button.dataset.tab = tab;
-    const labelEl = createElement(doc, "span", "llm-header-mode-tab-label", {
-      textContent: label,
-    });
-    button.appendChild(labelEl);
-    const active = chatModeToggle.activeTab === tab;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-pressed", active ? "true" : "false");
     button.disabled = chatModeToggle.disabled;
-    if (chatModeToggle.disabled) button.setAttribute("aria-disabled", "true");
     return button;
   };
-  chatModeTabs.append(
-    createChatModeTab(
-      "paper",
-      "llm-paper-chat-tab",
-      t(chatModeToggle.paperTabLabel),
-    ),
-    createChatModeTab(
-      "library",
-      "llm-library-chat-tab",
-      t(chatModeToggle.libraryTabLabel),
-    ),
+  const paper = createChatModeTab("paper");
+  const library = createChatModeTab("library");
+  chatModeTabs.append(paper, library);
+  syncSegmentedChatModeTabs(
+    paper,
+    library,
+    chatModeToggle.activeTab === "paper",
+    false,
   );
 
   // Row 1 (Independent): the mode toggle, centered. It is laid out whenever

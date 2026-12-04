@@ -1,7 +1,7 @@
 pref("enable", true);
 pref("logLevel", "warn");
 pref("sidebarLayout", "stacked");
-pref("standaloneSidebarWidth", 220);
+pref("standaloneSidebarWidth", 266);
 pref("standalonePinnedPapers", "");
 pref("standaloneSidebarSectionOptions", "");
 pref("standaloneSidebarPinnedCollapsed", false);
