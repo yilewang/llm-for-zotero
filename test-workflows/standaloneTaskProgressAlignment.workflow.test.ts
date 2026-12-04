@@ -193,10 +193,11 @@ describe("workflow: standalone Task progress alignment", function () {
         return curtain().dataset.curtain === "open";
       }, "the Task progress row is down in the chat");
 
-      // In the chat, the card spans the chat's column (the composer's
-      // width; the chat box itself runs on to the window's edge for its
-      // scrollbar), and its →| stays inside the card, at a wide window's
-      // chrome gap and at a narrow one's. (Its padding is read from the
+      // In the chat, the card spans the composer's width (both stand in
+      // from the chat box, clear of the turn navigator's strip), its status
+      // ring starts on the chat's text line, where the title's text starts,
+      // and its →| stays inside the card, at a wide window's chrome gap and
+      // at a narrow one's. (Its padding is read from the
       // pixels in taskProgressEdgePadding.workflow.test.ts.)
       const rectOf = (selector: string, within: ParentNode = doc) =>
         within.querySelector(selector)!.getBoundingClientRect();
@@ -207,7 +208,29 @@ describe("workflow: standalone Task progress alignment", function () {
         const card = rectOf(".llm-task-progress-card", root());
         const chat = rectOf("#llm-chat-box", root());
         const column = rectOf(".llm-input-section", root());
-        assert.closeTo(card.left, chat.left, 0.5, `${label}: card's left edge`);
+        assert.closeTo(
+          card.left,
+          column.left,
+          0.5,
+          `${label}: card's left edge`,
+        );
+        assert.isAbove(
+          card.left,
+          chat.left,
+          `${label}: the card stands in from the chat box`,
+        );
+        const titleRow = doc.querySelector(
+          ".llm-standalone-content-wrapper > .llm-standalone-content-title",
+        ) as HTMLElement;
+        const textLine =
+          titleRow.getBoundingClientRect().left +
+          parseFloat(win.getComputedStyle(titleRow).paddingLeft);
+        assert.closeTo(
+          rectOf(".llm-task-progress-ring", root()).left,
+          textLine,
+          0.5,
+          `${label}: the status ring starts on the chat's text line`,
+        );
         assert.closeTo(
           card.right,
           column.right,

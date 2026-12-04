@@ -1777,22 +1777,26 @@
    * side panel's chats). Each chat lines up on two pairs of vertical lines,
    * measured from the edges of its container (the content wrapper, or the
    * side panel column):
-   *   B = --llm-standalone-box-edge: the edge of every box (chips, composer,
-   *       the chat panel's padding edge).
+   *   B = --llm-standalone-box-edge: the chat panel's padding edge.
    *   L/R = --llm-standalone-text-edge: where every first letter and last
-   *       action sits (title row, answer text, message actions, composer
-   *       text, status line).
+   *       action sits (title row, answer text, message actions, Task
+   *       progress row, status line). The composer keeps the side panel's
+   *       inner padding instead.
    * The strip between B and L (--llm-standalone-text-inset) is the gutter
-   * the turn navigator lives in. Indents inside an answer (quotes, lists)
-   * all use one step, --llm-standalone-content-indent. cqw and em resolve
-   * where a descendant reads the value, so each chat measures from its own
-   * container and font size.
+   * the turn navigator lives in. The floating boxes (Task progress, chips,
+   * composer) stand --llm-standalone-box-inset in from B, clear of the
+   * navigator's strip, and still reach past L so they read as panels.
+   * Indents inside an answer (quotes, lists) all use one step,
+   * --llm-standalone-content-indent. cqw and em resolve where a descendant
+   * reads the value, so each chat measures from its own container and font
+   * size.
    */
   --llm-standalone-chat-max-width: clamp(820px, 82vw, 1280px);
   --llm-standalone-box-edge: calc(
     12px + (100cqw - min(100cqw, var(--llm-standalone-chat-max-width))) / 2
   );
   --llm-standalone-text-inset: 25px;
+  --llm-standalone-box-inset: 12px;
   --llm-standalone-text-edge: calc(
     var(--llm-standalone-box-edge) + var(--llm-standalone-text-inset)
   );
@@ -5336,24 +5340,24 @@
   padding-inline: 0;
 }
 
-/* Composer: the box stays on B; its padding plus the 1px border and the
-   text box's own 10px left inset (.llm-input) put the text on L. */
+/* Composer: the box stands the box inset in from B and keeps the side
+   panel's own inner padding, so the space from its edge to its text is
+   the same in both places. The chips above it start where it does. */
 [data-standalone="true"].llm-panel > .llm-input-section {
-  padding-inline: calc(var(--llm-standalone-text-inset) - 11px);
+  margin-inline: var(--llm-standalone-box-inset);
+}
+
+[data-standalone="true"].llm-panel > .llm-shortcuts {
+  margin-inline: var(--llm-standalone-box-inset);
 }
 
 [data-standalone="true"] .llm-status-bar {
   padding-inline: var(--llm-standalone-text-inset);
 }
 
-/* The navigator fills the B–L gutter and draws a track behind its marks,
-   so the marks read as one control rather than loose dashes. */
-[data-standalone="true"] .llm-turn-navigator,
-[data-standalone="true"] .llm-turn-navigator-marker {
-  width: var(--llm-standalone-text-inset);
-  min-width: var(--llm-standalone-text-inset);
-}
-
+/* The navigator sits at the start of the B–L gutter and draws a track
+   behind its marks, so the marks read as one control rather than loose
+   dashes. */
 [data-standalone="true"] .llm-turn-navigator-list {
   position: relative;
 }
@@ -5907,8 +5911,10 @@
   top: calc((100% - var(--llm-chat-floor, 0px)) / 2);
   bottom: auto;
   left: 0;
-  width: 20px;
-  min-width: 20px;
+  /* Narrower than the 25px text gutter it sits in, so the marks keep
+     clear space before the message text and a quote's bar. */
+  width: 16px;
+  min-width: 16px;
   height: calc(100% - var(--llm-chat-floor, 0px) - 24px);
   max-height: 420px;
   transform: translateY(-50%);
@@ -5953,9 +5959,9 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 18px;
-  width: 20px;
+  width: 16px;
   height: 18px;
-  min-width: 20px;
+  min-width: 16px;
   min-height: 18px;
   margin: 0;
   padding: 0;
@@ -5978,7 +5984,7 @@
 
 .llm-turn-navigator-dash {
   display: block;
-  width: var(--llm-turn-dash-width, 7px);
+  width: var(--llm-turn-dash-width, 5px);
   height: 2px;
   border-radius: 999px;
   background: currentColor;
@@ -5992,7 +5998,7 @@
 
 .llm-turn-navigator-marker:hover .llm-turn-navigator-dash,
 .llm-turn-navigator-marker:focus-visible .llm-turn-navigator-dash {
-  width: calc(var(--llm-turn-dash-width, 7px) + 2px);
+  width: calc(var(--llm-turn-dash-width, 5px) + 1px);
   opacity: 0.78;
 }
 
@@ -6001,7 +6007,7 @@
 }
 
 .llm-turn-navigator-marker.is-active .llm-turn-navigator-dash {
-  width: calc(var(--llm-turn-dash-width, 7px) + 4px);
+  width: calc(var(--llm-turn-dash-width, 5px) + 3px);
   height: 3px;
   opacity: 0.9;
 }
@@ -6173,6 +6179,17 @@
 .llm-shortcut-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* With every shortcut deleted the row stays empty to the eye: its menu
+   button is an invisible strip as wide as the row and as tall as a chip.
+   A right click anywhere on it opens Add and Reset. */
+.llm-shortcuts > .llm-shortcut-btn.llm-shortcut-empty-menu,
+.llm-shortcuts
+  > .llm-shortcut-btn.llm-shortcut-empty-menu:hover:not(:disabled) {
+  flex: 1 1 100%;
+  border-color: transparent;
+  background: transparent;
 }
 
 .llm-shortcut-move-mode {
@@ -21183,6 +21200,39 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 .llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
   > .llm-task-progress-move {
   right: 3.5px;
+}
+
+/* In the chat window the card stands the box inset in from B, like the
+   composer, and its status ring starts on L (see the alignment grid on
+   #llmforzotero-standalone-chat-root). The →| and chevron move in by the
+   same amount as the ring, so the padding rule above still holds. */
+[data-standalone="true"]
+  .llm-task-progress-card:not(.llm-task-progress-docked) {
+  --llm-task-progress-start: calc(
+    var(--llm-standalone-text-inset) - var(--llm-standalone-box-inset) - 1px
+  );
+  margin-left: var(--llm-standalone-box-inset);
+  margin-right: calc(
+    var(--llm-standalone-box-inset) + var(--llm-shell-overhang, 0px)
+  );
+}
+
+[data-standalone="true"]
+  .llm-task-progress-card:not(.llm-task-progress-docked)
+  > .llm-task-progress {
+  padding-left: var(--llm-task-progress-start);
+}
+
+[data-standalone="true"]
+  .llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
+  > .llm-task-progress {
+  padding-right: calc(31px + var(--llm-task-progress-start) - 9px);
+}
+
+[data-standalone="true"]
+  .llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
+  > .llm-task-progress-move {
+  right: calc(3.5px + var(--llm-task-progress-start) - 9px);
 }
 
 .llm-task-progress-move:hover,

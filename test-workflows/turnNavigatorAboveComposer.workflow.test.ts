@@ -2,7 +2,8 @@
  * The turn navigator (the dashes at the chat's left edge) stays on the chat
  * above the floating shortcut chips and composer: its box and its lowest
  * marker end above them, in the standalone window and in the side panel,
- * in the light and the dark theme.
+ * in the light and the dark theme. Its marks also keep clear space before
+ * the answer text, so they never crowd the text or a quote's bar.
  */
 import { assert } from "chai";
 import type {
@@ -40,6 +41,9 @@ describe("workflow: turn navigator above the composer", function () {
     await api.reset();
   });
 
+  /** Least clear space, in px, between the marks and the answer text. */
+  const MIN_TEXT_GAP = 12;
+
   /** Where the navigator and its lowest marker end, and where the floor starts. */
   function measure(main: HTMLElement) {
     const nav = main.querySelector(".llm-turn-navigator") as HTMLElement;
@@ -66,8 +70,15 @@ describe("workflow: turn navigator above the composer", function () {
           (!viewport ||
             (rect.bottom > viewport.top && rect.top < viewport.bottom)),
       );
+    const dashRight = Math.max(
+      ...Array.from(main.querySelectorAll(".llm-turn-navigator-dash")).map(
+        (dash) => dash.getBoundingClientRect().right,
+      ),
+    );
+    const answer = main.querySelector(".llm-bubble.assistant") as HTMLElement;
     return {
       hidden: nav.hidden,
+      textGap: Math.round(answer.getBoundingClientRect().left - dashRight),
       markers: markers.length,
       navBottom: Math.round(nav.getBoundingClientRect().bottom),
       lowestMarker: shown.length
@@ -89,6 +100,11 @@ describe("workflow: turn navigator above the composer", function () {
       place.lowestMarker!,
       place.floorTop,
       `${label}: its lowest marker is above the chips and composer ${JSON.stringify(place)}`,
+    );
+    assert.isAtLeast(
+      place.textGap,
+      MIN_TEXT_GAP,
+      `${label}: the marks keep clear space before the answer text ${JSON.stringify(place)}`,
     );
   }
 
