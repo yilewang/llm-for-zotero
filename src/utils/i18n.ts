@@ -624,16 +624,35 @@ const zhCN: Record<string, string> = {
   Undone: "已撤销",
   "Changed again since; restore it from Settings › Customization › Memory › History.":
     "此后又有更改；请在 设置 › 自定义 › 记忆 › 历史记录 中恢复。",
-  'Show "Add Text" in reader selection popup':
-    '在阅读器选区弹出菜单中显示"添加文本"',
-  "Disable this if you prefer not to show the Add Text option in Zotero's text selection popup menu.":
-    '如果你不想在 Zotero 文本选区弹出菜单中显示"添加文本"选项，请禁用此项。',
-  'Show "Inline Ask" in reader selection popup':
-    '在阅读器选区弹出菜单中显示"划词提问"',
-  "Disable this if you prefer not to show the Inline Ask option in Zotero's text selection popup menu.":
-    '如果你不想在 Zotero 文本选区弹出菜单中显示"划词提问"选项，请禁用此项。',
-  "Include your prompt when saving a response as a note":
-    "将回复保存为笔记时包含你的提问",
+  // Customization tab cards
+  Display: "显示",
+  "Language, where the chat sits, and how text looks":
+    "语言、聊天所在位置以及文字外观",
+  "Selection popup and notes": "选区弹出菜单与笔记",
+  "What you see when you select text in a PDF, and what a saved note keeps":
+    "在 PDF 中选中文本时显示的内容，以及保存的笔记包含哪些内容",
+  "When you select text in a PDF": "在 PDF 中选中文本时",
+  "Show “Add Text”": "显示“添加文本”",
+  "Adds the Add Text option to Zotero’s selection popup.":
+    "在 Zotero 的选区弹出菜单中加入“添加文本”选项。",
+  "Show “Inline Ask”": "显示“划词提问”",
+  "Adds Ask and the screenshot button to the same popup.":
+    "在同一弹出菜单中加入“提问”和截图按钮。",
+  "When you save a response as a note": "将回复保存为笔记时",
+  "Include your prompt": "包含你的提问",
+  "Message typography": "消息排版",
+  "Between normal message paragraphs. Tables and code blocks keep their spacing.":
+    "普通消息段落之间的间距。表格和代码块保持原有间距。",
+  "Line height inside normal message paragraphs.": "普通消息段落内的行高。",
+  "Between words in normal message text.": "普通消息文本中的词间距。",
+  "Font family": "字体",
+  "Comma-separated fallback stack. Leave empty for the plugin default.":
+    "以逗号分隔的备用字体列表。留空则使用插件默认字体。",
+  "A local full-text index, so library-wide questions skip re-reading PDFs":
+    "本地全文索引，让针对整个文献库的问题无需重新读取 PDF",
+  "{count} shortcuts · all at their defaults": "{count} 个快捷键 · 均为默认",
+  "{count} shortcuts · {changed} changed":
+    "{count} 个快捷键 · {changed} 个已更改",
   "Turn this off to save only the AI response, without the question you asked.":
     "关闭此项后，只保存 AI 回复，不包含你提出的问题。",
   "Enable Agent Mode (Beta)": "启用 Agent 模式（测试版）",
@@ -1113,16 +1132,58 @@ const zhCN: Record<string, string> = {
     "通过 Sync for Zotero 浏览器扩展将问题转发到 %targets%。下载扩展：github.com/yilewang/sync-for-zotero → Releases。解压后打开 chrome://extensions，启用开发者模式，点击“加载已解压的扩展程序”，选择扩展文件夹。使用 WebChat 模式时保持对应聊天标签页打开。",
 
   // Static preference controls
-  "Plugin Font Size": "插件字体大小",
+  "Plugin font size": "插件字体大小",
   Reset: "重置",
-  "Adjusts text size in the chat panel and standalone window. You can also use Cmd/Ctrl + and Cmd/Ctrl − while a panel is focused (Cmd/Ctrl 0 to reset).":
-    "调整聊天面板和独立窗口中的文字大小。面板聚焦时，也可以使用 Cmd/Ctrl + 和 Cmd/Ctrl −（Cmd/Ctrl 0 重置）。",
+  "Text size in the chat panel and standalone window. The zoom shortcuts change it too.":
+    "聊天面板和独立窗口中的文字大小。缩放快捷键也可以调整它。",
+  // Screenshot questions and keyboard shortcuts.
+  "Ask about a screenshot": "截图提问",
+  Ask: "提问",
+  "Ask about the screenshot": "询问这张截图",
+  "Reading the screenshot…": "正在读取截图…",
+  Screenshot: "截图",
+  "Keyboard shortcuts": "键盘快捷键",
+  "This model cannot read pictures. Pick a model that can from the model menu.":
+    "此模型无法读取图片。请从模型菜单中选择支持图片的模型。",
+  "This screenshot is not on a single page, so it cannot be saved as an annotation.":
+    "这张截图不在同一页内，无法保存为注释。",
+  "Click a shortcut and press the new keys. Esc cancels, Delete turns it off.":
+    "点击快捷键后按下新的按键。Esc 取消，Delete 关闭该快捷键。",
+  "A shortcut needs ⌘, ⌃ or ⌥.": "快捷键需要包含 ⌘、⌃ 或 ⌥。",
+  "A shortcut needs Ctrl or Alt.": "快捷键需要包含 Ctrl 或 Alt。",
+  "Press keys · Esc cancels · Delete turns off":
+    "请按键 · Esc 取消 · Delete 关闭",
+  "Press keys…": "请按键…",
+  "{keys} is Zotero's “{name}”. Pick another.":
+    "{keys} 是 Zotero 的“{name}”。请换一个。",
+  "{keys} is already “{name}”. Pick another.":
+    "{keys} 已用于“{name}”。请换一个。",
+  "Open standalone window": "打开独立窗口",
+  "Anywhere in Zotero": "在 Zotero 中任意位置",
+  "In a PDF tab; opens the capture screen, then Inline Ask":
+    "在 PDF 标签页中；先截图，再打开划词提问",
+  "Zoom in": "放大",
+  "Zoom out": "缩小",
+  "Reset zoom": "重置缩放",
+  "While the chat panel or standalone window is focused":
+    "聊天面板或独立窗口聚焦时",
+  "Save to Zotero": "保存到 Zotero",
+  "New Item": "新建条目",
+  "New Note": "新建笔记",
+  "Focus Library": "聚焦文献库",
+  "Quick Search": "快速搜索",
+  "Copy Citation": "复制引文",
+  "Copy Bibliography": "复制参考文献",
+  Sync: "同步",
+  "Mark All as Read": "全部标为已读",
+  "Toggle Read": "切换已读",
+  "Show Tabs Menu": "显示标签页菜单",
   "Library index": "文献库索引",
-  "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.":
-    "在本地保存文献库的全文索引，使针对整个文献库的问题直接从索引中作答，而无需重新读取 PDF。索引会随你的提问逐步填充，并在 Zotero 空闲时于后台补全。",
-  "Index size limit": "索引大小上限",
-  "Least-recently-searched papers are dropped from the index above this size.":
-    "超过此大小时，最久未被检索的论文会从索引中移除。",
+  "Fills from the questions you ask and, while Zotero is idle, in the background.":
+    "索引会随你的提问逐步填充，并在 Zotero 空闲时于后台补全。",
+  "Size limit": "大小上限",
+  "Least-recently-searched papers are dropped above this size.":
+    "超过此大小时，最久未被检索的论文会被移除。",
   "Rebuild index": "重建索引",
   "Clear index": "清除索引",
   "Clear library index": "清除文献库索引",
