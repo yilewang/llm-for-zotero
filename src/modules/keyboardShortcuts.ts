@@ -221,8 +221,18 @@ type KeyEventLike = Pick<
   "code" | "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey"
 >;
 
-/** The key a press names, read from the physical key where possible. */
+/**
+ * The key a press names: the character it types when that is a letter or a
+ * digit, as XUL <key key="…"> matches by character (Ctrl+A on AZERTY is
+ * "A", not the QWERTY Q in the same place). The physical key stands in only
+ * when the character is not one (Option on a Mac, Shift on a digit, a
+ * non-Latin layout), as Gecko's own matching falls back the same way.
+ */
 function keyFromEvent(event: KeyEventLike): string | null {
+  const key = `${event.key || ""}`;
+  if (/^[a-z0-9]$/i.test(key)) return key.toUpperCase();
+  if (key === "=" || key === "+") return "=";
+  if (key === "-" || key === "_") return "-";
   const code = `${event.code || ""}`;
   const letter = /^Key([A-Z])$/.exec(code);
   if (letter) return letter[1];
@@ -230,9 +240,6 @@ function keyFromEvent(event: KeyEventLike): string | null {
   if (digit) return digit[1];
   if (code === "Equal" || code === "NumpadAdd") return "=";
   if (code === "Minus" || code === "NumpadSubtract") return "-";
-  const key = `${event.key || ""}`;
-  if (key === "+") return "=";
-  if (key === "_") return "-";
   return normalizeKey(code) || normalizeKey(key);
 }
 

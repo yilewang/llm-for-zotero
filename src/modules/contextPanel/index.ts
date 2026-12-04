@@ -1284,7 +1284,7 @@ async function runReaderScreenshotAsk(reader: unknown): Promise<void> {
   const capture = await captureScreenshotSelection(topWin);
   if (!capture) return;
   const dataUrl = await optimizeImageDataUrl(topWin, capture.dataUrl);
-  const region = locateReaderRegion(reader, capture.rect, topWin);
+  const region = await locateReaderRegion(reader, capture.rect, topWin);
   const box =
     rectFromWindowToDocument(capture.rect, topWin, doc) || capture.rect;
   const item = Zotero.Items.get(itemId) || null;
