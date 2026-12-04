@@ -1935,7 +1935,8 @@ export const conversationRepository = {
    * stored; "replace" first removes every stored message. A runtime chat
    * whose messages came from another computer no longer matches its local
    * provider session, so the session is detached and the next turn starts a
-   * fresh one with the history replayed.
+   * fresh one with the history replayed. `beforeWrite` runs inside the lock
+   * just before the write; it may throw to leave the chat as it is.
    */
   async writeSyncedMessages(params: {
     system: ConversationSystem;
@@ -1943,6 +1944,7 @@ export const conversationRepository = {
     instanceID?: string;
     mode: "append" | "replace";
     messages: ReadonlyArray<StoredChatMessage>;
+    beforeWrite?: () => Promise<void>;
   }): Promise<void> {
     const conversationKey = positiveIntOrZero(params.conversationKey);
     if (!conversationKey) throw new Error("No conversation to write");
@@ -1956,6 +1958,7 @@ export const conversationRepository = {
           `Conversation ${conversationKey} is being deleted or changed`,
         );
       }
+      await params.beforeWrite?.();
       if (params.mode === "replace") {
         await store.clearMessages(conversationKey, params.instanceID);
       }

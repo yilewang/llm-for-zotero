@@ -34,7 +34,7 @@ import {
   prefKey,
 } from "../../../utils/pluginPrefs";
 import { PREF_SYNC_CLASSES } from "../prefClassification";
-import { recordUserDeletion } from "../syncEngine";
+import { prefChangedAt, recordUserDeletion } from "../syncEngine";
 import type {
   LocalSyncItem,
   LocalSyncSnapshot,
@@ -65,6 +65,43 @@ declare const Services: {
     PREF_BOOL: number;
   };
 };
+
+/**
+ * The provider order as last received from another computer. Computers can
+ * hold different entries (one removed here while sync was off stays on the
+ * others), so an order made from this computer's own list alone leaves out
+ * entries the others hold, and theirs puts them back: the computers would
+ * rewrite the order back and forth forever. This computer sends the received
+ * order instead, changed only where its own entries moved or were added.
+ */
+const RECEIVED_ORDER_PREF = "syncProviderOrderReceived";
+
+function readReceivedOrder(): string[] {
+  try {
+    const value = JSON.parse(String(readPref(RECEIVED_ORDER_PREF) || "[]"));
+    return Array.isArray(value) && value.every((id) => typeof id === "string")
+      ? value
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The order to send: the received one, with this computer's entries in
+ * their local order in the places they hold there, and entries the received
+ * order does not have yet at the end.
+ */
+function orderToSend(received: string[], local: string[]): string[] {
+  const localIds = new Set(local);
+  const receivedIds = new Set(received);
+  const placed = local.filter((id) => receivedIds.has(id));
+  let next = 0;
+  return [
+    ...received.map((id) => (localIds.has(id) ? placed[next++] : id)),
+    ...local.filter((id) => !receivedIds.has(id)),
+  ];
+}
 
 function syncedPrefClass(name: string): "synced" | "secret" | null {
   if (name === PROVIDER_GROUPS_PREF || SHORTCUT_PREFS.has(name)) return null;
@@ -200,12 +237,14 @@ export const settingsSyncSection: SyncSection = {
       if (value === undefined || isEmptyValue(value)) continue;
       items.set(`${PREF_ID}${name}`, {
         data: value,
-        changedAt: prefHasUserValue(name) ? undefined : 0,
+        changedAt:
+          prefChangedAt(name) ?? (prefHasUserValue(name) ? undefined : 0),
       });
     }
     // Providers still at their defaults never beat another computer's.
     const providersChanged = prefHasUserValue(PROVIDER_GROUPS_PREF);
-    const changedAt = providersChanged ? undefined : 0;
+    const changedAt =
+      prefChangedAt(PROVIDER_GROUPS_PREF) ?? (providersChanged ? undefined : 0);
     const order: string[] = [];
     for (const group of getModelProviderGroups()) {
       if (isDeviceOnlyGroup(group) || isUnsetGroup(group)) continue;
@@ -222,7 +261,10 @@ export const settingsSyncSection: SyncSection = {
       }
     }
     if (order.length) {
-      items.set(PROVIDER_ORDER_ID, { data: order, changedAt });
+      items.set(PROVIDER_ORDER_ID, {
+        data: orderToSend(readReceivedOrder(), order),
+        changedAt,
+      });
     }
     return { items, complete: true };
   },
@@ -285,6 +327,7 @@ export const settingsSyncSection: SyncSection = {
         }
       } else if (id === PROVIDER_ORDER_ID && change.kind === "write") {
         order = change.data as string[];
+        prefs?.set?.(prefKey(RECEIVED_ORDER_PREF), JSON.stringify(order), true);
       }
     }
     // A key may come before its entry in the batch, so keys go in last.

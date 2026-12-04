@@ -106,23 +106,35 @@ export function getSyncItemByKey(key: string): Zotero.Item | null {
 }
 
 /**
- * The plugin's collection: the one whose key it saved, else one with its
- * name, else a new one. Found by saved key first, so a renamed or moved
- * collection still counts.
+ * The plugin's collection: the one whose key it saved, else the one other
+ * computers' sync files are in, else one with its name. Found by saved key
+ * first, so a renamed or moved collection still counts. A new collection is
+ * made only once Zotero has synced this library at least once; before that
+ * the other computers' collection may simply not have arrived yet, and null
+ * tells the caller to wait.
  */
 export async function ensureSyncCollection(
   savedKey: string,
-): Promise<Zotero.Collection> {
+): Promise<Zotero.Collection | null> {
   const lib = userLibraryID();
+  const live = (collection: Zotero.Collection | false | undefined) =>
+    collection && !collection.deleted ? collection : null;
   if (savedKey) {
-    const saved = Zotero.Collections.getByLibraryAndKey(lib, savedKey);
-    if (saved && !saved.deleted) return saved as Zotero.Collection;
+    const saved = live(Zotero.Collections.getByLibraryAndKey(lib, savedKey));
+    if (saved) return saved;
+  }
+  for (const item of await listSyncItems()) {
+    for (const id of item.getCollections()) {
+      const shared = live(Zotero.Collections.get(id) as Zotero.Collection);
+      if (shared && shared.libraryID === lib) return shared;
+    }
   }
   const named = Zotero.Collections.getByLibrary(lib).find(
     (collection: Zotero.Collection) =>
       collection.name === SYNC_COLLECTION_NAME && !collection.deleted,
   );
   if (named) return named;
+  if (!Zotero.Libraries.userLibrary.lastSync) return null;
   const collection = new Zotero.Collection({
     libraryID: lib,
     name: SYNC_COLLECTION_NAME,

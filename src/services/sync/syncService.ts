@@ -20,6 +20,7 @@ import {
   cancelScheduledSync,
   isSyncDataEnabled,
   isSyncEnabled,
+  recordPrefChange,
   scheduleSync,
 } from "./syncEngine";
 import { isSyncAttachmentTitle } from "./zoteroSyncFiles";
@@ -70,6 +71,7 @@ export function startSyncService(): () => void {
       const cls = PREF_SYNC_CLASSES[name];
       if (name === "syncIncludeApiKeys" || name === "syncData") return;
       if (cls === "synced" || cls === "secret") {
+        recordPrefChange(name, Date.now());
         scheduleSync("a setting changed", LOCAL_CHANGE_DELAY_MS);
       }
     },

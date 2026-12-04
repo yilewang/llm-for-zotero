@@ -301,20 +301,23 @@ export function recordMemoryTextFromAnotherComputer(
   });
 }
 
-/** When a file last changed, as its history knows it; 0 when it never did. */
+/**
+ * When a file last changed: the later of its newest recorded edit and the
+ * file's own time, since an edit by hand is not recorded until it is seen.
+ * 0 when neither is known.
+ */
 export async function getMemoryFileChangedAt(
   id: MemoryFileId,
 ): Promise<number> {
   const versions = await listMemoryHistory(id);
-  if (versions[0]?.at) return versions[0].at;
-  // No recorded edit yet (written by hand): the file's own time.
+  const recorded = versions[0]?.at || 0;
   const path = memoryFilePath(id);
   const io = getIOUtils();
-  if (!path || !io?.stat) return 0;
+  if (!path || !io?.stat) return recorded;
   try {
-    return Number((await io.stat(path)).lastModified) || 0;
+    return Math.max(recorded, Number((await io.stat(path)).lastModified) || 0);
   } catch {
-    return 0;
+    return recorded;
   }
 }
 

@@ -51,7 +51,11 @@ import {
 import { registerAddonDialog } from "../../utils/dialogRegistry";
 import { el } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
-import { isMineruSyncEnabled } from "../../utils/mineruConfig";
+import {
+  isMineruSyncChosen,
+  isMineruSyncEnabled,
+} from "../../utils/mineruConfig";
+import { prefHasUserValue } from "../../utils/pluginPrefs";
 
 const AMBER = "var(--accent-orange, #b26b00)";
 const RED = "var(--accent-red, #c4001b)";
@@ -307,15 +311,25 @@ type PanelState = {
   backups: SyncBackupInfo[] | null;
 };
 
+/** A first setup offers everything; turning sync on again offers MinerU as it was. */
 function initialChoices(): SyncChoices {
-  return { data: true, mineru: true, apiKeys: isSyncApiKeysEnabled() };
+  return {
+    data: true,
+    mineru: prefHasUserValue("syncEnabled") ? isMineruSyncChosen() : true,
+    apiKeys: isSyncApiKeysEnabled(),
+  };
 }
 
 function render(state: PanelState): void {
   const { doc, root } = state;
   const status = getSyncStatus();
   const view = describeStatus(status);
-  if (status.state !== "off") state.settingUp = false;
+  if (status.state !== "off") {
+    state.settingUp = false;
+    // While sync is on the stored choices are shown; once it is turned off,
+    // the choices offered for turning it on again start from them.
+    state.pending = initialChoices();
+  }
   root.replaceChildren();
 
   const intro = el(

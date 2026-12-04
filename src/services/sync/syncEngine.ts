@@ -169,6 +169,35 @@ function setPeerStates(peers: Record<string, PeerState>): void {
   writePref("syncPeers", JSON.stringify(peers));
 }
 
+/**
+ * When the user last changed each synced setting on this computer, recorded
+ * as it happens, also while sync is off. A record is stamped with this time,
+ * not the later moment a sync cycle notices the change, so an edit made
+ * earlier does not beat a newer one made elsewhere.
+ */
+export function recordPrefChange(name: string, at: number): void {
+  const times =
+    readJsonPref<Record<string, number>>("syncPrefChangeTimes") || {};
+  times[name] = at;
+  writePref("syncPrefChangeTimes", JSON.stringify(times));
+}
+
+/** When the user last changed a setting here; undefined when not known. */
+export function prefChangedAt(name: string): number | undefined {
+  const at = readJsonPref<Record<string, number>>("syncPrefChangeTimes")?.[
+    name
+  ];
+  return typeof at === "number" ? at : undefined;
+}
+
+/** The latest known change time of several settings; undefined if none. */
+export function prefsChangedAt(names: readonly string[]): number | undefined {
+  const times = names
+    .map((name) => prefChangedAt(name))
+    .filter((at): at is number => at !== undefined);
+  return times.length ? Math.max(...times) : undefined;
+}
+
 function getSectionLocations(): Record<string, string> {
   return readJsonPref<Record<string, string>>("syncSectionLocations") || {};
 }
@@ -186,6 +215,21 @@ function getPauseReason(): SyncPauseReason | null {
 
 function setPauseReason(reason: SyncPauseReason | null): void {
   writePref("syncPaused", reason || "");
+}
+
+/**
+ * Whether this computer's own file was written by a copy of this profile: a
+ * readable file under this computer's ID with a later revision than the last
+ * one written here. A newer file format cannot be read, and only a newer
+ * plugin running as this computer writes one, so it counts as a copy too.
+ */
+function writtenByCopy(bytes: Uint8Array, state: OwnFileState): boolean {
+  const parsed = parseSyncPackage(bytes);
+  if (!parsed.ok) return parsed.problem.kind === "newer-format";
+  const { header } = parsed.package;
+  return (
+    header.computerId === getComputerId() && header.revision > state.revision
+  );
 }
 
 function newComputerId(): string {
@@ -598,9 +642,11 @@ async function runCycle(reason: string): Promise<void> {
     return;
   }
 
-  // This computer's own files: in the trash means pause; holding bytes this
-  // computer did not write means a copied profile writes as this computer.
-  // Those files then belong to the other copy and are read like any other.
+  // This computer's own files: in the trash means pause. Holding a newer
+  // file under this computer's ID that it did not write means a copied
+  // profile writes as this computer: those files then belong to the other
+  // copy and are read like any other. Any other bytes it did not write
+  // (damage, an older copy) are replaced by a fresh write.
   const ownItems: Record<SyncFilePart, Zotero.Item | null> = {
     data: null,
     files: null,
@@ -619,7 +665,12 @@ async function runCycle(reason: string): Promise<void> {
     }
     const bytes = await readSyncItemFile(item);
     const checksum = bytes ? await computeSHA256Hex(bytes) : "";
-    if (bytes && checksum !== state.checksum) {
+    if (bytes && checksum !== state.checksum && !writtenByCopy(bytes, state)) {
+      appLogger.warn(
+        "LLM sync: this computer's file does not hold what it wrote; writing it again",
+      );
+      own[part] = { ...state, contentHash: "" };
+    } else if (bytes && checksum !== state.checksum) {
       appLogger.warn(
         "LLM sync: this computer's file holds data it did not write; taking a new computer ID",
       );
@@ -874,6 +925,8 @@ async function writeOwnFile(
     await rewriteSyncItemFile(ownItem, bytes, title);
   } else {
     const collection = await ensureSyncCollection(collectionKey);
+    // Zotero has not synced this library yet: write after its first sync.
+    if (!collection) return;
     collectionKey = collection.key;
     ownItem = await createSyncItem(bytes, title, collection, part);
   }
@@ -959,9 +1012,9 @@ export async function turnSyncOn(choices: SyncChoices): Promise<void> {
   if (choices.data) await syncNow("turned on");
 }
 
+/** The choices stay stored, so turning sync on again offers them as they were. */
 export function turnSyncOff(): void {
   writePref("syncEnabled", false);
-  writePref("mineruSyncEnabled", false);
   cancelScheduledSync();
   notifyStatus();
 }

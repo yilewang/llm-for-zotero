@@ -14,6 +14,9 @@
  *
  * The cleanup obligation is persisted before the provider call, so an outage
  * cannot turn the reset into an untracked provider leak.
+ *
+ * Multi-device sync detaches the same way when it writes another computer's
+ * turns into a chat: the local session never saw them.
  */
 
 import { noteClaudeSessionReset } from "../../claudeCode/sessionResets";
@@ -39,6 +42,8 @@ import {
   invalidateClaudeConversationSessionWithinWriteLock,
 } from "../../claudeCode/runtime";
 import { initAgentSubsystem } from "../../agent/index";
+import { notifyBackgroundCleanupNeeded } from "../../core/maintenance/backgroundCleanupSignals";
+import { isRequestPending } from "./state";
 import {
   areConversationWritesFrozen,
   isConversationWriteGenerationCurrent,
@@ -101,11 +106,23 @@ async function attemptSessionCleanup(
   return attempt.ok;
 }
 
+/**
+ * Queues the provider cleanup of the chat's session and, with `attemptNow`,
+ * runs it at once. Without it the job is left to the chat's next turn
+ * (finishPendingRuntimeSessionResets) or the background worker.
+ */
 async function detachRuntimeProviderSession(
   conversationKey: number,
   catalog: Awaited<ReturnType<typeof conversationRepository.getCatalogEntry>>,
+  attemptNow: boolean,
 ): Promise<boolean> {
   if (!catalog) return false;
+  const settle = async (job: ConversationCleanupJob | null) => {
+    if (!job) return false;
+    if (attemptNow) return attemptSessionCleanup(job);
+    notifyBackgroundCleanupNeeded();
+    return true;
+  };
   const providerSessionId = String(catalog.providerSessionId || "").trim();
   switch (catalog.system) {
     case "codex": {
@@ -121,7 +138,7 @@ async function detachRuntimeProviderSession(
         providerSessionId,
         purpose: "resend_reset",
       });
-      return job ? attemptSessionCleanup(job) : false;
+      return settle(job);
     }
     case "claude_code": {
       const scope = buildClaudeScope({
@@ -144,7 +161,7 @@ async function detachRuntimeProviderSession(
         providerSessionId,
         purpose: "resend_reset",
       });
-      return job ? attemptSessionCleanup(job) : false;
+      return settle(job);
     }
     case "antigravity": {
       // ACP cannot delete a session or its turns, so there is no provider
@@ -163,6 +180,63 @@ async function detachRuntimeProviderSession(
     default:
       return assertNeverConversationSystem(catalog.system);
   }
+}
+
+/** What this computer keeps about a detached session besides the catalog. */
+function forgetLocalSessionState(
+  storageSystem: ConversationSystem,
+  conversationKey: number,
+  catalog: Awaited<ReturnType<typeof conversationRepository.getCatalogEntry>>,
+): void {
+  if (storageSystem === "claude_code") {
+    // The bridge may map a session the chat's record does not name; the
+    // next turn has the bridge drop it as it starts.
+    noteClaudeSessionReset(conversationKey);
+  }
+  if (storageSystem === "codex") {
+    clearCodexNativeReadLedgerForConversation({
+      conversationKey,
+      instanceID: catalog?.instanceID,
+    });
+  }
+}
+
+/**
+ * Detaches the conversation's runtime session because multi-device sync is
+ * about to write turns from another computer into it. Runs inside the
+ * conversation's write lock, which the sync write holds. The provider
+ * cleanup is queued, not attempted: sync runs in the background, and the
+ * chat's next turn or the background worker finishes it. False while a turn
+ * of this chat is still running here; sync then writes in a later cycle.
+ */
+export async function detachRuntimeSessionForSyncWithinWriteLock(params: {
+  conversationKey: number;
+  storageSystem: ConversationSystem;
+  kind: "paper" | "global";
+}): Promise<boolean> {
+  const { conversationKey, storageSystem } = params;
+  if (
+    isRuntimeTurnInFlight(conversationKey) ||
+    isRequestPending(conversationKey)
+  ) {
+    return false;
+  }
+  if (storageSystem === "upstream") return true;
+  const catalog = await conversationRepository.getCatalogEntry({
+    system: storageSystem,
+    kind: params.kind,
+    conversationKey,
+  });
+  // A chat that names no session here (one this computer never ran) has no
+  // provider session to clean up.
+  if (
+    String(catalog?.providerSessionId || "").trim() &&
+    !(await detachRuntimeProviderSession(conversationKey, catalog, false))
+  ) {
+    return false;
+  }
+  forgetLocalSessionState(storageSystem, conversationKey, catalog);
+  return true;
 }
 
 /**
@@ -197,20 +271,10 @@ export async function detachRuntimeSessionForResend(params: {
       kind: params.kind,
       conversationKey,
     });
-    if (!(await detachRuntimeProviderSession(conversationKey, catalog))) {
+    if (!(await detachRuntimeProviderSession(conversationKey, catalog, true))) {
       return false;
     }
-    if (params.storageSystem === "claude_code") {
-      // The bridge may map a session the chat's record does not name; the
-      // re-sent turn has the bridge drop it as it starts.
-      noteClaudeSessionReset(conversationKey);
-    }
-    if (params.storageSystem === "codex") {
-      clearCodexNativeReadLedgerForConversation({
-        conversationKey,
-        instanceID: catalog?.instanceID,
-      });
-    }
+    forgetLocalSessionState(params.storageSystem, conversationKey, catalog);
     return isConversationWriteGenerationCurrent(
       conversationKey,
       conversationGeneration,

@@ -972,6 +972,29 @@ function resolvePlace(
     : null;
 }
 
+/**
+ * What the chat panel adds to writing another computer's turns into a chat.
+ * Wired in hooks.ts, because services must not import the panel.
+ * `beforeWrite` runs inside the chat's write lock just before the write: it
+ * detaches a runtime session that never saw those turns, and returns false
+ * while a turn of the chat is still running here (the write then waits for a
+ * later cycle). `afterWrite` shows the chat as written in any open panel.
+ */
+export type ChatImportHooks = {
+  beforeWrite(params: {
+    system: ConversationSystem;
+    conversationKey: number;
+    kind: "paper" | "global";
+  }): Promise<boolean>;
+  afterWrite(conversationKey: number): Promise<void>;
+};
+
+let importHooks: ChatImportHooks | null = null;
+
+export function setChatImportHooks(hooks: ChatImportHooks | null): void {
+  importHooks = hooks;
+}
+
 async function getEntry(
   system: ConversationSystem,
   conversationKey: number,
@@ -1082,13 +1105,27 @@ async function writeChat(
   for (const message of target.slice(fromIndex)) {
     imported.push(await importMessage(message, placedLookup));
   }
-  if (!isPrefix || imported.length) {
+  const writesMessages = !isPrefix || imported.length > 0;
+  if (writesMessages) {
+    const kind = entry.kind;
     await conversationRepository.writeSyncedMessages({
       system: data.system,
       conversationKey: key,
       instanceID: entry.instanceID,
       mode: isPrefix ? "append" : "replace",
       messages: imported,
+      beforeWrite: async () => {
+        const ready = importHooks
+          ? await importHooks.beforeWrite({
+              system: data.system,
+              conversationKey: key,
+              kind,
+            })
+          : true;
+        if (!ready) {
+          throw new SyncSectionBusyError(`Chat ${syncId} has a turn running`);
+        }
+      },
     });
   }
 
@@ -1149,6 +1186,7 @@ async function writeChat(
     key,
     await attachmentHashesOf(data.system, key),
   );
+  if (writesMessages) await importHooks?.afterWrite(key);
 }
 
 function stableEquals(a: unknown, b: unknown): boolean {

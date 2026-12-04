@@ -421,9 +421,11 @@ function scheduleSyncStartup(): void {
       { settingsSyncSection },
       { memorySyncSection },
       { skillsSyncSection },
-      { chatSyncSection },
+      { chatSyncSection, setChatImportHooks },
       { chatFilesSyncSection },
       { shortcutsSyncSection },
+      { detachRuntimeSessionForSyncWithinWriteLock },
+      { reloadConversationFromStore },
     ] = await Promise.all([
       import("./services/sync/syncSection"),
       import("./services/sync/syncEngine"),
@@ -434,11 +436,22 @@ function scheduleSyncStartup(): void {
       import("./services/sync/sections/chatSection"),
       import("./services/sync/sections/chatFilesSection"),
       import("./modules/contextPanel/shortcutSync"),
+      import("./modules/contextPanel/runtimeSessionReset"),
+      import("./modules/contextPanel/chat"),
     ]);
     if (startupLifecycle.isStopped()) return;
     // Skills must be seeded before they are compared with other computers'.
     await ensureStartupUserSkillsLoaded();
     migrateMineruOnlySync();
+    setChatImportHooks({
+      beforeWrite: ({ system, conversationKey, kind }) =>
+        detachRuntimeSessionForSyncWithinWriteLock({
+          conversationKey,
+          storageSystem: system,
+          kind,
+        }),
+      afterWrite: reloadConversationFromStore,
+    });
     const unregister = [
       registerSyncSection(settingsSyncSection),
       registerSyncSection(shortcutsSyncSection),
@@ -452,6 +465,7 @@ function scheduleSyncStartup(): void {
     stopSync = () => {
       stopService();
       for (const stop of unregister) stop();
+      setChatImportHooks(null);
     };
   });
 }

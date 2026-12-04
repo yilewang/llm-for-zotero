@@ -153,6 +153,8 @@ pref("syncComputerName", "");
 pref("syncOwnFile", "");
 pref("syncOwnFilesFile", "");
 pref("syncPeers", "");
+pref("syncPrefChangeTimes", "");
+pref("syncProviderOrderReceived", "");
 pref("syncSectionLocations", "");
 pref("syncPaused", "");
 pref("syncLastResult", "");

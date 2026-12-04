@@ -112,7 +112,9 @@ export async function refreshLocalRecords(
           ...known,
           hash,
           vv: bump(known.vv, self),
-          at: now,
+          // When the user made the change, if the section knows it; never
+          // earlier than the version it replaces.
+          at: Math.max(item.changedAt || now, known.at),
           by: self,
           deleted: false,
         }

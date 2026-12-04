@@ -205,6 +205,8 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   syncOwnFile: "never",
   syncOwnFilesFile: "never",
   syncPeers: "never",
+  syncPrefChangeTimes: "never",
+  syncProviderOrderReceived: "never",
   syncSectionLocations: "never",
   syncPaused: "never",
   syncLastResult: "never",

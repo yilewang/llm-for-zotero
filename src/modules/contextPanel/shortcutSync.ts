@@ -16,7 +16,10 @@
  * they are. The order a fresh install writes is offered as dated before any
  * change, so it never replaces another computer's.
  */
-import { recordUserDeletion } from "../../services/sync/syncEngine";
+import {
+  prefChangedAt,
+  recordUserDeletion,
+} from "../../services/sync/syncEngine";
 import type {
   LocalSyncItem,
   LocalSyncSnapshot,
@@ -119,16 +122,27 @@ export const shortcutsSyncSection: SyncSection = {
     const visibleIds: string[] = [];
     for (const { id } of BUILTIN_SHORTCUT_FILES) {
       if (isText(prompts[id]))
-        items.set(`${PROMPT_ID}${id}`, { data: prompts[id] });
+        items.set(`${PROMPT_ID}${id}`, {
+          data: prompts[id],
+          changedAt: prefChangedAt("shortcuts"),
+        });
       if (isText(labels[id]))
-        items.set(`${LABEL_ID}${id}`, { data: labels[id] });
-      if (hidden.has(id)) items.set(`${HIDDEN_ID}${id}`, { data: true });
+        items.set(`${LABEL_ID}${id}`, {
+          data: labels[id],
+          changedAt: prefChangedAt("shortcutLabels"),
+        });
+      if (hidden.has(id))
+        items.set(`${HIDDEN_ID}${id}`, {
+          data: true,
+          changedAt: prefChangedAt("shortcutDeleted"),
+        });
       else visibleIds.push(id);
     }
     for (const shortcut of getCustomShortcuts()) {
       visibleIds.push(shortcut.id);
       items.set(`${CUSTOM_ID}${shortcut.id}`, {
         data: { label: shortcut.label, prompt: shortcut.prompt },
+        changedAt: prefChangedAt("customShortcuts"),
       });
     }
     const order = getShortcutOrder();
@@ -139,7 +153,7 @@ export const shortcutsSyncSection: SyncSection = {
         order.every((id, index) => id === natural[index]);
       items.set(ORDER_ID, {
         data: order,
-        changedAt: isNatural ? 0 : undefined,
+        changedAt: isNatural ? 0 : prefChangedAt("shortcutOrder"),
       });
     }
     return { items, complete: true };

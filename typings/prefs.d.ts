@@ -150,6 +150,8 @@ declare namespace _ZoteroTypes {
       "syncOwnFile": string;
       "syncOwnFilesFile": string;
       "syncPeers": string;
+      "syncPrefChangeTimes": string;
+      "syncProviderOrderReceived": string;
       "syncSectionLocations": string;
       "syncPaused": string;
       "syncLastResult": string;
