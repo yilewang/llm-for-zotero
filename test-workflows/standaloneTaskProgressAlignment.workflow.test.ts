@@ -181,7 +181,7 @@ describe("workflow: standalone Task progress alignment", function () {
 
       // In the chat, the card spans the composer's width (both stand in
       // from the chat box, clear of the turn navigator's strip), its status
-      // ring starts on the chat's text line, where the title's text starts,
+      // ring starts on the chat's text line, where the answer text starts,
       // and its →| stays inside the card, at a wide window's chrome gap and
       // at a narrow one's. (Its padding is read from the
       // pixels in taskProgressEdgePadding.workflow.test.ts.)
@@ -205,12 +205,10 @@ describe("workflow: standalone Task progress alignment", function () {
           chat.left,
           `${label}: the card stands in from the chat box`,
         );
-        const titleRow = doc.querySelector(
-          ".llm-standalone-content-wrapper > .llm-standalone-content-title",
-        ) as HTMLElement;
+        const messages = root().querySelector(".llm-messages") as HTMLElement;
         const textLine =
-          titleRow.getBoundingClientRect().left +
-          parseFloat(win.getComputedStyle(titleRow).paddingLeft);
+          messages.getBoundingClientRect().left +
+          parseFloat(win.getComputedStyle(messages).paddingLeft);
         assert.closeTo(
           rectOf(".llm-task-progress-ring", root()).left,
           textLine,
