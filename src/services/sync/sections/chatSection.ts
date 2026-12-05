@@ -187,7 +187,16 @@ function isMessageSyncIdOf(id: unknown, message: PortableMessage): boolean {
 
 const SYNC_CHATS_TABLE = "llm_for_zotero_sync_chats";
 
-type KeptMessages = Record<string, { h: string; j: PortableMessage }>;
+/**
+ * The incoming form of messages this computer could not hold exactly, by
+ * message ID: `h` is the hash of the message as stored here, `j` the form
+ * that arrived, and `w` what it points at that is not here yet (see
+ * waitingPointers). Stays on this computer.
+ */
+type KeptMessages = Record<
+  string,
+  { h: string; j: PortableMessage; w?: string[] }
+>;
 
 type ChatRow = {
   syncId: string;
@@ -569,6 +578,89 @@ async function importValue(
     }
   }
   return out;
+}
+
+/**
+ * What an incoming value points at that this computer does not have yet,
+ * found the way importValue resolves it: `file:<hash>` (an attached file or
+ * a picture), `chat:<syncId>`, `item:<ref>`, `collection:<ref>` and
+ * `library:<ref>` (a group not here).
+ */
+async function collectWaitingPointers(
+  value: unknown,
+  lookup: ChatIdLookup,
+  into: Set<string>,
+): Promise<void> {
+  if (typeof value === "string") {
+    const match = BLOB_REF.exec(value);
+    if (match && !(await findAttachmentBlobPath(match[1]))) {
+      into.add(`file:${match[1]}`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      await collectWaitingPointers(entry, lookup, into);
+    }
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "libraryID") {
+      if (typeof entry === "string" && !libraryIdFor(entry)) {
+        into.add(`library:${entry}`);
+      }
+    } else if (ITEM_ID_FIELDS.has(key) || key === "excludedItemIds") {
+      for (const ref of Array.isArray(entry) ? entry : [entry]) {
+        if (typeof ref === "string" && !itemIdFor(ref)) {
+          into.add(`item:${ref}`);
+        }
+      }
+    } else if (key === "collectionId") {
+      if (typeof entry === "string" && !collectionIdFor(entry)) {
+        into.add(`collection:${entry}`);
+      }
+    } else if (key === "conversationKey" && typeof entry === "string") {
+      if (!lookup.localKeyFor(entry)) into.add(`chat:${entry}`);
+    } else if (key === "contentHash" && typeof entry === "string") {
+      if (!(await findAttachmentBlobPath(entry))) into.add(`file:${entry}`);
+    } else {
+      await collectWaitingPointers(entry, lookup, into);
+    }
+  }
+}
+
+async function waitingPointers(
+  message: PortableMessage,
+  lookup: ChatIdLookup,
+): Promise<string[]> {
+  const found = new Set<string>();
+  await collectWaitingPointers(message, lookup, found);
+  return [...found].sort();
+}
+
+/** Whether a waiting pointer (see waitingPointers) is here now. */
+async function pointerArrived(
+  pointer: string,
+  lookup: ChatIdLookup,
+): Promise<boolean> {
+  const split = pointer.indexOf(":");
+  const kind = pointer.slice(0, split);
+  const target = pointer.slice(split + 1);
+  switch (kind) {
+    case "file":
+      return Boolean(await findAttachmentBlobPath(target));
+    case "chat":
+      return lookup.localKeyFor(target) > 0;
+    case "item":
+      return itemIdFor(target) > 0;
+    case "collection":
+      return collectionIdFor(target) > 0;
+    case "library":
+      return libraryIdFor(target) > 0;
+    default:
+      return false;
+  }
 }
 
 function withoutLocalOnlyFields(
@@ -993,46 +1085,41 @@ async function placeHeldChats(rows: Map<string, ChatRow>): Promise<void> {
 }
 
 /**
- * Rewrites chats whose messages name files that were missing when they
- * arrived and are here now (the chat files section brought them).
+ * Finishes chats whose messages point at something that was not here when
+ * they arrived (a file, another chat, a paper, a collection, a group) and
+ * now is: the chat is written again from its kept incoming forms, through
+ * the same path as any incoming chat. Only the recorded pointers are
+ * checked, so a cycle with nothing waiting does no work. A chat half
+ * written by an interrupted sync write is left alone: written from its
+ * partial messages, it would send the missing ones out as removed.
  */
-async function completeChatsWithArrivedFiles(
+async function completeChatsWithArrivedPieces(
   rows: Map<string, ChatRow>,
 ): Promise<void> {
-  for (const row of [...rows.values()]) {
-    if (!row.conversationKey || !Object.keys(row.kept).length) continue;
-    const wanted = new Set<string>();
+  const waitingBy = new Map<string, ChatRow[]>();
+  for (const row of rows.values()) {
+    if (!row.conversationKey || row.writing) continue;
     for (const kept of Object.values(row.kept)) {
-      for (const hash of collectMessageBlobHashes(kept.j)) wanted.add(hash);
-    }
-    if (!wanted.size) continue;
-    // Only the files now in the store can have arrived; most cycles none
-    // has, and the chat is not read at all.
-    const stored = new Set<string>();
-    for (const hash of wanted) {
-      if (await findAttachmentBlobPath(hash)) stored.add(hash);
-    }
-    if (!stored.size) continue;
-    const entry = await getEntry(row.system, row.conversationKey);
-    if (!entry) continue;
-    const lookup = makeLookup(rows);
-    const messages = await conversationRepository.loadMessages({
-      system: row.system,
-      conversationKey: row.conversationKey,
-      limit: ALL_MESSAGES,
-    });
-    const have = new Set<string>();
-    const ids = messageSyncIds(messages);
-    for (let i = 0; i < messages.length; i++) {
-      await yieldWhenBusy();
-      for (const hash of collectMessageBlobHashes(
-        await exportMessage(messages[i], ids[i], lookup),
-      )) {
-        have.add(hash);
+      for (const pointer of kept.w || []) {
+        const list = waitingBy.get(pointer) || [];
+        if (!list.includes(row)) list.push(row);
+        waitingBy.set(pointer, list);
       }
     }
-    if ([...stored].every((hash) => have.has(hash))) continue;
-    const chat = await readChat(entry, row, lookup);
+  }
+  if (!waitingBy.size) return;
+  const lookup = makeLookup(rows);
+  const toWrite = new Set<ChatRow>();
+  for (const [pointer, waiting] of waitingBy) {
+    await yieldWhenBusy();
+    if (waiting.every((row) => toWrite.has(row))) continue;
+    if (!(await pointerArrived(pointer, lookup))) continue;
+    for (const row of waiting) toWrite.add(row);
+  }
+  for (const row of toWrite) {
+    const entry = await getEntry(row.system, row.conversationKey!);
+    if (!entry) continue;
+    const chat = await readChat(entry, row, makeLookup(rows));
     if (!chat) continue;
     try {
       await writeChat(row.syncId, chat.data, rows, {
@@ -1212,8 +1299,10 @@ async function linksForFork(
 /**
  * The incoming form of every message this computer cannot hold exactly (a
  * paper that is not here, a picture not yet arrived), by message ID, with
- * the hash of the message as stored. Read right after the write, under the
- * chat's write lock.
+ * the hash of the message as stored and what it still waits for. A message
+ * that waits is kept even when it round-trips: an attached file without its
+ * local copy exports exactly as it arrived. Read right after the write,
+ * under the chat's write lock.
  */
 async function keptIncomingForms(
   system: ConversationSystem,
@@ -1236,14 +1325,20 @@ async function keptIncomingForms(
     const incoming = incomingById.get(id);
     if (!incoming) continue;
     const roundTrip = await exportMessage(message, id, lookup);
+    const waiting = await waitingPointers(incoming, lookup);
     if (
+      waiting.length ||
       !stableEquals(roundTrip, {
         ...messageFields(incoming),
         text: incoming.text,
         id: incoming.id,
       })
     ) {
-      kept[id] = { h: await localMessageHash(message), j: incoming };
+      kept[id] = {
+        h: await localMessageHash(message),
+        j: incoming,
+        ...(waiting.length ? { w: waiting } : {}),
+      };
     }
   }
   return kept;
@@ -1641,7 +1736,7 @@ export const chatSyncSection: SyncSection = {
   async readLocal(): Promise<LocalSyncSnapshot> {
     const rows = await loadRows();
     await placeHeldChats(rows);
-    await completeChatsWithArrivedFiles(rows);
+    await completeChatsWithArrivedPieces(rows);
     const { entries, complete } = await listLocalChats(rows);
 
     // Every local chat gets its sync ID first, so references between chats
