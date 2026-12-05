@@ -198,16 +198,14 @@ function fitsPrefType(name: string, value: unknown): boolean {
   return false;
 }
 
+const KNOWN_AUTH_MODES = ["api_key", "codex_auth", "copilot_auth", "webchat"];
+
 function isValidProviderGroup(id: string, data: unknown): boolean {
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
   const group = data as Partial<ModelProviderGroup> & { apiKey?: unknown };
   if (group.id !== id || group.apiKey !== undefined) return false;
   if (!Array.isArray(group.models)) return false;
-  if (
-    !["api_key", "codex_auth", "copilot_auth", "webchat"].includes(
-      String(group.authMode),
-    )
-  ) {
+  if (!KNOWN_AUTH_MODES.includes(String(group.authMode))) {
     return false;
   }
   return !isDeviceOnlyGroup(group as ModelProviderGroup);
@@ -223,7 +221,7 @@ export function recordProviderRemovedByUser(groupId: string): void {
 
 export const settingsSyncSection: SyncSection = {
   id: "settings",
-  deletions: "explicit",
+  rereadBeforeApply: true,
 
   isWithheld(id: string, context: SyncSectionContext): boolean {
     return !context.includeApiKeys && isSecretId(id);
@@ -267,6 +265,19 @@ export const settingsSyncSection: SyncSection = {
       });
     }
     return { items, complete: true };
+  },
+
+  isKnownRecord(id: string, data: unknown): boolean {
+    if (id.startsWith(PREF_ID)) {
+      return Boolean(syncedPrefClass(id.slice(PREF_ID.length)));
+    }
+    if (id.startsWith(PROVIDER_KEY_ID) || id === PROVIDER_ORDER_ID) return true;
+    if (id.startsWith(PROVIDER_ID)) {
+      // A kind of provider a newer version added.
+      const authMode = (data as { authMode?: unknown } | null)?.authMode;
+      return KNOWN_AUTH_MODES.includes(String(authMode));
+    }
+    return false;
   },
 
   isValidData(id: string, data: unknown): boolean {

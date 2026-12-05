@@ -1945,6 +1945,8 @@ export const conversationRepository = {
     mode: "append" | "replace";
     messages: ReadonlyArray<StoredChatMessage>;
     beforeWrite?: () => Promise<void>;
+    /** Runs inside the lock after the write, before any other change. */
+    afterWrite?: () => Promise<void>;
   }): Promise<void> {
     const conversationKey = positiveIntOrZero(params.conversationKey);
     if (!conversationKey) throw new Error("No conversation to write");
@@ -1968,6 +1970,32 @@ export const conversationRepository = {
       if (params.mode === "append" && params.messages.length) {
         await store.clearProviderSession?.(conversationKey, params.instanceID);
       }
+      await params.afterWrite?.();
+    });
+  },
+
+  /**
+   * Deletes a chat as multi-device sync decided (the user deleted it on
+   * another computer), under the chat's write lock. `beforeDelete` runs
+   * inside the lock just before; it may throw to leave the chat as it is.
+   */
+  async deleteSyncedConversation(params: {
+    target: ConversationCatalogMutationTarget;
+    beforeDelete?: () => Promise<void>;
+  }): Promise<void> {
+    const conversationKey = positiveIntOrZero(params.target.conversationKey);
+    if (!conversationKey) return;
+    await withConversationWriteLock(conversationKey, async () => {
+      if (
+        areConversationWritesFrozen(conversationKey) ||
+        pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+      ) {
+        throw new Error(
+          `Conversation ${conversationKey} is being deleted or changed`,
+        );
+      }
+      await params.beforeDelete?.();
+      await conversationRepository.deleteCatalogEntry(params.target);
     });
   },
 

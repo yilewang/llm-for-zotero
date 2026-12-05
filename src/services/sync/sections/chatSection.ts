@@ -24,8 +24,9 @@
  * paper arrives (checked at every sync).
  *
  * Deletions. A deleted message is listed in `removed`, so two computers that
- * both changed a chat agree on what is gone. A whole chat deleted with the
- * normal delete becomes a deletion record (the engine's tombstone).
+ * both changed a chat agree on what is gone. A whole chat the user deleted
+ * with the normal delete becomes a deletion record (the engine's tombstone,
+ * see recordChatDeletion); a chat that is only missing here does not.
  *
  * Offline on two computers. When both continued the same chat, the branch
  * that started first stays; the other becomes a new chat titled
@@ -46,12 +47,11 @@ import { appLogger } from "../../../core/logging";
 import type { StoredChatMessage } from "../../../utils/chatStore";
 import { replaceOwnerAttachmentRefs } from "../../../utils/attachmentRefStore";
 import { t } from "../../../utils/i18n";
-import {
-  computeSHA256Hex,
-  findAttachmentBlobPath,
-  readAttachmentBytes,
-} from "../../attachmentStorage";
+import { findAttachmentBlobPath } from "../../attachmentStorage";
+import { yieldWhenBusy } from "../../../utils/mainThreadTurns";
 import { hashSyncData } from "../syncMerge";
+import { encodeFileInWorker, hashDataUrlInWorker } from "../syncWorkerClient";
+import { isSyncEnabled, recordUserDeletion } from "../syncEngine";
 import { isNewerChange, type SyncRecord } from "../syncRecords";
 import {
   SyncSectionBusyError,
@@ -94,7 +94,11 @@ export type ChatData = {
   forks?: ChatFork[];
 };
 
-const MAX_MESSAGES = 5000;
+/**
+ * A chat travels whole: reading only its newest messages would make a
+ * rewrite drop the older ones. The stores hand rows over in turns.
+ */
+const ALL_MESSAGES = Number.MAX_SAFE_INTEGER;
 const LIBRARY_REF = /^(u|g\d+)$/;
 const ITEM_REF = /^(u|g\d+):[A-Z0-9]{8}$/;
 const BLOB_REF = /^blob:([a-f0-9]{64}):([\w.+-]+\/[\w.+-]+)$/;
@@ -114,20 +118,67 @@ const DROPPED_FIELDS = new Set([
   "conversationGeneration",
   "conversationID",
 ]);
-const DROPPED_MESSAGE_FIELDS = new Set([
-  "id",
-  "conversationGeneration",
+/** Links that mean something only on the computer that made the message. */
+const LOCAL_LINK_FIELDS = [
   "agentRunId",
   "documentId",
   "planDocumentId",
   "modelAttachments",
+] as const;
+const DROPPED_MESSAGE_FIELDS = new Set<string>([
+  "id",
+  "conversationGeneration",
+  ...LOCAL_LINK_FIELDS,
 ]);
 
-export function messageSyncId(message: {
-  role: string;
-  timestamp: number;
-}): string {
+function messageSyncId(message: { role: string; timestamp: number }): string {
   return `${message.role}:${Math.floor(Number(message.timestamp) || 0)}`;
+}
+
+/** A short tag of a message's text (FNV-1a, 32 bits, hex). */
+function textTag(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * The sync ID of every message of a chat: its role and time. Messages of
+ * the same role made in the same millisecond also carry a tag of their own
+ * text ("#<tag>", then "-2", "-3" … for equal texts), never their position,
+ * so deleting one of them never gives another its ID.
+ */
+export function messageSyncIds(
+  messages: ReadonlyArray<{ role: string; timestamp: number; text?: unknown }>,
+): string[] {
+  const sameTime = new Map<string, number>();
+  for (const message of messages) {
+    const base = messageSyncId(message);
+    sameTime.set(base, (sameTime.get(base) || 0) + 1);
+  }
+  const used = new Map<string, number>();
+  return messages.map((message) => {
+    const base = messageSyncId(message);
+    if (sameTime.get(base) === 1) return base;
+    const tagged = `${base}#${textTag(String(message.text || ""))}`;
+    const count = (used.get(tagged) || 0) + 1;
+    used.set(tagged, count);
+    return count === 1 ? tagged : `${tagged}-${count}`;
+  });
+}
+
+/** Whether `id` is a sync ID messageSyncIds can give this message. */
+function isMessageSyncIdOf(id: unknown, message: PortableMessage): boolean {
+  if (typeof id !== "string") return false;
+  const base = messageSyncId(message);
+  if (id === base) return true;
+  const tagged = `${base}#${textTag(message.text)}`;
+  if (!id.startsWith(tagged)) return false;
+  const rest = id.slice(tagged.length);
+  return rest === "" || /^-([2-9]|[1-9][0-9]+)$/.test(rest);
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +197,12 @@ type ChatRow = {
   knownIds: string[];
   removed: string[];
   kept: KeptMessages;
+  /**
+   * A sync write of the messages started and has not finished. Set only
+   * once the write may go ahead (no turn running), so it stays set only
+   * when the write was interrupted: the chat may then be half written, is
+   * not offered, and the next incoming version rewrites it.
+   */
   writing: boolean;
 };
 
@@ -316,51 +373,33 @@ function collectionIdFor(ref: unknown): number {
 // Inline pictures
 // ---------------------------------------------------------------------------
 
-function decodeDataUrl(
-  value: string,
-): { mime: string; bytes: Uint8Array } | null {
-  const match = /^data:([\w.+-]+\/[\w.+-]+);base64,(.*)$/s.exec(value);
-  if (!match) return null;
-  try {
-    const binary = atob(match[2]);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return { mime: match[1], bytes };
-  } catch {
-    return null;
-  }
-}
-
-function encodeDataUrl(mime: string, bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return `data:${mime};base64,${btoa(binary)}`;
-}
+export type InlineChatFile = { dataUrl: string; mime: string; size: number };
 
 /**
- * Pictures found inline in exported messages, by hash, so the chat files
- * section can send their bytes. Filled by every export.
+ * Pictures found inline in the messages exported this cycle, by hash, so
+ * the chat files section can offer them. Holds the message's own data URL
+ * text; the sync worker turns it into bytes only when the files file is
+ * written. Emptied after each cycle.
  */
-const inlineBlobs = new Map<string, { mime: string; bytes: Uint8Array }>();
+const inlineFiles = new Map<string, InlineChatFile>();
 
-export function getInlineChatBlob(
-  hash: string,
-): { mime: string; bytes: Uint8Array } | undefined {
-  return inlineBlobs.get(hash);
+export function getInlineChatFile(hash: string): InlineChatFile | undefined {
+  return inlineFiles.get(hash);
 }
 
 async function inlineToBlobRef(value: string): Promise<string | null> {
   if (value.length < INLINE_DATA_LIMIT || !value.startsWith("data:")) {
     return null;
   }
-  const decoded = decodeDataUrl(value);
-  if (!decoded) return null;
-  const hash = await computeSHA256Hex(decoded.bytes);
-  inlineBlobs.set(hash, decoded);
-  return `blob:${hash}:${decoded.mime}`;
+  // Decoded and hashed in the worker, off Zotero's main thread.
+  const info = await hashDataUrlInWorker(value);
+  if (!info) return null;
+  inlineFiles.set(info.hash, {
+    dataUrl: value,
+    mime: info.mime,
+    size: info.size,
+  });
+  return `blob:${info.hash}:${info.mime}`;
 }
 
 async function blobRefToInline(value: string): Promise<string | undefined> {
@@ -368,14 +407,32 @@ async function blobRefToInline(value: string): Promise<string | undefined> {
   if (!match) return value;
   const path = await findAttachmentBlobPath(match[1]);
   if (!path) return undefined;
-  try {
-    return encodeDataUrl(match[2], await readAttachmentBytes(path));
-  } catch {
-    return undefined;
-  }
+  return (await encodeFileInWorker(path, match[2])) ?? undefined;
 }
 
 export type ChatBlobReference = { name?: string; mime?: string };
+
+/** Orders references to one file: a specific type first, then by text. */
+function referenceRank(reference: ChatBlobReference): string {
+  const mime = reference.mime || "";
+  const generic = !mime || mime === "application/octet-stream";
+  return `${generic ? 1 : 0}|${mime}|${reference.name || ""}`;
+}
+
+/**
+ * Keeps one reference per file, the same one on every computer whatever
+ * order the chats are read in: the file is offered with its type.
+ */
+function addReference(
+  into: Map<string, ChatBlobReference>,
+  hash: string,
+  reference: ChatBlobReference,
+): void {
+  const known = into.get(hash);
+  if (!known || referenceRank(reference) < referenceRank(known)) {
+    into.set(hash, reference);
+  }
+}
 
 /** Every file a portable message names, by content hash. */
 function collectMessageBlobs(
@@ -384,7 +441,7 @@ function collectMessageBlobs(
 ): void {
   if (typeof value === "string") {
     const match = BLOB_REF.exec(value);
-    if (match && !into.has(match[1])) into.set(match[1], { mime: match[2] });
+    if (match) addReference(into, match[1], { mime: match[2] });
     return;
   }
   if (Array.isArray(value)) {
@@ -395,7 +452,7 @@ function collectMessageBlobs(
   const record = value as Record<string, unknown>;
   const hash = record.contentHash;
   if (typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)) {
-    into.set(hash, {
+    addReference(into, hash, {
       name: typeof record.name === "string" ? record.name : undefined,
       mime: typeof record.mimeType === "string" ? record.mimeType : undefined,
     });
@@ -527,6 +584,7 @@ function withoutLocalOnlyFields(
 
 async function exportMessage(
   message: StoredChatMessage,
+  id: string,
   lookup: ChatIdLookup,
 ): Promise<PortableMessage> {
   const exported = (await exportValue(
@@ -536,7 +594,7 @@ async function exportMessage(
   return {
     ...messageFields(exported),
     text: message.text || "",
-    id: messageSyncId(message),
+    id,
   } as PortableMessage;
 }
 
@@ -625,15 +683,15 @@ function isPortableMessage(value: unknown): value is PortableMessage {
     typeof message.timestamp === "number" &&
     Number.isFinite(message.timestamp) &&
     message.timestamp > 0 &&
-    message.id === messageSyncId(message as PortableMessage)
+    isMessageSyncIdOf(message.id, message as PortableMessage)
   );
 }
 
 function isMessageList(value: unknown): value is PortableMessage[] {
   return (
     Array.isArray(value) &&
-    value.length <= MAX_MESSAGES &&
-    value.every(isPortableMessage)
+    value.every(isPortableMessage) &&
+    new Set(value.map((message) => message.id)).size === value.length
   );
 }
 
@@ -688,7 +746,11 @@ function sortMessages(messages: PortableMessage[]): PortableMessage[] {
     a.timestamp !== b.timestamp
       ? a.timestamp - b.timestamp
       : a.role === b.role
-        ? 0
+        ? a.id < b.id
+          ? -1
+          : a.id > b.id
+            ? 1
+            : 0
         : a.role === "user"
           ? -1
           : 1,
@@ -856,17 +918,22 @@ async function readChat(
   const stored = await conversationRepository.loadMessages({
     system: entry.system,
     conversationKey: entry.conversationKey,
-    limit: MAX_MESSAGES,
+    limit: ALL_MESSAGES,
   });
   const messages: PortableMessage[] = [];
   const messageHashes: string[] = [];
-  for (const message of stored) {
+  const storedIds = messageSyncIds(stored);
+  for (let i = 0; i < stored.length; i++) {
+    await yieldWhenBusy();
+    const message = stored[i];
     const hash = await localMessageHash(message);
     messageHashes.push(hash);
-    const id = messageSyncId(message);
+    const id = storedIds[i];
     const kept = row.kept[id];
     messages.push(
-      kept && kept.h === hash ? kept.j : await exportMessage(message, lookup),
+      kept && kept.h === hash
+        ? kept.j
+        : await exportMessage(message, id, lookup),
     );
   }
   const title = entry.title?.trim();
@@ -919,34 +986,39 @@ async function completeChatsWithArrivedFiles(
       for (const hash of collectMessageBlobHashes(kept.j)) wanted.add(hash);
     }
     if (!wanted.size) continue;
+    // Only the files now in the store can have arrived; most cycles none
+    // has, and the chat is not read at all.
+    const stored = new Set<string>();
+    for (const hash of wanted) {
+      if (await findAttachmentBlobPath(hash)) stored.add(hash);
+    }
+    if (!stored.size) continue;
     const entry = await getEntry(row.system, row.conversationKey);
     if (!entry) continue;
     const lookup = makeLookup(rows);
-    const stored = await conversationRepository.loadMessages({
+    const messages = await conversationRepository.loadMessages({
       system: row.system,
       conversationKey: row.conversationKey,
-      limit: MAX_MESSAGES,
+      limit: ALL_MESSAGES,
     });
     const have = new Set<string>();
-    for (const message of stored) {
+    const ids = messageSyncIds(messages);
+    for (let i = 0; i < messages.length; i++) {
+      await yieldWhenBusy();
       for (const hash of collectMessageBlobHashes(
-        await exportMessage(message, lookup),
+        await exportMessage(messages[i], ids[i], lookup),
       )) {
         have.add(hash);
       }
     }
-    let arrived = false;
-    for (const hash of wanted) {
-      if (!have.has(hash) && (await findAttachmentBlobPath(hash))) {
-        arrived = true;
-        break;
-      }
-    }
-    if (!arrived) continue;
+    if ([...stored].every((hash) => have.has(hash))) continue;
     const chat = await readChat(entry, row, lookup);
     if (!chat) continue;
     try {
-      await writeChat(row.syncId, chat.data, rows, { rewrite: true });
+      await writeChat(row.syncId, chat.data, rows, {
+        rewrite: true,
+        baseline: chat.hash,
+      });
     } catch (err) {
       appLogger.warn(`LLM sync: could not complete chat ${row.syncId}`, err);
     }
@@ -979,8 +1051,11 @@ function resolvePlace(
  * detaches a runtime session that never saw those turns, and returns false
  * while a turn of the chat is still running here (the write then waits for a
  * later cycle). `afterWrite` shows the chat as written in any open panel.
+ * `isTurnRunning` keeps a deletion from another computer from removing a
+ * chat while a turn of it is running here.
  */
 export type ChatImportHooks = {
+  isTurnRunning(conversationKey: number): boolean;
   beforeWrite(params: {
     system: ConversationSystem;
     conversationKey: number;
@@ -1009,7 +1084,7 @@ async function attachmentHashesOf(
   const messages = await conversationRepository.loadMessages({
     system,
     conversationKey,
-    limit: MAX_MESSAGES,
+    limit: ALL_MESSAGES,
   });
   const hashes = new Set<string>();
   for (const message of messages) {
@@ -1021,6 +1096,140 @@ async function attachmentHashesOf(
 }
 
 /**
+ * The chat as it is now. Throws SyncSectionBusyError when it differs from
+ * the read the change was made from (`baseline`, the hash of that read; by
+ * default this cycle's read, which the merge and the backup were made
+ * from), or when there is no such read: a chat is never replaced unseen.
+ * The one exception is a chat half written by an interrupted sync write
+ * (`row.writing`), which the next incoming version rewrites.
+ */
+async function ensureUnchangedSinceRead(
+  syncId: string,
+  row: ChatRow,
+  entry: ConversationCatalogEntry,
+  lookup: ChatIdLookup,
+  baseline: string | undefined = lastRead.get(syncId)?.hash,
+): Promise<ReadChat | null> {
+  const now = await readChat(entry, row, lookup);
+  if (baseline === undefined) {
+    if (row.writing) return now;
+    throw new SyncSectionBusyError(`Chat ${syncId} was not read before`);
+  }
+  if (!now || now.hash !== baseline) {
+    throw new SyncSectionBusyError(`Chat ${syncId} changed meanwhile`);
+  }
+  return now;
+}
+
+type LocalLinks = Partial<StoredChatMessage>;
+
+/**
+ * The local links (LOCAL_LINK_FIELDS) of the messages of one chat here that
+ * arrive unchanged in `target`. `current`: the chat's messages as they
+ * travel, read from its rows now.
+ */
+async function localLinks(
+  system: ConversationSystem,
+  conversationKey: number,
+  current: ReadonlyArray<PortableMessage>,
+  target: ReadonlyArray<PortableMessage>,
+): Promise<Map<string, LocalLinks>> {
+  const links = new Map<string, LocalLinks>();
+  const unchanged = new Map(target.map((m) => [m.id, m]));
+  const currentById = new Map(current.map((m) => [m.id, m]));
+  const loaded = await conversationRepository.loadMessages({
+    system,
+    conversationKey,
+    limit: ALL_MESSAGES,
+  });
+  const loadedIds = messageSyncIds(loaded);
+  for (let i = 0; i < loaded.length; i++) {
+    await yieldWhenBusy();
+    const message = loaded[i];
+    const id = loadedIds[i];
+    const incoming = unchanged.get(id);
+    if (!incoming || !stableEquals(currentById.get(id), incoming)) continue;
+    const found: LocalLinks = {};
+    for (const field of LOCAL_LINK_FIELDS) {
+      if (message[field] !== undefined) {
+        (found as Record<string, unknown>)[field] = message[field];
+      }
+    }
+    if (Object.keys(found).length) links.set(id, found);
+  }
+  return links;
+}
+
+/**
+ * The local links a new fork of chat `syncId` takes from that chat's rows:
+ * when this computer's own continuation moves to the fork, its messages
+ * keep their agent trace and documents.
+ */
+async function linksForFork(
+  syncId: string,
+  rows: Map<string, ChatRow>,
+  forkMessages: ReadonlyArray<PortableMessage>,
+): Promise<Map<string, LocalLinks>> {
+  const row = rows.get(syncId);
+  if (!row || row.conversationKey === null) return new Map();
+  const entry = await getEntry(row.system, row.conversationKey);
+  if (!entry) return new Map();
+  const now = await ensureUnchangedSinceRead(
+    syncId,
+    row,
+    entry,
+    makeLookup(rows),
+  );
+  if (!now) return new Map();
+  return localLinks(
+    row.system,
+    row.conversationKey,
+    now.data.messages,
+    forkMessages,
+  );
+}
+
+/**
+ * The incoming form of every message this computer cannot hold exactly (a
+ * paper that is not here, a picture not yet arrived), by message ID, with
+ * the hash of the message as stored. Read right after the write, under the
+ * chat's write lock.
+ */
+async function keptIncomingForms(
+  system: ConversationSystem,
+  conversationKey: number,
+  target: ReadonlyArray<PortableMessage>,
+  lookup: ChatIdLookup,
+): Promise<KeptMessages> {
+  const written = await conversationRepository.loadMessages({
+    system,
+    conversationKey,
+    limit: ALL_MESSAGES,
+  });
+  const incomingById = new Map(target.map((m) => [m.id, m]));
+  const kept: KeptMessages = {};
+  const writtenIds = messageSyncIds(written);
+  for (let i = 0; i < written.length; i++) {
+    await yieldWhenBusy();
+    const message = written[i];
+    const id = writtenIds[i];
+    const incoming = incomingById.get(id);
+    if (!incoming) continue;
+    const roundTrip = await exportMessage(message, id, lookup);
+    if (
+      !stableEquals(roundTrip, {
+        ...messageFields(incoming),
+        text: incoming.text,
+        id: incoming.id,
+      })
+    ) {
+      kept[id] = { h: await localMessageHash(message), j: incoming };
+    }
+  }
+  return kept;
+}
+
+/**
  * Writes one chat as another computer has it, or places a held chat.
  * Throws SyncSectionBusyError when the chat changed here since it was read.
  */
@@ -1028,9 +1237,16 @@ async function writeChat(
   syncId: string,
   data: ChatData,
   rows: Map<string, ChatRow>,
-  options: { rewrite?: boolean } = {},
+  options: {
+    rewrite?: boolean;
+    /** The hash of the read of this chat the change was made from. */
+    baseline?: string;
+    /** Links for unchanged messages taken from another chat here. */
+    carriedLinks?: ReadonlyMap<string, LocalLinks>;
+  } = {},
 ): Promise<void> {
   const lookup = makeLookup(rows);
+  const hadRow = rows.has(syncId);
   const row: ChatRow = rows.get(syncId) || {
     syncId,
     system: data.system,
@@ -1049,20 +1265,31 @@ async function writeChat(
     row.conversationKey !== null
       ? await getEntry(row.system, row.conversationKey)
       : null;
-  if (row.conversationKey !== null && !entry && lastRead.has(syncId)) {
+  if (
+    row.conversationKey !== null &&
+    !entry &&
+    (lastRead.has(syncId) ||
+      pendingDeletionStore.isConversationPendingDeletion(row.conversationKey))
+  ) {
+    // Deleted here since the read, or by the user and the deletion is not
+    // yet final: not made again from another computer's copy.
     throw new SyncSectionBusyError(`Chat ${syncId} was deleted meanwhile`);
   }
   // This computer's messages as they travel, to see what is new.
   let currentMessages: PortableMessage[] | null = [];
   if (entry) {
-    const now = await readChat(entry, row, lookup);
-    const before = lastRead.get(syncId);
-    if (before && (!now || now.hash !== before.hash)) {
-      throw new SyncSectionBusyError(`Chat ${syncId} changed meanwhile`);
-    }
+    const now = await ensureUnchangedSinceRead(
+      syncId,
+      row,
+      entry,
+      lookup,
+      options.baseline ?? lastRead.get(syncId)?.hash,
+    );
     currentMessages = now ? now.data.messages : null;
   }
 
+  // Made by this write: there is nothing here to protect, and no read.
+  let createdHere = false;
   if (!entry) {
     const place = resolvePlace(data);
     if (!place) {
@@ -1077,6 +1304,7 @@ async function writeChat(
       paperItemID: place.paperItemID || undefined,
     });
     if (!entry) throw new Error(`Could not create chat ${syncId}`);
+    createdHere = true;
   }
 
   const key = entry.conversationKey;
@@ -1084,9 +1312,44 @@ async function writeChat(
     ...row,
     conversationKey: key,
     held: null,
-    writing: true,
+    // A chat made by this write is written by sync until its messages are
+    // in (reads skip it); if the write fails, undoNewChat removes it or,
+    // when the user already wrote in it, keeps it as their own.
+    writing: createdHere || row.writing,
   };
   rows.set(syncId, marked);
+  try {
+    await writeMessagesAndTitle(syncId, data, rows, row, entry, marked, {
+      ...options,
+      createdHere,
+      currentMessages,
+      lookup,
+    });
+  } catch (err) {
+    if (createdHere) await undoNewChat(syncId, rows, row, hadRow, entry);
+    throw err;
+  }
+}
+
+/** The part of writeChat after the chat has its place here. */
+async function writeMessagesAndTitle(
+  syncId: string,
+  data: ChatData,
+  rows: Map<string, ChatRow>,
+  row: ChatRow,
+  entry: ConversationCatalogEntry,
+  marked: ChatRow,
+  options: {
+    rewrite?: boolean;
+    baseline?: string;
+    carriedLinks?: ReadonlyMap<string, LocalLinks>;
+    createdHere: boolean;
+    currentMessages: PortableMessage[] | null;
+    lookup: ChatIdLookup;
+  },
+): Promise<void> {
+  const { createdHere, currentMessages, lookup } = options;
+  const key = entry.conversationKey;
   await saveRow(marked);
   const placedLookup = makeLookup(rows);
 
@@ -1098,36 +1361,68 @@ async function writeChat(
     currentMessages !== null &&
     currentMessages.length <= target.length;
   for (let i = 0; isPrefix && i < currentMessages!.length; i++) {
+    await yieldWhenBusy();
     if (!stableEquals(currentMessages![i], target[i])) isPrefix = false;
   }
+  // A rewrite keeps the local links (agent trace, generated document) of
+  // every message that arrives unchanged.
+  const keptLinks =
+    !isPrefix && currentMessages?.length
+      ? await localLinks(data.system, key, currentMessages, target)
+      : new Map<string, LocalLinks>();
   const imported: StoredChatMessage[] = [];
   const fromIndex = isPrefix ? currentMessages!.length : 0;
   for (const message of target.slice(fromIndex)) {
-    imported.push(await importMessage(message, placedLookup));
-  }
-  const writesMessages = !isPrefix || imported.length > 0;
-  if (writesMessages) {
-    const kind = entry.kind;
-    await conversationRepository.writeSyncedMessages({
-      system: data.system,
-      conversationKey: key,
-      instanceID: entry.instanceID,
-      mode: isPrefix ? "append" : "replace",
-      messages: imported,
-      beforeWrite: async () => {
-        const ready = importHooks
-          ? await importHooks.beforeWrite({
-              system: data.system,
-              conversationKey: key,
-              kind,
-            })
-          : true;
-        if (!ready) {
-          throw new SyncSectionBusyError(`Chat ${syncId} has a turn running`);
-        }
-      },
+    await yieldWhenBusy();
+    imported.push({
+      ...(await importMessage(message, placedLookup)),
+      ...(keptLinks.get(message.id) || options.carriedLinks?.get(message.id)),
     });
   }
+  const writesMessages = !isPrefix || imported.length > 0;
+  const kind = entry.kind;
+  let kept: KeptMessages = {};
+  await conversationRepository.writeSyncedMessages({
+    system: data.system,
+    conversationKey: key,
+    instanceID: entry.instanceID,
+    mode: isPrefix ? "append" : "replace",
+    messages: writesMessages ? imported : [],
+    beforeWrite: writesMessages
+      ? async () => {
+          // Again under the lock, before anything else: a reply that
+          // finished since the check above is not in this cycle's merge or
+          // backup.
+          if (!createdHere) {
+            await ensureUnchangedSinceRead(
+              syncId,
+              row,
+              entry,
+              lookup,
+              options.baseline ?? lastRead.get(syncId)?.hash,
+            );
+          }
+          const ready = importHooks
+            ? await importHooks.beforeWrite({
+                system: data.system,
+                conversationKey: key,
+                kind,
+              })
+            : true;
+          if (!ready) {
+            throw new SyncSectionBusyError(`Chat ${syncId} has a turn running`);
+          }
+          const writing: ChatRow = { ...marked, writing: true };
+          rows.set(syncId, writing);
+          await saveRow(writing);
+        }
+      : undefined,
+    // Still under the lock: an edit made right after the write is never
+    // taken for a message this computer could not hold exactly.
+    afterWrite: async () => {
+      kept = await keptIncomingForms(data.system, key, target, placedLookup);
+    },
+  });
 
   const title = data.title?.trim() || "";
   if (title !== (entry.title?.trim() || "")) {
@@ -1148,30 +1443,6 @@ async function writeChat(
     }
   }
 
-  // Keep the incoming form of every message this computer cannot hold
-  // exactly (a paper that is not here, a picture not yet arrived).
-  const written = await conversationRepository.loadMessages({
-    system: data.system,
-    conversationKey: key,
-    limit: MAX_MESSAGES,
-  });
-  const incomingById = new Map(target.map((m) => [m.id, m]));
-  const kept: KeptMessages = {};
-  for (const message of written) {
-    const id = messageSyncId(message);
-    const incoming = incomingById.get(id);
-    if (!incoming) continue;
-    const roundTrip = await exportMessage(message, placedLookup);
-    if (
-      !stableEquals(roundTrip, {
-        ...messageFields(incoming),
-        text: incoming.text,
-        id: incoming.id,
-      })
-    ) {
-      kept[id] = { h: await localMessageHash(message), j: incoming };
-    }
-  }
   const done: ChatRow = {
     ...marked,
     knownIds: target.map((m) => m.id),
@@ -1187,6 +1458,79 @@ async function writeChat(
     await attachmentHashesOf(data.system, key),
   );
   if (writesMessages) await importHooks?.afterWrite(key);
+}
+
+/**
+ * Undoes a chat that a write made here when that write failed, so the retry
+ * starts clean: a chat still empty (no message, no request running) is
+ * removed and its mapping goes back to what it was (a held chat keeps its
+ * saved copy). A chat the user already wrote in is kept as an ordinary chat
+ * of this computer: the next read sends it, and the retry merges the two
+ * instead of replacing it.
+ */
+async function undoNewChat(
+  syncId: string,
+  rows: Map<string, ChatRow>,
+  before: ChatRow,
+  hadRow: boolean,
+  entry: ConversationCatalogEntry,
+): Promise<void> {
+  try {
+    let removed = false;
+    try {
+      await conversationRepository.deleteSyncedConversation({
+        target: {
+          system: entry.system,
+          conversationKey: entry.conversationKey,
+          kind: entry.kind,
+          instanceID: entry.instanceID,
+          conversationID: entry.conversationID,
+          libraryID: entry.libraryID,
+          paperItemID: entry.paperItemID,
+          providerSessionId: entry.providerSessionId,
+        },
+        beforeDelete: async () => {
+          const messages = await conversationRepository.loadMessages({
+            system: entry.system,
+            conversationKey: entry.conversationKey,
+            limit: 1,
+          });
+          // Last, with nothing awaited before the deletion.
+          if (
+            messages.length ||
+            importHooks?.isTurnRunning(entry.conversationKey)
+          ) {
+            throw new SyncSectionBusyError(`Chat ${syncId} is in use here`);
+          }
+        },
+      });
+      removed = true;
+    } catch (err) {
+      if (!(err instanceof SyncSectionBusyError)) {
+        appLogger.warn(`LLM sync: could not remove new chat ${syncId}`, err);
+      }
+    }
+    if (removed) {
+      if (hadRow) {
+        rows.set(syncId, before);
+        await saveRow(before);
+      } else {
+        rows.delete(syncId);
+        await deleteRow(syncId);
+      }
+      return;
+    }
+    const kept: ChatRow = {
+      ...(rows.get(syncId) || before),
+      conversationKey: entry.conversationKey,
+      held: null,
+      writing: false,
+    };
+    rows.set(syncId, kept);
+    await saveRow(kept);
+  } catch (err) {
+    appLogger.warn(`LLM sync: could not undo new chat ${syncId}`, err);
+  }
 }
 
 function stableEquals(a: unknown, b: unknown): boolean {
@@ -1217,26 +1561,54 @@ async function deleteChat(
   }
   const entry = await getEntry(row.system, row.conversationKey);
   if (entry) {
-    if (lastRead.has(syncId)) {
-      const before = lastRead.get(syncId)!;
-      const now = await readChat(entry, row, makeLookup(rows));
-      if (!now || now.hash !== before.hash) {
-        throw new SyncSectionBusyError(`Chat ${syncId} changed meanwhile`);
-      }
-    }
-    await conversationRepository.deleteCatalogEntry({
-      system: entry.system,
-      conversationKey: entry.conversationKey,
-      kind: entry.kind,
-      instanceID: entry.instanceID,
-      conversationID: entry.conversationID,
-      libraryID: entry.libraryID,
-      paperItemID: entry.paperItemID,
-      providerSessionId: entry.providerSessionId,
+    await conversationRepository.deleteSyncedConversation({
+      target: {
+        system: entry.system,
+        conversationKey: entry.conversationKey,
+        kind: entry.kind,
+        instanceID: entry.instanceID,
+        conversationID: entry.conversationID,
+        libraryID: entry.libraryID,
+        paperItemID: entry.paperItemID,
+        providerSessionId: entry.providerSessionId,
+      },
+      beforeDelete: async () => {
+        await ensureUnchangedSinceRead(syncId, row, entry, makeLookup(rows));
+        // Last, with nothing awaited before the deletion: a request the
+        // user started during the check above is seen here.
+        if (importHooks?.isTurnRunning(entry.conversationKey)) {
+          throw new SyncSectionBusyError(`Chat ${syncId} has a turn running`);
+        }
+      },
     });
     await replaceOwnerAttachmentRefs("conversation", entry.conversationKey, []);
   }
   // The row stays: its key is retired and never comes back.
+}
+
+/**
+ * Sends the user's own deletion of a chat to the other computers: called by
+ * the chat deletion once the chat's rows are gone here (after the Undo
+ * window), it becomes a deletion record. Nothing else deletes a chat
+ * elsewhere; a chat that is merely missing here (its group library was
+ * removed, for example) stays on the other computers. Resolves false if the
+ * deletion could not be kept, so the chat deletion tries again.
+ */
+export async function recordChatDeletion(
+  system: ConversationSystem,
+  conversationKey: number,
+): Promise<boolean> {
+  if (!isSyncEnabled()) return true;
+  await ensureTable();
+  const rows = ((await Zotero.DB.queryAsync(
+    `SELECT sync_id FROM ${SYNC_CHATS_TABLE}
+     WHERE system = ? AND conversation_key = ?`,
+    [system, conversationKey],
+  )) || []) as Array<{ sync_id: string }>;
+  return recordUserDeletion(
+    "chats",
+    rows.map((row) => String(row.sync_id)),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1286,13 +1658,18 @@ export const chatSyncSection: SyncSection = {
     const items = new Map<string, LocalSyncItem>();
     const present = new Set<string>();
     const read = new Map<string, ReadChat>();
-    inlineBlobs.clear();
+    inlineFiles.clear();
     for (const entry of entries) {
+      await yieldWhenBusy();
       const row = bySystemKey.get(
         localIndexKey(entry.system, entry.conversationKey),
       )!;
+      // Half written by an interrupted sync write: neither offered nor
+      // waiting, so the next incoming version rewrites it.
+      if (row.writing) continue;
+      // Being deleted: changes from elsewhere wait until the deletion is
+      // final (then the user's deletion is sent) or undone.
       if (
-        row.writing ||
         pendingDeletionStore.isConversationPendingDeletion(
           entry.conversationKey,
         )
@@ -1314,6 +1691,7 @@ export const chatSyncSection: SyncSection = {
       items.set(row.syncId, {
         data: chat.data,
         changedAt: entry.lastActivityAt || undefined,
+        hash: chat.hash,
       });
       const ids = chat.data.messages.map((m) => m.id);
       const removed = chat.data.removed || [];
@@ -1329,6 +1707,14 @@ export const chatSyncSection: SyncSection = {
     for (const row of rows.values()) {
       if (row.held && !row.conversationKey) {
         items.set(row.syncId, { data: row.held });
+      } else if (
+        !complete &&
+        row.conversationKey &&
+        !row.writing &&
+        !items.has(row.syncId)
+      ) {
+        // Its library could not be listed: it may well be here, unread.
+        present.add(row.syncId);
       }
     }
     lastRead = read;
@@ -1336,11 +1722,24 @@ export const chatSyncSection: SyncSection = {
     for (const item of items.values()) {
       const data = item.data as ChatData;
       for (const message of data.messages) {
+        await yieldWhenBusy();
         collectMessageBlobs(message, references);
       }
     }
     lastBlobReferences = references;
     return { items, complete, present };
+  },
+
+  fileReferences(data: unknown): string[] {
+    return collectMessageBlobHashes(data);
+  },
+
+  afterCycle(): void {
+    // What the read kept for this cycle: the chats, and the text of every
+    // inline picture.
+    inlineFiles.clear();
+    lastBlobReferences = new Map();
+    lastRead = new Map();
   },
 
   isValidData(_id: string, data: unknown): boolean {
@@ -1363,8 +1762,17 @@ export const chatSyncSection: SyncSection = {
         continue;
       }
       const data = change.data as ChatData;
-      await writeChat(change.id, data, rows);
+      // New forks first: a branch of this computer that moves to a fork
+      // takes its local links from this chat's rows, before the chat is
+      // rewritten below.
       for (const fork of data.forks || []) {
+        const existing = rows.get(fork.id);
+        if (
+          (existing?.conversationKey && !existing.writing) ||
+          existing?.held
+        ) {
+          continue;
+        }
         const forkData: ChatData = {
           system: data.system,
           kind: data.kind,
@@ -1373,10 +1781,11 @@ export const chatSyncSection: SyncSection = {
           title: fork.title,
           messages: fork.messages,
         };
-        const existing = rows.get(fork.id);
-        if (existing?.conversationKey || existing?.held) continue;
-        await writeChat(fork.id, forkData, rows);
+        await writeChat(fork.id, forkData, rows, {
+          carriedLinks: await linksForFork(change.id, rows, fork.messages),
+        });
       }
+      await writeChat(change.id, data, rows);
     }
   },
 };

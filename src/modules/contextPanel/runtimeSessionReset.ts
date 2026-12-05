@@ -201,6 +201,13 @@ function forgetLocalSessionState(
   }
 }
 
+/** Whether a turn of the conversation is running or about to run here. */
+export function isConversationTurnRunning(conversationKey: number): boolean {
+  return (
+    isRuntimeTurnInFlight(conversationKey) || isRequestPending(conversationKey)
+  );
+}
+
 /**
  * Detaches the conversation's runtime session because multi-device sync is
  * about to write turns from another computer into it. Runs inside the
@@ -215,12 +222,7 @@ export async function detachRuntimeSessionForSyncWithinWriteLock(params: {
   kind: "paper" | "global";
 }): Promise<boolean> {
   const { conversationKey, storageSystem } = params;
-  if (
-    isRuntimeTurnInFlight(conversationKey) ||
-    isRequestPending(conversationKey)
-  ) {
-    return false;
-  }
+  if (isConversationTurnRunning(conversationKey)) return false;
   if (storageSystem === "upstream") return true;
   const catalog = await conversationRepository.getCatalogEntry({
     system: storageSystem,

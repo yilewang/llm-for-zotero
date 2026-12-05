@@ -24,6 +24,7 @@ import {
   recordPrefChange,
   scheduleSync,
 } from "./syncEngine";
+import { stopSyncWorker } from "./syncWorkerClient";
 import { isSyncAttachmentTitle } from "./zoteroSyncFiles";
 
 const LOCAL_CHANGE_DELAY_MS = 2 * 60 * 1000;
@@ -45,7 +46,7 @@ declare const Services: {
 
 /** Starts watching; returns the function that stops it. */
 export function startSyncService(): () => void {
-  const stops: Array<() => void> = [];
+  const stops: Array<() => void> = [stopSyncWorker];
 
   const syncObserverId = Zotero.Notifier.registerObserver(
     {

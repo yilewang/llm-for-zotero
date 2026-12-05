@@ -38,6 +38,7 @@ import {
 import { joinLocalPath } from "../../utils/localPath";
 import { patchSkillFrontmatter } from "./frontmatterPatcher";
 import { appLogger } from "../../core/logging";
+import { recordUserDeletion } from "../../services/sync/syncEngine";
 import {
   getCanonicalSkillDir,
   getCanonicalSkillFilePath,
@@ -975,6 +976,11 @@ export async function deleteSkillFile(filePath: string): Promise<boolean> {
       ? dirname(filePath)
       : filePath;
     await io.remove(target, { recursive: true, ignoreAbsent: true });
+    // A skill folder the user deleted is deleted on their other computers
+    // too (sync names a skill by its folder).
+    if (dirname(target) === getUserSkillsDir()) {
+      await recordUserDeletion("skills", [basename(target)]);
+    }
     return true;
   } catch (err) {
     appLogger.warn(
@@ -1152,6 +1158,36 @@ export async function getSkillListing(): Promise<SkillListingEntry[]> {
  * Returns true on success, false if the file is not a known built-in
  * or I/O failed.
  */
+/**
+ * The exact text of a built-in skill's SKILL.md as the plugin writes it, or
+ * null for a skill that is not built in.
+ */
+export function builtinSkillText(filenameOrSkillId: string): string | null {
+  const filename = resolveBuiltinFilename(filenameOrSkillId);
+  const shippedContent = filename ? BUILTIN_SKILL_FILES[filename] : undefined;
+  if (shippedContent === undefined) return null;
+  return ensureNativeSkillName(shippedContent, parseSkill(shippedContent));
+}
+
+/**
+ * Records that a built-in skill's folder holds the shipped text again (the
+ * caller wrote it), so upgrades treat it as the default.
+ */
+export function noteSkillRestoredToDefault(filenameOrSkillId: string): void {
+  const filename = resolveBuiltinFilename(filenameOrSkillId);
+  const shippedContent = filename ? BUILTIN_SKILL_FILES[filename] : undefined;
+  if (!filename || shippedContent === undefined) return;
+  const bodyHashes = getBodyHashes();
+  bodyHashes[filename] = hashSkillForUpgrade(
+    shippedContent,
+    parseSkill(shippedContent).instruction,
+  );
+  setBodyHashes(bodyHashes);
+  const seeded = getSeededSkills();
+  seeded.add(filename);
+  setSeededSkills(seeded);
+}
+
 export async function restoreSkillToDefault(
   filenameOrSkillId: string,
 ): Promise<boolean> {
@@ -1175,10 +1211,6 @@ export async function restoreSkillToDefault(
   }
 
   const filePath = getCanonicalSkillFilePath(shippedSkill.id);
-  const shippedHash = hashSkillForUpgrade(
-    shippedContent,
-    shippedSkill.instruction,
-  );
 
   try {
     await io.write(
@@ -1187,12 +1219,7 @@ export async function restoreSkillToDefault(
         ensureNativeSkillName(shippedContent, shippedSkill),
       ),
     );
-    const bodyHashes = getBodyHashes();
-    bodyHashes[filename] = shippedHash;
-    setBodyHashes(bodyHashes);
-    const seeded = getSeededSkills();
-    seeded.add(filename);
-    setSeededSkills(seeded);
+    noteSkillRestoredToDefault(filename);
     appLogger.info(`[llm-for-zotero] Restored skill to default: ${filename}`);
     return true;
   } catch (err) {

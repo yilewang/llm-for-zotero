@@ -7,8 +7,14 @@
  * The engine owns everything generic: version vectors, deciding which
  * version wins, backups, validation of incoming files and the file itself.
  * A section only reads its data, checks incoming data, and writes changes.
+ *
+ * Deletions are explicit in every section: a record missing from a snapshot
+ * was not deleted (it moved, could not be read, or code reset it). Only a
+ * deletion the user made, reported with recordUserDeletion, removes a record
+ * on the other computers.
  */
 import type { SyncRecord } from "./syncRecords";
+import type { SyncFileSource } from "./syncWorkerClient";
 
 export type LocalSyncItem = {
   /** JSON-safe content. Equal content must serialize the same way. */
@@ -19,25 +25,32 @@ export type LocalSyncItem = {
    * not beat a newer copy from another computer. Unknown means "now".
    */
   changedAt?: number;
+  /**
+   * hashSyncData(data), when the section has it already; saves hashing
+   * large content twice.
+   */
+  hash?: string;
 };
 
 export type LocalSyncSnapshot = {
   items: Map<string, LocalSyncItem>;
   /**
    * Where the data was read from (a folder path, for example). When it
-   * differs from the place of the last export, a record that is missing now
-   * is not taken as deleted: the data moved, the user did not delete it.
+   * differs from the place of the last cycle, the data moved (a moved
+   * profile, a new folder setting): this computer joins that section afresh,
+   * and the other computers' copies of what is missing here come back.
    */
   location?: string;
   /**
-   * False when the data could not be read in full. Then nothing missing
-   * counts as deleted.
+   * False when the data could not be read in full. Then a changed location
+   * does not bring the other computers' copies back.
    */
   complete: boolean;
   /**
-   * Records that exist here but could not be read now (a chat whose paper
-   * is gone, a chat in the middle of a sync write). They are never taken as
-   * deleted, and a newer version from another computer replaces them.
+   * Records that exist here but cannot be read now (a chat whose paper is
+   * gone or that is being deleted, a file that could not be read). Changes
+   * from other computers to them wait for a cycle that can read them, so
+   * nothing here is overwritten unseen and without a backup.
    */
   present?: ReadonlySet<string>;
 };
@@ -47,6 +60,12 @@ export type SyncSectionContext = {
   /** The name of a computer, for labels such as "from Office PC". */
   computerName: (computerId: string) => string;
   includeApiKeys: boolean;
+  /**
+   * During a cycle: the checked bytes of a file another computer's file
+   * carries (sections with fileSource), or null when none carries it.
+   * Absent outside a cycle (a backup being restored).
+   */
+  readIncomingFile?: (id: string) => Promise<Uint8Array | null>;
 };
 
 export type SyncChange =
@@ -71,20 +90,56 @@ export interface SyncSection {
    * or "files" for bulky content that rarely changes.
    */
   readonly part?: "data" | "files";
-  /**
-   * How a deletion arises. "missing" (the default): a record that was here
-   * and is gone from a complete snapshot was deleted. "explicit": a record
-   * that is gone was not deleted (code resets and empties such data on its
-   * own: a fresh install, a migration, a reset to the default); only a
-   * deletion the user made, reported with recordUserDeletion, removes it on
-   * the other computers.
-   */
-  readonly deletions?: "missing" | "explicit";
   /** Records the section leaves out now (API keys while that box is off). */
   isWithheld?(id: string, context: SyncSectionContext): boolean;
   readLocal(context: SyncSectionContext): Promise<LocalSyncSnapshot>;
-  /** Whether content from another computer may be applied. */
+  /**
+   * The section's data is quick to read: just before a merge changes it,
+   * the engine reads it again, and when what the merge would replace was
+   * edited meanwhile it waits for the next cycle. (The chats section checks
+   * each chat itself, under the chat's write lock.)
+   */
+  readonly rereadBeforeApply?: boolean;
+  /**
+   * For sections whose records each carry one file (chat pictures): where
+   * the file of a record is now, including a file applied from another
+   * computer during this cycle; null when it is not on this computer. The
+   * engine packs it in the worker; the section never reads the bytes.
+   * Incoming records of such a section are applied only with their file.
+   */
+  fileSource?(id: string): Promise<SyncFileSource | null>;
+  /**
+   * With fileSource: the size a record says its file has. An incoming
+   * record is used only when its file arrived whole, with that size.
+   */
+  fileSize?(data: unknown): number;
+  /**
+   * The files (records of the section with fileSource) a record's data
+   * names. A backup of the record keeps a copy of them, so restoring it
+   * never names a picture that is gone.
+   */
+  fileReferences?(data: unknown): string[];
+  /** Lets go of what readLocal kept for the cycle. */
+  afterCycle?(): void;
+  /**
+   * Whether content from another computer may be applied. Quick: it runs
+   * on every incoming record. A record that fails it makes its whole file
+   * unusable (damaged), unless isKnownRecord says this version does not
+   * know that kind of record (then only the record is left out).
+   */
   isValidData(id: string, data: unknown): boolean;
+  /**
+   * For sections whose records a newer plugin may add (settings): false for
+   * a kind of record this version does not know (a new setting, a new kind
+   * of provider). Without it every record is of a known kind.
+   */
+  isKnownRecord?(id: string, data: unknown): boolean;
+  /**
+   * A deeper check of content about to be taken from another computer, too
+   * long for isValidData (it may run in the sync worker). Runs only on
+   * records newer than this computer's, before anything is applied.
+   */
+  checkData?(id: string, data: unknown): Promise<boolean>;
   /**
    * Content for two versions changed on two computers at once. Without it,
    * the newer change wins and the other is passed to apply as a copy.

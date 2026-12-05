@@ -112,7 +112,7 @@ export function recordShortcutEditsClearedByUser(
 
 export const shortcutsSyncSection: SyncSection = {
   id: SECTION_ID,
-  deletions: "explicit",
+  rereadBeforeApply: true,
 
   async readLocal(): Promise<LocalSyncSnapshot> {
     const items = new Map<string, LocalSyncItem>();
@@ -157,6 +157,10 @@ export const shortcutsSyncSection: SyncSection = {
       });
     }
     return { items, complete: true };
+  },
+
+  isKnownRecord(id: string): boolean {
+    return id === ORDER_ID || Boolean(builtinEditOf(id) || customIdOf(id));
   },
 
   isValidData(id: string, data: unknown): boolean {

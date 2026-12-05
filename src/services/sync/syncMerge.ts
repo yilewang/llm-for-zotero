@@ -4,8 +4,11 @@
  * version stays, given the versions in other computers' files.
  */
 import { computeSHA256Hex } from "../attachmentStorage";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
+import { hashTextInWorker } from "./syncWorkerClient";
 import {
   compareVersions,
+  differsAtSameVersion,
   isNewerChange,
   mergeVersions,
   type LocalSyncRecord,
@@ -20,24 +23,86 @@ import type {
   SyncSectionContext,
 } from "./syncSection";
 
-/** JSON with object keys sorted, so equal content gives equal text. */
-export function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value) ?? "null";
+type StringifyFrame =
+  | { list: unknown[]; next: number }
+  | { entries: Array<[string, unknown]>; next: number };
+
+/**
+ * Texts at least this long (a picture inside a message, a large skill file)
+ * stand in the hashed text as their own SHA-256, computed in the sync
+ * worker: writing and encoding one of them here would hold the window.
+ */
+const WORKER_HASHED_TEXT_LENGTH = 1024 * 1024;
+
+/**
+ * The text a record's hash is made from: JSON with object keys sorted, so
+ * equal content gives equal text, built without recursion so a large value
+ * (a chat of thousands of messages) gives Zotero turns on the way. A long
+ * text appears as {"$sha256":"<hash of the text>"}.
+ */
+async function hashedText(value: unknown): Promise<string> {
+  const out: string[] = [];
+  const stack: StringifyFrame[] = [];
+  const open = async (entry: unknown) => {
+    if (
+      typeof entry === "string" &&
+      entry.length >= WORKER_HASHED_TEXT_LENGTH
+    ) {
+      out.push(`{"$sha256":"${await hashTextInWorker(entry)}"}`);
+    } else if (entry === null || typeof entry !== "object") {
+      out.push(JSON.stringify(entry) ?? "null");
+    } else if (Array.isArray(entry)) {
+      out.push("[");
+      stack.push({ list: entry, next: 0 });
+    } else {
+      out.push("{");
+      stack.push({
+        entries: Object.entries(entry as Record<string, unknown>)
+          .filter(([, field]) => field !== undefined)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        next: 0,
+      });
+    }
+  };
+  await open(value);
+  let steps = 0;
+  while (stack.length) {
+    const frame = stack[stack.length - 1];
+    if ("list" in frame) {
+      if (frame.next >= frame.list.length) {
+        out.push("]");
+        stack.pop();
+        continue;
+      }
+      if (frame.next > 0) out.push(",");
+      await open(frame.list[frame.next++]);
+    } else {
+      if (frame.next >= frame.entries.length) {
+        out.push("}");
+        stack.pop();
+        continue;
+      }
+      const [key, field] = frame.entries[frame.next];
+      out.push(`${frame.next > 0 ? "," : ""}${JSON.stringify(key)}:`);
+      frame.next++;
+      await open(field);
+    }
+    if ((++steps & 1023) === 0) await yieldWhenBusy();
   }
-  if (Array.isArray(value)) {
-    return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
-  }
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries
-    .map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`)
-    .join(",")}}`;
+  return out.join("");
 }
 
 export async function hashSyncData(data: unknown): Promise<string> {
-  return computeSHA256Hex(new TextEncoder().encode(stableStringify(data)));
+  return computeSHA256Hex(new TextEncoder().encode(await hashedText(data)));
+}
+
+/** A version's counters and content, to tell identical versions apart. */
+function contentKey(record: SyncRecord): string {
+  const counters = Object.keys(record.vv)
+    .sort()
+    .map((computer) => `${computer}:${record.vv[computer]}`)
+    .join(",");
+  return `${counters}|${record.deleted ? "deleted" : record.h || ""}`;
 }
 
 function bump(vv: VersionVector, computerId: string): VersionVector {
@@ -61,9 +126,9 @@ function deletionOf(
 }
 
 /**
- * The deletions of the records `ids` the user deleted on this computer, for
- * a section whose deletions are explicit. A record this computer never
- * exported or applied needs none: no other computer has it from here.
+ * The deletions of the records `ids` the user deleted on this computer. A
+ * record this computer never exported or applied needs none: no other
+ * computer has it from here.
  */
 export function userDeletionRecords(
   stored: ReadonlyMap<string, LocalSyncRecord>,
@@ -83,18 +148,23 @@ export function userDeletionRecords(
 
 /**
  * Brings the stored records of one section up to date with its data: a new
- * or changed item gets this computer's next counter. In a section whose
- * deletions are found by absence, a known item that is gone becomes a
- * deletion, but only when the snapshot is complete and was read from the
- * same place as before.
+ * or changed item gets this computer's next counter. A known item that is
+ * missing now keeps its record; it was not deleted (see syncSection.ts).
+ *
+ * `joining`: this computer has never synced the section and other computers
+ * have. Its items with no known change time (set before change times were
+ * recorded) then count as the oldest possible, so the values the others
+ * already share stay, and this computer's are kept in its backup. Otherwise
+ * the computer that joins last would win every such item.
  */
 export async function refreshLocalRecords(
   section: SyncSection,
   snapshot: LocalSyncSnapshot,
   stored: ReadonlyMap<string, LocalSyncRecord>,
-  sameLocation: boolean,
   context: SyncSectionContext,
   now: number,
+  joining: boolean,
+  moved = false,
 ): Promise<{
   records: Map<string, LocalSyncRecord>;
   changed: LocalSyncRecord[];
@@ -104,9 +174,29 @@ export async function refreshLocalRecords(
   const changed: LocalSyncRecord[] = [];
   for (const [id, item] of snapshot.items) {
     if (section.isWithheld?.(id, context)) continue;
-    const hash = await hashSyncData(item.data);
+    await yieldWhenBusy();
+    const hash = item.hash ?? (await hashSyncData(item.data));
     const known = stored.get(id);
     if (known && !known.deleted && known.hash === hash) continue;
+    if (moved && known) {
+      // Found at the new place with other content: not known to be an edit
+      // made after any version recorded here (a seeded default, an older
+      // copy). Its version carries only this computer's next counter, so
+      // every other computer's version meets it as a conflict, decided by
+      // its own change time (an unknown time counts as the oldest), in
+      // whichever cycle that version arrives.
+      const record: LocalSyncRecord = {
+        ...known,
+        hash,
+        vv: { [self]: (known.vv[self] || 0) + 1 },
+        at: item.changedAt ?? 0,
+        by: self,
+        deleted: false,
+      };
+      records.set(id, record);
+      changed.push(record);
+      continue;
+    }
     const record: LocalSyncRecord = known
       ? {
           ...known,
@@ -123,24 +213,34 @@ export async function refreshLocalRecords(
           id,
           hash,
           vv: { [self]: 1 },
-          at: item.changedAt ?? now,
+          at: item.changedAt ?? (joining ? 0 : now),
           by: self,
           deleted: false,
         };
     records.set(id, record);
     changed.push(record);
   }
-  if (section.deletions !== "explicit" && snapshot.complete && sameLocation) {
-    for (const [id, known] of stored) {
-      if (known.deleted || snapshot.items.has(id)) continue;
-      if (snapshot.present?.has(id)) continue;
-      if (section.isWithheld?.(id, context)) continue;
-      const record = deletionOf(known, self, now);
-      records.set(id, record);
-      changed.push(record);
-    }
-  }
   return { records, changed };
+}
+
+/**
+ * The records to merge against when the section's data moved (its location
+ * changed) and was read in full: what is missing at the new place is
+ * forgotten, so the other computers' copies are taken as new and come back,
+ * as for a computer that joins.
+ */
+export function recordsAfterMove(
+  records: ReadonlyMap<string, LocalSyncRecord>,
+  snapshot: LocalSyncSnapshot,
+): Map<string, LocalSyncRecord> {
+  const kept = new Map(records);
+  if (!snapshot.complete) return kept;
+  for (const [id, record] of records) {
+    if (record.deleted) continue;
+    if (snapshot.items.has(id) || snapshot.present?.has(id)) continue;
+    kept.delete(id);
+  }
+  return kept;
 }
 
 export type PeerRecords = {
@@ -153,6 +253,11 @@ export type SectionMergePlan = {
   copies: SyncConflictCopy[];
   /** Records to store once the changes are applied. */
   records: LocalSyncRecord[];
+  /**
+   * Incoming records left for a later cycle, because their data exists
+   * here but cannot be read now (LocalSyncSnapshot.present).
+   */
+  waiting: Set<string>;
 };
 
 /**
@@ -166,6 +271,7 @@ export async function planSectionMerge(
   section: SyncSection,
   local: ReadonlyMap<string, LocalSyncRecord>,
   localData: ReadonlyMap<string, unknown>,
+  unreadable: ReadonlySet<string>,
   peers: ReadonlyArray<PeerRecords>,
   context: SyncSectionContext,
 ): Promise<SectionMergePlan> {
@@ -181,8 +287,20 @@ export async function planSectionMerge(
     }
   }
 
-  const plan: SectionMergePlan = { changes: [], copies: [], records: [] };
+  const plan: SectionMergePlan = {
+    changes: [],
+    copies: [],
+    records: [],
+    waiting: new Set(),
+  };
   for (const [id, incoming] of incomingById) {
+    await yieldWhenBusy();
+    // Data here that cannot be read now is never replaced unseen: it may
+    // hold changes this computer has not recorded yet.
+    if (unreadable.has(id)) {
+      plan.waiting.add(id);
+      continue;
+    }
     const known = local.get(id);
     let current: SyncRecord | null = known
       ? {
@@ -192,36 +310,63 @@ export async function planSectionMerge(
           by: known.by,
           ...(known.deleted
             ? { deleted: true as const }
-            : { data: localData.get(id) }),
+            : { data: localData.get(id), h: known.hash }),
         }
       : null;
-    // A known record whose data could not be read (it moved) cannot take
-    // part: only versions that include it may replace it.
-    const localUnreadable = Boolean(
-      known && !known.deleted && !localData.has(id),
-    );
+    // A known record whose data is missing here (it moved, or a sync
+    // write was interrupted) has no content to keep: another version wins.
+    const localMissing = Boolean(known && !known.deleted && !localData.has(id));
     let currentIsLocal = current !== null;
+    // Versions with the same counters but other content (a copied profile
+    // changed it under one computer ID) already decided in this merge: the
+    // same version passed on by a third computer is no new conflict.
+    const decidedAtSameVersion = new Set<string>();
+    let decidedSameVersion = false;
     for (const candidate of incoming) {
       if (!current) {
         current = candidate;
         currentIsLocal = false;
         continue;
       }
-      const order = compareVersions(candidate.vv, current.vv);
+      let order = compareVersions(candidate.vv, current.vv);
+      if (
+        order === "same" &&
+        !decidedAtSameVersion.has(contentKey(candidate)) &&
+        (differsAtSameVersion(candidate, current) ||
+          // A version merged here from two of them has no hash of its own:
+          // any other version at those counters is a third.
+          (decidedSameVersion && !current.h && !candidate.deleted))
+      ) {
+        order = "conflict";
+        decidedSameVersion = true;
+        decidedAtSameVersion.add(contentKey(candidate));
+        decidedAtSameVersion.add(contentKey(current));
+      }
       if (order === "newer") {
         current = candidate;
         currentIsLocal = false;
       } else if (order === "conflict") {
         const vv = mergeVersions(candidate.vv, current.vv);
-        if (candidate.deleted && current.deleted) {
+        if (currentIsLocal && localMissing) {
+          // No local content to keep: the other version, even a deletion.
+          current = { ...candidate, vv };
+          currentIsLocal = false;
+        } else if (
+          !candidate.deleted &&
+          !current.deleted &&
+          candidate.h &&
+          candidate.h === current.h
+        ) {
+          // The same content changed on two computers: nothing to keep.
+          // The later change gives the time, on every computer alike.
+          const newer = isNewerChange(candidate, current) ? candidate : current;
+          current = { ...current, vv, at: newer.at, by: newer.by };
+        } else if (candidate.deleted && current.deleted) {
           current = { ...current, vv };
         } else if (candidate.deleted || current.deleted) {
           if (current.deleted) currentIsLocal = false;
           const kept = candidate.deleted ? current : candidate;
           current = { ...kept, vv };
-        } else if (currentIsLocal && localUnreadable) {
-          current = { ...candidate, vv };
-          currentIsLocal = false;
         } else if (section.mergeConflict) {
           const newer = isNewerChange(candidate, current) ? candidate : current;
           current = {
@@ -250,7 +395,18 @@ export async function planSectionMerge(
       }
     }
     if (!current) continue;
-    if (known && compareVersions(current.vv, known.vv) === "same") continue;
+    if (decidedSameVersion) {
+      // The decision carries this computer's next counter, so it replaces
+      // both versions everywhere and is never made again.
+      current = { ...current, vv: bump(current.vv, context.computerId) };
+    }
+    if (
+      known &&
+      currentIsLocal &&
+      compareVersions(current.vv, known.vv) === "same"
+    ) {
+      continue;
+    }
 
     const hash = current.deleted ? "" : await hashSyncData(current.data);
     plan.records.push({

@@ -15,7 +15,17 @@
  */
 import { version as pluginVersion } from "../../../package.json";
 import { appLogger } from "../../core/logging";
-import { ensureDir, writeFileBytes, readFileBytes } from "../../utils/geckoFs";
+import {
+  ensureDir,
+  getIOUtils,
+  writeFileBytes,
+  readFileBytes,
+} from "../../utils/geckoFs";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
+import {
+  findAttachmentBlobPath,
+  persistAttachmentBlob,
+} from "../attachmentStorage";
 import {
   prefHasUserValue,
   readStringPref,
@@ -23,24 +33,40 @@ import {
   getZoteroPrefs,
   prefKey,
 } from "../../utils/pluginPrefs";
-import { computeSHA256Hex } from "../attachmentStorage";
 import {
-  buildSyncPackage,
-  parseSyncPackage,
   SYNC_PACKAGE_FORMAT,
   SYNC_PACKAGE_KIND,
-  type SyncPackage,
   type SyncPackageHeader,
 } from "./syncPackage";
 import {
+  hashTextInWorker,
+  packSyncFileInWorker,
+  readIncomingFileInWorker,
+  readSyncFileInWorker,
+  releaseSyncFilesInWorker,
+  saveFileInWorker,
+  syncFilesLostInWorker,
+  writeTextInWorker,
+  type PackSection,
+  type SyncFileSource,
+} from "./syncWorkerClient";
+import type { ReadResult } from "./syncWorker";
+import {
+  compareVersions,
+  differsAtSameVersion,
+  forgetLocalSyncRecords,
   loadLocalSyncRecords,
+  loadQueuedUserDeletions,
+  queueUserDeletions,
   saveLocalSyncRecords,
+  type QueuedDeletion,
   type LocalSyncRecord,
   type SyncRecord,
 } from "./syncRecords";
 import {
   hashSyncData,
   planSectionMerge,
+  recordsAfterMove,
   refreshLocalRecords,
   userDeletionRecords,
   type PeerRecords,
@@ -63,10 +89,13 @@ import {
   getZoteroSyncReadiness,
   hasZoteroSyncedLibrary,
   listSyncItems,
-  readSyncItemFile,
+  markSyncItemRewritten,
+  newSyncFileTempPath,
   restoreSyncItem,
-  rewriteSyncItemFile,
   syncAttachmentTitle,
+  syncFileStamp,
+  syncItemFilePath,
+  syncItemRewritePath,
   syncItemNeedsDownload,
   syncItemWaitsForUpload,
   trashSyncItem,
@@ -84,12 +113,29 @@ type OwnFileState = {
   revision: number;
   /** SHA-256 of the bytes this computer last wrote. */
   checksum: string;
-  /** Hash of the content last written, to skip unchanged writes. */
+  /**
+   * Hash of what was last written, made from the records' own hashes, to
+   * skip unchanged writes without reading or packing anything.
+   */
   contentHash: string;
   zoteroUserId: number;
   sizeBytes: number;
   writtenAt: number;
+  /**
+   * Size and modified time of the file as last written or checked. While
+   * they are the same, the file still holds those bytes and is not read.
+   */
+  stamp?: string;
+  /**
+   * Checksums of this computer's last writes of the file, newest first: a
+   * file under this computer's ID with none of them was written by a copy
+   * of this profile, whatever its revision.
+   */
+  recent?: string[];
 };
+
+/** How many of this computer's own writes are remembered (recent). */
+const RECENT_OWN_WRITES = 20;
 
 type PeerState = {
   itemKey: string;
@@ -105,6 +151,19 @@ type PeerState = {
    * that adds a section reads the file again, for that section's records.
    */
   sections?: string;
+  /**
+   * Some of its records wait for data here that could not be read (a chat
+   * being deleted, for example): the file is read again next cycle.
+   */
+  waiting?: boolean;
+  /**
+   * Size and modified time of the file when it was last read. Zotero gives
+   * every downloaded version the writer's time, so the same stamp means
+   * the same file, and it is not read again.
+   */
+  stamp?: string;
+  /** The plugin version that read it; an update reads it again. */
+  plugin?: string;
 };
 
 function sectionsSignature(): string {
@@ -220,17 +279,25 @@ function setPauseReason(reason: SyncPauseReason | null): void {
 }
 
 /**
- * Whether this computer's own file was written by a copy of this profile: a
- * readable file under this computer's ID with a later revision than the last
- * one written here. A newer file format cannot be read, and only a newer
- * plugin running as this computer writes one, so it counts as a copy too.
+ * Whether this computer's own file, which no longer holds what was last
+ * written here, was written by a copy of this profile: a readable file
+ * under this computer's ID with the revision last written here or a later
+ * one (two copies may each write the next revision). A newer file format
+ * cannot be read, and only a newer plugin running as this computer writes
+ * one, so it counts as a copy too.
  */
-function writtenByCopy(bytes: Uint8Array, state: OwnFileState): boolean {
-  const parsed = parseSyncPackage(bytes);
+function writtenByCopy(
+  read: Extract<ReadResult, { same: false }>,
+  state: OwnFileState,
+): boolean {
+  const { parsed } = read;
   if (!parsed.ok) return parsed.problem.kind === "newer-format";
-  const { header } = parsed.package;
+  const { header } = parsed;
+  if (header.computerId !== getComputerId()) return false;
+  // Before the list was kept: a copy writes the next revision.
+  if (!state.recent) return header.revision >= state.revision;
   return (
-    header.computerId === getComputerId() && header.revision > state.revision
+    read.checksum !== state.checksum && !state.recent.includes(read.checksum)
   );
 }
 
@@ -441,7 +508,16 @@ type SectionBackup = {
   items: Record<string, unknown>;
 };
 
-/** Saves the current local content of every record a merge will change. */
+/** Backups older than this are removed, except the newest few. */
+const BACKUP_KEEP_DAYS = 30;
+/** The newest backups are always kept, however old. */
+const BACKUP_KEEP_NEWEST = 20;
+
+/**
+ * Saves the current local content of every record a merge will change. A
+ * backup holding exactly what the newest one holds (a merge retried after
+ * a busy chat, for example) is not written again.
+ */
 async function writeBackup(
   reason: string,
   entries: ReadonlyArray<{
@@ -449,34 +525,164 @@ async function writeBackup(
     ids: string[];
     localData: ReadonlyMap<string, unknown>;
   }>,
-): Promise<string> {
+): Promise<void> {
+  // SectionBackup as text, one item at a time so Zotero keeps its turns.
+  const texts: Array<[string, string]> = [];
+  for (const entry of entries) {
+    const items: string[] = [];
+    for (const id of entry.ids) {
+      await yieldWhenBusy();
+      const data = entry.localData.has(id) ? entry.localData.get(id) : null;
+      items.push(`${JSON.stringify(id)}:${JSON.stringify(data ?? null)}`);
+    }
+    texts.push([
+      entry.section,
+      `{"section":${JSON.stringify(entry.section)},"items":{${items.join(",")}}}`,
+    ]);
+  }
+  // Hashed and written in the worker: a backup of a large chat is a long
+  // text, and encoding it here would hold the window.
+  const sectionHashes: string[] = [];
+  for (const [section, text] of texts) {
+    sectionHashes.push(`${section}:${await hashTextInWorker(text)}`);
+  }
+  const fingerprint = await hashTextInWorker(sectionHashes.join("\n"));
+  const backups = await listSyncBackups();
+  if (backups[0]?.fingerprint === fingerprint) return;
+  const files = await keepBackupFiles(entries);
+
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const folder = PathUtils.join(backupsRoot(), stamp);
   await ensureDir(folder);
-  const encoder = new TextEncoder();
+  for (const [section, text] of texts) {
+    await writeTextInWorker(PathUtils.join(folder, `${section}.json`), text);
+  }
+  // Written last: a folder without it is not listed as a backup.
   await writeFileBytes(
     PathUtils.join(folder, "backup.json"),
-    encoder.encode(
-      JSON.stringify({ reason, at: Date.now(), computer: getComputerName() }),
+    new TextEncoder().encode(
+      JSON.stringify({
+        reason,
+        at: Date.now(),
+        computer: getComputerName(),
+        fingerprint,
+        files,
+      }),
     ),
   );
-  for (const entry of entries) {
-    const backup: SectionBackup = { section: entry.section, items: {} };
-    for (const id of entry.ids) {
-      backup.items[id] = entry.localData.has(id)
-        ? entry.localData.get(id)
-        : null;
-    }
-    await writeFileBytes(
-      PathUtils.join(folder, `${entry.section}.json`),
-      encoder.encode(JSON.stringify(backup)),
-      { atomic: true },
-    );
-  }
-  return folder;
+  await removeOldBackups(backups, files);
 }
 
-export type SyncBackupInfo = { folder: string; at: number; reason: string };
+function backupFilesFolder(): string {
+  return PathUtils.join(backupsRoot(), "files");
+}
+
+/**
+ * Copies the files (chat pictures) the backed-up records name into the
+ * backups' own files folder, once for all backups: the picture store may
+ * clean up a picture no chat holds any more, and the chat it was taken
+ * from may be gone. Returns [hash, name] of each file kept.
+ */
+async function keepBackupFiles(
+  entries: ReadonlyArray<{
+    section: string;
+    ids: string[];
+    localData: ReadonlyMap<string, unknown>;
+  }>,
+): Promise<Array<[string, string]>> {
+  const sections = getSyncSections();
+  const carrier = sections.find((section) => section.fileSource);
+  if (!carrier?.fileSource) return [];
+  const hashes = new Set<string>();
+  for (const entry of entries) {
+    const section = sections.find((each) => each.id === entry.section);
+    if (!section?.fileReferences) continue;
+    for (const id of entry.ids) {
+      const data = entry.localData.get(id);
+      if (data === undefined || data === null) continue;
+      await yieldWhenBusy();
+      for (const hash of section.fileReferences(data)) hashes.add(hash);
+    }
+  }
+  if (!hashes.size) return [];
+  const folder = backupFilesFolder();
+  await ensureDir(folder);
+  const io = getIOUtils();
+  const kept: Array<[string, string]> = [];
+  for (const hash of hashes) {
+    const source = await carrier.fileSource(hash);
+    const name =
+      source && "path" in source
+        ? PathUtils.filename(source.path)
+        : `${hash.slice(0, 12)}.bin`;
+    const out = PathUtils.join(folder, hash);
+    // A file whose bytes are not here, or do not match their name, has
+    // nothing to keep. One that cannot be copied stops the backup (and the
+    // merge it is for): it is never written without a file it could keep.
+    if (
+      (await io?.exists?.(out)) ||
+      (source && (await saveFileInWorker(source, hash, out)))
+    ) {
+      kept.push([hash, name]);
+    } else {
+      appLogger.warn(`LLM sync: file ${hash} is not here to keep in a backup`);
+    }
+  }
+  return kept;
+}
+
+/**
+ * `backups` newest first, before the one just written (which keeps
+ * `newFiles`). A kept file no remaining backup names is removed too.
+ */
+async function removeOldBackups(
+  backups: ReadonlyArray<SyncBackupInfo>,
+  newFiles: ReadonlyArray<[string, string]>,
+): Promise<void> {
+  const cutoff = Date.now() - BACKUP_KEEP_DAYS * 24 * 60 * 60 * 1000;
+  const named = new Set(newFiles.map(([hash]) => hash));
+  // The one just written is the newest, so the older ones keep one place
+  // fewer among the newest.
+  for (const [index, backup] of backups.entries()) {
+    if (index < BACKUP_KEEP_NEWEST - 1 || backup.at >= cutoff) {
+      for (const [hash] of backup.files || []) named.add(hash);
+      continue;
+    }
+    try {
+      await getIOUtils()?.remove?.(backup.folder, {
+        recursive: true,
+        ignoreAbsent: true,
+      });
+    } catch (err) {
+      appLogger.warn(
+        `LLM sync: could not remove old backup ${backup.folder}`,
+        err,
+      );
+      for (const [hash] of backup.files || []) named.add(hash);
+    }
+  }
+  const io = getIOUtils();
+  const folder = backupFilesFolder();
+  try {
+    if (!(await io?.exists?.(folder))) return;
+    for (const path of (await io?.getChildren?.(folder)) || []) {
+      if (named.has(PathUtils.filename(path))) continue;
+      await io?.remove?.(path, { ignoreAbsent: true });
+    }
+  } catch (err) {
+    appLogger.warn("LLM sync: could not clean up backup files", err);
+  }
+}
+
+export type SyncBackupInfo = {
+  folder: string;
+  at: number;
+  reason: string;
+  /** Hash of the content, to skip writing the same backup twice. */
+  fingerprint?: string;
+  /** [hash, name] of the files it keeps in the backups' files folder. */
+  files?: Array<[string, string]>;
+};
 
 export async function listSyncBackups(): Promise<SyncBackupInfo[]> {
   const root = backupsRoot();
@@ -492,6 +698,10 @@ export async function listSyncBackups(): Promise<SyncBackupInfo[]> {
         folder,
         at: Number(info.at) || 0,
         reason: String(info.reason || ""),
+        ...(typeof info.fingerprint === "string"
+          ? { fingerprint: info.fingerprint }
+          : {}),
+        ...(Array.isArray(info.files) ? { files: info.files } : {}),
       });
     } catch {
       /* not a backup */
@@ -538,9 +748,31 @@ export async function restoreSyncBackup(folder: string): Promise<void> {
         localData,
       });
     }
-    if (current.length) await writeBackup("before restoring a backup", current);
-    for (const { section, changes } of plans) {
-      await section.apply(changes, [], context);
+    // The pictures its chats name go back into the picture store first
+    // (before the backup below, whose clean-up could drop them).
+    const info = (await listSyncBackups()).find(
+      (backup) => backup.folder === folder,
+    );
+    for (const [hash, name] of info?.files || []) {
+      if (await findAttachmentBlobPath(hash)) continue;
+      const bytes = await readFileBytes(
+        PathUtils.join(backupFilesFolder(), hash),
+      );
+      if (bytes) {
+        await persistAttachmentBlob(name, bytes);
+      } else {
+        appLogger.warn(`LLM sync: backup file ${hash} is missing`);
+      }
+    }
+    try {
+      if (current.length) {
+        await writeBackup("before restoring a backup", current);
+      }
+      for (const { section, changes } of plans) {
+        await section.apply(changes, [], context);
+      }
+    } finally {
+      for (const section of getSyncSections()) section.afterCycle?.();
     }
   });
   scheduleSync("backup restored");
@@ -572,21 +804,28 @@ function buildContext(names: Record<string, string>): SyncSectionContext {
 
 type IncomingFile = {
   itemKey: string;
+  path: string;
+  stamp: string;
   header: SyncPackageHeader;
   checksum: string;
   sections: Map<string, SyncRecord[]>;
+  /** The files it carries whose bytes match their name, with their sizes. */
+  files: Map<string, number>;
 };
 
 /**
  * Reads the other computers' files that changed since they were last
  * applied. Asks Zotero for files it has not downloaded in "as needed" mode.
+ * `othersListed`: whether any other computer's file is in the library, read
+ * now or not (unchanged, not downloaded yet, damaged).
  */
 async function readChangedPeerFiles(
   ownItemKeys: ReadonlySet<string>,
   userId: number,
   downloadOnDemand: boolean,
   peers: Record<string, PeerState>,
-): Promise<IncomingFile[]> {
+  readAll: boolean,
+): Promise<{ files: IncomingFile[]; othersListed: boolean }> {
   const incoming: IncomingFile[] = [];
   const items = (await listSyncItems()).filter(
     (item) => !ownItemKeys.has(item.key),
@@ -599,19 +838,40 @@ async function readChangedPeerFiles(
         appLogger.warn(`LLM sync: download of ${item.key} failed`, err);
       }
     }
-    const bytes = await readSyncItemFile(item);
-    if (!bytes) continue;
-    const checksum = await computeSHA256Hex(bytes);
-    const known = peers[item.key];
-    if (
-      known &&
-      known.checksum === checksum &&
-      !known.problem &&
-      known.sections === sectionsSignature()
-    ) {
+    const path = await syncItemFilePath(item);
+    if (!path) continue;
+    let stamp: string;
+    try {
+      stamp = await syncFileStamp(path);
+    } catch {
       continue;
     }
-    const parsed = parseSyncPackage(bytes);
+    if (!stamp) continue;
+    const known = peers[item.key];
+    // Read again only what may have changed: a new version of the file, a
+    // plugin update, or records that waited for data here.
+    const settled =
+      !readAll &&
+      known &&
+      !known.waiting &&
+      known.sections === sectionsSignature() &&
+      known.plugin === pluginVersion;
+    if (settled && known.stamp === stamp) continue;
+    let read: ReadResult;
+    try {
+      read = await readSyncFileInWorker(path, {
+        known: settled && !known.problem ? known.checksum : undefined,
+      });
+    } catch (err) {
+      appLogger.warn(`LLM sync: could not read file ${item.key}`, err);
+      continue;
+    }
+    const checksum = read.checksum;
+    if (read.same) {
+      peers[item.key] = { ...known!, stamp };
+      continue;
+    }
+    const parsed = read.parsed;
     if (!parsed.ok) {
       const problem =
         parsed.problem.kind === "newer-format"
@@ -627,11 +887,14 @@ async function readChangedPeerFiles(
         }),
         checksum,
         problem,
+        stamp,
+        sections: sectionsSignature(),
+        plugin: pluginVersion,
       };
       appLogger.warn(`LLM sync: file ${item.key} not applied: ${problem}`);
       continue;
     }
-    const header = parsed.package.header;
+    const header = parsed.header;
     if (header.zoteroUserId !== userId) {
       appLogger.warn(
         `LLM sync: file ${item.key} belongs to another Zotero account; ignored`,
@@ -639,14 +902,27 @@ async function readChangedPeerFiles(
       continue;
     }
     if (header.computerId === getComputerId()) continue;
+    // Each record as an object, giving Zotero turns between large ones.
+    const sections = new Map<string, SyncRecord[]>();
+    for (const [sectionId, texts] of parsed.sections) {
+      const records: SyncRecord[] = [];
+      for (const text of texts) {
+        await yieldWhenBusy();
+        records.push(JSON.parse(text) as SyncRecord);
+      }
+      sections.set(sectionId, records);
+    }
     incoming.push({
       itemKey: item.key,
+      path,
+      stamp,
       header,
       checksum,
-      sections: parsed.package.sections,
+      sections,
+      files: new Map(parsed.files),
     });
   }
-  return incoming;
+  return { files: incoming, othersListed: items.length > 0 };
 }
 
 type SectionWork = {
@@ -654,9 +930,53 @@ type SectionWork = {
   snapshot: LocalSyncSnapshot;
   records: Map<string, LocalSyncRecord>;
   changedRecords: LocalSyncRecord[];
+  /** Records dropped because their data moved away (recordsAfterMove). */
+  forgotten: string[];
   localData: Map<string, unknown>;
   plan: SectionMergePlan;
 };
+
+/**
+ * Whether the sync choices the cycle runs under still hold: data sync on,
+ * and API keys included exactly when the cycle began with them. A change
+ * schedules its own cycle (setSyncChoice).
+ */
+function choicesStillHold(context: SyncSectionContext): boolean {
+  return (
+    isSyncEnabled() &&
+    isSyncDataEnabled() &&
+    isSyncApiKeysEnabled() === context.includeApiKeys
+  );
+}
+
+/**
+ * Whether an item the merge replaces or copies differs now from the read
+ * the merge was made from.
+ */
+async function changedSinceRead(
+  entry: SectionWork,
+  names: Record<string, string>,
+): Promise<boolean> {
+  const again = await entry.section.readLocal(buildContext(names));
+  for (const id of [
+    ...entry.plan.changes.map((change) => change.id),
+    ...entry.plan.copies.map((copy) => copy.id),
+  ]) {
+    const before = entry.snapshot.items.get(id);
+    const now = again.items.get(id);
+    if (
+      Boolean(before) !== Boolean(now) ||
+      entry.snapshot.present?.has(id) !== again.present?.has(id) ||
+      (before &&
+        now &&
+        (before.hash ?? (await hashSyncData(before.data))) !==
+          (now.hash ?? (await hashSyncData(now.data))))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 async function runCycle(reason: string): Promise<void> {
   if (!isSyncEnabled() || !isSyncDataEnabled()) return;
@@ -665,6 +985,7 @@ async function runCycle(reason: string): Promise<void> {
     notifyStatus();
     return;
   }
+  await recordQueuedDeletions();
   if (getPauseReason()) {
     notifyStatus();
     return;
@@ -673,6 +994,13 @@ async function runCycle(reason: string): Promise<void> {
     data: getOwnFileState("data"),
     files: getOwnFileState("files"),
   };
+  // Before Zotero's first sync of this library nothing is known about the
+  // other computers: this computer's data would be recorded as if it were
+  // the only one, and win over theirs.
+  if (!own.data && !hasZoteroSyncedLibrary()) {
+    notifyStatus();
+    return;
+  }
   if (
     SYNC_FILE_PARTS.some((part) => {
       const userId = own[part]?.zoteroUserId;
@@ -705,14 +1033,38 @@ async function runCycle(reason: string): Promise<void> {
     if (readiness.downloadOnDemand && syncItemNeedsDownload(item)) {
       await downloadSyncItemFile(item).catch(() => undefined);
     }
-    const bytes = await readSyncItemFile(item);
-    const checksum = bytes ? await computeSHA256Hex(bytes) : "";
-    if (bytes && checksum !== state.checksum && !writtenByCopy(bytes, state)) {
+    const path = await syncItemFilePath(item);
+    const stamp = path ? await syncFileStamp(path).catch(() => "") : "";
+    if (!path || !stamp) {
+      // Not here yet: wait for Zotero to fetch it, since a copy of this
+      // profile may have written it (see writtenByCopy).
+      if (syncItemNeedsDownload(item)) {
+        notifyStatus();
+        return;
+      }
+      // Gone from the storage folder: write it again this cycle.
+      own[part] = { ...state, contentHash: "" };
+      ownItems[part] = item;
+      continue;
+    }
+    // The same size and time as when written or last checked: the same file.
+    if (stamp === state.stamp) {
+      ownItems[part] = item;
+      continue;
+    }
+    const read = await readSyncFileInWorker(path, {
+      known: state.checksum,
+      headerOnly: true,
+    });
+    if (read.same) {
+      own[part] = { ...state, stamp };
+      setOwnFileState(part, own[part]);
+    } else if (!writtenByCopy(read, state)) {
       appLogger.warn(
         "LLM sync: this computer's file does not hold what it wrote; writing it again",
       );
-      own[part] = { ...state, contentHash: "" };
-    } else if (bytes && checksum !== state.checksum) {
+      own[part] = { ...state, contentHash: "", stamp };
+    } else {
       appLogger.warn(
         "LLM sync: this computer's file holds data it did not write; taking a new computer ID",
       );
@@ -731,71 +1083,175 @@ async function runCycle(reason: string): Promise<void> {
     ownItems[part] = item;
   }
 
+  // This computer's data first: a section whose data moved needs every
+  // other computer's file again, also the ones already applied.
+  const sections = getSyncSections();
+  const locations = getSectionLocations();
+  const snapshots = new Map<string, LocalSyncSnapshot>();
+  const moved = new Set<string>();
+  for (const section of sections) {
+    const snapshot = await section.readLocal(buildContext({}));
+    snapshots.set(section.id, snapshot);
+    if (
+      snapshot.location !== undefined &&
+      locations[section.id] !== undefined &&
+      locations[section.id] !== snapshot.location
+    ) {
+      moved.add(section.id);
+    }
+  }
+
   const peers = getPeerStates();
-  const incoming = await readChangedPeerFiles(
+  const { files: incoming, othersListed } = await readChangedPeerFiles(
     new Set(
       SYNC_FILE_PARTS.map((part) => own[part]?.itemKey || "").filter(Boolean),
     ),
     readiness.userId,
     readiness.downloadOnDemand,
     peers,
+    moved.size > 0,
   );
   const names: Record<string, string> = {};
   for (const file of incoming) {
     names[file.header.computerId] = file.header.computerName;
   }
-  const context = buildContext(names);
-
-  // Check every incoming file in full before anything is applied.
-  const sections = getSyncSections();
-  const accepted = incoming.filter((file) => {
-    for (const section of sections) {
-      for (const record of file.sections.get(section.id) || []) {
-        if (!record.deleted && !section.isValidData(record.id, record.data)) {
-          peers[file.itemKey] = {
-            itemKey: file.itemKey,
-            computerId: file.header.computerId,
-            name: file.header.computerName,
-            revision: file.header.revision,
-            checksum: file.checksum,
-            writtenAt: file.header.writtenAt,
-            problem: `holds content this plugin cannot use (${section.id}: ${record.id})`,
-          };
-          return false;
-        }
-      }
+  // Check every incoming record before anything is applied. A record this
+  // version does not know (a setting a newer version added) is left out and
+  // the rest of the file applies; an updated plugin reads the file again
+  // and takes the record then. Any other record that cannot be used (bad
+  // content, a picture whose bytes are missing or damaged) means the file
+  // is damaged: nothing in it is applied.
+  const skipped = new Map<string, string>();
+  const accepted: IncomingFile[] = [];
+  const storedBySection = new Map<string, Map<string, LocalSyncRecord>>();
+  const isNewerHere = async (section: SyncSection, record: SyncRecord) => {
+    let stored = storedBySection.get(section.id);
+    if (!stored) {
+      stored = await loadLocalSyncRecords(section.id);
+      storedBySection.set(section.id, stored);
     }
-    return true;
-  });
+    // Moved data is compared afresh (recordsAfterMove): check it all.
+    if (moved.has(section.id)) return true;
+    const known = stored.get(record.id);
+    if (!known) return true;
+    const order = compareVersions(record.vv, known.vv);
+    if (order === "same") {
+      // Changed apart under one computer ID: decided like a conflict.
+      return differsAtSameVersion(record, {
+        ...record,
+        h: known.hash,
+        deleted: known.deleted ? true : undefined,
+      });
+    }
+    return order === "newer" || order === "conflict";
+  };
+  for (const file of incoming) {
+    const sectionsOk = new Map<string, SyncRecord[]>();
+    let damage = "";
+    for (const section of sections) {
+      const records: SyncRecord[] = [];
+      for (const record of file.sections.get(section.id) || []) {
+        await yieldWhenBusy();
+        if (record.deleted) {
+          records.push(record);
+          continue;
+        }
+        if (
+          section.isKnownRecord &&
+          !section.isKnownRecord(record.id, record.data)
+        ) {
+          if (!skipped.has(file.itemKey)) {
+            skipped.set(
+              file.itemKey,
+              `holds content this plugin cannot use yet (${section.id}: ${record.id}); update the plugin here`,
+            );
+          }
+          continue;
+        }
+        const usable =
+          section.isValidData(record.id, record.data) &&
+          (!section.fileSource ||
+            file.files.get(record.id) === section.fileSize?.(record.data)) &&
+          (!section.checkData ||
+            !(await isNewerHere(section, record)) ||
+            (await section.checkData(record.id, record.data)));
+        if (!usable) {
+          damage = `${section.id}: ${record.id}`;
+          break;
+        }
+        records.push(record);
+      }
+      if (damage) break;
+      sectionsOk.set(section.id, records);
+    }
+    if (damage) {
+      appLogger.warn(`LLM sync: file ${file.itemKey} not applied: ${damage}`);
+      // Read again only once the file changes (or this plugin does).
+      peers[file.itemKey] = {
+        itemKey: file.itemKey,
+        computerId: file.header.computerId,
+        name: file.header.computerName,
+        revision: file.header.revision,
+        checksum: file.checksum,
+        writtenAt: file.header.writtenAt,
+        sections: sectionsSignature(),
+        stamp: file.stamp,
+        plugin: pluginVersion,
+        problem: `damaged (${damage})`,
+      };
+      continue;
+    }
+    accepted.push({ ...file, sections: sectionsOk });
+  }
+  const context: SyncSectionContext = {
+    ...buildContext(names),
+    readIncomingFile: async (id) => {
+      const file = accepted.find((entry) => entry.files.has(id));
+      return file ? readIncomingFileInWorker(file.path, id) : null;
+    },
+  };
 
   const now = Date.now();
-  const locations = getSectionLocations();
   const work: SectionWork[] = [];
   for (const section of sections) {
-    const snapshot = await section.readLocal(context);
+    const snapshot = snapshots.get(section.id)!;
     const stored = await loadLocalSyncRecords(section.id);
-    const sameLocation =
-      snapshot.location === undefined ||
-      locations[section.id] === undefined ||
-      locations[section.id] === snapshot.location;
-    const { records, changed } = await refreshLocalRecords(
-      section,
-      snapshot,
-      stored,
-      sameLocation,
-      context,
-      now,
-    );
-    const localData = new Map<string, unknown>();
-    for (const [id, item] of snapshot.items) localData.set(id, item.data);
     const peerRecords: PeerRecords[] = accepted.map((file) => ({
       computerId: file.header.computerId,
       records: file.sections.get(section.id) || [],
     }));
+    // A section this computer never synced joins when other computers'
+    // files exist, even ones not read in this cycle (unchanged since an
+    // earlier read, or not downloaded yet): their data is already shared.
+    const joining =
+      stored.size === 0 &&
+      (othersListed || peerRecords.some((peer) => peer.records.length));
+    // Data that moved and was read in full joins again: what it holds meets
+    // the others' versions as a conflict, and what is missing at the new
+    // place is forgotten, so the others' copies come back.
+    const rejoining = moved.has(section.id) && snapshot.complete;
+    const refreshed = await refreshLocalRecords(
+      section,
+      snapshot,
+      stored,
+      context,
+      now,
+      joining,
+      rejoining,
+    );
+    const records = rejoining
+      ? recordsAfterMove(refreshed.records, snapshot)
+      : refreshed.records;
+    const forgotten = [...refreshed.records.keys()].filter(
+      (id) => !records.has(id),
+    );
+    const localData = new Map<string, unknown>();
+    for (const [id, item] of snapshot.items) localData.set(id, item.data);
     const plan = await planSectionMerge(
       section,
       records,
       localData,
+      snapshot.present || new Set(),
       peerRecords,
       context,
     );
@@ -803,12 +1259,21 @@ async function runCycle(reason: string): Promise<void> {
       section,
       snapshot,
       records,
-      changedRecords: changed,
+      changedRecords: refreshed.changed,
+      forgotten,
       localData,
       plan,
     });
   }
 
+  // The user may have turned data sync off since the cycle began.
+  if (!choicesStillHold(context)) return;
+  // The worker failed since it read the other computers' files, and their
+  // pictures went with it: read everything again.
+  if (syncFilesLostInWorker()) {
+    scheduleSync("the sync worker restarted", BUSY_RETRY_MS);
+    return;
+  }
   // Back up whatever the merge overwrites or removes, then apply.
   const overwritten = work
     .map((entry) => ({
@@ -824,6 +1289,19 @@ async function runCycle(reason: string): Promise<void> {
   }
   for (const entry of work) {
     if (entry.plan.changes.length || entry.plan.copies.length) {
+      // What the merge replaces must still be what was read, checked just
+      // before it is replaced: an edit made meanwhile (while files
+      // downloaded, or the backup was written) waits for the next cycle.
+      if (
+        entry.section.rereadBeforeApply &&
+        (await changedSinceRead(entry, names))
+      ) {
+        appLogger.info(
+          `LLM sync: ${entry.section.id} changed while syncing; trying again soon`,
+        );
+        scheduleSync("retry after a local change", BUSY_RETRY_MS);
+        return;
+      }
       try {
         await entry.section.apply(
           entry.plan.changes,
@@ -848,12 +1326,16 @@ async function runCycle(reason: string): Promise<void> {
         return;
       }
     }
+    const changes = new Map(
+      entry.plan.changes.map((change) => [change.id, change]),
+    );
     for (const record of entry.plan.records) {
       entry.records.set(record.id, record);
-      const change = entry.plan.changes.find((c) => c.id === record.id);
+      const change = changes.get(record.id);
       if (change?.kind === "write") entry.localData.set(record.id, change.data);
       if (change?.kind === "delete") entry.localData.delete(record.id);
     }
+    await forgetLocalSyncRecords(entry.section.id, entry.forgotten);
     await saveLocalSyncRecords([
       ...entry.changedRecords.filter(
         (record) => !entry.plan.records.some((r) => r.id === record.id),
@@ -866,6 +1348,11 @@ async function runCycle(reason: string): Promise<void> {
   }
   setSectionLocations(locations);
   for (const file of accepted) {
+    const waiting = work.some((entry) =>
+      (file.sections.get(entry.section.id) || []).some((record) =>
+        entry.plan.waiting.has(record.id),
+      ),
+    );
     peers[file.itemKey] = {
       itemKey: file.itemKey,
       computerId: file.header.computerId,
@@ -874,19 +1361,36 @@ async function runCycle(reason: string): Promise<void> {
       checksum: file.checksum,
       writtenAt: file.header.writtenAt,
       sections: sectionsSignature(),
+      stamp: file.stamp,
+      plugin: pluginVersion,
+      ...(waiting ? { waiting: true } : {}),
+      ...(skipped.has(file.itemKey)
+        ? { problem: skipped.get(file.itemKey) }
+        : {}),
     };
   }
   setPeerStates(peers);
 
+  // Nothing goes out under choices the user changed during the cycle (API
+  // keys turned off while the backup was written, for example).
+  if (!choicesStillHold(context)) return;
   for (const part of SYNC_FILE_PARTS) {
-    await writeOwnFile(
-      part,
-      work.filter((entry) => (entry.section.part || "data") === part),
-      context,
-      readiness.userId,
-      own[part],
-      ownItems[part],
-    );
+    try {
+      await writeOwnFile(
+        part,
+        work.filter((entry) => (entry.section.part || "data") === part),
+        context,
+        readiness.userId,
+        own[part],
+        ownItems[part],
+      );
+    } catch (err) {
+      if (!(err instanceof SyncSectionBusyError)) throw err;
+      appLogger.info(`LLM sync: ${err.message}; trying again soon`);
+      scheduleSync("retry after own file changed", BUSY_RETRY_MS);
+      notifyStatus();
+      return;
+    }
   }
   setLastResult({ at: Date.now(), ok: true });
   notifyStatus();
@@ -898,6 +1402,38 @@ async function runCycle(reason: string): Promise<void> {
   }
 }
 
+/**
+ * Bump to make every computer write its files again once, after a change
+ * to how records are laid out in them.
+ */
+const FILE_LAYOUT = 3;
+
+type ExportedSection = { entry: SectionWork; records: LocalSyncRecord[] };
+
+/**
+ * What a file holds, from the records' own hashes: deciding whether the
+ * file changed reads no content (no picture, no message).
+ */
+function fileFingerprint(
+  computerName: string,
+  exported: ExportedSection[],
+): Promise<string> {
+  return hashSyncData({
+    layout: FILE_LAYOUT,
+    name: computerName,
+    sections: exported.map(({ entry, records }) => [
+      entry.section.id,
+      records.map((record) => [
+        record.id,
+        record.vv,
+        record.at,
+        record.by,
+        record.deleted ? null : record.hash,
+      ]),
+    ]),
+  });
+}
+
 async function writeOwnFile(
   part: SyncFilePart,
   work: SectionWork[],
@@ -906,46 +1442,68 @@ async function writeOwnFile(
   own: OwnFileState | null,
   ownItem: Zotero.Item | null,
 ): Promise<void> {
-  const sections = new Map<string, SyncRecord[]>();
+  // A record that carries a file goes in only with its file, and the
+  // fingerprint covers exactly what goes in: a file left out is offered
+  // again (and the file rewritten) once it can be read.
+  const exported: ExportedSection[] = [];
+  const files = new Map<string, SyncFileSource>();
   for (const entry of work) {
-    const records: SyncRecord[] = [];
+    const records: LocalSyncRecord[] = [];
     for (const record of entry.records.values()) {
       if (entry.section.isWithheld?.(record.id, context)) continue;
-      if (record.deleted) {
-        records.push({
-          id: record.id,
-          vv: record.vv,
-          at: record.at,
-          by: record.by,
-          deleted: true,
-        });
-      } else if (entry.localData.has(record.id)) {
-        records.push({
-          id: record.id,
-          vv: record.vv,
-          at: record.at,
-          by: record.by,
-          data: entry.localData.get(record.id),
-        });
+      if (!record.deleted && !entry.localData.has(record.id)) continue;
+      if (!record.deleted && entry.section.fileSource) {
+        await yieldWhenBusy();
+        const file = await entry.section.fileSource(record.id);
+        if (!file) continue;
+        files.set(record.id, file);
       }
+      records.push(record);
     }
     records.sort((a, b) => (a.id < b.id ? -1 : 1));
-    sections.set(entry.section.id, records);
+    exported.push({ entry, records });
   }
   // The files file is made only once there is something to put in it.
   if (
     part !== "data" &&
     !ownItem &&
-    [...sections.values()].every((records) => !records.length)
+    exported.every(({ records }) => !records.length)
   ) {
     return;
   }
   const computerName = getComputerName();
-  const contentHash = await hashSyncData({
-    name: computerName,
-    sections: [...sections.entries()],
-  });
+  const contentHash = await fileFingerprint(computerName, exported);
   if (own && ownItem && own.contentHash === contentHash) return;
+
+  // Each record as text, one at a time so Zotero keeps its turns; the
+  // worker packs, adds the files and writes.
+  const sections: PackSection[] = [];
+  for (const { entry, records } of exported) {
+    const packed: PackSection["records"] = [];
+    for (const record of records) {
+      await yieldWhenBusy();
+      const base = {
+        id: record.id,
+        vv: record.vv,
+        at: record.at,
+        by: record.by,
+      };
+      if (record.deleted) {
+        packed.push({
+          id: record.id,
+          text: JSON.stringify({ ...base, deleted: true }),
+        });
+        continue;
+      }
+      const text = JSON.stringify({
+        ...base,
+        h: record.hash,
+        data: entry.localData.get(record.id),
+      });
+      packed.push({ id: record.id, text, file: files.get(record.id) });
+    }
+    sections.push({ id: entry.section.id, records: packed });
+  }
 
   const revision = (own?.revision || 0) + 1;
   const header: SyncPackageHeader = {
@@ -958,29 +1516,89 @@ async function writeOwnFile(
     revision,
     writtenAt: Date.now(),
   };
-  const pkg: SyncPackage = { header, sections };
-  const bytes = buildSyncPackage(pkg);
-  const checksum = await computeSHA256Hex(bytes);
+  if (!choicesStillHold(context)) {
+    throw new SyncSectionBusyError("the sync choices changed meanwhile");
+  }
   const title = syncAttachmentTitle(computerName, part);
   let collectionKey = own?.collectionKey || "";
+  let written: {
+    checksum: string;
+    size: number;
+    dropped: string[];
+    changed?: true;
+    stamp?: string;
+  };
+  let path: string;
   if (ownItem) {
-    await rewriteSyncItemFile(ownItem, bytes, title);
+    path = await syncItemRewritePath(ownItem);
+    // The file must still be the one checked at the start of the cycle: a
+    // version Zotero brought in since (from a copy of this profile) is
+    // never overwritten unseen; the next cycle checks it. Checked here and
+    // again by the worker at the moment it replaces the file.
+    const now = await syncFileStamp(path).catch(() => "");
+    if (
+      syncItemNeedsDownload(ownItem) ||
+      // A file that appeared since the cycle began, or one this computer
+      // has no stamp of, is checked first (next cycle): it may be a copy's.
+      (now && now !== own?.stamp)
+    ) {
+      throw new SyncSectionBusyError("this computer's file changed meanwhile");
+    }
+    written = await packSyncFileInWorker(
+      path,
+      header,
+      sections,
+      // Not in the storage folder: it must still be absent.
+      now || null,
+    );
+    if (written.changed) {
+      throw new SyncSectionBusyError("this computer's file changed meanwhile");
+    }
+    // A newer version Zotero is about to bring in is never marked over:
+    // this write is remembered, and the next cycle checks what arrives.
+    if (!syncItemNeedsDownload(ownItem)) {
+      await markSyncItemRewritten(ownItem, title);
+    }
   } else {
     const collection = await ensureSyncCollection(collectionKey);
     // Zotero has not synced this library yet: write after its first sync.
     if (!collection) return;
     collectionKey = collection.key;
-    ownItem = await createSyncItem(bytes, title, collection, part);
+    const tempPath = newSyncFileTempPath();
+    written = await packSyncFileInWorker(tempPath, header, sections);
+    ownItem = await createSyncItem(tempPath, title, collection, part);
+    path = (await syncItemFilePath(ownItem)) || "";
+  }
+  let writtenHash = contentHash;
+  if (written.dropped.length) {
+    appLogger.warn(
+      `LLM sync: ${written.dropped.length} file(s) could not be read and were left out`,
+    );
+    // What the file really holds, so the next cycle offers them again.
+    const dropped = new Set(written.dropped);
+    writtenHash = await fileFingerprint(
+      computerName,
+      exported.map(({ entry, records }) => ({
+        entry,
+        records: records.filter((record) => !dropped.has(record.id)),
+      })),
+    );
   }
   setOwnFileState(part, {
     itemKey: ownItem.key,
     collectionKey,
     revision,
-    checksum,
-    contentHash,
+    checksum: written.checksum,
+    contentHash: writtenHash,
     zoteroUserId: userId,
-    sizeBytes: bytes.byteLength,
+    sizeBytes: written.size,
     writtenAt: header.writtenAt,
+    stamp:
+      written.stamp ?? (path ? await syncFileStamp(path).catch(() => "") : ""),
+    recent: [
+      written.checksum,
+      ...(own?.recent || (own?.checksum ? [own.checksum] : [])),
+    ].slice(0, RECENT_OWN_WRITES),
   });
 }
 
@@ -1028,6 +1646,9 @@ export function syncNow(reason: string): Promise<void> {
         message: err instanceof Error ? err.message : String(err),
       });
       notifyStatus();
+    } finally {
+      for (const section of getSyncSections()) section.afterCycle?.();
+      await releaseSyncFilesInWorker().catch(() => undefined);
     }
   });
 }
@@ -1071,25 +1692,58 @@ export function setSyncChoice(choice: keyof SyncChoices, value: boolean): void {
 }
 
 /**
- * The user deleted these records of a section whose deletions are explicit
- * (a provider, a custom shortcut): the other computers delete them too.
- * Waits for a cycle that is running, so the deletion is not overwritten.
- * The change that removed the data schedules the next cycle. While sync is
- * off nothing is recorded, and the other computers keep their copies.
+ * The user deleted these records (a provider, a custom shortcut, a chat, a
+ * skill): the other computers delete them too.
+ * The deletion is kept on disk at once, without waiting for a cycle that is
+ * running; the next cycle records it before it reads anything (see
+ * recordQueuedDeletions). The change that removed the data schedules that
+ * cycle. While sync or data sync is off nothing is recorded, and the other
+ * computers keep their copies. Resolves false if the deletion could not be kept.
  */
-export function recordUserDeletion(
+export async function recordUserDeletion(
   sectionId: string,
   ids: string[],
-): Promise<void> {
-  if (!isSyncEnabled() || !ids.length) return Promise.resolve();
-  return runExclusive(async () => {
-    const stored = await loadLocalSyncRecords(sectionId);
-    await saveLocalSyncRecords(
-      userDeletionRecords(stored, ids, getComputerId(), Date.now()),
-    );
-  }).catch((err) => {
+): Promise<boolean> {
+  if (!isSyncEnabled() || !isSyncDataEnabled() || !ids.length) return true;
+  try {
+    await queueUserDeletions(sectionId, ids, Date.now());
+    return true;
+  } catch (err) {
     appLogger.error("LLM sync: could not record a deletion", err);
-  });
+    return false;
+  }
+}
+
+/**
+ * Turns the deletions the user made since the last cycle into deletion
+ * records, before this cycle reads any data: a deleted item that is missing
+ * here would otherwise count as only missing, and come back.
+ */
+async function recordQueuedDeletions(): Promise<void> {
+  const queued = await loadQueuedUserDeletions();
+  if (!queued.length) return;
+  const bySection = new Map<string, QueuedDeletion[]>();
+  for (const entry of queued) {
+    const list = bySection.get(entry.section) || [];
+    list.push(entry);
+    bySection.set(entry.section, list);
+  }
+  const records: LocalSyncRecord[] = [];
+  for (const [sectionId, entries] of bySection) {
+    const stored = new Map(await loadLocalSyncRecords(sectionId));
+    for (const entry of entries) {
+      for (const record of userDeletionRecords(
+        stored,
+        [entry.id],
+        getComputerId(),
+        entry.at,
+      )) {
+        stored.set(record.id, record);
+        records.push(record);
+      }
+    }
+  }
+  await saveLocalSyncRecords(records, queued);
 }
 
 /** Takes this computer's sync file out of the trash and resumes. */
@@ -1147,15 +1801,17 @@ export function migrateMineruOnlySync(): void {
 export async function findOtherComputersData(): Promise<string[]> {
   const names: string[] = [];
   for (const item of await listSyncItems()) {
-    const bytes = await readSyncItemFile(item);
-    if (!bytes) {
+    const path = await syncItemFilePath(item);
+    const read = path
+      ? await readSyncFileInWorker(path, { headerOnly: true }).catch(() => null)
+      : null;
+    if (!read || read.same) {
       const title = String(item.getField("title") || "");
       names.push(computerNameFromSyncTitle(title));
       continue;
     }
-    const parsed = parseSyncPackage(bytes);
-    if (parsed.ok && parsed.package.header.computerId !== getComputerId()) {
-      names.push(parsed.package.header.computerName);
+    if (read.parsed.ok && read.parsed.header.computerId !== getComputerId()) {
+      names.push(read.parsed.header.computerName);
     }
   }
   return [...new Set(names)];

@@ -22,6 +22,12 @@ export type SyncRecord = {
   /** The user deleted it. Then `data` is absent. */
   deleted?: true;
   data?: unknown;
+  /**
+   * The hash of `data`, as its author stored it. Two versions with the same
+   * counters can differ only when a copied profile changed both under one
+   * computer ID; the hash shows it.
+   */
+  h?: string;
 };
 
 export type VersionOrder = "same" | "newer" | "older" | "conflict";
@@ -60,7 +66,20 @@ export function mergeVersions(
 /** Newest change first; equal times are ordered by computer ID. */
 export function isNewerChange(a: SyncRecord, b: SyncRecord): boolean {
   if (a.at !== b.at) return a.at > b.at;
-  return a.by > b.by;
+  if (a.by !== b.by) return a.by > b.by;
+  // Two copies of one profile: the same author. Every computer still
+  // picks the same version.
+  return (a.h || "") > (b.h || "");
+}
+
+/**
+ * Whether two versions with the same counters hold different content: both
+ * copies of a copied profile changed it under one computer ID. A version
+ * without a hash (an older file) is taken as the same.
+ */
+export function differsAtSameVersion(a: SyncRecord, b: SyncRecord): boolean {
+  if (Boolean(a.deleted) !== Boolean(b.deleted)) return true;
+  return Boolean(!a.deleted && a.h && b.h && a.h !== b.h);
 }
 
 export function isValidVersionVector(value: unknown): value is VersionVector {
@@ -89,7 +108,8 @@ export function isValidSyncRecord(value: unknown): value is SyncRecord {
     typeof record.by === "string" &&
     record.by.length > 0 &&
     (record.deleted === undefined || record.deleted === true) &&
-    (record.deleted ? record.data === undefined : "data" in record)
+    (record.deleted ? record.data === undefined : "data" in record) &&
+    (record.h === undefined || typeof record.h === "string")
   );
 }
 
@@ -98,6 +118,12 @@ export function isValidSyncRecord(value: unknown): value is SyncRecord {
 // ---------------------------------------------------------------------------
 
 const SYNC_RECORDS_TABLE = "llm_for_zotero_sync_records";
+/**
+ * Deletions the user made that no sync cycle has recorded yet. Written at
+ * once and kept across restarts, so a deletion made while a cycle runs, or
+ * just before Zotero closes, still reaches the other computers.
+ */
+const SYNC_QUEUED_DELETIONS_TABLE = "llm_for_zotero_sync_queued_deletions";
 
 /** What this computer last exported or applied for one record. */
 export type LocalSyncRecord = {
@@ -126,7 +152,18 @@ async function ensureSyncRecordsTable(): Promise<void> {
         deleted INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(section, record_id)
       )`,
-    ).then(() => undefined);
+    )
+      .then(() =>
+        Zotero.DB.queryAsync(
+          `CREATE TABLE IF NOT EXISTS ${SYNC_QUEUED_DELETIONS_TABLE} (
+            section TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            deleted_at INTEGER NOT NULL,
+            PRIMARY KEY(section, record_id)
+          )`,
+        ),
+      )
+      .then(() => undefined);
     tableReady = task;
     task.catch(() => {
       if (tableReady === task) tableReady = null;
@@ -176,13 +213,83 @@ export async function loadLocalSyncRecords(
   return records;
 }
 
-/** Saves records, all in one transaction. */
-export async function saveLocalSyncRecords(
-  records: ReadonlyArray<LocalSyncRecord>,
+/**
+ * Forgets records of one section: this computer no longer holds their data
+ * and has never deleted them (its data moved), so another computer's copy
+ * is taken as new when it comes.
+ */
+export async function forgetLocalSyncRecords(
+  section: string,
+  ids: ReadonlyArray<string>,
 ): Promise<void> {
-  if (!records.length) return;
+  if (!ids.length) return;
   await ensureSyncRecordsTable();
   await Zotero.DB.executeTransaction(async () => {
+    for (const id of ids) {
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${SYNC_RECORDS_TABLE} WHERE section = ? AND record_id = ?`,
+        [section, id],
+      );
+    }
+  });
+}
+
+/** A deletion the user made, waiting for the next sync cycle. */
+export type QueuedDeletion = { section: string; id: string; at: number };
+
+/** Keeps the user's deletion of `ids` until a sync cycle records it. */
+export async function queueUserDeletions(
+  section: string,
+  ids: ReadonlyArray<string>,
+  at: number,
+): Promise<void> {
+  if (!ids.length) return;
+  await ensureSyncRecordsTable();
+  await Zotero.DB.executeTransaction(async () => {
+    for (const id of new Set(ids)) {
+      await Zotero.DB.queryAsync(
+        `INSERT OR REPLACE INTO ${SYNC_QUEUED_DELETIONS_TABLE}
+         (section, record_id, deleted_at) VALUES (?, ?, ?)`,
+        [section, id, at],
+      );
+    }
+  });
+}
+
+export async function loadQueuedUserDeletions(): Promise<QueuedDeletion[]> {
+  await ensureSyncRecordsTable();
+  const rows = ((await Zotero.DB.queryAsync(
+    `SELECT section, record_id, deleted_at FROM ${SYNC_QUEUED_DELETIONS_TABLE}`,
+  )) || []) as Array<{
+    section: string;
+    record_id: string;
+    deleted_at: number;
+  }>;
+  return rows.map((row) => ({
+    section: String(row.section),
+    id: String(row.record_id),
+    at: Number(row.deleted_at),
+  }));
+}
+
+/**
+ * Saves records, all in one transaction, and takes the queued deletions
+ * they record (`settled`) off the queue in the same transaction.
+ */
+export async function saveLocalSyncRecords(
+  records: ReadonlyArray<LocalSyncRecord>,
+  settled: ReadonlyArray<QueuedDeletion> = [],
+): Promise<void> {
+  if (!records.length && !settled.length) return;
+  await ensureSyncRecordsTable();
+  await Zotero.DB.executeTransaction(async () => {
+    for (const entry of settled) {
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${SYNC_QUEUED_DELETIONS_TABLE}
+         WHERE section = ? AND record_id = ? AND deleted_at = ?`,
+        [entry.section, entry.id, entry.at],
+      );
+    }
     for (const record of records) {
       await Zotero.DB.queryAsync(
         `INSERT OR REPLACE INTO ${SYNC_RECORDS_TABLE}

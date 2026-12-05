@@ -4,28 +4,32 @@
  * does not upload every picture again.
  *
  * A record is one file, named by the SHA-256 of its bytes, so two computers
- * can never disagree about its content. The section offers exactly the
- * files the synced chats name (read by the chats section just before), from
- * this computer's attachment store or from pictures stored inside messages.
+ * can never disagree about its content. The record holds only the file's
+ * name, type and size; the bytes travel beside it in the sync file, packed
+ * and checked by the sync worker (fileSource). Reading this computer's
+ * files therefore reads no bytes: the section offers exactly the files the
+ * synced chats name (read by the chats section just before), from this
+ * computer's attachment store or from pictures stored inside messages.
  * Arriving files go into the same content-addressed store the chat panel
  * uses; the chats section then completes the chats that were waiting for
  * them. A file no chat names any more is left where it is: the store's own
  * clean-up owns removing files.
  */
 import {
-  computeSHA256Hex,
   findAttachmentBlobPath,
   persistAttachmentBlob,
-  readAttachmentBytes,
 } from "../../attachmentStorage";
-import { appLogger } from "../../../core/logging";
+import { getIOUtils } from "../../../utils/geckoFs";
+import { yieldWhenBusy } from "../../../utils/mainThreadTurns";
 import type {
   LocalSyncItem,
   LocalSyncSnapshot,
   SyncChange,
   SyncSection,
+  SyncSectionContext,
 } from "../syncSection";
-import { getChatBlobReferences, getInlineChatBlob } from "./chatSection";
+import type { SyncFileSource } from "../syncWorkerClient";
+import { getChatBlobReferences, getInlineChatFile } from "./chatSection";
 
 /**
  * Files larger than this stay on the computer that has them: one such file
@@ -37,48 +41,24 @@ type ChatFileData = {
   name: string;
   mime: string;
   size: number;
-  /** The bytes, base64. */
-  b64: string;
 };
-
-function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
-function fromBase64(text: string): Uint8Array {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
 
 function extensionFor(mime: string): string {
   const sub = mime.split("/")[1] || "bin";
   return sub === "jpeg" ? "jpg" : sub.replace(/[^a-z0-9]/gi, "") || "bin";
 }
 
-/** The file's bytes, and its stored name when it is in the store. */
-async function readLocalFile(
-  hash: string,
-): Promise<{ bytes: Uint8Array; storedName?: string } | null> {
-  const path = await findAttachmentBlobPath(hash);
-  if (path) {
-    try {
-      return {
-        bytes: await readAttachmentBytes(path),
-        storedName: PathUtils.filename(path),
-      };
-    } catch (err) {
-      appLogger.warn(`LLM sync: could not read chat file ${hash}`, err);
-    }
+/** Where the files offered by the last read are, for the engine to pack. */
+const sources = new Map<string, SyncFileSource>();
+
+/** A stored file's size, or null when it cannot be seen. */
+async function storedSize(path: string): Promise<number | null> {
+  try {
+    const info = await getIOUtils()?.stat?.(path);
+    return typeof info?.size === "number" ? info.size : null;
+  } catch {
+    return null;
   }
-  const inline = getInlineChatBlob(hash);
-  return inline ? { bytes: inline.bytes } : null;
 }
 
 export const chatFilesSyncSection: SyncSection = {
@@ -86,35 +66,50 @@ export const chatFilesSyncSection: SyncSection = {
   part: "files",
 
   async readLocal(): Promise<LocalSyncSnapshot> {
+    sources.clear();
     const items = new Map<string, LocalSyncItem>();
-    const present = new Set<string>();
     for (const [hash, reference] of getChatBlobReferences()) {
-      const file = await readLocalFile(hash);
-      const bytes = file?.bytes;
-      // Not here (it never arrived) or too large: not this computer's to
-      // offer, and not deleted either.
-      if (!file || !bytes || bytes.byteLength > MAX_SYNCED_CHAT_FILE_BYTES) {
-        present.add(hash);
-        continue;
-      }
-      const mime =
-        reference.mime ||
-        getInlineChatBlob(hash)?.mime ||
-        "application/octet-stream";
+      await yieldWhenBusy();
+      const path = await findAttachmentBlobPath(hash);
+      const inline = path ? undefined : getInlineChatFile(hash);
+      const size = path ? await storedSize(path) : (inline?.size ?? null);
+      // Not here (it has not arrived yet) or too large: not this
+      // computer's to offer.
+      if (size === null || size > MAX_SYNCED_CHAT_FILE_BYTES) continue;
+      const mime = reference.mime || inline?.mime || "application/octet-stream";
       const data: ChatFileData = {
-        // The stored name first: a picture inside a message has no name of
-        // its own, and every computer must offer the file the same way.
-        name:
-          file.storedName ||
-          reference.name ||
-          `${hash.slice(0, 12)}.${extensionFor(mime)}`,
+        // Made from the content only: every computer must offer the same
+        // file the same way, whatever name it was stored under here (two
+        // computers that stored it under different names would otherwise
+        // each see the other's offer as a change, every cycle).
+        name: `${hash.slice(0, 12)}.${extensionFor(mime)}`,
         mime,
-        size: bytes.byteLength,
-        b64: toBase64(bytes),
+        size,
       };
       items.set(hash, { data });
+      sources.set(hash, path ? { path } : { dataUrl: inline!.dataUrl });
     }
-    return { items, present, complete: true };
+    return { items, complete: true };
+  },
+
+  async fileSource(id: string): Promise<SyncFileSource | null> {
+    const known = sources.get(id);
+    if (known) return known;
+    // Applied from another computer after readLocal: in the store now. Or
+    // a picture inside a message of a chat read since (a backup made while
+    // restoring one).
+    const path = await findAttachmentBlobPath(id);
+    if (path) return { path };
+    const inline = getInlineChatFile(id);
+    return inline ? { dataUrl: inline.dataUrl } : null;
+  },
+
+  fileSize(data: unknown): number {
+    return (data as ChatFileData).size;
+  },
+
+  afterCycle(): void {
+    sources.clear();
   },
 
   isValidData(id: string, data: unknown): boolean {
@@ -126,27 +121,26 @@ export const chatFilesSyncSection: SyncSection = {
       typeof file.mime === "string" &&
       typeof file.size === "number" &&
       file.size >= 0 &&
-      file.size <= MAX_SYNCED_CHAT_FILE_BYTES &&
-      typeof file.b64 === "string" &&
-      /^[A-Za-z0-9+/]*={0,2}$/.test(file.b64)
+      file.size <= MAX_SYNCED_CHAT_FILE_BYTES
     );
   },
 
-  async apply(changes: SyncChange[]): Promise<void> {
-    // Check every file before storing any.
-    const files: Array<{ name: string; bytes: Uint8Array }> = [];
+  async apply(
+    changes: SyncChange[],
+    _copies: unknown[],
+    context: SyncSectionContext,
+  ): Promise<void> {
     for (const change of changes) {
       if (change.kind !== "write") continue;
+      await yieldWhenBusy();
       if (await findAttachmentBlobPath(change.id)) continue;
-      const data = change.data as ChatFileData;
-      const bytes = fromBase64(data.b64);
-      if ((await computeSHA256Hex(bytes)) !== change.id) {
-        throw new Error(`Chat file ${change.id} does not match its name`);
-      }
-      files.push({ name: data.name, bytes });
-    }
-    for (const file of files) {
-      await persistAttachmentBlob(file.name, file.bytes);
+      // A backup being restored: the bytes come only with a sync file, and
+      // a file already stored is never changed.
+      if (!context.readIncomingFile) continue;
+      // Checked against its name by the worker when the file was read.
+      const bytes = await context.readIncomingFile(change.id);
+      if (!bytes) throw new Error(`Chat file ${change.id} did not arrive`);
+      await persistAttachmentBlob((change.data as ChatFileData).name, bytes);
     }
   },
 };

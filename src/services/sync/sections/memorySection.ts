@@ -1,8 +1,10 @@
 /**
  * Sync section for the memory files (user.md, AGENTS.md, library.md).
  *
- * A file that is still empty is not offered, so a new computer never sends
- * blank files over the user's real ones. Changes from another computer are
+ * A file that was always empty is not offered, so a new computer never sends
+ * blank files over the user's real ones; emptying a file is an edit and is
+ * offered. A file that could not be read is left alone, and changes from
+ * other computers wait until it can be read. Changes from another computer are
  * saved through the memory module, so they enter the file's history as
  * "From <computer>"; when two computers edited a file at once, the newer edit
  * stays and the other is kept in the history, where Undo brings it back.
@@ -11,7 +13,7 @@ import {
   getMemoryDirectory,
   getMemoryFileChangedAt,
   MEMORY_FILE_IDS,
-  readMemoryFile,
+  readMemoryFileForSync,
   recordMemoryTextFromAnotherComputer,
   writeMemoryFile,
   type MemoryFileId,
@@ -30,20 +32,29 @@ function isMemoryFileId(id: string): id is MemoryFileId {
 
 export const memorySyncSection: SyncSection = {
   id: "memory",
+  rereadBeforeApply: true,
 
   async readLocal(): Promise<LocalSyncSnapshot> {
     const directory = getMemoryDirectory();
     const items = new Map();
+    const present = new Set<string>();
     if (!directory) return { items, complete: false };
     for (const id of MEMORY_FILE_IDS) {
-      const text = await readMemoryFile(id);
-      if (!text) continue;
+      const file = await readMemoryFileForSync(id);
+      if (file === "unreadable") {
+        present.add(id);
+        continue;
+      }
+      // Not offered: the others keep their copy, and their next change
+      // writes the file here again.
+      if (file === "absent") continue;
+      if (!file.text && !file.everHadText) continue;
       items.set(id, {
-        data: text,
+        data: file.text,
         changedAt: await getMemoryFileChangedAt(id),
       });
     }
-    return { items, location: directory, complete: true };
+    return { items, location: directory, complete: true, present };
   },
 
   isValidData(id: string, data: unknown): boolean {

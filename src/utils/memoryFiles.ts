@@ -211,6 +211,36 @@ export async function readMemoryFile(id: MemoryFileId): Promise<string> {
   return text;
 }
 
+/**
+ * A file as sync offers it; "unreadable" when it may exist but could not be
+ * read, "absent" when there is no file (sync then leaves it alone either
+ * way: a missing file is not an edit). `everHadText` tells a file the user
+ * or the agent emptied, which is an edit like any other, from one that was
+ * always empty, as on a new computer.
+ */
+export async function readMemoryFileForSync(
+  id: MemoryFileId,
+): Promise<{ text: string; everHadText: boolean } | "unreadable" | "absent"> {
+  const path = memoryFilePath(id);
+  if (!path) return "unreadable";
+  const text = await readText(path);
+  if (text === null) {
+    try {
+      return (await getIOUtils()?.exists?.(path)) ? "unreadable" : "absent";
+    } catch {
+      return "unreadable";
+    }
+  }
+  updateCache(id, text);
+  const index = await loadHistory();
+  const everHadText =
+    Boolean(index.known[id]) ||
+    index.versions.some(
+      (version) => version.file === id && (version.before || version.after),
+    );
+  return { text, everHadText };
+}
+
 export async function readAllMemoryFiles(): Promise<
   Record<MemoryFileId, string>
 > {

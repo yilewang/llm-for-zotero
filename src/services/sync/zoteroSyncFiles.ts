@@ -10,7 +10,7 @@
  * file in place, then mark it "needs upload" and save, which starts Zotero's
  * auto-sync within a second or two.
  */
-import { readFileBytes, writeFileBytes, getIOUtils } from "../../utils/geckoFs";
+import { ensureDir, getIOUtils } from "../../utils/geckoFs";
 
 export const SYNC_COLLECTION_NAME = "LLM for Zotero sync";
 /**
@@ -97,12 +97,32 @@ function userLibraryID(): number {
   return Zotero.Libraries.userLibraryID;
 }
 
+/** When this Zotero started, or null when Gecko does not say. */
+function zoteroStartedAt(): number | null {
+  try {
+    const info = (
+      Services as unknown as {
+        startup: { getStartupInfo(): { process?: Date } };
+      }
+    ).startup.getStartupInfo();
+    const at = info.process?.getTime();
+    return typeof at === "number" && Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Whether Zotero has synced My Library at least once on this computer.
- * Before that, the other computers' sync files may not have arrived yet.
+ * Whether Zotero has synced My Library since it started. Before that, the
+ * other computers' sync files may not have arrived yet: on a computer that
+ * last synced long ago (or is offline), a file another computer made since
+ * is not listed.
  */
 export function hasZoteroSyncedLibrary(): boolean {
-  return Boolean(Zotero.Libraries.userLibrary.lastSync);
+  const lastSync = Zotero.Libraries.userLibrary.lastSync;
+  if (!lastSync) return false;
+  const startedAt = zoteroStartedAt();
+  return startedAt === null || new Date(lastSync).getTime() >= startedAt;
 }
 
 /** An attachment of ours by its saved key, trashed or not. */
@@ -151,18 +171,27 @@ export async function ensureSyncCollection(
   return collection;
 }
 
-/** Makes this computer's attachment, holding `bytes`, in the collection. */
+/** A place for a new sync file, before it becomes an attachment. */
+export function newSyncFileTempPath(): string {
+  return PathUtils.join(
+    Zotero.getTempDirectory().path,
+    `llm-for-zotero-sync-${Date.now()}.zip`,
+  );
+}
+
+/**
+ * Makes this computer's attachment in the collection from the file written
+ * at `tempPath`, which is removed afterwards.
+ */
 export async function createSyncItem(
-  bytes: Uint8Array,
+  tempPath: string,
   title: string,
   collection: Zotero.Collection,
   part: SyncFilePart = "data",
 ): Promise<Zotero.Item> {
-  const tempPath = PathUtils.join(
-    Zotero.getTempDirectory().path,
-    `llm-for-zotero-sync-${Date.now()}.zip`,
-  );
-  await writeFileBytes(tempPath, bytes);
+  // `moveFile` and `saveOptions` are real options of Zotero's importFromFile
+  // that its type definitions leave out.
+  type ImportOptions = Parameters<typeof Zotero.Attachments.importFromFile>[0];
   try {
     const item = await Zotero.Attachments.importFromFile({
       file: tempPath,
@@ -172,7 +201,14 @@ export async function createSyncItem(
       fileBaseName:
         part === "data" ? "llm-for-zotero-sync" : "llm-for-zotero-sync-files",
       contentType: "application/zip",
-    });
+      // Zotero copies an imported file with a synchronous copy that holds
+      // the main thread (about 0.65 s for a 190 MB file); moving the temp
+      // file, which sits in Zotero's own folder, is an instant rename.
+      moveFile: true,
+      // Without this Zotero selects the new item, which takes the user's
+      // selection away and redraws the item pane (two ~120 ms stalls).
+      saveOptions: { skipSelect: true },
+    } as ImportOptions);
     return item as Zotero.Item;
   } finally {
     await getIOUtils()
@@ -181,27 +217,46 @@ export async function createSyncItem(
   }
 }
 
-/** The file of one of our attachments, or null when it is not on disk. */
-export async function readSyncItemFile(
+/** The path of one of our attachments' file, or null when it is not on disk. */
+export async function syncItemFilePath(
   item: Zotero.Item,
-): Promise<Uint8Array | null> {
-  const path = await item.getFilePathAsync();
-  if (!path) return null;
-  return readFileBytes(path);
+): Promise<string | null> {
+  return (await item.getFilePathAsync()) || null;
+}
+
+/** "size:modified" of a file; it changes whenever the file is replaced. */
+export async function syncFileStamp(path: string): Promise<string> {
+  const info = await getIOUtils()?.stat?.(path);
+  return info ? `${info.size ?? ""}:${info.lastModified ?? ""}` : "";
 }
 
 /**
- * Rewrites this computer's own file in place and marks it "needs upload", so
- * Zotero uploads it at once. Also keeps the title in step with the name.
+ * Where this computer's own file is rewritten in place; its folder is made
+ * again when it is gone from the storage folder. Refuses an attachment that
+ * is not a sync attachment, so a wrong saved key can never overwrite one of
+ * the user's files.
  */
-export async function rewriteSyncItemFile(
+export async function syncItemRewritePath(item: Zotero.Item): Promise<string> {
+  if (
+    !item.isAttachment() ||
+    !isSyncAttachmentTitle(String(item.getField("title") || ""))
+  ) {
+    throw new Error(`Item ${item.key} is not a sync attachment`);
+  }
+  const path = item.getFilePath();
+  if (!path) throw new Error("The sync file has no place on disk");
+  await ensureDir(PathUtils.parent(path) || path);
+  return path;
+}
+
+/**
+ * After the own file was rewritten: marks it "needs upload", so Zotero
+ * uploads it at once, and keeps the title in step with the name.
+ */
+export async function markSyncItemRewritten(
   item: Zotero.Item,
-  bytes: Uint8Array,
   title: string,
 ): Promise<void> {
-  const path = await item.getFilePathAsync();
-  if (!path) throw new Error("The sync file is not on disk");
-  await writeFileBytes(path, bytes, { atomic: true });
   item.attachmentSyncState = Zotero.Sync.Storage.Local.SYNC_STATE_TO_UPLOAD;
   if (item.getField("title") !== title) item.setField("title", title);
   await item.saveTx();

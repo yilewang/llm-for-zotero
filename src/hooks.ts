@@ -425,7 +425,7 @@ function scheduleSyncStartup(): void {
       { chatFilesSyncSection },
       { shortcutsSyncSection },
       { runtimeChoiceSyncSection, checkWishedRuntimes },
-      { detachRuntimeSessionForSyncWithinWriteLock },
+      { detachRuntimeSessionForSyncWithinWriteLock, isConversationTurnRunning },
       { reloadConversationFromStore },
     ] = await Promise.all([
       import("./services/sync/syncSection"),
@@ -446,6 +446,7 @@ function scheduleSyncStartup(): void {
     await ensureStartupUserSkillsLoaded();
     migrateMineruOnlySync();
     setChatImportHooks({
+      isTurnRunning: isConversationTurnRunning,
       beforeWrite: ({ system, conversationKey, kind }) =>
         detachRuntimeSessionForSyncWithinWriteLock({
           conversationKey,

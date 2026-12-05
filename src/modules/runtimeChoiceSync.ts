@@ -190,7 +190,7 @@ export function checkWishedRuntimes(): Promise<void> {
 
 export const runtimeChoiceSyncSection: SyncSection = {
   id: SECTION_ID,
-  deletions: "explicit",
+  rereadBeforeApply: true,
 
   async readLocal(): Promise<LocalSyncSnapshot> {
     const received = readReceived();
@@ -200,6 +200,10 @@ export const runtimeChoiceSyncSection: SyncSection = {
       if (wish) items.set(system, { data: wish.on, changedAt: wish.at });
     }
     return { items, complete: true };
+  },
+
+  isKnownRecord(id: string): boolean {
+    return isRuntimeConversationSystem(id);
   },
 
   isValidData(id: string, data: unknown): boolean {

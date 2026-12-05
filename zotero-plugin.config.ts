@@ -99,6 +99,13 @@ export default defineConfig({
         outfile: ".scaffold/build/addon/content/scripts/pdfSplitterWorker.js",
       },
       {
+        // Packs, reads and hashes the sync files off Zotero's main thread.
+        entryPoints: ["src/services/sync/syncWorker.ts"],
+        bundle: true,
+        target: "firefox115",
+        outfile: ".scaffold/build/addon/content/scripts/syncWorker.js",
+      },
+      {
         // The Claude Code bridge runs under the user's Node, not in Zotero.
         // The plugin copies this file out of the XPI and starts it with Node
         // only while Claude Code mode is on (src/claudeCode/bridgeProcess.ts).
