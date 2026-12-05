@@ -35,6 +35,7 @@ import {
 import { forgetCodexThread } from "../../codexAppServer/store";
 import { archiveCodexAppServerThread } from "../../codexAppServer/nativeClient";
 import { isProviderNotFoundError } from "./conversationDeletion";
+import { clearAgentTurnState } from "./agentConversationCleanup";
 import { clearCodexNativeReadLedgerForConversation } from "../../codexAppServer/nativeContextLedger";
 import { antigravityConversationStore } from "../../antigravity/store";
 import {
@@ -209,8 +210,9 @@ export function isConversationTurnRunning(conversationKey: number): boolean {
 }
 
 /**
- * Detaches the conversation's runtime session because multi-device sync is
- * about to write turns from another computer into it. Runs inside the
+ * Detaches the conversation's runtime session, and drops the built-in
+ * agent's kept transcript, because multi-device sync is about to write
+ * turns from another computer into it. Runs inside the
  * conversation's write lock, which the sync write holds. The provider
  * cleanup is queued, not attempted: sync runs in the background, and the
  * chat's next turn or the background worker finishes it. False while a turn
@@ -223,21 +225,26 @@ export async function detachRuntimeSessionForSyncWithinWriteLock(params: {
 }): Promise<boolean> {
   const { conversationKey, storageSystem } = params;
   if (isConversationTurnRunning(conversationKey)) return false;
-  if (storageSystem === "upstream") return true;
-  const catalog = await conversationRepository.getCatalogEntry({
-    system: storageSystem,
-    kind: params.kind,
-    conversationKey,
-  });
-  // A chat that names no session here (one this computer never ran) has no
-  // provider session to clean up.
-  if (
-    String(catalog?.providerSessionId || "").trim() &&
-    !(await detachRuntimeProviderSession(conversationKey, catalog, false))
-  ) {
-    return false;
+  if (storageSystem !== "upstream") {
+    const catalog = await conversationRepository.getCatalogEntry({
+      system: storageSystem,
+      kind: params.kind,
+      conversationKey,
+    });
+    // A chat that names no session here (one this computer never ran) has
+    // no provider session to clean up.
+    if (
+      String(catalog?.providerSessionId || "").trim() &&
+      !(await detachRuntimeProviderSession(conversationKey, catalog, false))
+    ) {
+      return false;
+    }
+    forgetLocalSessionState(storageSystem, conversationKey, catalog);
   }
-  forgetLocalSessionState(storageSystem, conversationKey, catalog);
+  // The built-in agent's kept transcript and continuity notes hold the
+  // turns sync is about to replace: drop them, as an edit does, so the next
+  // turn starts from the chat's synced history.
+  await clearAgentTurnState(conversationKey);
   return true;
 }
 

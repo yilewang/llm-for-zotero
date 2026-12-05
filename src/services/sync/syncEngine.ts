@@ -147,8 +147,9 @@ type PeerState = {
   /** Why the file was not applied, when it was not. */
   problem?: string;
   /**
-   * The sections this plugin had when it applied the file. A plugin update
-   * that adds a section reads the file again, for that section's records.
+   * The sections this plugin had when it applied the file, and whether API
+   * keys were synced then. A plugin update that adds a section, or ticking
+   * API keys, reads the file again, for the records skipped before.
    */
   sections?: string;
   /**
@@ -167,10 +168,11 @@ type PeerState = {
 };
 
 function sectionsSignature(): string {
-  return getSyncSections()
+  const sections = getSyncSections()
     .map((section) => section.id)
     .sort()
     .join(",");
+  return isSyncApiKeysEnabled() ? `${sections};keys` : sections;
 }
 
 function readJsonPref<T>(key: string): T | null {

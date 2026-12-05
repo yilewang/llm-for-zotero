@@ -868,7 +868,7 @@ function makeLookup(rows: Map<string, ChatRow>): ChatIdLookup {
   };
 }
 
-async function listLocalChats(): Promise<{
+async function listLocalChats(rows: Map<string, ChatRow>): Promise<{
   entries: ConversationCatalogEntry[];
   complete: boolean;
 }> {
@@ -897,6 +897,26 @@ async function listLocalChats(): Promise<{
           err,
         );
       }
+    }
+  }
+  // The lists skip empty chats, so a never-synced draft stays here. A chat
+  // that took part in sync and then lost its last turn is read by its key:
+  // its removed turns must still reach the other computers.
+  const listed = new Set(
+    entries.map((entry) => localIndexKey(entry.system, entry.conversationKey)),
+  );
+  for (const row of rows.values()) {
+    if (!row.conversationKey) continue;
+    if (!row.knownIds.length && !row.removed.length) continue;
+    if (listed.has(localIndexKey(row.system, row.conversationKey))) continue;
+    try {
+      const entry = await getEntry(row.system, row.conversationKey);
+      if (!entry || entry.webchatSession) continue;
+      if (entry.kind !== "global" && entry.kind !== "paper") continue;
+      entries.push(entry);
+    } catch (err) {
+      complete = false;
+      appLogger.warn(`LLM sync: could not read chat ${row.syncId}`, err);
     }
   }
   return { entries, complete };
@@ -1622,7 +1642,7 @@ export const chatSyncSection: SyncSection = {
     const rows = await loadRows();
     await placeHeldChats(rows);
     await completeChatsWithArrivedFiles(rows);
-    const { entries, complete } = await listLocalChats();
+    const { entries, complete } = await listLocalChats(rows);
 
     // Every local chat gets its sync ID first, so references between chats
     // can be written as sync IDs.
