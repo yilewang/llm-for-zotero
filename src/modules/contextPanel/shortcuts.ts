@@ -27,6 +27,10 @@ import {
   resetShortcutsToDefault,
 } from "./prefHelpers";
 import { setStatus } from "./textUtils";
+import {
+  recordShortcutEditsClearedByUser,
+  recordShortcutsDeletedByUser,
+} from "./shortcutSync";
 import { showShortcutEditDialog } from "./shortcutEditDialog";
 import { showStandaloneConfirmationDialog } from "./standaloneConfirmationDialog";
 import { isChineseLocale, t } from "../../utils/i18n";
@@ -218,6 +222,7 @@ export async function renderShortcuts(
         (shortcut) => shortcut.id !== shortcutId,
       );
       setCustomShortcuts(nextCustomShortcuts);
+      recordShortcutsDeletedByUser([shortcutId]);
     } else {
       const nextDeletedIds = new Set(getDeletedShortcutIds());
       nextDeletedIds.add(shortcutId);
@@ -230,6 +235,7 @@ export async function renderShortcuts(
       const nextLabelOverrides = getShortcutLabelOverrides();
       delete nextLabelOverrides[shortcutId];
       setShortcutLabelOverrides(nextLabelOverrides);
+      recordShortcutEditsClearedByUser(shortcutId, ["prompt", "label"]);
     }
 
     const nextOrder = getShortcutOrder().filter((id) => id !== shortcutId);
@@ -646,6 +652,7 @@ export async function renderShortcuts(
           nextLabelOverrides[shortcutId] = nextLabel;
         } else {
           delete nextLabelOverrides[shortcutId];
+          recordShortcutEditsClearedByUser(shortcutId, ["label"]);
         }
         setShortcutLabelOverrides(nextLabelOverrides);
       }
@@ -713,7 +720,12 @@ export async function renderShortcuts(
         menu.dataset.shortcutKind = "";
         return;
       }
+      const resetIds = [
+        ...BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id),
+        ...getCustomShortcuts().map((shortcut) => shortcut.id),
+      ];
       resetShortcutsToDefault();
+      recordShortcutsDeletedByUser(resetIds);
       shortcutTextCache.clear();
       shortcutMoveModeState.set(body, false);
       menu.style.display = "none";

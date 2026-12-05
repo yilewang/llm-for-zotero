@@ -1,6 +1,9 @@
 import { pendingDeletionStore } from "./pendingDeletionStore";
 import { antigravityConversationStore } from "../../antigravity/store";
 import {
+  appendClaudeMessage,
+  clearClaudeConversation,
+  clearClaudeConversationSessionMetadata,
   createClaudeGlobalConversation,
   createClaudePaperConversation,
   deleteClaudeConversationLocalRows,
@@ -21,6 +24,9 @@ import {
   upsertClaudeConversationSummary,
 } from "../../claudeCode/store";
 import {
+  appendCodexMessage,
+  clearCodexConversation,
+  clearCodexConversationSessionMetadata,
   createCodexGlobalConversation,
   createCodexPaperConversation,
   deleteCodexConversationLocalRows,
@@ -60,6 +66,8 @@ import type {
   StoredMessageText,
 } from "../../shared/types";
 import {
+  appendMessage as appendUpstreamMessage,
+  clearConversation as clearUpstreamConversation,
   clearConversationTitle,
   createGlobalConversation,
   createPaperConversation,
@@ -655,6 +663,22 @@ type ConversationStoreAdapter = {
     identity: LocalRowDeletionIdentity,
   ): Promise<void>;
   preflightDeleteLocalConversationRows(conversationKey: number): Promise<void>;
+  /** Adds one message as given: no pruning, no activity touch. */
+  appendMessage(
+    conversationKey: number,
+    message: StoredChatMessage,
+    instanceID: string | undefined,
+  ): Promise<void>;
+  /** Removes every message; a runtime store also detaches its session. */
+  clearMessages(
+    conversationKey: number,
+    instanceID: string | undefined,
+  ): Promise<void>;
+  /** Detaches the provider session (runtime stores only). */
+  clearProviderSession?(
+    conversationKey: number,
+    instanceID: string | undefined,
+  ): Promise<void>;
   /** Runs after either deletion (Codex releases the MCP scope token). */
   afterDelete?(conversationKey: number, instanceID: string | undefined): void;
   /** The provider job a deleted conversation queues (runtime stores only). */
@@ -897,6 +921,14 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
   async preflightDeleteLocalConversationRows(conversationKey) {
     await preflightDeleteUpstreamConversationLocalRows(conversationKey);
   },
+
+  async appendMessage(conversationKey, message, instanceID) {
+    await appendUpstreamMessage(conversationKey, message, instanceID);
+  },
+
+  async clearMessages(conversationKey, instanceID) {
+    await clearUpstreamConversation(conversationKey, { instanceID });
+  },
 };
 
 /** The store functions a runtime backend (Claude Code, Codex) exports. */
@@ -923,6 +955,9 @@ type RuntimeStoreFunctions = {
   deleteConversation: typeof deleteClaudeConversation;
   deleteConversationLocalRows: typeof deleteClaudeConversationLocalRows;
   preflightDeleteConversationLocalRows: typeof preflightDeleteClaudeConversationLocalRows;
+  appendMessage: typeof appendClaudeMessage;
+  clearConversation: typeof clearClaudeConversation;
+  clearConversationSessionMetadata: typeof clearClaudeConversationSessionMetadata;
 };
 
 /**
@@ -1119,6 +1154,22 @@ function createRuntimeStoreAdapter(
       await store.preflightDeleteConversationLocalRows(conversationKey);
     },
 
+    async appendMessage(conversationKey, message, instanceID) {
+      await store.appendMessage(conversationKey, message, instanceID);
+    },
+
+    async clearMessages(conversationKey, instanceID) {
+      await store.clearConversation(conversationKey, { instanceID });
+    },
+
+    async clearProviderSession(conversationKey, instanceID) {
+      await store.clearConversationSessionMetadata(
+        conversationKey,
+        undefined,
+        instanceID,
+      );
+    },
+
     ...extra,
   };
 }
@@ -1147,6 +1198,9 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     deleteConversationLocalRows: deleteClaudeConversationLocalRows,
     preflightDeleteConversationLocalRows:
       preflightDeleteClaudeConversationLocalRows,
+    appendMessage: appendClaudeMessage,
+    clearConversation: clearClaudeConversation,
+    clearConversationSessionMetadata: clearClaudeConversationSessionMetadata,
   },
   {
     providerCleanup: {
@@ -1180,6 +1234,9 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     deleteConversationLocalRows: deleteCodexConversationLocalRows,
     preflightDeleteConversationLocalRows:
       preflightDeleteCodexConversationLocalRows,
+    appendMessage: appendCodexMessage,
+    clearConversation: clearCodexConversation,
+    clearConversationSessionMetadata: clearCodexConversationSessionMetadata,
   },
   {
     fork: {
@@ -1236,6 +1293,10 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
       antigravityConversationStore.deleteConversationLocalRows,
     preflightDeleteConversationLocalRows:
       antigravityConversationStore.preflightDeleteConversationLocalRows,
+    appendMessage: antigravityConversationStore.appendMessage,
+    clearConversation: antigravityConversationStore.clearConversation,
+    clearConversationSessionMetadata:
+      antigravityConversationStore.clearConversationSessionMetadata,
   },
   // No fork (ACP has none) and no provider cleanup (ACP cannot delete a
   // session; it stays in the agy data folder the plugin runs agy on).
@@ -1866,6 +1927,76 @@ export const conversationRepository = {
     });
     store.afterDelete?.(conversationKey, target.instanceID);
     notifyBackgroundCleanupNeeded();
+  },
+
+  /**
+   * Writes a chat's messages as multi-device sync decided them, under the
+   * chat's write lock. "append" adds `messages` after the ones already
+   * stored; "replace" first removes every stored message. A runtime chat
+   * whose messages came from another computer no longer matches its local
+   * provider session, so the session is detached and the next turn starts a
+   * fresh one with the history replayed. `beforeWrite` runs inside the lock
+   * just before the write; it may throw to leave the chat as it is.
+   */
+  async writeSyncedMessages(params: {
+    system: ConversationSystem;
+    conversationKey: number;
+    instanceID?: string;
+    mode: "append" | "replace";
+    messages: ReadonlyArray<StoredChatMessage>;
+    beforeWrite?: () => Promise<void>;
+    /** Runs inside the lock after the write, before any other change. */
+    afterWrite?: () => Promise<void>;
+  }): Promise<void> {
+    const conversationKey = positiveIntOrZero(params.conversationKey);
+    if (!conversationKey) throw new Error("No conversation to write");
+    const store = storeFor(params.system);
+    await withConversationWriteLock(conversationKey, async () => {
+      if (
+        areConversationWritesFrozen(conversationKey) ||
+        pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+      ) {
+        throw new Error(
+          `Conversation ${conversationKey} is being deleted or changed`,
+        );
+      }
+      await params.beforeWrite?.();
+      if (params.mode === "replace") {
+        await store.clearMessages(conversationKey, params.instanceID);
+      }
+      for (const message of params.messages) {
+        await store.appendMessage(conversationKey, message, params.instanceID);
+      }
+      if (params.mode === "append" && params.messages.length) {
+        await store.clearProviderSession?.(conversationKey, params.instanceID);
+      }
+      await params.afterWrite?.();
+    });
+  },
+
+  /**
+   * Deletes a chat as multi-device sync decided (the user deleted it on
+   * another computer), under the chat's write lock. `beforeDelete` runs
+   * inside the lock just before; it may throw to leave the chat as it is.
+   */
+  async deleteSyncedConversation(params: {
+    target: ConversationCatalogMutationTarget;
+    beforeDelete?: () => Promise<void>;
+  }): Promise<void> {
+    const conversationKey = positiveIntOrZero(params.target.conversationKey);
+    if (!conversationKey) return;
+    await withConversationWriteLock(conversationKey, async () => {
+      if (
+        areConversationWritesFrozen(conversationKey) ||
+        pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+      ) {
+        throw new Error(
+          `Conversation ${conversationKey} is being deleted or changed`,
+        );
+      }
+      await params.beforeDelete?.();
+      await conversationRepository.deleteCatalogEntry(params.target);
+    });
   },
 
   async preflightDeleteLocalConversationRows(

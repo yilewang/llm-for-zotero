@@ -142,3 +142,22 @@ pref("codexZoteroMcpBearerToken", "");
 // literature, write, agent, or "all". Kept narrow because a catalog is paid
 // for on every request.
 pref("mcpToolGroups", "core,literature");
+// Multi-device sync (src/services/sync). All of it is this computer's own
+// state: the switch and choices, its sync ID and name, and what it last
+// wrote and read.
+pref("syncEnabled", false);
+pref("syncData", true);
+pref("syncIncludeApiKeys", true);
+pref("syncComputerId", "");
+pref("syncComputerName", "");
+pref("syncOwnFile", "");
+pref("syncOwnFilesFile", "");
+pref("syncPeers", "");
+pref("syncPrefChangeTimes", "");
+pref("syncProviderOrderReceived", "");
+pref("syncRuntimeWanted", "");
+pref("syncSectionLocations", "");
+pref("syncPaused", "");
+pref("syncLastResult", "");
+pref("syncJoinNotice", "");
+pref("syncCloneNotice", "");

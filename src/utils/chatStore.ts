@@ -144,6 +144,7 @@ import {
 } from "../shared/conversationStore/localRowDeletion";
 import { notifyConversationCatalogChanged } from "../core/conversations/conversationCatalogEvents";
 import { deleteUsageEventsForConversation } from "./usageStore";
+import { yieldWhenBusy } from "./mainThreadTurns";
 import {
   areConversationWritesFrozen,
   isConversationWriteGenerationCurrent,
@@ -2232,6 +2233,8 @@ export async function loadConversation(
 
   const messages: StoredChatMessage[] = [];
   for (const row of rows) {
+    // A long chat with pictures takes hundreds of milliseconds to convert.
+    await yieldWhenBusy();
     const role =
       row.role === "assistant"
         ? "assistant"

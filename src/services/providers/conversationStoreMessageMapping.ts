@@ -17,6 +17,7 @@ import {
 } from "../context/normalizers";
 import { normalizeQuoteCitations } from "../quotes/quoteCitations";
 import { restoreQuoteSourceFileStates } from "../../shared/quoteLocationStorage";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 
 /**
  * Read a conversation's most recent message rows and map them back into
@@ -53,6 +54,8 @@ export async function loadStoredConversationMessages(config: {
 
   const messages: StoredChatMessage[] = [];
   for (const row of rows) {
+    // A long chat with pictures takes hundreds of milliseconds to convert.
+    await yieldWhenBusy();
     const role =
       row.role === "assistant"
         ? "assistant"

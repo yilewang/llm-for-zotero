@@ -19,6 +19,7 @@ import { createProviderRequestScope } from "../../utils/providerTransport";
 import { renderMarkdownForNote } from "../../utils/markdown";
 import { HTML_NS } from "../../utils/domHelpers";
 import { wireStartPageTipActions } from "./startPageTipActions";
+import { mountSyncJoinNotice } from "./syncJoinNotice";
 import { appendSelectedTextSections } from "./selectedTextPreviewSections";
 import {
   t,
@@ -304,6 +305,7 @@ import {
   finishRequest,
   isRequestActive,
   isRequestOwner,
+  isRequestPending,
   nextRequestId,
   setPendingRequestId,
   transferRequest,
@@ -2909,6 +2911,28 @@ function toPanelMessage(message: StoredChatMessage): Message {
     webchatCompletionReason: message.webchatCompletionReason,
     quoteCitations: message.quoteCitations,
   };
+}
+
+/**
+ * Shows a chat as stored again after something outside the panel rewrote
+ * its messages (multi-device sync). The cached history is dropped, and every
+ * open panel showing the chat loads it again. A chat with a request in
+ * flight keeps its cache: sync does not write into it while a turn runs. A
+ * chat a panel shows inside WebChat keeps its WebChat session.
+ */
+export async function reloadConversationFromStore(
+  conversationKey: number,
+): Promise<void> {
+  if (isRequestPending(conversationKey)) return;
+  if (webChatIsolatedConversationKeys.has(conversationKey)) return;
+  chatHistory.delete(conversationKey);
+  loadedConversationKeys.delete(conversationKey);
+  for (const [body, getItem] of [...activeContextPanels]) {
+    const item = getItem();
+    if (!item || getConversationKey(item) !== conversationKey) continue;
+    await ensureConversationLoaded(item, { body });
+    refreshChat(body, item);
+  }
 }
 
 export async function ensureConversationLoaded(
@@ -10990,6 +11014,7 @@ function renderChatForPanel(
     cancelPendingChatRender(chatBox);
     setChatBoxConversation(chatBox, null);
     chatBox.innerHTML = getPaperChatStartPageHtml();
+    mountSyncJoinNotice(chatBox);
     const panelRoot = body.querySelector("#llm-main") as HTMLElement | null;
     if (panelRoot) panelRoot.dataset.startPageActive = "true";
     writeChatScrollTop(chatBox, 0);
@@ -11148,6 +11173,7 @@ function renderChatForPanel(
         chatBox.innerHTML = getPaperChatStartPageHtml();
         if (panelRoot) panelRoot.dataset.startPageActive = "true";
       }
+      mountSyncJoinNotice(chatBox);
     }
     syncConversationTurnNavigator(body, [], { conversationKey });
     return;

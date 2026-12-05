@@ -469,6 +469,12 @@ export async function appendCodexMessage(
   return store.appendMessage(...args);
 }
 
+export async function clearCodexConversation(
+  ...args: Parameters<typeof store.clearConversation>
+) {
+  return store.clearConversation(...args);
+}
+
 export async function forkCodexConversationMessages(
   ...args: Parameters<typeof store.forkConversationMessages>
 ) {

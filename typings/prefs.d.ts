@@ -142,6 +142,22 @@ declare namespace _ZoteroTypes {
       "lastSeenVersion": string;
       "codexZoteroMcpBearerToken": string;
       "mcpToolGroups": string;
+      "syncEnabled": boolean;
+      "syncData": boolean;
+      "syncIncludeApiKeys": boolean;
+      "syncComputerId": string;
+      "syncComputerName": string;
+      "syncOwnFile": string;
+      "syncOwnFilesFile": string;
+      "syncPeers": string;
+      "syncPrefChangeTimes": string;
+      "syncProviderOrderReceived": string;
+      "syncRuntimeWanted": string;
+      "syncSectionLocations": string;
+      "syncPaused": string;
+      "syncLastResult": string;
+      "syncJoinNotice": string;
+      "syncCloneNotice": string;
     };
   }
 }

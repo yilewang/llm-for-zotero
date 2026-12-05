@@ -2036,6 +2036,119 @@ const zhCN: Record<string, string> = {
     "设置已复制。请粘贴到应用的 MCP 配置中。",
   "New token made. Copy the settings again for each app.":
     "已生成新 Token。请为每个应用重新复制设置。",
+  // Multi-device sync
+  Sync: "同步",
+  "{title} (continued on {computer})": "{title}（在 {computer} 上继续）",
+  "just now": "刚刚",
+  "1 minute ago": "1 分钟前",
+  "minutes ago": "分钟前",
+  "1 hour ago": "1 小时前",
+  "hours ago": "小时前",
+  "Zotero sync is not set up": "Zotero 同步尚未设置",
+  Paused: "已暂停",
+  Problem: "问题",
+  "sync did not finish": "同步未完成",
+  "Waiting for Zotero to sync (automatic sync is off)":
+    "等待 Zotero 同步（自动同步已关闭）",
+  "Waiting for Zotero to upload": "等待 Zotero 上传",
+  "On: MinerU results only": "已开启：仅 MinerU 结果",
+  "On: nothing chosen to sync": "已开启：未选择同步内容",
+  Synced: "已同步",
+  synced: "已同步",
+  "Preparing MinerU results for sync": "正在准备同步 MinerU 结果",
+  checked: "已检查",
+  prepared: "已准备",
+  "MinerU results ready to sync": "MinerU 结果已可同步",
+  "already up to date": "已是最新",
+  failed: "失败",
+  "Could not prepare MinerU results": "无法准备 MinerU 结果",
+  "Synced MinerU files are Zotero attachment items next to each PDF. Syncing MinerU results will be turned off, then those files will be deleted. Zotero may show sync conflicts while it syncs these deletions. If that happens, choose the local/deleted version to remove already-uploaded files from Zotero sync. The MinerU results on this computer are kept.":
+    "已同步的 MinerU 文件是每个 PDF 旁的 Zotero 附件条目。将先关闭 MinerU 结果同步，再删除这些文件。Zotero 同步这些删除时可能出现同步冲突；如果出现，请选择本地/已删除的版本，以便从 Zotero 同步中移除已上传的文件。本机上的 MinerU 结果会保留。",
+  "Turn off and delete": "关闭并删除",
+  "Delete synced MinerU files?": "删除已同步的 MinerU 文件？",
+  "Keep your chats, skills, memory and settings the same on all your computers, using Zotero's own sync.":
+    "借助 Zotero 自带的同步，让你所有电脑上的对话、技能、记忆和设置保持一致。",
+  "Sync across computers": "跨电脑同步",
+  "Sync uses Zotero's own sync. Sign in to Zotero sync and tick":
+    "同步使用 Zotero 自带的同步。请登录 Zotero 同步并勾选",
+  "Sync attachment files in My Library": "同步“我的文库”中的附件文件",
+  ", then come back.": "，然后回到这里。",
+  "Open Zotero sync settings": "打开 Zotero 同步设置",
+  "Your chats, skills, memory and settings will then follow you to every computer where you use Zotero. Nothing is sent anywhere else.":
+    "之后，你的对话、技能、记忆和设置会出现在你使用 Zotero 的每台电脑上。不会发送到其他任何地方。",
+  "What to sync": "同步内容",
+  "Chats, skills, memory and settings": "对话、技能、记忆和设置",
+  "Includes chats about group-library papers. Only you can see them.":
+    "包括关于群组文库论文的对话。只有你能看到。",
+  "MinerU parsed papers": "MinerU 解析的论文",
+  "MinerU parsed papers (full text and figures)":
+    "MinerU 解析的论文（全文和图片）",
+  "Saved next to each PDF, so a paper parsed on one computer is ready on the others.":
+    "保存在每个 PDF 旁，一台电脑上解析的论文在其他电脑上也能直接使用。",
+  "API keys": "API 密钥",
+  "Keys are stored in your Zotero storage or WebDAV, next to your PDFs. Anyone who can open those files can read them. Turning this off stops future copies; keys already copied stay until you change them at the provider.":
+    "密钥保存在你的 Zotero 存储或 WebDAV 中，与 PDF 放在一起。能打开这些文件的人都能读取它们。关闭此项会停止之后的复制；已复制的密钥会保留，直到你在服务商处更换。",
+  "Always stays on this computer: program paths and local servers, permission modes, sign-ins (Codex, Claude Code, Copilot, web chat), caches and the search index.":
+    "始终只留在本机：程序路径和本地服务、权限模式、登录信息（Codex、Claude Code、Copilot、网页聊天）、缓存和搜索索引。",
+  'Turn on to keep chats, skills, memory and settings the same on every computer where you use Zotero. It adds one "LLM for Zotero sync" collection to My Library and changes nothing else.':
+    "开启后，你使用 Zotero 的每台电脑上的对话、技能、记忆和设置都会保持一致。它会在“我的文库”中添加一个“LLM for Zotero sync”分类，不改动其他任何内容。",
+  "Turn on sync": "开启同步",
+  'This adds an "LLM for Zotero sync" collection to My Library with one file for this computer. Your other items are not touched.':
+    "这会在“我的文库”中添加一个“LLM for Zotero sync”分类，其中有一个属于本机的文件。你的其他条目不受影响。",
+  "Turn on": "开启",
+  "This Zotero profile was copied from another computer, so it now syncs as a computer of its own":
+    "此 Zotero 配置是从另一台电脑复制来的，因此现在作为一台独立的电脑同步",
+  "This computer's sync data was moved to the Zotero trash, so sync is paused. Nothing has been deleted from your chats.":
+    "本机的同步数据被移到了 Zotero 回收站，因此同步已暂停。你的对话没有被删除任何内容。",
+  "Restore it": "恢复",
+  "Turn off sync": "关闭同步",
+  "Zotero is now signed in to a different Zotero account than when sync last ran, so sync is paused. Nothing has been changed.":
+    "Zotero 现在登录的账户与上次同步时不同，因此同步已暂停。没有改动任何内容。",
+  "Sync with this account": "使用此账户同步",
+  "Sync did not finish.": "同步未完成。",
+  "Nothing on this computer was lost. Press Sync now to try again.":
+    "本机没有丢失任何内容。请点击“立即同步”重试。",
+  "Sync now": "立即同步",
+  "Restore a backup…": "恢复备份…",
+  "Delete synced MinerU files…": "删除已同步的 MinerU 文件…",
+  Computers: "电脑",
+  "This computer": "本机",
+  "can't be read": "无法读取",
+  "last synced": "上次同步于",
+  "Move the sync files of": "将",
+  "to the Zotero trash? If that computer is still in use, it will pause and offer to put them back.":
+    "的同步文件移到 Zotero 回收站？如果那台电脑仍在使用，它会暂停同步并提供恢复选项。",
+  "Move to trash": "移到回收站",
+  "was moved to the Zotero trash.": "已移到 Zotero 回收站。",
+  "Waiting for Zotero's first sync…": "正在等待 Zotero 首次同步…",
+  "Your library is still downloading. Sync starts by itself when Zotero finishes.":
+    "你的文库仍在下载。Zotero 完成后，同步会自动开始。",
+  "No other computer yet. Turn on sync in LLM for Zotero on your other computers, signed in to the same Zotero account.":
+    "还没有其他电脑。请在其他电脑的 LLM for Zotero 中开启同步，并登录同一个 Zotero 账户。",
+  "Before sync replaces anything on this computer, it keeps a copy here. Restoring one puts that content back, and keeps a copy of what it replaces.":
+    "同步替换本机任何内容之前，都会在这里保留一份副本。恢复副本会放回当时的内容，并保留被替换内容的副本。",
+  "No backups yet.": "还没有备份。",
+  Restore: "恢复",
+  "Restore this backup?": "恢复此备份？",
+  "The content saved in this backup replaces the current content on this computer, and the next sync sends it to your other computers. A copy of the current content is kept first.":
+    "此备份中保存的内容将替换本机当前的内容，下次同步时会发送到你的其他电脑。替换前会先保留当前内容的副本。",
+  "Backup restored.": "备份已恢复。",
+  "Deleting synced MinerU files…": "正在删除已同步的 MinerU 文件…",
+  "Deleted synced MinerU files": "已删除已同步的 MinerU 文件",
+  "Could not delete synced MinerU files": "无法删除已同步的 MinerU 文件",
+  "MinerU results sync with your other plugin data":
+    "MinerU 结果与插件的其他数据一起同步",
+  "MinerU results stay on this computer": "MinerU 结果只保存在本机",
+  'Data from "{name}" found': "发现来自“{name}”的数据",
+  "Chats, skills, memory and settings from your other computer are in your Zotero library. Sync this computer too?":
+    "你另一台电脑上的对话、技能、记忆和设置已在你的 Zotero 文库中。本机也要同步吗？",
+  "Sync this computer": "同步本机",
+  "Don't sync": "不同步",
+  "Sync is on. You can change what syncs in the Sync settings.":
+    "同步已开启。你可以在同步设置中更改同步内容。",
+  "Open sync settings": "打开同步设置",
+  From: "来自",
+  "another computer": "另一台电脑",
 };
 
 // ── Runtime state ────────────────────────────────────────────────────────────
