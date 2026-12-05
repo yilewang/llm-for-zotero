@@ -200,6 +200,12 @@ export async function touchClaudeConversationTitle(
   return store.touchConversationTitle(...args);
 }
 
+export async function hasClaudeStoredConversationTitle(
+  ...args: Parameters<typeof store.hasStoredConversationTitle>
+) {
+  return store.hasStoredConversationTitle(...args);
+}
+
 export async function clearClaudeConversationSessionMetadata(
   ...args: Parameters<typeof store.clearConversationSessionMetadata>
 ) {

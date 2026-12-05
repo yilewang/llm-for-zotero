@@ -47,7 +47,6 @@ async function touchAntigravityConversationWithinWriteLock(
     paperItemID: summary.paperItemID,
     createdAt: summary.createdAt,
     updatedAt: updates.updatedAt || Date.now(),
-    title: summary.title,
     providerSessionId: summary.providerSessionId,
     scopedConversationKey: summary.scopedConversationKey,
     scopeType: summary.scopeType,

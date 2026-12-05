@@ -6374,6 +6374,26 @@
   text-overflow: ellipsis;
 }
 
+/* A generated chat title fades in where the first prompt was shown. */
+.llm-chat-title-arrived {
+  animation: llm-chat-title-arrive 0.35s ease-out;
+}
+
+@keyframes llm-chat-title-arrive {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-chat-title-arrived {
+    animation: none;
+  }
+}
+
 .llm-history-item-preview {
   display: block;
   min-width: 0;

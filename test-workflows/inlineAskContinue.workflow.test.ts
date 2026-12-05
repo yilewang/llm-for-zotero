@@ -10,6 +10,7 @@ import type {
   WorkflowTestReaderInlineAskCard,
 } from "../src/modules/contextPanel/workflowTestTypes";
 import {
+  HELD_PROVIDER_CHAT_TITLE,
   installHeldChatProvider,
   type HeldChatProvider,
 } from "./helpers/heldChatProvider";
@@ -62,6 +63,11 @@ function getWorkflowTestApi(): WorkflowTestApi {
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
+
+/** A chat's title: its first question, then the generated title. */
+const TITLE_PATTERN = new RegExp(
+  `^(Explain this passage in plain language|${HELD_PROVIDER_CHAT_TITLE}$)`,
+);
 
 describe("workflow: Inline Ask continue in sidebar", function () {
   this.timeout(120_000);
@@ -284,12 +290,9 @@ describe("workflow: Inline Ask continue in sidebar", function () {
     );
     assert.equal(shown.rendered[0].selectedText, SELECTED_TEXT, message);
     assert.equal(shown.rendered[2].selectedText, "", message);
-    // Titled by the first question, by the panel's own title rule.
-    assert.match(
-      shown.catalog!.title,
-      /^Explain this passage in plain language, using the context of/,
-      message,
-    );
+    // Titled like a typed chat: the first question, until the generated
+    // title arrives.
+    assert.match(shown.catalog!.title, TITLE_PATTERN, message);
     assert.equal(shown.catalog!.userTurnCount, 2, message);
     assert.equal(shown.catalog!.paperItemID, fixture.parentItemId, message);
     const composer = await api.getDiagnostics(panel.panelId);
@@ -316,7 +319,7 @@ describe("workflow: Inline Ask continue in sidebar", function () {
     assert.isOk(row, JSON.stringify(rows));
     assert.isFalse(Boolean(row!.isDraft), JSON.stringify(row));
     // The row shows the catalog title, shortened to fit the row.
-    assert.match(row!.title, /^Explain this passage/, JSON.stringify(row));
+    assert.match(row!.title, TITLE_PATTERN, JSON.stringify(row));
     await api.clickPanelHistoryRow(panel.panelId, seededKey);
     const reopened = await api.readPanelChatMessages(panel.panelId);
     assert.equal(reopened.conversationKey, seededKey);
@@ -588,7 +591,7 @@ describe("workflow: Inline Ask continue in sidebar", function () {
     // Claude's history and its empty-session clean-up treat a chat with
     // user turns or a title as a real chat, never as an empty draft.
     assert.equal(shown.catalog?.userTurnCount, 2, message);
-    assert.match(shown.catalog?.title || "", /^Explain this passage/, message);
+    assert.match(shown.catalog?.title || "", TITLE_PATTERN, message);
 
     // The fresh Claude session gets the passage and turns from the chip.
     const chips = shown.composerSelectedTexts.filter(
@@ -619,7 +622,7 @@ describe("workflow: Inline Ask continue in sidebar", function () {
     const row = rows.find((entry) => entry.conversationKey === seededKey);
     assert.isOk(row, JSON.stringify(rows));
     assert.isFalse(Boolean(row!.isDraft), JSON.stringify(row));
-    assert.match(row!.title, /^Explain this passage/, JSON.stringify(row));
+    assert.match(row!.title, TITLE_PATTERN, JSON.stringify(row));
     await api.clickPanelHistoryRow(panel.panelId, seededKey);
     const reopened = await api.readPanelChatMessages(panel.panelId);
     assert.equal(reopened.conversationKey, seededKey);

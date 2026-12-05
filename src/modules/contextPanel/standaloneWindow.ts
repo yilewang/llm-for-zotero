@@ -1,3 +1,4 @@
+import { didConversationTitleJustArrive } from "./conversationAutoTitle";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
@@ -3779,6 +3780,9 @@ function openChatWindowInstance(
               "span",
             ) as HTMLSpanElement;
             titleSpan.className = "llm-standalone-conv-title";
+            if (didConversationTitleJustArrive(conv.conversationKey)) {
+              titleSpan.classList.add("llm-chat-title-arrived");
+            }
             titleSpan.textContent = conv.title || t("Untitled chat");
             const renameBtn = doc.createElementNS(
               HTML_NS,

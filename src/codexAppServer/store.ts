@@ -589,6 +589,12 @@ export async function touchCodexConversationTitle(
   return store.touchConversationTitle(...args);
 }
 
+export async function hasCodexStoredConversationTitle(
+  ...args: Parameters<typeof store.hasStoredConversationTitle>
+) {
+  return store.hasStoredConversationTitle(...args);
+}
+
 export async function clearCodexConversationSessionMetadata(
   ...args: Parameters<typeof store.clearConversationSessionMetadata>
 ) {

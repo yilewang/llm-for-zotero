@@ -386,7 +386,10 @@ export async function touchClaudeConversationWithinWriteLock(
     paperItemID: summary.paperItemID,
     createdAt: summary.createdAt,
     updatedAt: updates.updatedAt || Date.now(),
-    title: hasOwn("title") ? updates.title || undefined : summary.title,
+    // An absent title keeps the stored one. `summary.title` is not passed
+    // back: for a chat with no title of its own it is the first user
+    // message, which must not become the stored title.
+    title: updates.title || undefined,
     providerSessionId: hasOwn("providerSessionId")
       ? updates.providerSessionId || undefined
       : summary.providerSessionId,

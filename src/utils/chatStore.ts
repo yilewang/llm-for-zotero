@@ -4226,6 +4226,31 @@ export async function setPaperConversationTitle(
   notifyConversationCatalogChanged("renamed", normalizedKey);
 }
 
+/**
+ * Whether the conversation has a title of its own (a generated or typed
+ * one). Without one, the catalog shows the first user message instead.
+ */
+export async function hasStoredConversationTitle(
+  conversationKey: number,
+): Promise<boolean> {
+  const normalizedKey = normalizeConversationKey(conversationKey);
+  if (!normalizedKey || !isUpstreamStoreConversationKey(normalizedKey)) {
+    return false;
+  }
+  const catalogTable = isUpstreamPaperConversationKey(normalizedKey)
+    ? PAPER_CONVERSATIONS_TABLE
+    : GLOBAL_CONVERSATIONS_TABLE;
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT 1 AS found
+     FROM ${catalogTable}
+     WHERE conversation_key = ?
+       AND TRIM(COALESCE(title, '')) <> ''
+     LIMIT 1`,
+    [normalizedKey],
+  )) as unknown[] | undefined;
+  return Boolean(rows?.length);
+}
+
 export async function clearConversationTitle(
   conversationKey: number,
   identity?: {

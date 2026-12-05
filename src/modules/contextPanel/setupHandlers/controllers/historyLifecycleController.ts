@@ -174,6 +174,7 @@ import {
 import { installSidebarModeSwitch } from "../../sidebarModeSwitch";
 import { endInlineEdit } from "../../inlineEditState";
 import { subscribeConversationCatalogChanges } from "../../../../core/conversations/conversationCatalogEvents";
+import { didConversationTitleJustArrive } from "../../conversationAutoTitle";
 import {
   createCatalogReloadScheduler,
   watchChatPanelShown,
@@ -1544,6 +1545,9 @@ export function createHistoryLifecycleController(
         );
         const displayTitle = formatHistoryRowDisplayTitle(entry.title);
         titleSpan.title = entry.title;
+        if (didConversationTitleJustArrive(entry.conversationKey)) {
+          titleSpan.classList.add("llm-chat-title-arrived");
+        }
         const searchResult = searchResultsByKey.get(entry.conversationKey);
         if (searchResult?.titleRanges.length) {
           appendHistorySearchHighlightedText(
@@ -3808,7 +3812,7 @@ export function createHistoryLifecycleController(
    * A fresh chat that starts with `messages` (Inline Ask's Continue in
    * sidebar, a side chat's Continue as main chat): the draft the panel's own
    * new-chat action would pick (an empty draft of the paper or library, or a
-   * new one) gets the messages and a title before the panel opens it, so it
+   * new one) gets the messages before the panel opens it, so it
    * is never an empty draft. Like a fork, the rows are written first and the
    * switch loads them. With `forkSourceConversationKey`, the chat records a
    * fork link to that chat, anchored after the last seeded answer.
@@ -3818,7 +3822,6 @@ export function createHistoryLifecycleController(
     /** The paper the messages are about; another paper is refused. */
     paperItemID?: number;
     messages: StoredChatMessage[];
-    titleSeed: string;
     forkSourceConversationKey?: number;
   }): Promise<
     | { ok: true; conversationKey: number; system: ConversationSystem }
@@ -3894,16 +3897,8 @@ export function createHistoryLifecycleController(
             userTimestamp,
             assistantTimestamp,
           }),
-        setTitle: (title) =>
-          conversationRepository.touchCatalogTitle({
-            system,
-            kind: params.kind,
-            conversationKey,
-            title,
-          }),
       },
       params.messages,
-      params.titleSeed,
       (message, detail) =>
         appLogger.warn(message, { conversationKey, error: detail }),
     );

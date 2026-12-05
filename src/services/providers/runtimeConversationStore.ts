@@ -1069,6 +1069,26 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     notifyConversationCatalogChanged("renamed", normalizedKey);
   }
 
+  /**
+   * Whether the conversation has a title of its own (a generated or typed
+   * one). Without one, the catalog shows the first user message instead.
+   */
+  async function hasStoredConversationTitle(
+    conversationKey: number,
+  ): Promise<boolean> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return false;
+    const rows = (await Zotero.DB.queryAsync(
+      `SELECT 1 AS found
+     FROM ${tables.catalog}
+     WHERE conversation_key = ?
+       AND TRIM(COALESCE(title, '')) <> ''
+     LIMIT 1`,
+      [normalizedKey],
+    )) as unknown[] | undefined;
+    return Boolean(rows?.length);
+  }
+
   async function clearConversationSessionMetadata(
     conversationKey: number,
     expectedProviderSessionId?: string,
@@ -3094,6 +3114,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     createGlobalConversation,
     createPaperConversation,
     touchConversationTitle,
+    hasStoredConversationTitle,
     clearConversationSessionMetadata,
     setConversationTitle,
     deleteConversation,

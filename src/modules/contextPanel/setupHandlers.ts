@@ -166,7 +166,6 @@ import {
   addAutoLockedGlobalConversationKey,
   removeAutoLockedGlobalConversationKey,
   isAutoLockedGlobalConversation,
-  getConversationWriteGeneration,
 } from "./state";
 import { paperTextStore } from "../../services/paperContent/paperTextStore";
 import {
@@ -264,7 +263,6 @@ import {
 import {
   buildSeededConversationHandover,
   buildSeededConversationMessages,
-  buildSeededConversationTitleSeed,
   normalizeSeededTurns,
   seededConversationNeedsHandover,
   seedConversationRefusal,
@@ -361,10 +359,6 @@ import {
 } from "../../services/attachmentStorage";
 import { conversationRepository } from "../../core/conversations/repository";
 import {
-  touchPaperConversationTitle,
-  touchGlobalConversationTitle,
-} from "../../utils/chatStore";
-import {
   ATTACHMENT_GC_MIN_AGE_MS,
   collectAndDeleteUnreferencedBlobs,
 } from "../../utils/attachmentRefStore";
@@ -452,7 +446,6 @@ import {
   isScreenshotUnsupportedModel,
   getModelPdfSupport,
 } from "./setupHandlers/controllers/modelReasoningController";
-import { normalizeConversationTitleSeed } from "./setupHandlers/controllers/conversationHistoryController";
 import { createHistorySearchDocument } from "./setupHandlers/controllers/historySearchController";
 import {
   createWebChatModeController,
@@ -594,30 +587,12 @@ import {
   retainClaudeRuntimeForBody,
   releaseClaudeRuntimeForBody,
 } from "../../claudeCode/runtimeRetention";
-import { touchClaudeConversationTitle } from "../../claudeCode/store";
-import { antigravityConversationStore } from "../../antigravity/store";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
-import { touchCodexConversationTitle } from "../../codexAppServer/store";
 import { installChatShellResizeBehavior } from "./chatShellResize";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
 } from "./setupHandlers/controllers/codexDirectModelReasoningController";
-
-/** Where each runtime's conversation title is stamped on its first send. */
-const RUNTIME_CONVERSATION_TITLE_TOUCHERS: Record<
-  RuntimeConversationSystem,
-  (conversationKey: number, title: string, generation?: number) => Promise<void>
-> = {
-  claude_code: touchClaudeConversationTitle,
-  codex: touchCodexConversationTitle,
-  antigravity: (conversationKey, title, generation) =>
-    antigravityConversationStore.touchConversationTitle(
-      conversationKey,
-      title,
-      generation,
-    ),
-};
 
 type ActionMenuTrigger = "/" | "$";
 type ActiveActionToken = PaperSearchSlashToken & {
@@ -7866,7 +7841,6 @@ export function setupHandlers(
             { ...input, turns },
             Date.now(),
           ),
-          titleSeed: buildSeededConversationTitleSeed(turns),
           forkSourceConversationKey: input.forkSourceConversationKey,
         },
       );
@@ -8810,13 +8784,7 @@ export function setupHandlers(
         conversationKey,
         storageSystem: system,
       }),
-    normalizeConversationTitleSeed,
     getConversationKey,
-    getConversationWriteGeneration,
-    touchRuntimeConversationTitle: (system, key, title, generation) =>
-      RUNTIME_CONVERSATION_TITLE_TOUCHERS[system](key, title, generation),
-    touchGlobalConversationTitle,
-    touchPaperConversationTitle,
     getSelectedProfile,
     getCurrentModelName: () => getSelectedModelInfo().currentModel,
     isScreenshotUnsupportedModel,

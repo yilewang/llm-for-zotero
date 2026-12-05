@@ -9,6 +9,7 @@ import {
   ensureClaudeGlobalConversation,
   ensureClaudePaperConversation,
   getClaudeConversationSummary,
+  hasClaudeStoredConversationTitle,
   loadClaudeConversation,
   loadClaudeConversationTexts,
   listAllClaudePaperConversationsByLibrary,
@@ -31,6 +32,7 @@ import {
   forkCodexConversationMessages,
   getLatestCodexForkableAssistantTimestamp,
   getCodexConversationSummary,
+  hasCodexStoredConversationTitle,
   loadCodexConversation,
   loadCodexConversationTexts,
   listAllCodexPaperConversationsByLibrary,
@@ -72,6 +74,7 @@ import {
   forkUpstreamConversationMessages,
   getGlobalConversation,
   getPaperConversation,
+  hasStoredConversationTitle,
   loadConversation as loadUpstreamConversation,
   loadConversationTexts as loadUpstreamConversationTexts,
   listAllPaperConversationsByLibrary,
@@ -633,11 +636,15 @@ type ConversationStoreAdapter = {
     conversationKey: number,
     identity: CatalogTitleIdentity,
   ): Promise<void>;
+  /** Writes the title only while the row has no title of its own. */
   touchCatalogTitle(
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
     title: string,
+    expectedGeneration?: number,
   ): Promise<void>;
+  /** Whether the row has a title of its own, not the first-message one. */
+  hasStoredCatalogTitle(conversationKey: number): Promise<boolean>;
   touchEmptyCatalogActivity(
     target: ConversationCatalogMutationTarget,
     conversationKey: number,
@@ -836,12 +843,24 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
     await clearConversationTitle(conversationKey, identity);
   },
 
-  async touchCatalogTitle(conversationKey, kind, title) {
+  async touchCatalogTitle(conversationKey, kind, title, expectedGeneration) {
     if (kind === "paper" || isUpstreamPaperConversationKey(conversationKey)) {
-      await touchPaperConversationTitle(conversationKey, title);
+      await touchPaperConversationTitle(
+        conversationKey,
+        title,
+        expectedGeneration,
+      );
       return;
     }
-    await touchGlobalConversationTitle(conversationKey, title);
+    await touchGlobalConversationTitle(
+      conversationKey,
+      title,
+      expectedGeneration,
+    );
+  },
+
+  hasStoredCatalogTitle(conversationKey) {
+    return hasStoredConversationTitle(conversationKey);
   },
 
   async touchEmptyCatalogActivity(
@@ -919,6 +938,7 @@ type RuntimeStoreFunctions = {
   countConversations: typeof countClaudeConversations;
   setConversationTitle: typeof setClaudeConversationTitle;
   touchConversationTitle: typeof touchClaudeConversationTitle;
+  hasStoredConversationTitle: typeof hasClaudeStoredConversationTitle;
   upsertSummary: typeof upsertClaudeConversationSummary;
   deleteConversation: typeof deleteClaudeConversation;
   deleteConversationLocalRows: typeof deleteClaudeConversationLocalRows;
@@ -1072,11 +1092,16 @@ function createRuntimeStoreAdapter(
       await store.setConversationTitle(conversationKey, "", identity);
     },
 
-    async touchCatalogTitle(conversationKey, _kind, title) {
-      const existing = await store.getSummary(conversationKey);
-      if (!existing?.title?.trim()) {
-        await store.touchConversationTitle(conversationKey, title);
-      }
+    async touchCatalogTitle(conversationKey, _kind, title, expectedGeneration) {
+      await store.touchConversationTitle(
+        conversationKey,
+        title,
+        expectedGeneration,
+      );
+    },
+
+    hasStoredCatalogTitle(conversationKey) {
+      return store.hasStoredConversationTitle(conversationKey);
     },
 
     async touchEmptyCatalogActivity(
@@ -1142,6 +1167,7 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     countConversations: countClaudeConversations,
     setConversationTitle: setClaudeConversationTitle,
     touchConversationTitle: touchClaudeConversationTitle,
+    hasStoredConversationTitle: hasClaudeStoredConversationTitle,
     upsertSummary: upsertClaudeConversationSummary,
     deleteConversation: deleteClaudeConversation,
     deleteConversationLocalRows: deleteClaudeConversationLocalRows,
@@ -1175,6 +1201,7 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     countConversations: countCodexConversations,
     setConversationTitle: setCodexConversationTitle,
     touchConversationTitle: touchCodexConversationTitle,
+    hasStoredConversationTitle: hasCodexStoredConversationTitle,
     upsertSummary: upsertCodexConversationSummary,
     deleteConversation: deleteCodexConversation,
     deleteConversationLocalRows: deleteCodexConversationLocalRows,
@@ -1230,6 +1257,8 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
     countConversations: antigravityConversationStore.countConversations,
     setConversationTitle: antigravityConversationStore.setConversationTitle,
     touchConversationTitle: antigravityConversationStore.touchConversationTitle,
+    hasStoredConversationTitle:
+      antigravityConversationStore.hasStoredConversationTitle,
     upsertSummary: antigravityConversationStore.upsertSummary,
     deleteConversation: antigravityConversationStore.deleteConversation,
     deleteConversationLocalRows:
@@ -1733,7 +1762,20 @@ export const conversationRepository = {
       conversationKey,
       target.kind,
       target.title,
+      target.expectedGeneration,
     );
+  },
+
+  /**
+   * Whether the conversation has a title of its own (generated, seeded or
+   * typed). Without one, its catalog title is the first user message.
+   */
+  async hasStoredCatalogTitle(
+    target: ConversationMessageTarget,
+  ): Promise<boolean> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return false;
+    return storeFor(target.system).hasStoredCatalogTitle(conversationKey);
   },
 
   async touchEmptyCatalogActivity(

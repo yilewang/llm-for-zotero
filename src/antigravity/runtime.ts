@@ -447,7 +447,6 @@ async function rememberAntigravitySession(
       paperItemID: summary.paperItemID,
       createdAt: summary.createdAt,
       updatedAt: Date.now(),
-      title: summary.title,
       providerSessionId: sessionId,
       cwd,
       model: summary.model,

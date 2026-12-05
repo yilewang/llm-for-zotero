@@ -35,9 +35,11 @@ import {
 } from "./modules/keyboardShortcuts";
 import { zoteroChangeDispatcher } from "./services/zoteroChangeDispatcher";
 import { startLibraryBriefingWatcher } from "./services/memory/libraryBriefingUpdater";
+import { startConversationAutoTitle } from "./modules/contextPanel/conversationAutoTitle";
 
 /** Stops the library briefing watcher (see libraryBriefingUpdater.ts). */
 let stopLibraryBriefingWatcher: (() => void) | null = null;
+let stopConversationAutoTitle: (() => void) | null = null;
 import { registerZoteroItemContextMenu } from "./modules/contextPanel/zoteroItemContextMenu";
 import { initChatStore } from "./utils/chatStore";
 import { initUsageStore } from "./utils/usageStore";
@@ -566,6 +568,7 @@ async function runStartupSequence(): Promise<void> {
 
   zoteroChangeDispatcher.registerNativeObserver();
   stopLibraryBriefingWatcher = startLibraryBriefingWatcher();
+  stopConversationAutoTitle = startConversationAutoTitle();
 
   try {
     await measureStartupPhase("startup preference migrations", () => {
@@ -835,6 +838,8 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("Zotero change dispatcher", async () => {
     stopLibraryBriefingWatcher?.();
     stopLibraryBriefingWatcher = null;
+    stopConversationAutoTitle?.();
+    stopConversationAutoTitle = null;
     zoteroChangeDispatcher.unregisterNativeObserver();
     await zoteroChangeDispatcher.flush();
   });
