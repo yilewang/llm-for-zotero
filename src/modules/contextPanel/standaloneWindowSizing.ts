@@ -211,10 +211,15 @@ export function installStandaloneColumnResizeBehavior(
       controls &&
       sidebarPanel.parentElement?.dataset.sidebarState === "expanded"
     ) {
-      effectiveMinWidth = Math.max(
-        minWidth,
-        Math.ceil(controls.getBoundingClientRect().width),
-      );
+      // The controls stretch across the header, so read their natural
+      // width with the stretch turned off for the measurement.
+      const { flex, width } = controls.style;
+      controls.style.flex = "none";
+      controls.style.width = "max-content";
+      const naturalWidth = controls.getBoundingClientRect().width;
+      controls.style.flex = flex;
+      controls.style.width = width;
+      effectiveMinWidth = Math.max(minWidth, Math.ceil(naturalWidth));
     }
     // Negative: room the window is about to gain (a pending resize).
     const reservedWidth = finiteNumber(options.getReservedWidth?.()) ?? 0;
@@ -388,8 +393,10 @@ export function installStandaloneColumnResizeBehavior(
     options.minimumWidthElement && ResizeObserverCtor
       ? new ResizeObserverCtor(renderPreferredWidth)
       : null;
-  if (options.minimumWidthElement)
-    widthObserver?.observe(options.minimumWidthElement);
+  // The controls stretch with the pane; their own items change size only
+  // with the font, so those are what to watch.
+  for (const item of Array.from(options.minimumWidthElement?.children || []))
+    widthObserver?.observe(item);
   renderPreferredWidth();
   separator.addEventListener("mousedown", onMouseDown);
   separator.addEventListener("keydown", onKeyDown);

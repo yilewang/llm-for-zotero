@@ -2872,7 +2872,7 @@
   display: none;
 }
 
-/* The controls sit on the sidebar side of the divider. Their intrinsic
+/* The controls sit on the sidebar side of the divider. Their natural
  * width is also the smallest width the drawer can be resized to. */
 .llm-standalone-sidebar-header {
   display: flex;
@@ -2892,15 +2892,16 @@
   --llm-standalone-chrome-gap: 4px;
   display: flex;
   align-items: center;
-  flex: none;
-  width: max-content;
+  flex: 1 1 auto;
+  min-width: max-content;
   gap: 6px;
-  padding: 0 12px 0 8px;
+  padding: 0 8px;
   box-sizing: border-box;
 }
-.llm-standalone-sidebar-header-controls > .llm-standalone-tab-group {
-  flex: none;
-  max-width: none;
+/* The window buttons stay at the left; the collapse toggle stands at the
+ * right, next to the divider. */
+.llm-standalone-sidebar-header-controls > .llm-standalone-nav-toggle {
+  margin-inline-start: auto;
 }
 
 .llm-standalone-primary-nav {
