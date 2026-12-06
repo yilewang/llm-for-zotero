@@ -118,7 +118,6 @@ function createNavRow(
 export function createStandaloneSidebarView(
   doc: Document,
   translate: (value: string) => string,
-  modeSwitch: HTMLElement | null,
 ): StandaloneSidebarView {
   const root = createHtmlElement(doc, "aside", "llm-standalone-sidebar");
   root.setAttribute("aria-label", translate("Standalone navigation"));
@@ -142,7 +141,6 @@ export function createStandaloneSidebarView(
     "llm-standalone-sidebar-header-controls",
   );
   headerControls.append(windowButtons, toggleButton);
-  if (modeSwitch) headerControls.append(modeSwitch);
   header.append(headerControls);
 
   const primaryNavigation = createHtmlElement(

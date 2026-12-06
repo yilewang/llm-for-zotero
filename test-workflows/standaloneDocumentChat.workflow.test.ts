@@ -183,6 +183,22 @@ describe("workflow: standalone document chat", function () {
       0.5,
       diagnosticsMessage(expanded),
     );
+    assert.isAtMost(
+      expanded.alignment?.titleCenterDeltaPx ?? Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(expanded),
+    );
+    assert.isAtMost(
+      expanded.alignment?.toolbarControlCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(expanded),
+    );
+    assert.isAtMost(
+      expanded.alignment?.titleTextCenterDeltaPx ?? Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(expanded),
+    );
     const collapsedSidebar = await api.toggleStandaloneSidebar();
     assert.equal(
       collapsedSidebar.sidebarState,

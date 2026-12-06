@@ -42,8 +42,10 @@ describe("workflow: standalone Task progress alignment", function () {
     }
   });
 
-  // The unified toolbar aligns with the sidebar header. Task progress is
-  // the first row below it, both on the start page and with messages.
+  // In the standalone window the chat's header rows line up with the History
+  // pane's rows: the title row with New chat, and the Task progress row with
+  // Search history. The start page hides the chat's header; once a chat has
+  // turns the header shows, so each state is read on its own.
   describe("workflow: standalone Task progress lines up with the History pane", function () {
     const states: Array<[tab: "open" | "paper", withTurns: boolean]> = [
       ["open", false],
@@ -105,9 +107,13 @@ describe("workflow: standalone Task progress alignment", function () {
         }, "the Task progress row is down");
         await Zotero.Promise.delay(100);
 
-        const newChat = doc
-          .querySelector(".llm-standalone-nav-new-chat")!
-          .getBoundingClientRect();
+        const [newChat, search] = (
+          Array.from(
+            doc.querySelectorAll(".llm-standalone-primary-nav button"),
+          ) as HTMLElement[]
+        )
+          .filter((button) => button.getBoundingClientRect().height > 0)
+          .map((button) => button.getBoundingClientRect());
         const title = doc
           .querySelector(
             ".llm-standalone-content-wrapper > .llm-standalone-content-title",
@@ -120,19 +126,15 @@ describe("workflow: standalone Task progress alignment", function () {
 
         assert.closeTo(
           mid(title),
-          mid(
-            doc
-              .querySelector(".llm-standalone-sidebar-header")!
-              .getBoundingClientRect(),
-          ),
+          mid(newChat),
           0.5,
-          "the toolbar aligns with the sidebar header",
+          "the title row is centred on New chat",
         );
         assert.closeTo(
           mid(row),
-          mid(newChat),
+          mid(search),
           0.5,
-          "the Task progress row is centred on New chat",
+          "the Task progress row is centred on Search history",
         );
       });
     }
@@ -278,21 +280,25 @@ describe("workflow: standalone Task progress alignment", function () {
           "the chat's title buttons are centred in its title row",
         );
       }
-      assert.isAtLeast(
-        label.top,
-        title.bottom - 0.5,
-        "the panel title starts below the toolbar",
+      // The side panel's Task progress title sits on the chat's title row,
+      // and its questions start where that row ends.
+      assert.closeTo(
+        mid(label),
+        mid(buttons[0]),
+        0.5,
+        "the Task progress title is centred on the chat's title buttons",
       );
       assert.closeTo(
         mid(back),
-        mid(label),
+        mid(buttons[0]),
         0.5,
-        "the back button aligns with the panel title",
+        "|← is centred on the chat's title buttons",
       );
-      assert.isAtLeast(
+      assert.closeTo(
         question.top,
-        label.bottom - 0.5,
-        "the questions start below the panel title",
+        title.bottom,
+        0.5,
+        "the first question starts where the chat's title row ends",
       );
     });
   });

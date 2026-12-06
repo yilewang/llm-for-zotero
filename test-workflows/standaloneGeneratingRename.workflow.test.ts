@@ -157,7 +157,7 @@ describe("workflow: standalone sidebar rename while generating", function () {
     }
     assert.equal(titleAfter, TITLE_AFTER_REPLY);
     const heading = doc.querySelector<HTMLElement>(
-      ".llm-standalone-tab-row .llm-standalone-content-title-text",
+      ".llm-standalone-content-wrapper > .llm-standalone-content-title .llm-standalone-content-title-text",
     )!;
     await waitFor(
       () => heading.textContent === TITLE_AFTER_REPLY,

@@ -207,10 +207,11 @@ describe("workflow: standalone responsive chrome", function () {
     await sampling;
     assert.equal(sidebar.getAttribute("data-sidebar-state"), "collapsed");
     assert.equal(sidebar.getBoundingClientRect().width, 0);
-    const modeSwitch = sidebar.querySelector<HTMLElement>(
-      "#llm-standalone-mode-switch",
+    // The mode switch lives in the chat's top row, so it stays in view.
+    const modeSwitch = win.document.querySelector<HTMLElement>(
+      ".llm-standalone-tab-row > #llm-standalone-mode-switch",
     )!;
-    assert.equal(win.getComputedStyle(modeSwitch)?.visibility, "hidden");
+    assert.equal(win.getComputedStyle(modeSwitch)?.visibility, "visible");
     assert.isTrue(
       widths.some((width) => width > 1 && width < before - 10),
       `Expected intermediate collapse frames: ${JSON.stringify(widths)}`,
@@ -411,16 +412,24 @@ describe("workflow: standalone responsive chrome", function () {
     }
   });
 
-  it("hides the mode switch with history and restores the sidebar after dragging it closed", async function () {
+  it("keeps the mode switch centred in the top row and restores the sidebar after dragging it closed", async function () {
     const doc = win.document;
     const root = doc.querySelector<HTMLElement>(
       "#llmforzotero-standalone-chat-root",
     )!;
+    // Top row: the mode switch at the centre. Second row: the chat's title
+    // at the left, its actions at the right.
     const bar = root.querySelector<HTMLElement>(".llm-standalone-tab-row")!;
-    const title = bar.querySelector<HTMLElement>(
+    const titleRow = root.querySelector<HTMLElement>(
+      ".llm-standalone-content-wrapper > .llm-standalone-content-title",
+    )!;
+    assert.equal(bar.nextElementSibling, titleRow);
+    const title = titleRow.querySelector<HTMLElement>(
       ".llm-standalone-content-title-text",
     )!;
-    const more = bar.querySelector<HTMLButtonElement>(".llm-standalone-more")!;
+    const more = titleRow.querySelector<HTMLButtonElement>(
+      ".llm-standalone-more",
+    )!;
     const menu = root.querySelector<HTMLElement>(".llm-standalone-more-menu")!;
     await api.clickStandaloneTab("paper");
     assert.equal(title.textContent, "Responsive chrome");
@@ -451,23 +460,38 @@ describe("workflow: standalone responsive chrome", function () {
     checkTabLabels("paper");
     await api.resizeStandaloneWindow(1100, 650);
     assert.isAbove(title.getBoundingClientRect().width, 0);
-    assert.equal(
-      group.parentElement?.parentElement,
-      root.querySelector(".llm-standalone-sidebar-header"),
+    assert.equal(group.parentElement, bar);
+    const wrapper = root
+      .querySelector(".llm-standalone-content-wrapper")!
+      .getBoundingClientRect();
+    const centred = group.getBoundingClientRect();
+    assert.closeTo(
+      (centred.left + centred.right) / 2,
+      (wrapper.left + wrapper.right) / 2,
+      1,
+      "the switch sits at the centre of the chat's top row",
     );
     const checkSidebarLabelsFit = () => {
       const bounds = group.getBoundingClientRect();
-      const nav = root
-        .querySelector(".llm-standalone-nav-toggle")!
-        .getBoundingClientRect();
+      const row = bar.getBoundingClientRect();
       const split = divider.getBoundingClientRect();
       assert.closeTo(
-        nav.top + nav.height / 2,
+        row.top + row.height / 2,
         bounds.top + bounds.height / 2,
         0.5,
       );
-      assert.isAtMost(nav.right, bounds.left);
-      assert.isAtMost(bounds.right, split.left + 0.5);
+      assert.isAtLeast(bounds.left, split.right - 0.5);
+      assert.isAtMost(
+        bounds.right,
+        root
+          .querySelector(".llm-standalone-tab-row-trailing")!
+          .getBoundingClientRect().left + 0.5,
+      );
+      assert.isAtLeast(
+        titleRow.getBoundingClientRect().top,
+        row.bottom - 0.5,
+        "the title row sits under the top row",
+      );
       if (title.hidden) {
         assert.isEmpty(
           title.textContent,
@@ -488,7 +512,7 @@ describe("workflow: standalone responsive chrome", function () {
         const text = range.getBoundingClientRect();
         const cell = button.getBoundingClientRect();
         assert.equal(range.getClientRects()?.length, 1, label);
-        // Keep the segmented control's horizontal padding after moving it into the sidebar.
+        // Keep the segmented control's horizontal padding.
         assert.isAtLeast(text.left - cell.left, 9.5, label);
         assert.isAtLeast(cell.right - text.right, 9.5, label);
         assert.isAtMost(cell.right, group.getBoundingClientRect().right, label);
@@ -532,17 +556,19 @@ describe("workflow: standalone responsive chrome", function () {
     const checkClosed = () => {
       assert.equal(sidebar.dataset.sidebarState, "collapsed");
       assert.isTrue(panel.inert);
-      assert.isFalse(bar.contains(group));
+      assert.isTrue(bar.contains(group));
       assert.isTrue(bar.contains(toggle));
+      const nav = toggle.getBoundingClientRect();
+      assert.isAtMost(nav.right, group.getBoundingClientRect().left);
       assert.equal(toggle.getAttribute("aria-expanded"), "false");
     };
 
     await api.toggleStandaloneSidebar();
     checkClosed();
-    assert.equal(win.getComputedStyle(group)?.visibility, "hidden");
+    assert.equal(win.getComputedStyle(group)?.visibility, "visible");
     checkTabLabels("open");
     await api.hoverStandaloneSidebarToggle();
-    assert.isTrue(panel.contains(group));
+    assert.isFalse(panel.contains(group));
     assert.isFalse(panel.inert);
     for (const tab of Array.from(
       group.querySelectorAll(".llm-standalone-tab"),
@@ -613,16 +639,13 @@ describe("workflow: standalone responsive chrome", function () {
     divider.dispatchEvent(
       new (win as any).MouseEvent("dblclick", { bubbles: true }),
     );
-    assert.equal(
-      group.parentElement?.parentElement,
-      root.querySelector(".llm-standalone-sidebar-header"),
-    );
+    assert.equal(group.parentElement, bar);
     await api.clickStandaloneTab("paper");
     checkTabLabels("paper");
-    const checkRow = (width: number, scale: number) => {
-      const bounds = bar.getBoundingClientRect();
+    const checkRow = (row: HTMLElement, width: number, scale: number) => {
+      const bounds = row.getBoundingClientRect();
       const controls = (
-        Array.from(bar.querySelectorAll("button")) as HTMLElement[]
+        Array.from(row.querySelectorAll("button")) as HTMLElement[]
       )
         .map((b) => b.getBoundingClientRect())
         .filter((r) => r.width > 0);
@@ -637,21 +660,27 @@ describe("workflow: standalone responsive chrome", function () {
         assert.closeTo(r.top + r.height / 2, bounds.top + bounds.height / 2, 1);
         previous = r.right;
       }
-      assert.equal(bar.nextElementSibling?.className, "llm-standalone-content");
     };
     for (const scale of [1, 1.8]) {
       root.style.setProperty("--llm-font-scale", String(scale));
       for (const width of [1000, 700, 550, 500]) {
         await api.resizeStandaloneWindow(width, 650);
-        checkRow(width, scale);
+        checkRow(bar, width, scale);
+        checkRow(titleRow, width, scale);
+        assert.equal(
+          titleRow.nextElementSibling?.className,
+          "llm-standalone-content",
+        );
         more.click();
-        const exportButton = bar.querySelector(".llm-standalone-icon-export")!;
+        const exportButton = titleRow.querySelector(
+          ".llm-standalone-icon-export",
+        )!;
         assert.equal(
           Boolean(menu.querySelector('[data-action="export"]')),
           !exportButton.getBoundingClientRect().width,
         );
         assert.isOk(menu.querySelector('[data-action="delete"]'));
-        assert.isNull(bar.querySelector(".llm-standalone-icon-clear"));
+        assert.isNull(titleRow.querySelector(".llm-standalone-icon-clear"));
         doc.dispatchEvent(
           new (win as any).KeyboardEvent("keydown", {
             key: "Escape",

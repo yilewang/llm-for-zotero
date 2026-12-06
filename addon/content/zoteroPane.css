@@ -4820,42 +4820,58 @@
   min-width: 0;
 }
 
-/* The main window puts its mode, title and conversation actions on one
- * centreline. The available space belongs to the window drag area. */
-.llm-standalone-tab-row.llm-standalone-content-title {
-  box-shadow: none;
-  justify-content: flex-start;
-  gap: calc(4px + var(--llm-standalone-chrome-gap));
-  height: var(--llm-standalone-toolbar-row-height);
-  min-height: var(--llm-standalone-toolbar-row-height);
-  padding: 6px 12px;
+/* The main window's top row: the Paper chat | Library chat switch at the
+ * centre, the window controls (History pane closed) at the left and the
+ * side panel toggle at the right. Center when there is room; reserve the
+ * controls' actual width before giving spare space to the empty tracks. */
+.llm-standalone-tab-row.llm-standalone-mode-row {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) max-content minmax(
+      max-content,
+      1fr
+    );
 }
-.llm-standalone-content-title > .llm-standalone-tab-row-leading {
-  flex: none;
+.llm-standalone-mode-row > .llm-standalone-tab-row-leading {
+  grid-column: 1;
+  justify-self: start;
 }
-.llm-standalone-tab-row-leading:empty {
-  display: none;
+.llm-standalone-mode-row > .llm-standalone-tab-group {
+  grid-column: 2;
+  justify-self: center;
 }
-.llm-standalone-tab-row .llm-standalone-content-title-text {
-  flex: 0 1 auto;
-}
-.llm-standalone-tab-row .llm-standalone-tab-row-trailing {
-  flex: none;
-  margin-inline-start: auto;
-}
-.llm-standalone-content-title-actions {
-  border-inline-end: 1px solid var(--stroke-secondary);
-  padding-inline-end: var(--llm-standalone-chrome-gap);
+.llm-standalone-mode-row > .llm-standalone-tab-row-trailing {
+  grid-column: 3;
+  justify-self: end;
 }
 .llm-standalone-tab-row-leading:has(.llm-standalone-nav-toggle) {
   border-inline-end: 1px solid var(--stroke-secondary);
   padding-inline-end: var(--llm-standalone-chrome-gap);
 }
-.llm-standalone-tab-row [hidden] {
+
+/* The main window's second row: the chat's title, then its actions. The
+   chat runs up under the lower part of the row, with no rule between them,
+   and starts exactly at the lower edge of the title buttons' box, so chat
+   text never runs into a button's hover fill. The row paints above the chat
+   and the task-progress card (z-index 8), so the chat never cuts off a
+   button's lower edge; only the row's own controls take clicks, and the
+   strip between them belongs to the chat. */
+.llm-standalone-content-wrapper > .llm-standalone-content-title {
+  position: relative;
+  z-index: 9;
+  margin-bottom: -5px;
+  box-shadow: none;
+  pointer-events: none;
+}
+.llm-standalone-content-wrapper > .llm-standalone-content-title > * {
+  pointer-events: auto;
+}
+.llm-standalone-content-wrapper > .llm-standalone-content-title [hidden] {
   display: none;
 }
-.llm-standalone-tab-row > .llm-standalone-title-icon:not([hidden]) {
+.llm-standalone-content-title > .llm-standalone-title-icon:not([hidden]) {
   display: block;
+  flex: none;
+  margin-inline-end: -6px;
   color: var(--fill-secondary);
 }
 .llm-standalone-more-title {
@@ -5291,6 +5307,11 @@
      wrapper clips, so the panel need not. */
   --llm-shell-overhang: var(--llm-standalone-box-edge);
   overflow: visible;
+}
+
+/* Title row: the chat's title starts on L and its last action ends on R. */
+.llm-standalone-content-wrapper > .llm-standalone-content-title {
+  padding-inline: var(--llm-standalone-text-edge);
 }
 
 /* The answer column always keeps the B–L gutter on the left, whether or
@@ -19577,24 +19598,18 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   margin-top: -8px;
 }
 
-/* The main window's first task row aligns with New chat in the sidebar.
- * A chat with turns starts 5px higher than the start page. Other windows
- * and side chats retain their own inset. */
-.llm-standalone-tab-row.llm-standalone-content-title + .llm-standalone-content {
-  --llm-task-progress-top: -6px;
-}
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: var(--llm-task-progress-top, 1px);
+  margin-top: 1px;
 }
 
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: calc(var(--llm-task-progress-top, 1px) + 5px);
+  margin-top: 6px;
 }
 
 :root:not([data-llm-pane-view="stacked"])

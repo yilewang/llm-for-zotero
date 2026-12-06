@@ -3869,6 +3869,15 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
   const tabRow = doc?.querySelector(
     ".llm-standalone-tab-row",
   ) as HTMLElement | null;
+  const newChatAction = doc?.querySelector(
+    '[data-sidebar-action="new-chat"]',
+  ) as HTMLElement | null;
+  const newChatLabel = newChatAction?.querySelector(
+    ".llm-standalone-nav-label",
+  ) as HTMLElement | null;
+  const contentTitleRow = doc?.querySelector(
+    ".llm-standalone-content-wrapper > .llm-standalone-content-title",
+  ) as HTMLElement | null;
   const chatBox = contentArea?.querySelector(
     "#llm-chat-box",
   ) as HTMLElement | null;
@@ -3897,11 +3906,12 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
     return rect.height > 0 ? rect.top + rect.height / 2 : centerY(element);
   };
   const toolbarCenters = [centerY(sidebarHeader), centerY(tabRow)];
-  const titleCenters = [centerY(activeTab), centerY(titleEl)];
+  // The chat's title row lines up with New chat in the History pane.
+  const titleCenters = [centerY(newChatAction), centerY(contentTitleRow)];
   // The header carries no text of its own any more, so the collapse toggle is
   // what has to share a centreline with the tabs beside it.
   const toolbarControlCenters = [centerY(collapseToggle), centerY(activeTab)];
-  const titleTextCenters = [textCenterY(activeTab), textCenterY(titleEl)];
+  const titleTextCenters = [textCenterY(newChatLabel), textCenterY(titleEl)];
   const centerDelta = (centers: Array<number | null>): number | undefined => {
     if (centers.some((value) => value === null)) return undefined;
     return Math.abs((centers[0] as number) - (centers[1] as number));

@@ -1537,7 +1537,7 @@ function openChatWindowInstance(
       // Switch root from row to column
       root.style.flexDirection = "column";
 
-      // The mode switch belongs to the history panel.
+      // The mode switch sits at the centre of the main window's top row.
       const paperTab = doc.createElementNS(
         HTML_NS,
         "button",
@@ -1586,8 +1586,8 @@ function openChatWindowInstance(
       const tabRow = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
       tabRow.className = "llm-standalone-tab-row";
       if (linkedToReader) {
-        tabRow.classList.add("llm-standalone-content-title");
-        tabRow.append(tabRowLeading, tabRowTrailing);
+        tabRow.classList.add("llm-standalone-mode-row");
+        tabRow.append(tabRowLeading, tabGroup, tabRowTrailing);
       } else {
         // A follower's actions sit in the row under this one.
         tabRow.append(tabRowLeading);
@@ -1597,11 +1597,7 @@ function openChatWindowInstance(
       const lowerArea = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
       lowerArea.className = "llm-standalone-lower";
 
-      const sidebarView = createStandaloneSidebarView(
-        doc,
-        t,
-        linkedToReader ? tabGroup : null,
-      );
+      const sidebarView = createStandaloneSidebarView(doc, t);
       // Pinned papers (oldest first), and the papers whose answer finished
       // while another paper was on screen. The list and its actions are set
       // up below, once the paper switch code exists.
@@ -1804,6 +1800,9 @@ function openChatWindowInstance(
       // actions at the right.
       let followerKindRow: HTMLDivElement | null = null;
       let followerActions: HTMLDivElement | null = null;
+      // The main window's second row: the chat's title at the left, its
+      // actions at the right.
+      let contentTitleBar: HTMLDivElement | null = null;
       if (linkedToReader) {
         contentTitleBarSpacer.append(
           iconPin,
@@ -1811,9 +1810,13 @@ function openChatWindowInstance(
           iconExport,
           moreButton,
         );
-        tabRow.insertBefore(titleIcon, tabRowTrailing);
-        tabRow.insertBefore(contentTitleText, tabRowTrailing);
-        tabRowTrailing.append(contentTitleBarSpacer);
+        contentTitleBar = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
+        contentTitleBar.className = "llm-standalone-content-title";
+        contentTitleBar.append(
+          titleIcon,
+          contentTitleText,
+          contentTitleBarSpacer,
+        );
       } else {
         const createFollowerAction = (className: string, label: string) => {
           const button = doc.createElementNS(
@@ -1874,6 +1877,7 @@ function openChatWindowInstance(
       );
 
       contentWrapper.append(tabRow);
+      if (contentTitleBar) contentWrapper.append(contentTitleBar);
       if (followerKindRow) contentWrapper.append(followerKindRow);
       contentWrapper.append(contentArea);
       // A follower has no chat list: its sidebar is never shown.
@@ -2450,9 +2454,10 @@ function openChatWindowInstance(
           contentTitleText.removeAttribute("draggable");
         }
       };
-      if (linkedToReader) {
+      if (linkedToReader && contentTitleBar) {
         installTearOffRegion(sidebarList);
         installTearOffRegion(tabRow);
+        installTearOffRegion(contentTitleBar);
         installTearOffDragSource(
           openTab,
           () => (standaloneMode === "open" ? tearOffIdentityForTitle() : null),
@@ -2461,7 +2466,7 @@ function openChatWindowInstance(
         installTearOffDragSource(
           contentTitleText,
           tearOffIdentityForTitle,
-          tabRow,
+          contentTitleBar,
         );
       }
 
