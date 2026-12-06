@@ -27,6 +27,8 @@ import { latestTaskPaperDecision } from "../../agent/context/taskPaperLedger";
 import { createProviderRequestScope } from "../../utils/providerTransport";
 import { waitForElementGeometrySettled } from "./workflowLayout";
 import { getChatScrollSnapshot } from "./chatScrollSnapshots";
+import { getPendingChatRender } from "./progressiveChatRender";
+import { getEarlierMessagesState } from "./earlierMessages";
 import { exerciseNativeQuestionReview } from "./nativePlanReviewReplay";
 import { exerciseCodexApprovalFailClosed } from "./codexApprovalReplay";
 import { exerciseCodexLivePermissionMode } from "./codexLiveModeReplay";
@@ -11372,6 +11374,97 @@ async function readPanelWholeChatExport(panelId: string) {
   };
 }
 
+async function scrollPanelChatToTop(panelId: string) {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  const item = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(item);
+  const chatBox = panel.body.querySelector(
+    "#llm-chat-box",
+  ) as HTMLDivElement | null;
+  if (!chatBox) throw new Error("The panel has no chat box");
+  const history = () => chatHistory.get(conversationKey) || [];
+  const line = () =>
+    chatBox.querySelector(
+      ":scope > .llm-earlier-messages",
+    ) as HTMLElement | null;
+  const wrappers = () =>
+    Array.from(
+      chatBox.querySelectorAll(
+        ":scope > .llm-message-wrapper[data-message-index]",
+      ),
+    ) as HTMLElement[];
+  const offsetOf = (element: Element) =>
+    element.getBoundingClientRect().top - chatBox.getBoundingClientRect().top;
+  const settle = async () => {
+    for (
+      let waited = 0;
+      waited < 200 && getPendingChatRender(chatBox);
+      waited++
+    ) {
+      await Zotero.Promise.delay(20);
+    }
+  };
+  await settle();
+  const loadedBefore = history().length;
+  chatBox.scrollTop = 0;
+  await settle();
+  const anchor = wrappers()[0];
+  const anchorKey = anchor
+    ? `${anchor.dataset.messageRole}|${anchor.dataset.messageTimestamp}`
+    : "";
+  const anchorTopBefore = anchor ? offsetOf(anchor) : 0;
+  let sawLoadingLine = false;
+  let quiet = 0;
+  for (let waited = 0; waited < 500 && quiet < 25; waited++) {
+    // The scroll event is delivered on a later frame; one more does no harm.
+    if (waited === 2) {
+      const EventCtor = chatBox.ownerDocument?.defaultView?.Event;
+      if (EventCtor) chatBox.dispatchEvent(new EventCtor("scroll"));
+    }
+    const state = getEarlierMessagesState(history());
+    if (state === "loading") {
+      sawLoadingLine = sawLoadingLine || line()?.dataset.state === "loading";
+      quiet = 0;
+    } else {
+      quiet += 1;
+    }
+    await Zotero.Promise.delay(20);
+  }
+  await settle();
+  await Zotero.Promise.delay(100);
+  const anchorAfter = wrappers().find(
+    (wrapper) =>
+      `${wrapper.dataset.messageRole}|${wrapper.dataset.messageTimestamp}` ===
+      anchorKey,
+  );
+  const drawn = wrappers();
+  return {
+    loadedBefore,
+    loadedAfter: history().length,
+    drawnMessages: drawn.length,
+    firstDrawnText: (drawn[0]?.textContent || "").trim().slice(0, 200),
+    sawLoadingLine,
+    lineState: line()?.dataset.state || "",
+    lineText: (line()?.textContent || "").trim(),
+    lineIsFirst: line() !== null && line() === chatBox.firstElementChild,
+    lineRule: (() => {
+      const rule = line()?.querySelector(".llm-earlier-messages-rule");
+      const view = chatBox.ownerDocument?.defaultView;
+      if (!rule || !view) return "";
+      const style = view.getComputedStyle(rule);
+      if (!style) return "";
+      const rect = rule.getBoundingClientRect();
+      return `${Math.round(rect.width)}x${rect.height} ${style.backgroundColor} ${style.display}`;
+    })(),
+    anchorShiftPx: anchorAfter
+      ? Math.round(offsetOf(anchorAfter) - anchorTopBefore)
+      : null,
+    scrollTop: Math.round(chatBox.scrollTop),
+    viewportHeight: chatBox.clientHeight,
+  };
+}
+
 async function seedHistoryConversation(input: {
   system: ConversationSystem;
   kind: "global" | "paper";
@@ -14226,6 +14319,7 @@ export function installWorkflowTestHarness(targetAddon: {
     seedHistoryConversation,
     saveSeededHistoryMessages,
     readPanelWholeChatExport,
+    scrollPanelChatToTop,
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,
     clickPanelHistoryRowWithForcedOpenFailure,

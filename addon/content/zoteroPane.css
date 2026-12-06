@@ -17792,6 +17792,76 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   }
 }
 
+/* The line above the first message of a long conversation: shown while an
+   older window is read, and at the very start once it is reached. Same
+   shape as the compact and fork marker rows. */
+.llm-earlier-messages {
+  width: 100%;
+  padding: 10px 0;
+  display: grid;
+  grid-template-columns: minmax(28px, 1fr) auto minmax(28px, 1fr);
+  align-items: center;
+  gap: 10px;
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-12);
+  font-weight: 600;
+  line-height: 1.3;
+  user-select: none;
+}
+
+/* Older messages are in the store but none is being read: the line keeps
+   its place, so showing it later moves nothing. */
+.llm-earlier-messages[data-state="more"] {
+  visibility: hidden;
+}
+
+/* A faint share of the text colour, which every Zotero theme defines. */
+.llm-earlier-messages-rule {
+  height: 1px;
+  min-width: 28px;
+  background: currentColor;
+  opacity: 0.2;
+}
+
+.llm-earlier-messages-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.llm-earlier-messages-date {
+  font-weight: 400;
+  color: var(--fill-tertiary);
+}
+
+.llm-earlier-messages-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.llm-earlier-messages-dots > span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: llm-chat-latest-pulse 1.2s ease-in-out infinite;
+}
+
+.llm-earlier-messages-dots > span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.llm-earlier-messages-dots > span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-earlier-messages-dots > span {
+    animation: none;
+  }
+}
+
 .llm-message-wrapper.llm-fork-source-marker-wrapper {
   width: 100%;
   align-items: stretch;

@@ -28,6 +28,61 @@ const PREFS = {
 };
 const TOTAL = 450;
 
+/**
+ * Saves a PNG of the sidebar panel the harness renders. Its host sits off
+ * screen, so it is moved into view for the picture and back afterwards.
+ */
+async function shootPanel(name: string): Promise<void> {
+  const docs = [
+    (globalThis as any).document,
+    Zotero.getMainWindow()?.document,
+  ].filter(Boolean);
+  for (const doc of docs) {
+    const hosts = doc.querySelectorAll(".llm-workflow-test-host");
+    const host = hosts[hosts.length - 1];
+    if (!host) continue;
+    const left = host.style.left;
+    host.style.left = "0";
+    host.style.zIndex = "2147483647";
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      await shoot(doc.defaultView, name, { width: 720, height: 960 });
+    } finally {
+      host.style.left = left;
+      host.style.zIndex = "";
+    }
+    return;
+  }
+  throw new Error("No workflow test panel host to picture");
+}
+
+/** Saves a PNG of `win` next to the probe's result file. */
+async function shoot(
+  win: any,
+  name: string,
+  size?: { width: number; height: number },
+): Promise<void> {
+  const width = Math.ceil(size?.width ?? win.innerWidth);
+  const height = Math.ceil(size?.height ?? win.innerHeight);
+  const scale = Number(win.devicePixelRatio) || 1;
+  const canvas = win.document.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "canvas",
+  );
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.drawWindow(win, 0, 0, width, height, "#ffffff");
+  const binary = win.atob(canvas.toDataURL("image/png").split(",")[1] || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  await IOUtils.write(
+    PathUtils.join(Zotero.DataDirectory.dir, `long-conversation-${name}`),
+    bytes,
+  );
+}
+
 describe("probe: a long conversation keeps every message", function () {
   const fixtures: WorkflowTestFixture[] = [];
   const seeded: WorkflowTestSeededHistoryConversation[] = [];
@@ -92,6 +147,7 @@ describe("probe: a long conversation keeps every message", function () {
     assert.equal(state.conversationKind, "global");
 
     const results: Record<string, unknown>[] = [];
+    let windowResult: Record<string, unknown> = {};
     for (const system of SYSTEMS) {
       const stamp = `${Date.now().toString(36)}${system.replace("_", "")}`;
       const firstWord = `firstword${stamp}`;
@@ -149,6 +205,89 @@ describe("probe: a long conversation keeps every message", function () {
       const openMs = Date.now() - openStart;
       const exported = await api.readPanelWholeChatExport(panel.panelId);
 
+      // Scroll to the top three times: 200 more, the last 50, then nothing.
+      // The first read is held back once so the loading line can be seen.
+      let firstScrollTask: ReturnType<WorkflowTestApi["scrollPanelChatToTop"]>;
+      if (system === "upstream") {
+        const db = Zotero.DB;
+        const originalQuery = db.queryAsync;
+        db.queryAsync = async function (
+          this: unknown,
+          sql: string,
+          ...rest: unknown[]
+        ) {
+          if (/< \(\?, \?, \?\)/.test(String(sql))) {
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+          }
+          return originalQuery.call(this, sql, ...rest);
+        };
+        try {
+          firstScrollTask = api.scrollPanelChatToTop(panel.panelId);
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          await shootPanel("sidebar-loading.png");
+          await firstScrollTask;
+        } finally {
+          db.queryAsync = originalQuery;
+        }
+      } else {
+        firstScrollTask = api.scrollPanelChatToTop(panel.panelId);
+      }
+      const firstScroll = await firstScrollTask;
+      const secondScroll = await api.scrollPanelChatToTop(panel.panelId);
+      const thirdScroll = await api.scrollPanelChatToTop(panel.panelId);
+      if (system === "upstream") {
+        await shootPanel("sidebar-start.png");
+        // The other theme than the one this computer is in.
+        const dark = Zotero.getMainWindow().matchMedia(
+          "(prefers-color-scheme: dark)",
+        ).matches;
+        Services.prefs.setIntPref("ui.systemUsesDarkTheme", dark ? 0 : 1);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        await shootPanel("sidebar-start-other-theme.png");
+        Services.prefs.clearUserPref("ui.systemUsesDarkTheme");
+
+        // The separate chat window shares the message list.
+        await api.openStandaloneForItem(paper.parentItemId);
+        await api.clickStandaloneSidebarHistoryRow(chat.conversationKey);
+        let windowBox: any = null;
+        const windows = Services.wm.getEnumerator(null);
+        while (windows.hasMoreElements()) {
+          const win = windows.getNext();
+          if (win === Zotero.getMainWindow()) continue;
+          const box = win.document?.querySelector?.("#llm-chat-box");
+          if (box) windowBox = box;
+        }
+        const windowLine = () =>
+          windowBox?.querySelector(":scope > .llm-earlier-messages");
+        for (let tries = 0; tries < 40 && windowBox && !windowLine(); tries++) {
+          windowBox.scrollTop = 0;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        const windowDrawn = () =>
+          windowBox
+            ? windowBox.querySelectorAll(
+                ":scope > .llm-message-wrapper[data-message-index]",
+              ).length
+            : 0;
+        for (let tries = 0; tries < 40 && windowDrawn() < TOTAL; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        windowResult = {
+          found: Boolean(windowBox),
+          lineText: String(windowLine()?.textContent || ""),
+          drawn: windowBox
+            ? windowBox.querySelectorAll(
+                ":scope > .llm-message-wrapper[data-message-index]",
+              ).length
+            : 0,
+        };
+        if (windowBox) {
+          windowBox.scrollTop = 0;
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          await shoot(windowBox.ownerDocument.defaultView, "window-start.png");
+        }
+      }
+
       const result = {
         system,
         saveMsPerMessage: Number((saveMs / (TOTAL - 2)).toFixed(1)),
@@ -161,13 +300,20 @@ describe("probe: a long conversation keeps every message", function () {
         exportHasLast: exported.text.includes(`${bodyWord} ${TOTAL - 3}`),
         searchFindsFirst: foundKeys.includes(chat.conversationKey),
         earlyAttachmentRecorded: refHashes.includes(hash),
+        firstWord,
+        firstScroll,
+        secondScroll,
+        thirdScroll,
       };
       results.push(result);
     }
     await IOUtils.writeUTF8(
       PathUtils.join(Zotero.DataDirectory.dir, "long-conversation-probe.json"),
-      JSON.stringify(results, null, 2),
+      JSON.stringify({ results, windowResult }, null, 2),
     );
+    assert.isTrue(windowResult.found, "the chat window has a chat box");
+    assert.include(String(windowResult.lineText), "Start of chat");
+    assert.equal(windowResult.drawn, TOTAL, "the window draws the whole chat");
     for (const result of results) {
       const label = JSON.stringify(result);
       assert.equal(result.openedSystem, result.system, label);
@@ -177,6 +323,24 @@ describe("probe: a long conversation keeps every message", function () {
       assert.isTrue(result.exportHasLast, label);
       assert.isTrue(result.searchFindsFirst, label);
       assert.isTrue(result.earlyAttachmentRecorded, label);
+      const [first, second, third] = [
+        result.firstScroll,
+        result.secondScroll,
+        result.thirdScroll,
+      ] as Awaited<ReturnType<WorkflowTestApi["scrollPanelChatToTop"]>>[];
+      assert.equal(first.loadedAfter, 400, label);
+      assert.equal(first.lineState, "more", "the line keeps its place unseen");
+      assert.isAtMost(Math.abs(first.anchorShiftPx ?? 999), 2, label);
+      assert.equal(second.loadedAfter, TOTAL, label);
+      assert.equal(second.lineState, "start", label);
+      assert.isTrue(second.lineIsFirst, label);
+      assert.include(second.lineText, "Start of chat", label);
+      assert.notInclude(second.lineRule, "rgba(0, 0, 0, 0)", "a drawn rule");
+      assert.isAtMost(Math.abs(second.anchorShiftPx ?? 999), 2, label);
+      assert.equal(third.loadedAfter, TOTAL, label);
+      assert.equal(third.drawnMessages, TOTAL, label);
+      assert.include(third.firstDrawnText, String(result.firstWord), label);
+      assert.equal(third.scrollTop, 0, label);
     }
   });
 });

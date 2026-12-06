@@ -1559,6 +1559,70 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
     });
   });
 
+  it("send in a chat longer than the window: the model gets the newest 200 messages, not the older ones scrolled into view", async function () {
+    this.timeout(120_000);
+    await surfacing(async () => {
+      let state = await api().getDiagnostics(panel.panelId);
+      if (state.conversationKind !== "global") {
+        state = await api().togglePanelConversationMode(panel.panelId);
+      }
+      assert.equal(state.conversationKind, "global");
+      const word = `windowword${Date.now().toString(36)}`;
+      const chat = await api().seedHistoryConversation({
+        system: "upstream",
+        kind: "global",
+        userText: `${word} first question`,
+        assistantText: `${word} first answer`,
+      });
+      try {
+        await api().saveSeededHistoryMessages({
+          seeded: chat,
+          count: 248,
+          textPrefix: word,
+        });
+        await api().clickPanelHistoryRow(panel.panelId, chat.conversationKey);
+        const scrolled = await api().scrollPanelChatToTop(panel.panelId);
+        assert.equal(scrolled.loadedBefore, 200);
+        assert.equal(scrolled.loadedAfter, 250, "the whole chat is loaded");
+
+        const started = await startSend("One more question.");
+        const stream = await nextStream(0);
+        const sent = (
+          JSON.parse(stream.requestBody) as {
+            messages: { role: string; content: unknown }[];
+          }
+        ).messages
+          .map((message) =>
+            typeof message.content === "string"
+              ? message.content
+              : JSON.stringify(message.content),
+          )
+          .filter((content) => content.includes(word));
+        stream.push("Done.");
+        stream.usage(11, 7);
+        stream.finish();
+        await waitForSendSettled(started);
+
+        // A long history goes out as excerpts of its older turns followed
+        // by its newest turns, so look at everything that was sent.
+        const sentText = sent.join("\n");
+        const sends = (index: number | string) =>
+          new RegExp(`${word} ${index}\\b`).test(sentText);
+        assert.isTrue(sends(247), "the newest stored message is sent");
+        assert.isTrue(sends(48), "the oldest message of the window is sent");
+        assert.isFalse(sends(47), "the message before the window is not sent");
+        assert.isFalse(
+          sends("first"),
+          "the first turn, loaded by scrolling up, is not sent",
+        );
+        const after = await api().readPanelWholeChatExport(panel.panelId);
+        assert.equal(after.loadedMessages, 252, "nothing left the panel");
+      } finally {
+        await api().deleteSeededHistoryConversation(chat);
+      }
+    });
+  });
+
   it("retry whose answer save fails twice: the new answer stays complete in memory and the stored answer is the old one", async function () {
     await surfacing(async () => {
       const conversationKey = await completedSend(

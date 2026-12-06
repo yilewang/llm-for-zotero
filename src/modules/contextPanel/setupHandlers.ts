@@ -104,7 +104,10 @@ import {
   isChatViewportVisible,
   navigateChatToMessage,
 } from "./chatScrollSnapshots";
-import { flushPendingChatRender } from "./progressiveChatRender";
+import {
+  flushPendingChatRender,
+  getPendingChatRender,
+} from "./progressiveChatRender";
 import { bindChatLatestButton } from "./chatLatestButton";
 import { bindFloatingComposer } from "./chatFloatingComposer";
 import {
@@ -226,6 +229,7 @@ import {
   findLatestRetryPair,
   registerContextPanelModelSync,
   type EditLatestTurnMarker,
+  loadEarlierConversationMessages,
   loadWholeConversationHistory,
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
@@ -2443,6 +2447,21 @@ export function setupHandlers(
         noteQuoteValidationUserActivity,
       )
     : () => {};
+
+  // A reader within one viewport of the top of a long conversation gets the
+  // window of messages before it. Messages still waiting to be drawn come
+  // first: the top of the box is not yet the top of the loaded list.
+  if (chatBox) {
+    const loadEarlierNearTop = () => {
+      if (!item || chatBox.scrollTop > chatBox.clientHeight) return;
+      if (getPendingChatRender(chatBox)) return;
+      void loadEarlierConversationMessages(body, item);
+    };
+    chatBox.addEventListener("scroll", loadEarlierNearTop, { passive: true });
+    panelLifecycle.add(() =>
+      chatBox.removeEventListener("scroll", loadEarlierNearTop),
+    );
+  }
 
   const latestButton =
     body.querySelector<HTMLButtonElement>("#llm-chat-latest");

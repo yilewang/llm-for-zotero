@@ -40,6 +40,12 @@ import {
   RECENT_MESSAGE_WINDOW,
 } from "../../core/conversations/repository";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
+import { storedMessageCursorOf } from "../../shared/conversationMessageSql";
+import {
+  getEarlierMessagesState,
+  noteWindowLoaded,
+  setEarlierMessagesLoading,
+} from "./earlierMessages";
 import { isConversationKeyRetiredInMemory } from "../../shared/conversationKeyLedger";
 import { filterMessagesInPendingTurns } from "./turnMessageUtils";
 import { deleteTrailingTurnPairs } from "./editTruncation";
@@ -1915,6 +1921,7 @@ function estimateHistoryContextUsageSnapshot(
   conversationKey?: number,
 ): ContextUsageSnapshot | undefined {
   if (!history.length) return undefined;
+  history = modelWindowOf(history);
   const effectiveRequestConfig = resolveEffectiveRequestConfig({
     item,
     surface,
@@ -2783,8 +2790,8 @@ export async function loadWholeConversationHistory(
   conversationSystem?: ConversationSystem | null,
 ): Promise<Message[]> {
   const loaded = chatHistory.get(conversationKey) || [];
-  // A list shorter than the window is the whole conversation.
-  if (loaded.length < RECENT_MESSAGE_WINDOW) return loaded;
+  const earlier = getEarlierMessagesState(loaded);
+  if (earlier === "none" || earlier === "start") return loaded;
   const system = resolveConversationStorageSystem({
     conversationKey,
     conversationSystem,
@@ -2807,6 +2814,184 @@ export async function loadWholeConversationHistory(
     ...stored.slice(0, boundary).map((message) => toPanelMessage(message)),
     ...loaded,
   ];
+}
+
+/**
+ * Fills in what a window of stored messages needs before the panel shows it:
+ * the documents its answers own, and quote locations that still hold.
+ */
+async function completeStoredMessagesForPanel(
+  conversationKey: number,
+  storedMessages: StoredChatMessage[],
+): Promise<void> {
+  const ownerlessAssistantMessages = storedMessages.filter(
+    (storedMessage) =>
+      storedMessage.role === "assistant" &&
+      !storedMessage.documentId &&
+      Number.isFinite(storedMessage.timestamp),
+  );
+  if (ownerlessAssistantMessages.length) {
+    // One query for the conversation instead of one per message.
+    const documentIdsByTimestamp = await loadDocumentIdsForMessageOwners({
+      conversationKey,
+      sourceMessageTimestamps: ownerlessAssistantMessages.map((storedMessage) =>
+        Math.floor(storedMessage.timestamp),
+      ),
+    });
+    for (const storedMessage of ownerlessAssistantMessages) {
+      storedMessage.documentId =
+        documentIdsByTimestamp.get(Math.floor(storedMessage.timestamp)) ||
+        undefined;
+    }
+  }
+  // A saved quote location holds only while its PDF is the file it was
+  // found in; drop the others in memory so the gate checks them again.
+  await reconcilePersistedQuoteLocations(storedMessages);
+}
+
+/**
+ * Reads the window of messages before the oldest loaded one and puts it in
+ * front of the loaded list, for a reader who scrolled up to the top of a
+ * long conversation. Does nothing when there is nothing older, when a read
+ * is already running, or while a turn is running (a running turn holds
+ * positions in the list).
+ */
+export async function loadEarlierConversationMessages(
+  body: Element,
+  item: Zotero.Item,
+): Promise<void> {
+  const conversationKey = getConversationKey(item);
+  const history = chatHistory.get(conversationKey);
+  if (!history || getEarlierMessagesState(history) !== "more") return;
+  if (getPendingRequestId(conversationKey)) return;
+  const oldest = history[0];
+  const before = storedMessageCursorOf(oldest);
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem: resolveConversationSystemForItem(item),
+  });
+  if (!before || !system) return;
+  setEarlierMessagesLoading(history, true);
+  syncEarlierMessagesLines(conversationKey);
+  try {
+    const stored = await conversationRepository.loadMessages({
+      system,
+      conversationKey,
+      limit: RECENT_MESSAGE_WINDOW,
+      before,
+    });
+    await completeStoredMessagesForPanel(conversationKey, stored);
+    await refreshAttachedConversationChecks(stored);
+    // The list was replaced, its start changed, or a turn began meanwhile:
+    // the read no longer lines up with it.
+    if (
+      chatHistory.get(conversationKey) !== history ||
+      history[0] !== oldest ||
+      getPendingRequestId(conversationKey)
+    ) {
+      return;
+    }
+    const earlier = stored.map((message) => toPanelMessage(message));
+    history.unshift(...earlier);
+    noteWindowLoaded(history, stored.length, RECENT_MESSAGE_WINDOW);
+    validateLoadedConversationQuoteMessages(earlier, conversationKey);
+  } catch (err) {
+    appLogger.warn("LLM: Failed to load earlier messages", err);
+  } finally {
+    setEarlierMessagesLoading(history, false);
+    if (chatHistory.get(conversationKey) === history) {
+      refreshConversationPanels(body, item);
+    }
+  }
+}
+
+/**
+ * The line above the first message of a long conversation: shown while an
+ * older window is being read, and at the first message once the reader has
+ * scrolled all the way back. While older messages are still in the store it
+ * keeps its place unseen, so showing it moves nothing on screen. A
+ * conversation that fits in one window has no line.
+ */
+function syncEarlierMessagesLine(
+  chatBox: HTMLDivElement,
+  conversationKey: number,
+): void {
+  const history = chatHistory.get(conversationKey);
+  const state = getEarlierMessagesState(history);
+  const existing = chatBox.querySelector(
+    ":scope > .llm-earlier-messages",
+  ) as HTMLElement | null;
+  if (state === "none") {
+    if (existing) {
+      withScrollGuard(chatBox, conversationKey, () => existing.remove());
+    }
+    return;
+  }
+  // "more" and "loading" are one line, unseen or seen.
+  const content = state === "start" ? "start" : "loading";
+  if (existing?.dataset.content === content) {
+    existing.dataset.state = state;
+    if (existing !== chatBox.firstElementChild) {
+      chatBox.insertBefore(existing, chatBox.firstChild);
+    }
+    return;
+  }
+  const doc = chatBox.ownerDocument!;
+  const line = doc.createElement("div") as HTMLDivElement;
+  line.className = "llm-earlier-messages";
+  line.dataset.state = state;
+  line.dataset.content = content;
+  line.setAttribute("role", "status");
+  const leftRule = doc.createElement("span") as HTMLSpanElement;
+  leftRule.className = "llm-earlier-messages-rule";
+  const rightRule = doc.createElement("span") as HTMLSpanElement;
+  rightRule.className = "llm-earlier-messages-rule";
+  const middle = doc.createElement("span") as HTMLSpanElement;
+  middle.className = "llm-earlier-messages-text";
+  const label = doc.createElement("span") as HTMLSpanElement;
+  middle.appendChild(label);
+  if (content === "loading") {
+    label.textContent = t("Loading earlier messages");
+    const dots = doc.createElement("span") as HTMLSpanElement;
+    dots.className = "llm-earlier-messages-dots";
+    dots.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 3; index += 1) {
+      dots.appendChild(doc.createElement("span"));
+    }
+    middle.appendChild(dots);
+  } else {
+    label.textContent = t("Start of chat");
+    const firstTimestamp = Number(history?.[0]?.timestamp);
+    if (Number.isFinite(firstTimestamp) && firstTimestamp > 0) {
+      const date = doc.createElement("span") as HTMLSpanElement;
+      date.className = "llm-earlier-messages-date";
+      date.textContent = new Date(firstTimestamp).toLocaleDateString(
+        undefined,
+        { day: "numeric", month: "long", year: "numeric" },
+      );
+      middle.appendChild(date);
+    }
+  }
+  line.append(leftRule, middle, rightRule);
+  withScrollGuard(chatBox, conversationKey, () => {
+    existing?.remove();
+    chatBox.insertBefore(line, chatBox.firstChild);
+  });
+}
+
+/** Brings the line up to date in every panel showing the conversation. */
+function syncEarlierMessagesLines(conversationKey: number): void {
+  for (const [body, getItem] of activeContextPanels) {
+    const activeItem = getItem();
+    if (!activeItem || getConversationKey(activeItem) !== conversationKey) {
+      continue;
+    }
+    if (!isLiveDocument(body.ownerDocument)) continue;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    if (chatBox) syncEarlierMessagesLine(chatBox, conversationKey);
+  }
 }
 
 function toPanelMessage(message: StoredChatMessage): Message {
@@ -3081,29 +3266,7 @@ export async function ensureConversationLoaded(
         RECENT_MESSAGE_WINDOW,
         conversationSystem,
       );
-      const ownerlessAssistantMessages = storedMessages.filter(
-        (storedMessage) =>
-          storedMessage.role === "assistant" &&
-          !storedMessage.documentId &&
-          Number.isFinite(storedMessage.timestamp),
-      );
-      if (ownerlessAssistantMessages.length) {
-        // One query for the conversation instead of one per message.
-        const documentIdsByTimestamp = await loadDocumentIdsForMessageOwners({
-          conversationKey,
-          sourceMessageTimestamps: ownerlessAssistantMessages.map(
-            (storedMessage) => Math.floor(storedMessage.timestamp),
-          ),
-        });
-        for (const storedMessage of ownerlessAssistantMessages) {
-          storedMessage.documentId =
-            documentIdsByTimestamp.get(Math.floor(storedMessage.timestamp)) ||
-            undefined;
-        }
-      }
-      // A saved quote location holds only while its PDF is the file it was
-      // found in; drop the others in memory so the gate checks them again.
-      await reconcilePersistedQuoteLocations(storedMessages);
+      await completeStoredMessagesForPanel(conversationKey, storedMessages);
       // Recover the application-level document outbox after a crash between
       // durable message insertion and publication evidence/event delivery.
       // Only a pending outbox entry needs recovery. Delivering an already
@@ -3176,6 +3339,11 @@ export async function ensureConversationLoaded(
       }
       blockedConversationLoadKeys.delete(conversationKey);
       chatHistory.set(conversationKey, panelMessages);
+      noteWindowLoaded(
+        panelMessages,
+        storedMessages.length,
+        RECENT_MESSAGE_WINDOW,
+      );
       validateLoadedConversationQuoteMessages(panelMessages, conversationKey);
       await loadConversationForkLinkCache(conversationKey, loadGeneration);
       if (isFrozen()) {
@@ -5647,6 +5815,17 @@ function buildHistoryMessageForLLM(message: Message): ChatMessage {
   };
 }
 
+/**
+ * The part of a conversation the model is given: at most the newest window.
+ * The loaded list can be longer, once the reader has scrolled up to older
+ * messages or the conversation grew past the window while open.
+ */
+function modelWindowOf<T>(history: T[]): T[] {
+  return history.length > RECENT_MESSAGE_WINDOW
+    ? history.slice(-RECENT_MESSAGE_WINDOW)
+    : history;
+}
+
 function buildLLMHistoryMessages(history: Message[]): ChatMessage[] {
   return history.map((message) => buildHistoryMessageForLLM(message));
 }
@@ -6776,9 +6955,11 @@ export async function retryLatestAssistantResponse(
     return;
   }
 
-  const historyForLLM = history.slice(
-    0,
-    continueIncomplete ? retryPair.userIndex + 2 : retryPair.userIndex,
+  const historyForLLM = modelWindowOf(
+    history.slice(
+      0,
+      continueIncomplete ? retryPair.userIndex + 2 : retryPair.userIndex,
+    ),
   );
   const retrySelectedTextContexts = synthesizeSelectedTextContexts({
     selectedTextContexts: retryPair.userMessage.selectedTextContexts,
@@ -7774,9 +7955,14 @@ export async function editUserTurnAndRetry(opts: {
         RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
-      chatHistory.set(
-        conversationKey,
-        restored.map((message) => toPanelMessage(message)),
+      const restoredMessages = restored.map((message) =>
+        toPanelMessage(message),
+      );
+      chatHistory.set(conversationKey, restoredMessages);
+      noteWindowLoaded(
+        restoredMessages,
+        restored.length,
+        RECENT_MESSAGE_WINDOW,
       );
     } catch (err) {
       appLogger.warn(
@@ -7973,9 +8159,14 @@ export async function editUserTurnAndRetry(opts: {
         RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
-      chatHistory.set(
-        conversationKey,
-        restored.map((message) => toPanelMessage(message)),
+      const restoredMessages = restored.map((message) =>
+        toPanelMessage(message),
+      );
+      chatHistory.set(conversationKey, restoredMessages);
+      noteWindowLoaded(
+        restoredMessages,
+        restored.length,
+        RECENT_MESSAGE_WINDOW,
       );
     } catch (restoreError) {
       appLogger.warn(
@@ -9293,9 +9484,11 @@ export async function sendQuestion(
     history[history.length - 1] === optimisticAssistantMessage;
   // finalizeTurnsForConversation above is best-effort; when a finalizer fails
   // the turn is still queued (and hidden), so the prompt must exclude it here.
-  const historyForLLM = filterMessagesInPendingTurns(
-    conversationKey,
-    reuseOptimisticPair ? history.slice(0, -2) : history.slice(),
+  const historyForLLM = modelWindowOf(
+    filterMessagesInPendingTurns(
+      conversationKey,
+      reuseOptimisticPair ? history.slice(0, -2) : history.slice(),
+    ),
   );
   const effectiveRequestConfig = resolveEffectiveRequestConfig({
     item,
@@ -9343,11 +9536,6 @@ export async function sendQuestion(
     compactMessage.reasoningOpen = false;
     compactMessage.quoteCitations = undefined;
     history.push(compactMessage);
-    // The panel keeps the newest window in memory; the store keeps every
-    // message, so nothing is lost when one leaves this list.
-    if (history.length > RECENT_MESSAGE_WINDOW) {
-      history.splice(0, history.length - RECENT_MESSAGE_WINDOW);
-    }
 
     const { refreshChatSafely, setStatusSafely } = createPanelUpdateHelpers(
       body,
@@ -9687,9 +9875,6 @@ export async function sendQuestion(
     history[history.length - 1] = assistantMessage;
   } else {
     history.push(assistantMessage);
-  }
-  if (history.length > RECENT_MESSAGE_WINDOW) {
-    history.splice(0, history.length - RECENT_MESSAGE_WINDOW);
   }
   const {
     refreshChatSafely,
@@ -13233,6 +13418,9 @@ function renderChatForPanel(
     }
   } else {
     renderMessagesProgressively();
+    // A full render emptied the box; the staged render adds older messages
+    // after the line, before the first drawn one.
+    syncEarlierMessagesLine(chatBox, conversationKey);
   }
 
   syncTaskProgressPanel(body);

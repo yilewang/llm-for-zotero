@@ -2962,6 +2962,26 @@ export type WorkflowTestApi = {
   readPanelWholeChatExport: (
     panelId: string,
   ) => Promise<{ loadedMessages: number; messages: number; text: string }>;
+  /**
+   * Scrolls the panel's chat to the top, as a reader would, and waits for
+   * any read of older messages to end. `anchorShiftPx` is how far the message
+   * that was at the top moved on screen (0 when the reader's place held).
+   */
+  scrollPanelChatToTop: (panelId: string) => Promise<{
+    loadedBefore: number;
+    loadedAfter: number;
+    drawnMessages: number;
+    firstDrawnText: string;
+    sawLoadingLine: boolean;
+    lineState: string;
+    lineText: string;
+    lineIsFirst: boolean;
+    /** Size, colour and display of the line's left rule, or "". */
+    lineRule: string;
+    anchorShiftPx: number | null;
+    scrollTop: number;
+    viewportHeight: number;
+  }>;
   /** Removes a seeded chat's local rows (catalog, messages, index). */
   deleteSeededHistoryConversation: (
     seeded: WorkflowTestSeededHistoryConversation,
