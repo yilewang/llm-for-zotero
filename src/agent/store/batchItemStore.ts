@@ -14,6 +14,7 @@
  */
 import type { MaterialRef } from "../documents/materialRef";
 import { BATCH_JOBS_TABLE } from "./batchJobStore";
+import { deleteIfPresent, type AgentPurgeDb } from "./inTransactionDelete";
 import { isAgentChangeJournalAvailable } from "./changeJournal";
 import { getZoteroDb } from "../../core/zoteroDb";
 
@@ -386,4 +387,29 @@ export async function listResumableBatches(
     .filter(
       (batch) => live.has(batch.batchId) && batch.pending + batch.failed > 0,
     );
+}
+
+/**
+ * Delete a conversation's batch jobs and their items inside the conversation's
+ * deletion transaction (the agent row purge).  Items carry no conversation
+ * column, so they go first, found through the jobs that own them.  An absent
+ * table means no rows.
+ */
+export async function deleteAgentBatchRowsInTransaction(
+  db: AgentPurgeDb,
+  conversationKey: number,
+): Promise<void> {
+  await deleteIfPresent(
+    db,
+    `DELETE FROM ${BATCH_ITEMS_TABLE}
+     WHERE batch_id IN (
+       SELECT job_id FROM ${BATCH_JOBS_TABLE} WHERE conversation_key = ?
+     )`,
+    [conversationKey],
+  );
+  await deleteIfPresent(
+    db,
+    `DELETE FROM ${BATCH_JOBS_TABLE} WHERE conversation_key = ?`,
+    [conversationKey],
+  );
 }
