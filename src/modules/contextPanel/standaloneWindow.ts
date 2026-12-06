@@ -4257,10 +4257,9 @@ function openChatWindowInstance(
         const fingerprint = createHistorySearchDocumentFingerprint(entry);
         const cached = searchDocCache.get(entry.conversationKey);
         if (cached?.fingerprint === fingerprint) return cached.document;
-        const messages = await conversationRepository.loadMessages({
+        const messages = await conversationRepository.loadMessageTexts({
           system: entry.system,
           conversationKey: entry.conversationKey,
-          limit: 200,
         });
         const document = createHistorySearchDocument(entry, messages);
         searchDocCache.set(entry.conversationKey, { fingerprint, document });

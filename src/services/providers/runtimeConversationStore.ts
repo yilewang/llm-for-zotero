@@ -28,6 +28,8 @@ import {
   buildStoredMessageTextsQuery,
   readStoredMessageTexts,
   type StoredMessageText,
+  buildStoredMessageAttachmentsQuery,
+  type StoredMessagePage,
 } from "../../shared/conversationMessageSql";
 import {
   copyConversationMessagesThroughAssistantAnchor,
@@ -654,6 +656,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function loadConversation(
     conversationKey: number,
     limit = historyLimit,
+    page?: StoredMessagePage,
   ): Promise<StoredChatMessage[]> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
@@ -666,7 +669,28 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       whereSql: selector.whereSql,
       params: selector.params,
       limit: normalizedLimit,
+      page,
     });
+  }
+
+  /** The attachment-list JSON of every message that has attachments. */
+  async function loadConversationAttachmentsJson(
+    conversationKey: number,
+  ): Promise<string[]> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
+    const selector =
+      await resolveRepairingMessageConversationSelector(normalizedKey);
+    const rows = (await Zotero.DB.queryAsync(
+      buildStoredMessageAttachmentsQuery({
+        tableName: tables.messages,
+        whereSql: selector.whereSql,
+      }),
+      selector.params,
+    )) as Array<{ attachmentsJson?: unknown }> | undefined;
+    return (rows || []).flatMap((row) =>
+      typeof row.attachmentsJson === "string" ? [row.attachmentsJson] : [],
+    );
   }
 
   function toSummary(
@@ -1463,43 +1487,6 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       onBeforeCommit,
     );
     notifyConversationCatalogChanged("turns", conversationKey);
-  }
-
-  async function pruneConversation(
-    conversationKey: number,
-    keep = historyLimit,
-  ): Promise<void> {
-    const normalizedKey = normalizeConversationKey(conversationKey);
-    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    const selector = await resolveRepairingMessageConversationSelector(
-      normalizedKey,
-      {
-        destructive: true,
-      },
-    );
-    const searchIndexReady = await initConversationSearchIndexStore();
-    await Zotero.DB.executeTransaction(async () => {
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${tables.messages}
-       WHERE id IN (
-         SELECT id
-         FROM ${tables.messages}
-         WHERE ${selector.whereSql}
-         ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
-         LIMIT -1 OFFSET ?
-      )`,
-        [...selector.params, normalizeLimit(keep, historyLimit)],
-      );
-      await refreshCatalogSummary(normalizedKey);
-      if (searchIndexReady) {
-        await deleteConversationSearchIndexRowInTransaction({
-          system,
-          conversationKey: normalizedKey,
-        });
-      }
-    });
-    await refreshSearchIndex(normalizedKey);
-    notifyConversationCatalogChanged("turns", normalizedKey);
   }
 
   /**
@@ -3097,9 +3084,9 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     appendMessage,
     loadConversation,
     loadConversationTexts,
+    loadConversationAttachmentsJson,
     clearConversation,
     deleteTurnMessages,
-    pruneConversation,
     updateLatestUserMessage,
     updateLatestAssistantMessage,
     updateAssistantMessageQuoteLocations,

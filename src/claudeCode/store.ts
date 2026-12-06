@@ -92,6 +92,12 @@ export async function appendClaudeMessage(
   return store.appendMessage(...args);
 }
 
+export async function loadClaudeConversationAttachmentsJson(
+  ...args: Parameters<typeof store.loadConversationAttachmentsJson>
+) {
+  return store.loadConversationAttachmentsJson(...args);
+}
+
 export async function loadClaudeConversation(
   ...args: Parameters<typeof store.loadConversation>
 ) {
@@ -108,12 +114,6 @@ export async function deleteClaudeTurnMessages(
   ...args: Parameters<typeof store.deleteTurnMessages>
 ) {
   return store.deleteTurnMessages(...args);
-}
-
-export async function pruneClaudeConversation(
-  ...args: Parameters<typeof store.pruneConversation>
-) {
-  return store.pruneConversation(...args);
 }
 
 export async function updateLatestClaudeUserMessage(

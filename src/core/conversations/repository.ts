@@ -11,6 +11,7 @@ import {
   getClaudeConversationSummary,
   hasClaudeStoredConversationTitle,
   loadClaudeConversation,
+  loadClaudeConversationAttachmentsJson,
   loadClaudeConversationTexts,
   listAllClaudePaperConversationsByLibrary,
   countClaudeConversations,
@@ -34,6 +35,7 @@ import {
   getCodexConversationSummary,
   hasCodexStoredConversationTitle,
   loadCodexConversation,
+  loadCodexConversationAttachmentsJson,
   loadCodexConversationTexts,
   listAllCodexPaperConversationsByLibrary,
   countCodexConversations,
@@ -76,6 +78,7 @@ import {
   getPaperConversation,
   hasStoredConversationTitle,
   loadConversation as loadUpstreamConversation,
+  loadConversationAttachmentsJson as loadUpstreamConversationAttachmentsJson,
   loadConversationTexts as loadUpstreamConversationTexts,
   listAllPaperConversationsByLibrary,
   listGlobalConversations,
@@ -92,6 +95,12 @@ import {
   touchPaperConversationTitle,
   type StoredChatMessage,
 } from "../../utils/chatStore";
+import {
+  RECENT_MESSAGE_WINDOW,
+  storedMessageCursorOf,
+  type StoredMessageCursor,
+  type StoredMessagePage,
+} from "../../shared/conversationMessageSql";
 import { codexAppServerForkService } from "../../codexAppServer/forkService";
 import { getCodexProfileSignature } from "../../codexAppServer/constants";
 import { getConversationKeyLedgerEntry } from "../../shared/conversationKeyLedger";
@@ -270,6 +279,15 @@ export type ForkConversationResult = {
   copiedMessageCount: number;
   targetAnchorAssistantTimestamp: number;
   forkLink: ConversationForkLink;
+};
+
+export { RECENT_MESSAGE_WINDOW };
+
+/** What attachment bookkeeping needs to know about a stored attachment. */
+export type StoredMessageAttachment = {
+  category?: string;
+  contentHash?: string;
+  storedPath?: string;
 };
 
 function normalizeLimit(value: unknown, fallback = 50): number {
@@ -566,10 +584,14 @@ type ConversationStoreAdapter = {
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
   ): Promise<ConversationCatalogEntry | null>;
+  /** The newest `limit` messages, or the page that `page` names. */
   loadMessages(
     conversationKey: number,
     limit: number,
+    page?: StoredMessagePage,
   ): Promise<StoredChatMessage[]>;
+  /** The attachment-list JSON of every message that has attachments. */
+  loadAttachmentsJson(conversationKey: number): Promise<string[]>;
   /** Every message as text, oldest first, before `beforeTimestamp`. */
   loadMessageTexts(
     conversationKey: number,
@@ -688,8 +710,12 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
     return null;
   },
 
-  loadMessages(conversationKey, limit) {
-    return loadUpstreamConversation(conversationKey, limit);
+  loadMessages(conversationKey, limit, page) {
+    return loadUpstreamConversation(conversationKey, limit, page);
+  },
+
+  loadAttachmentsJson(conversationKey) {
+    return loadUpstreamConversationAttachmentsJson(conversationKey);
   },
 
   loadMessageTexts(conversationKey, beforeTimestamp) {
@@ -926,6 +952,7 @@ type RuntimeStoreFunctions = {
   ): ConversationCatalogEntry | null;
   getSummary: typeof getClaudeConversationSummary;
   loadConversation: typeof loadClaudeConversation;
+  loadConversationAttachmentsJson: typeof loadClaudeConversationAttachmentsJson;
   loadConversationTexts: typeof loadClaudeConversationTexts;
   deleteTurnMessages: typeof deleteClaudeTurnMessages;
   ensureGlobalConversation: typeof ensureClaudeGlobalConversation;
@@ -962,8 +989,12 @@ function createRuntimeStoreAdapter(
       return store.fromSummary(await store.getSummary(conversationKey));
     },
 
-    loadMessages(conversationKey, limit) {
-      return store.loadConversation(conversationKey, limit);
+    loadMessages(conversationKey, limit, page) {
+      return store.loadConversation(conversationKey, limit, page);
+    },
+
+    loadAttachmentsJson(conversationKey) {
+      return store.loadConversationAttachmentsJson(conversationKey);
     },
 
     loadMessageTexts(conversationKey, beforeTimestamp) {
@@ -1154,6 +1185,7 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     fromSummary: (summary) => fromRuntimeSummary("claude_code", summary),
     getSummary: getClaudeConversationSummary,
     loadConversation: loadClaudeConversation,
+    loadConversationAttachmentsJson: loadClaudeConversationAttachmentsJson,
     loadConversationTexts: loadClaudeConversationTexts,
     deleteTurnMessages: deleteClaudeTurnMessages,
     ensureGlobalConversation: ensureClaudeGlobalConversation,
@@ -1189,6 +1221,7 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     fromSummary: (summary) => fromRuntimeSummary("codex", summary),
     getSummary: getCodexConversationSummary,
     loadConversation: loadCodexConversation,
+    loadConversationAttachmentsJson: loadCodexConversationAttachmentsJson,
     loadConversationTexts: loadCodexConversationTexts,
     deleteTurnMessages: deleteCodexTurnMessages,
     ensureGlobalConversation: ensureCodexGlobalConversation,
@@ -1239,6 +1272,8 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
     fromSummary: (summary) => fromRuntimeSummary("antigravity", summary),
     getSummary: antigravityConversationStore.getSummary,
     loadConversation: antigravityConversationStore.loadConversation,
+    loadConversationAttachmentsJson:
+      antigravityConversationStore.loadConversationAttachmentsJson,
     loadConversationTexts: antigravityConversationStore.loadConversationTexts,
     deleteTurnMessages: antigravityConversationStore.deleteTurnMessages,
     ensureGlobalConversation:
@@ -1360,13 +1395,86 @@ export const conversationRepository = {
     }
   },
 
+  /**
+   * One page of a conversation, oldest first: its newest `limit` messages
+   * (RECENT_MESSAGE_WINDOW when not given), with `before` the `limit`
+   * messages just before that one, or with `fromStart` its first ones.
+   * This is the bounded read for the screen and for what a model is sent; a
+   * reader that needs the whole conversation uses loadAllMessages or
+   * loadMessageTexts.
+   */
   async loadMessages(
-    target: ConversationMessageTarget & { limit?: number },
+    target: ConversationMessageTarget & {
+      limit?: number;
+      before?: StoredMessageCursor;
+      fromStart?: boolean;
+    },
   ): Promise<StoredChatMessage[]> {
     const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return [];
-    const limit = normalizeLimit(target.limit, 200);
-    return storeFor(target.system).loadMessages(conversationKey, limit);
+    const limit = normalizeLimit(target.limit, RECENT_MESSAGE_WINDOW);
+    return storeFor(target.system).loadMessages(
+      conversationKey,
+      limit,
+      target.before
+        ? { before: target.before }
+        : target.fromStart
+          ? { fromStart: true }
+          : undefined,
+    );
+  },
+
+  /**
+   * Every message of a conversation, oldest first, read a page at a time so
+   * no single query grows with the conversation. For readers that need whole
+   * messages; text-only readers use loadMessageTexts, which is cheaper.
+   */
+  async loadAllMessages(
+    target: ConversationMessageTarget,
+  ): Promise<StoredChatMessage[]> {
+    const pages: StoredChatMessage[][] = [];
+    let before: StoredMessageCursor | undefined;
+    for (;;) {
+      const page = await this.loadMessages({
+        ...target,
+        limit: RECENT_MESSAGE_WINDOW,
+        before,
+      });
+      if (page.length) pages.unshift(page);
+      const cursor = page.length ? storedMessageCursorOf(page[0]) : null;
+      if (page.length < RECENT_MESSAGE_WINDOW || !cursor) break;
+      before = cursor;
+    }
+    return pages.flat();
+  },
+
+  /**
+   * Every attachment recorded on any message of a conversation. Attachment
+   * bookkeeping reads this: a file is in use while any message, however old,
+   * still lists it.
+   */
+  async loadMessageAttachments(
+    target: ConversationMessageTarget,
+  ): Promise<StoredMessageAttachment[]> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return [];
+    const lists = await storeFor(target.system).loadAttachmentsJson(
+      conversationKey,
+    );
+    return lists.flatMap((json) => {
+      try {
+        const parsed = JSON.parse(json) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter(
+              (entry): entry is StoredMessageAttachment =>
+                Boolean(entry) && typeof entry === "object",
+            )
+          : [];
+      } catch {
+        // An unreadable list names no file; the message loader drops it too.
+        return [];
+      }
+    });
   },
 
   /**
@@ -1581,16 +1689,16 @@ export const conversationRepository = {
         await cleanupForkEntry();
         return null;
       }
+      // Every answer of both conversations, as text rows: only the role
+      // and the timestamp are used.
       const [sourceMessages, targetMessages] = await Promise.all([
-        conversationRepository.loadMessages({
+        conversationRepository.loadMessageTexts({
           system: params.system,
           conversationKey: sourceConversationKey,
-          limit: 10_000,
         }),
-        conversationRepository.loadMessages({
+        conversationRepository.loadMessageTexts({
           system: params.system,
           conversationKey: entry.conversationKey,
-          limit: 10_000,
         }),
       ]);
       const sourceAssistantTimestamps = sourceMessages

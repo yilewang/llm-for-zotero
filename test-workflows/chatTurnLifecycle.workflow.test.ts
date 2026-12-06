@@ -1422,11 +1422,11 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
 
   /**
    * Makes the next `failures` matching store writes throw: the send's answer
-   * row INSERT, the retry's answer row UPDATE, or the prune that follows an
-   * appended row. Returns how many it threw.
+   * row INSERT, the retry's answer row UPDATE, or the upkeep that follows an
+   * appended row (the read behind the attachment records). Returns how many it threw.
    */
   const withAssistantRowWriteFaults = async (
-    write: "insert" | "update" | "prune",
+    write: "insert" | "update" | "upkeep",
     failures: number,
     run: (arm: () => void) => Promise<void>,
   ): Promise<number> => {
@@ -1445,8 +1445,8 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
           : write === "update"
             ? /UPDATE\s+llm_for_zotero_chat_messages\b/i.test(text) &&
               /role = 'assistant'/.test(text)
-            : /DELETE\s+FROM\s+llm_for_zotero_chat_messages\b/i.test(text) &&
-              /OFFSET \?/.test(text);
+            : /SELECT\s+attachments_json\b/i.test(text) &&
+              /FROM\s+llm_for_zotero_chat_messages\b/i.test(text);
       if (remaining > 0 && assistantRowWrite) {
         remaining -= 1;
         thrown += 1;
@@ -1530,10 +1530,10 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
   it("send whose answer save fails after the row is written: the answer is stored once", async function () {
     await surfacing(async () => {
       let state!: WorkflowTestChatTurnLifecycleState;
-      // The prune after the append fails, so the first save throws although
+      // The upkeep after the append fails, so the first save throws although
       // its row is stored. The second save must not append it again.
       const thrown = await withAssistantRowWriteFaults(
-        "prune",
+        "upkeep",
         1,
         async (arm) => {
           const started = await startSend("Answer, then fail the upkeep.");

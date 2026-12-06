@@ -23,17 +23,80 @@ export function storedMessageDisplayOrderSql(
   ].join(", ");
 }
 
+/**
+ * How many of a conversation's newest messages a bounded read returns: the
+ * first screenful of an opened chat, and the most a model is ever sent.
+ * Nothing is deleted to keep a conversation this short; older messages stay
+ * stored and are read a page of this size at a time.
+ */
+export const RECENT_MESSAGE_WINDOW = 200;
+
+/**
+ * A stored message's place in its conversation's display order. A page read
+ * hands the oldest message it returned back as the cursor of the next, older
+ * page. All three parts are needed: two rows can share a timestamp, and a
+ * user row and its assistant row can too.
+ */
+export type StoredMessageCursor = {
+  timestamp: number;
+  role: "user" | "assistant";
+  id: number;
+};
+
+/** The cursor of a loaded message; null when the row has no identity. */
+export function storedMessageCursorOf(message: {
+  timestamp: number;
+  role: "user" | "assistant";
+  id?: number;
+}): StoredMessageCursor | null {
+  const id = Number(message.id);
+  const timestamp = Number(message.timestamp);
+  if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(timestamp)) {
+    return null;
+  }
+  return { timestamp, role: message.role, id };
+}
+
+/** Bound parameters of the "before this message" condition, in order. */
+export function storedMessageCursorParams(
+  cursor: StoredMessageCursor,
+): [number, number, number] {
+  return [cursor.timestamp, cursor.role === "user" ? 0 : 1, cursor.id];
+}
+
+/**
+ * Which `limit` messages of a conversation a bounded read returns: its
+ * newest ones by default, the ones just before a message (an older page), or
+ * its first ones.
+ */
+export type StoredMessagePage =
+  | { before: StoredMessageCursor; fromStart?: undefined }
+  | { fromStart: true; before?: undefined };
+
+/**
+ * The newest `LIMIT ?` messages of a conversation, oldest first. With
+ * `before`, only messages that come earlier in display order than the cursor
+ * bound after the selector's parameters (storedMessageCursorParams): this is
+ * how an older page is read. With `fromStart`, the first messages instead.
+ */
 export function buildLatestStoredMessagesQuery(params: {
   tableName: string;
   selectColumnsSql: string;
   whereSql: string;
+  before?: boolean;
+  fromStart?: boolean;
 }): string {
+  const beforeSql = params.before
+    ? ` AND (timestamp, ${storedMessageRoleOrderSql()}, id) < (?, ?, ?)`
+    : "";
   return `SELECT *
     FROM (
       SELECT ${params.selectColumnsSql}
       FROM ${params.tableName}
-      WHERE ${params.whereSql}
-      ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
+      WHERE ${params.whereSql}${beforeSql}
+      ORDER BY ${storedMessageDisplayOrderSql({
+        direction: params.fromStart ? "asc" : "desc",
+      })}
       LIMIT ?
     )
     ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}`;
@@ -57,6 +120,23 @@ export function buildStoredMessageTextsQuery(params: {
     FROM ${params.tableName}
     WHERE ${params.whereSql}${params.before ? " AND timestamp < ?" : ""}
     ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}`;
+}
+
+/**
+ * The attachment lists of every message of a conversation that has one. A
+ * narrow read for attachment bookkeeping, which must see the whole
+ * conversation and needs nothing else from it.
+ */
+export function buildStoredMessageAttachmentsQuery(params: {
+  tableName: string;
+  whereSql: string;
+}): string {
+  return `SELECT attachments_json AS attachmentsJson
+    FROM ${params.tableName}
+    WHERE ${params.whereSql}
+      AND attachments_json IS NOT NULL
+      AND attachments_json <> ''
+      AND attachments_json <> '[]'`;
 }
 
 /** Rows of buildStoredMessageTextsQuery as StoredMessageText. */

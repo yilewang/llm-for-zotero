@@ -19,7 +19,6 @@ export {
 
 export const PANE_ID = "llm-context-panel";
 export const PREFERENCES_PANE_ID = `${config.addonRef}-preferences`;
-export const PERSISTED_HISTORY_LIMIT = 200;
 export const AUTO_SCROLL_BOTTOM_THRESHOLD = 1;
 export const FONT_SCALE_DEFAULT_PERCENT = 130;
 export const FONT_SCALE_MIN_PERCENT = 80;

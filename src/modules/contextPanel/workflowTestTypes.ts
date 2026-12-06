@@ -2945,6 +2945,23 @@ export type WorkflowTestApi = {
     userText: string;
     assistantText?: string;
   }) => Promise<WorkflowTestSeededHistoryConversation>;
+  /**
+   * Saves `count` more messages to a seeded chat through the save path a
+   * finished turn uses, so the upkeep that runs after every save runs too.
+   * Message `i` reads `<textPrefix> <i>`; `attachmentAt` gives that one a
+   * file attachment with `attachmentHash`.
+   */
+  saveSeededHistoryMessages: (input: {
+    seeded: WorkflowTestSeededHistoryConversation;
+    count: number;
+    textPrefix: string;
+    attachmentAt?: number;
+    attachmentHash?: string;
+  }) => Promise<void>;
+  /** The text the panel's "copy chat" export produces, and its message count. */
+  readPanelWholeChatExport: (
+    panelId: string,
+  ) => Promise<{ loadedMessages: number; messages: number; text: string }>;
   /** Removes a seeded chat's local rows (catalog, messages, index). */
   deleteSeededHistoryConversation: (
     seeded: WorkflowTestSeededHistoryConversation,

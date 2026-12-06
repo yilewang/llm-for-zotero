@@ -28,7 +28,6 @@ import {
 } from "../../utils/i18n";
 import {
   appendMessage as appendStoredMessage,
-  pruneConversation,
   updateLatestUserMessage as updateStoredLatestUserMessage,
   updateLatestAssistantMessage as updateStoredLatestAssistantMessage,
   updateAssistantMessageQuoteLocations as updateStoredAssistantMessageQuoteLocations,
@@ -36,7 +35,10 @@ import {
   type UpdateLatestAssistantMessageOptions,
   type UpdateLatestUserMessageOptions,
 } from "../../utils/chatStore";
-import { conversationRepository } from "../../core/conversations/repository";
+import {
+  conversationRepository,
+  RECENT_MESSAGE_WINDOW,
+} from "../../core/conversations/repository";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import { isConversationKeyRetiredInMemory } from "../../shared/conversationKeyLedger";
 import { filterMessagesInPendingTurns } from "./turnMessageUtils";
@@ -44,7 +46,6 @@ import { deleteTrailingTurnPairs } from "./editTruncation";
 import {
   appendCodexMessage,
   clearCodexConversationSessionMetadata,
-  pruneCodexConversation,
   updateCodexAssistantMessageQuoteLocations,
   updateLatestCodexAssistantMessage,
   updateLatestCodexUserMessage,
@@ -151,7 +152,6 @@ import type { ProviderProtocol } from "../../utils/providerProtocol";
 import { inferLegacyProviderProtocol } from "../../utils/providerProtocol";
 import { isLocalModelApiBase } from "../../utils/providerPresets";
 import {
-  PERSISTED_HISTORY_LIMIT,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatPaperCountLabel,
@@ -461,7 +461,7 @@ import { getWebSourceAnchorsFromTrace } from "../../webAccess/attribution";
 import type { WebSourceAnchor } from "../../webAccess/types";
 import { decorateWebSourceIndicators } from "./webSourceIndicators";
 import { toFileUrl } from "../../utils/pathFileUrl";
-import { replaceOwnerAttachmentRefs } from "../../utils/attachmentRefStore";
+import { reconcileConversationAttachmentRefs } from "./conversationAttachmentRefs";
 import { getNotesDirectoryConfig } from "../../utils/notesDirectoryConfig";
 import { getWebChatTargetByModelName } from "../../webchat/types";
 import {
@@ -1127,26 +1127,6 @@ function collectRecentPaperContexts(history: Message[]): PaperContextRef[] {
     }
   }
   return out;
-}
-
-function collectAttachmentHashesFromStoredMessages(
-  messages: StoredChatMessage[],
-): string[] {
-  const hashes = new Set<string>();
-  for (const message of messages) {
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments
-      : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const contentHash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!contentHash) continue;
-      hashes.add(contentHash);
-    }
-  }
-  return Array.from(hashes);
 }
 
 function getMessageSelectedTexts(message: Message): string[] {
@@ -2100,6 +2080,25 @@ async function loadStoredConversationByKey(
   });
 }
 
+/** Attachment refs of a stored conversation whose runtime is looked up. */
+async function reconcileStoredConversationAttachmentRefs(
+  conversationKey: number,
+  conversationSystem: ConversationSystem | null | undefined,
+  expectedGeneration?: number,
+): Promise<void> {
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem,
+  });
+  // A conversation whose runtime is unknown has no readable rows; leaving
+  // its refs alone keeps its files.
+  if (!system) return;
+  await reconcileConversationAttachmentRefs(
+    { system, conversationKey },
+    expectedGeneration,
+  );
+}
+
 async function loadConversationForkLinkCache(
   conversationKey: number,
   expectedGeneration = getConversationWriteGeneration(conversationKey),
@@ -2557,10 +2556,6 @@ async function persistConversationMessage(
           break;
         case "codex":
           await appendCodexMessage(conversationKey, message, undefined);
-          await pruneCodexConversation(
-            conversationKey,
-            PERSISTED_HISTORY_LIMIT,
-          );
           break;
         case "antigravity":
           await appendAntigravityConversationMessageWithinWriteLock(
@@ -2571,7 +2566,6 @@ async function persistConversationMessage(
           break;
         case "upstream":
           await appendStoredMessage(conversationKey, message, undefined);
-          await pruneConversation(conversationKey, PERSISTED_HISTORY_LIMIT);
           break;
         default:
           assertNeverConversationSystem(storageSystem);
@@ -2586,17 +2580,8 @@ async function persistConversationMessage(
           planDocumentId: message.planDocumentId,
         });
       }
-      const storedMessages = await loadStoredConversationByKey(
-        conversationKey,
-        PERSISTED_HISTORY_LIMIT,
-        storageSystem,
-      );
-      const attachmentHashes =
-        collectAttachmentHashesFromStoredMessages(storedMessages);
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        conversationKey,
-        attachmentHashes,
+      await reconcileConversationAttachmentRefs(
+        { system: storageSystem, conversationKey },
         expectedGeneration,
       );
     });
@@ -2778,12 +2763,50 @@ export async function loadConversationMessagesForReadOnlyView(
 ): Promise<Message[]> {
   const stored = await loadStoredConversationByKey(
     conversationKey,
-    PERSISTED_HISTORY_LIMIT,
+    RECENT_MESSAGE_WINDOW,
     conversationSystem,
   );
   const messages = stored.map((message) => toPanelMessage(message));
   await refreshAttachedConversationChecks(messages);
   return messages;
+}
+
+/**
+ * Every message of a conversation the panel has open, for an export of the
+ * whole chat. The panel holds only the newest window in memory, so a longer
+ * chat's older messages are read from the store and put in front of it. The
+ * loaded messages are returned as they are, so an answer still being written
+ * is exported exactly as an export of a short chat would.
+ */
+export async function loadWholeConversationHistory(
+  conversationKey: number,
+  conversationSystem?: ConversationSystem | null,
+): Promise<Message[]> {
+  const loaded = chatHistory.get(conversationKey) || [];
+  // A list shorter than the window is the whole conversation.
+  if (loaded.length < RECENT_MESSAGE_WINDOW) return loaded;
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem,
+  });
+  if (!system) return loaded;
+  const stored = await conversationRepository.loadAllMessages({
+    system,
+    conversationKey,
+  });
+  const oldest = loaded[0];
+  const sameMessage = (message: StoredChatMessage) =>
+    oldest.id && message.id
+      ? message.id === oldest.id
+      : message.role === oldest.role && message.timestamp === oldest.timestamp;
+  const boundary = stored.findIndex(sameMessage);
+  // The loaded list no longer lines up with the store (a turn was just
+  // removed): what is loaded is still a correct export of what is shown.
+  if (boundary <= 0) return loaded;
+  return [
+    ...stored.slice(0, boundary).map((message) => toPanelMessage(message)),
+    ...loaded,
+  ];
 }
 
 function toPanelMessage(message: StoredChatMessage): Message {
@@ -3055,7 +3078,7 @@ export async function ensureConversationLoaded(
       }
       const storedMessages = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         conversationSystem,
       );
       const ownerlessAssistantMessages = storedMessages.filter(
@@ -6477,17 +6500,9 @@ export async function editLatestUserMessageAndRetry(
       editedUserRowTarget,
     );
 
-    const storedMessages = await loadStoredConversationByKey(
+    await reconcileStoredConversationAttachmentRefs(
       conversationKey,
-      PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
-    );
-    const attachmentHashes =
-      collectAttachmentHashesFromStoredMessages(storedMessages);
-    await replaceOwnerAttachmentRefs(
-      "conversation",
-      conversationKey,
-      attachmentHashes,
       conversationGeneration,
     );
   } catch (err) {
@@ -7756,7 +7771,7 @@ export async function editUserTurnAndRetry(opts: {
     try {
       const restored = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
       chatHistory.set(
@@ -7955,7 +7970,7 @@ export async function editUserTurnAndRetry(opts: {
     try {
       const restored = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
       chatHistory.set(
@@ -7972,15 +7987,9 @@ export async function editUserTurnAndRetry(opts: {
   }
 
   try {
-    const storedAfterEdit = await loadStoredConversationByKey(
+    await reconcileStoredConversationAttachmentRefs(
       conversationKey,
-      PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
-    );
-    await replaceOwnerAttachmentRefs(
-      "conversation",
-      conversationKey,
-      collectAttachmentHashesFromStoredMessages(storedAfterEdit),
       conversationGeneration,
     );
   } catch (err) {
@@ -9334,8 +9343,10 @@ export async function sendQuestion(
     compactMessage.reasoningOpen = false;
     compactMessage.quoteCitations = undefined;
     history.push(compactMessage);
-    if (history.length > PERSISTED_HISTORY_LIMIT) {
-      history.splice(0, history.length - PERSISTED_HISTORY_LIMIT);
+    // The panel keeps the newest window in memory; the store keeps every
+    // message, so nothing is lost when one leaves this list.
+    if (history.length > RECENT_MESSAGE_WINDOW) {
+      history.splice(0, history.length - RECENT_MESSAGE_WINDOW);
     }
 
     const { refreshChatSafely, setStatusSafely } = createPanelUpdateHelpers(
@@ -9677,8 +9688,8 @@ export async function sendQuestion(
   } else {
     history.push(assistantMessage);
   }
-  if (history.length > PERSISTED_HISTORY_LIMIT) {
-    history.splice(0, history.length - PERSISTED_HISTORY_LIMIT);
+  if (history.length > RECENT_MESSAGE_WINDOW) {
+    history.splice(0, history.length - RECENT_MESSAGE_WINDOW);
   }
   const {
     refreshChatSafely,

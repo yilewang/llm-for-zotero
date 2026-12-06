@@ -19,10 +19,6 @@ import {
   TASK_PAPER_STATES,
   type TaskPaperState,
 } from "../../context/taskPaperLedger";
-import { defaultPastConversationSource } from "../../../services/pastConversations/pastConversationLoader";
-
-/** Most stored messages review coverage reads (the newest ones). */
-const REVIEW_COVERAGE_MESSAGE_LIMIT = 400;
 import { listAgentRunEventsForRuns } from "../../store/traceStore";
 import { recordOrEmpty } from "../../../core/values";
 
@@ -62,10 +58,10 @@ const DECISION_FILTERS: ReadonlyArray<TaskPaperCoverageDecisionFilter> = [
 
 /** Where the conversation's messages and run events are read from; tests pass a fake. */
 export type ReviewCoverageSource = {
+  /** Every stored message: coverage counts the whole conversation. */
   loadMessages(target: {
     system: ConversationSystem;
     conversationKey: number;
-    limit: number;
   }): Promise<ReadonlyArray<TaskPaperCoverageMessage>>;
   /** The runs' stored `paper_ledger_update` events, each run's in order. */
   listLedgerEvents(
@@ -74,7 +70,11 @@ export type ReviewCoverageSource = {
 };
 
 export const defaultReviewCoverageSource: ReviewCoverageSource = {
-  loadMessages: (target) => defaultPastConversationSource.loadMessages(target),
+  async loadMessages(target) {
+    const { conversationRepository } =
+      await import("../../../core/conversations/repository");
+    return conversationRepository.loadAllMessages(target);
+  },
   listLedgerEvents: (runIds) =>
     listAgentRunEventsForRuns(runIds, ["paper_ledger_update"]),
 };
@@ -155,7 +155,6 @@ async function executeReviewCoverage(
     const messages = await source.loadMessages({
       system: context.conversationSystem || "upstream",
       conversationKey,
-      limit: REVIEW_COVERAGE_MESSAGE_LIMIT,
     });
     const runs = taskPaperCoverageRunsFromMessages(messages, {
       excludeRunIds: [context.runId],

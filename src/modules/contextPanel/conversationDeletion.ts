@@ -1,3 +1,4 @@
+import { reconcileConversationAttachmentRefs } from "./conversationAttachmentRefs";
 import { forgetCodexThread } from "../../codexAppServer/store";
 import type { ConversationSystem } from "../../shared/types";
 import {
@@ -35,10 +36,7 @@ import type {
 } from "../../core/conversations/pendingDeletionStore";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import type { Message } from "./types";
-import {
-  collectAttachmentHashesFromMessages,
-  findTurnPairByTimestamps,
-} from "./turnMessageUtils";
+import { findTurnPairByTimestamps } from "./turnMessageUtils";
 import { removeConversationAttachmentFiles } from "../../services/attachmentStorage";
 import {
   buildClaudeScope,
@@ -1419,17 +1417,10 @@ export async function finalizeQueuedTurnDeletion(
       }
     }
     try {
-      const remaining =
-        chatHistory.get(entry.conversationKey) ||
-        ((await conversationRepository.loadMessages({
-          system: entry.system,
-          conversationKey: entry.conversationKey,
-        })) as unknown as Message[]);
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        entry.conversationKey,
-        collectAttachmentHashesFromMessages(remaining),
-      );
+      await reconcileConversationAttachmentRefs({
+        system: entry.system,
+        conversationKey: entry.conversationKey,
+      });
     } catch (err) {
       // Attachment ownership is part of the turn deletion boundary.  A failed
       // recomputation must keep the durable turn intent alive so a later retry

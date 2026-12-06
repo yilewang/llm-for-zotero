@@ -32,7 +32,6 @@ import {
   buildDefaultUpstreamGlobalConversationKey,
   GLOBAL_CONVERSATION_KEY_BASE,
   GLOBAL_HISTORY_LIMIT,
-  PERSISTED_HISTORY_LIMIT,
   isUpstreamGlobalConversationKey,
 } from "../../constants";
 import {
@@ -94,9 +93,8 @@ import {
   resolveDisplayConversationKind,
   resolveShortcutMode,
 } from "../../portalScope";
-import { replaceOwnerAttachmentRefs } from "../../../../utils/attachmentRefStore";
+import { reconcileConversationAttachmentRefs } from "../../conversationAttachmentRefs";
 import {
-  collectAttachmentHashesFromMessages,
   filterMessagesInPendingTurns,
   findTurnPairByTimestamps,
 } from "../../turnMessageUtils";
@@ -1181,10 +1179,11 @@ export function createHistoryLifecycleController(
   const buildHistorySearchDocument = async (
     entry: ConversationHistoryEntry,
   ): Promise<HistorySearchDocument> => {
-    const messages = await conversationRepository.loadMessages({
+    // Search covers the whole conversation, so this reads every message,
+    // as text only.
+    const messages = await conversationRepository.loadMessageTexts({
       system: entry.system,
       conversationKey: entry.conversationKey,
-      limit: PERSISTED_HISTORY_LIMIT,
     });
     // Rows from turns queued for deletion are still in the DB during the
     // undo window; keep them out of the searchable document so search can
@@ -3033,11 +3032,8 @@ export function createHistoryLifecycleController(
     }
 
     try {
-      const forkedHistory = chatHistory.get(nextConversationKey) || [];
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        nextConversationKey,
-        collectAttachmentHashesFromMessages(forkedHistory),
+      await reconcileConversationAttachmentRefs(
+        { system: activeSystem, conversationKey: nextConversationKey },
         getConversationWriteGeneration(nextConversationKey),
       );
     } catch (err) {
@@ -3943,7 +3939,7 @@ export function createHistoryLifecycleController(
   };
 
   const lastAssistantTimestamp = (
-    messages: readonly Pick<StoredChatMessage, "role" | "timestamp">[],
+    messages: readonly { role: string; timestamp: number }[],
   ): number => {
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index];
@@ -3985,10 +3981,9 @@ export function createHistoryLifecycleController(
         kind: params.kind,
         conversationKey: params.targetConversationKey,
       }),
-      conversationRepository.loadMessages({
+      conversationRepository.loadMessageTexts({
         system: params.system,
         conversationKey: sourceKey,
-        limit: 10_000,
       }),
     ]);
     const sourceAssistantTimestamp = lastAssistantTimestamp(sourceMessages);

@@ -226,6 +226,7 @@ import {
   findLatestRetryPair,
   registerContextPanelModelSync,
   type EditLatestTurnMarker,
+  loadWholeConversationHistory,
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
@@ -2656,6 +2657,8 @@ export function setupHandlers(
       ensureConversationLoaded(targetItem, { body }),
     getConversationKey,
     getHistory: (conversationKey) => chatHistory.get(conversationKey) || [],
+    getWholeHistory: (conversationKey) =>
+      loadWholeConversationHistory(conversationKey, getConversationSystem()),
     captureOwnership: (operation, targetConversationKey) => {
       const ownedItem = item;
       if (

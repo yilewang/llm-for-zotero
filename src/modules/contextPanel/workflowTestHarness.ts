@@ -245,7 +245,10 @@ import {
   retryLatestAssistantResponse,
   setAgentRunTraceLoaderForTests,
   updateContextUsageSnapshotFromProvider,
+  loadWholeConversationHistory,
+  persistSeededConversationMessages,
 } from "./chat";
+import { buildChatHistoryNotePayload } from "./notes";
 import { getAdvancedModelParamsForEntry } from "./prefHelpers";
 import { loadUsageEventsForConversation } from "../../utils/usageStore";
 import {
@@ -11313,6 +11316,62 @@ async function waitForPanelDiagnostics(
   return diagnostics;
 }
 
+async function saveSeededHistoryMessages(input: {
+  seeded: WorkflowTestSeededHistoryConversation;
+  count: number;
+  textPrefix: string;
+  attachmentAt?: number;
+  attachmentHash?: string;
+}): Promise<void> {
+  assertWorkflowTestEnabled();
+  const start = Date.now();
+  const messages = Array.from({ length: input.count }, (_, index) => ({
+    role: index % 2 ? ("assistant" as const) : ("user" as const),
+    text: `${input.textPrefix} ${index}`,
+    timestamp: start + index,
+    ...(index === input.attachmentAt && input.attachmentHash
+      ? {
+          attachments: [
+            {
+              id: `seeded-attachment-${index}`,
+              name: "seeded.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 1,
+              category: "pdf" as const,
+              contentHash: input.attachmentHash,
+            },
+          ],
+        }
+      : {}),
+  }));
+  await persistSeededConversationMessages(
+    input.seeded.conversationKey,
+    messages,
+    input.seeded.system,
+  );
+}
+
+async function readPanelWholeChatExport(panelId: string) {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  const item = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(item);
+  const conversationSystem =
+    (panel.body.querySelector("#llm-main") as HTMLElement | null)?.dataset
+      .conversationSystem || "upstream";
+  const history = await loadWholeConversationHistory(
+    conversationKey,
+    isRuntimeConversationSystem(conversationSystem)
+      ? conversationSystem
+      : "upstream",
+  );
+  return {
+    loadedMessages: (chatHistory.get(conversationKey) || []).length,
+    messages: history.length,
+    text: buildChatHistoryNotePayload(history).noteText,
+  };
+}
+
 async function seedHistoryConversation(input: {
   system: ConversationSystem;
   kind: "global" | "paper";
@@ -13784,7 +13843,6 @@ export function installWorkflowTestHarness(targetAddon: {
               lastActivityAt: at,
               createdAt: at,
             }),
-            loadMessages: async () => [],
             loadMessageTexts: async () =>
               messages.map((message, index) => ({
                 ...message,
@@ -14166,6 +14224,8 @@ export function installWorkflowTestHarness(targetAddon: {
     listPanelHistory,
     listPanelHistorySearchPopup,
     seedHistoryConversation,
+    saveSeededHistoryMessages,
+    readPanelWholeChatExport,
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,
     clickPanelHistoryRowWithForcedOpenFailure,

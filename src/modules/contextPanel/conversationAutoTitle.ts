@@ -22,7 +22,10 @@ import {
   subscribeConversationCatalogChanges,
   type ConversationCatalogChange,
 } from "../../core/conversations/conversationCatalogEvents";
-import { conversationRepository } from "../../core/conversations/repository";
+import {
+  conversationRepository,
+  RECENT_MESSAGE_WINDOW,
+} from "../../core/conversations/repository";
 import {
   isConversationSystem,
   isRuntimeConversationSystem,
@@ -172,7 +175,11 @@ async function titleConversation(conversationKey: number): Promise<void> {
   if (attemptedAtTurn.get(conversationKey) === entry.userTurnCount) return;
   if (await conversationRepository.hasStoredCatalogTitle(target)) return;
 
-  const messages = await conversationRepository.loadMessages(target);
+  // The title describes how the chat began, so read its first messages.
+  const messages = await conversationRepository.loadMessages({
+    ...target,
+    fromStart: true,
+  });
   const questionIndex = messages.findIndex(
     (message) => message.role === "user" && message.text.trim(),
   );
@@ -186,7 +193,14 @@ async function titleConversation(conversationKey: number): Promise<void> {
 
   // The newest answer names the model the chat runs on now: a chat continued
   // from Inline Ask starts with answers another model wrote.
-  const choice = titleChoice(system, answers[answers.length - 1], entry.model);
+  // In a chat longer than one page that answer is on the newest page.
+  const newestAnswer =
+    messages.length < RECENT_MESSAGE_WINDOW
+      ? answers[answers.length - 1]
+      : (await conversationRepository.loadMessages(target))
+          .filter((message) => completedAnswerText(message))
+          .pop() || answers[answers.length - 1];
+  const choice = titleChoice(system, newestAnswer, entry.model);
   if (!choice) return;
   const resolution = resolveReaderCompletion({
     request: { readerLevel: "low" },

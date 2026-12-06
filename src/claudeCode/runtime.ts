@@ -18,7 +18,6 @@ import {
   appendClaudeMessage,
   clearClaudeConversationSessionMetadata,
   getClaudeConversationSummary,
-  pruneClaudeConversation,
   updateLatestClaudeAssistantMessage,
   updateLatestClaudeUserMessage,
   upsertClaudeConversationSummary,
@@ -283,7 +282,6 @@ export async function appendClaudeConversationMessageWithinWriteLock(
   instanceID?: string,
 ): Promise<void> {
   await appendClaudeMessage(conversationKey, message, instanceID);
-  await pruneClaudeConversation(conversationKey);
   await touchClaudeConversationWithinWriteLock(conversationKey, {
     updatedAt: message.timestamp,
     model: message.modelName,

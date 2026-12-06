@@ -69,7 +69,6 @@ export async function appendAntigravityConversationMessageWithinWriteLock(
     message,
     instanceID,
   );
-  await antigravityConversationStore.pruneConversation(conversationKey);
   await touchAntigravityConversationWithinWriteLock(conversationKey, {
     updatedAt: message.timestamp,
     model: message.modelName,
