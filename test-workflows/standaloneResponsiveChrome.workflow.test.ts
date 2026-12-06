@@ -417,8 +417,8 @@ describe("workflow: standalone responsive chrome", function () {
     const root = doc.querySelector<HTMLElement>(
       "#llmforzotero-standalone-chat-root",
     )!;
-    // Top row: the mode switch at the centre. Second row: the chat's title
-    // at the left, its actions at the right.
+    // Top row: the mode switch at the centre, the chat's actions and the
+    // side panel toggle at the right. Second row: the chat's title.
     const bar = root.querySelector<HTMLElement>(".llm-standalone-tab-row")!;
     const titleRow = root.querySelector<HTMLElement>(
       ".llm-standalone-content-wrapper > .llm-standalone-content-title",
@@ -427,9 +427,11 @@ describe("workflow: standalone responsive chrome", function () {
     const title = titleRow.querySelector<HTMLElement>(
       ".llm-standalone-content-title-text",
     )!;
-    const more = titleRow.querySelector<HTMLButtonElement>(
-      ".llm-standalone-more",
-    )!;
+    const more = bar.querySelector<HTMLButtonElement>(".llm-standalone-more")!;
+    assert.isEmpty(
+      Array.from(titleRow.querySelectorAll("button")),
+      "the title row holds only the title",
+    );
     const menu = root.querySelector<HTMLElement>(".llm-standalone-more-menu")!;
     await api.clickStandaloneTab("paper");
     assert.equal(title.textContent, "Responsive chrome");
@@ -672,15 +674,13 @@ describe("workflow: standalone responsive chrome", function () {
           "llm-standalone-content",
         );
         more.click();
-        const exportButton = titleRow.querySelector(
-          ".llm-standalone-icon-export",
-        )!;
+        const exportButton = bar.querySelector(".llm-standalone-icon-export")!;
         assert.equal(
           Boolean(menu.querySelector('[data-action="export"]')),
           !exportButton.getBoundingClientRect().width,
         );
         assert.isOk(menu.querySelector('[data-action="delete"]'));
-        assert.isNull(titleRow.querySelector(".llm-standalone-icon-clear"));
+        assert.isNull(bar.querySelector(".llm-standalone-icon-clear"));
         doc.dispatchEvent(
           new (win as any).KeyboardEvent("keydown", {
             key: "Escape",

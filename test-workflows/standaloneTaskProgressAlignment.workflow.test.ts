@@ -260,7 +260,7 @@ describe("workflow: standalone Task progress alignment", function () {
       )
         .filter((button) => button.getBoundingClientRect().width > 0)
         .map((button) => button.getBoundingClientRect());
-      assert.isNotEmpty(buttons, "the chat's title row shows its buttons");
+      assert.isNotEmpty(buttons, "the top row shows the chat's buttons");
       const panel = tab()!;
       const label = panel
         .querySelector(".llm-task-progress-label")!
@@ -272,27 +272,35 @@ describe("workflow: standalone Task progress alignment", function () {
         .querySelector(".llm-task-progress-dock-question")!
         .getBoundingClientRect();
 
+      const toolbar = doc
+        .querySelector(".llm-standalone-tab-row")!
+        .getBoundingClientRect();
       for (const button of buttons) {
         assert.closeTo(
           mid(button),
-          mid(title),
+          mid(toolbar),
           0.5,
-          "the chat's title buttons are centred in its title row",
+          "the chat's buttons are centred in the top row",
         );
       }
       // The side panel's Task progress title sits on the chat's title row,
       // and its questions start where that row ends.
+      const titleText = doc
+        .querySelector(
+          ".llm-standalone-content-wrapper > .llm-standalone-content-title .llm-standalone-content-title-text",
+        )!
+        .getBoundingClientRect();
       assert.closeTo(
         mid(label),
-        mid(buttons[0]),
+        mid(titleText),
         0.5,
-        "the Task progress title is centred on the chat's title buttons",
+        "the Task progress title is centred on the chat's title",
       );
       assert.closeTo(
         mid(back),
-        mid(buttons[0]),
+        mid(titleText),
         0.5,
-        "|← is centred on the chat's title buttons",
+        "|← is centred on the chat's title",
       );
       assert.closeTo(
         question.top,

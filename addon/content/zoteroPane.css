@@ -4822,9 +4822,10 @@
 }
 
 /* The main window's top row: the Paper chat | Library chat switch at the
- * centre, the window controls (History pane closed) at the left and the
- * side panel toggle at the right. Center when there is room; reserve the
- * controls' actual width before giving spare space to the empty tracks. */
+ * centre, the window controls (History pane closed) at the left, and the
+ * chat's actions and the side panel toggle at the right. Center when there
+ * is room; reserve the controls' actual width before giving spare space to
+ * the empty tracks. */
 .llm-standalone-tab-row.llm-standalone-mode-row {
   display: grid;
   grid-template-columns: minmax(max-content, 1fr) max-content minmax(
@@ -4844,18 +4845,20 @@
   grid-column: 3;
   justify-self: end;
 }
+/* The chat's actions, then a rule, then the side panel toggle. */
+.llm-standalone-tab-row-trailing > .llm-standalone-content-title-actions {
+  border-inline-end: 1px solid var(--stroke-secondary);
+  padding-inline-end: var(--llm-standalone-chrome-gap);
+}
 .llm-standalone-tab-row-leading:has(.llm-standalone-nav-toggle) {
   border-inline-end: 1px solid var(--stroke-secondary);
   padding-inline-end: var(--llm-standalone-chrome-gap);
 }
 
-/* The main window's second row: the chat's title, then its actions. The
-   chat runs up under the lower part of the row, with no rule between them,
-   and starts exactly at the lower edge of the title buttons' box, so chat
-   text never runs into a button's hover fill. The row paints above the chat
-   and the task-progress card (z-index 8), so the chat never cuts off a
-   button's lower edge; only the row's own controls take clicks, and the
-   strip between them belongs to the chat. */
+/* The main window's second row: the chat's title. The chat runs up under
+   the lower part of the row, with no rule between them. The row paints above
+   the chat and the task-progress card (z-index 8); only the title takes
+   clicks, and the strip beside it belongs to the chat. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
   position: relative;
   z-index: 9;
@@ -5310,7 +5313,7 @@
   overflow: visible;
 }
 
-/* Title row: the chat's title starts on L and its last action ends on R. */
+/* Title row: the chat's title starts on L and may run to R. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
   padding-inline: var(--llm-standalone-text-edge);
 }

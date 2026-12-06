@@ -362,28 +362,13 @@ describe("workflow: soft fade at the chat edges", function () {
         box.contains(hit),
         `standalone ${theme}: ${hit?.className}`,
       );
-      // The chat runs up under the lower 5 px of the title row, exactly to
-      // the title buttons' lower edge, so text never runs into a button's
-      // hover fill.
+      // The chat runs up under the lower 5 px of the title row.
       assert.closeTo(
         boxTop,
         title.getBoundingClientRect().bottom - 5,
         1,
         `standalone ${theme}: the chat starts under the title row`,
       );
-      for (const button of Array.from(
-        title.querySelectorAll(
-          ".llm-standalone-content-title-actions > button",
-        ),
-      ) as HTMLElement[]) {
-        if (!button.getBoundingClientRect().width) continue;
-        assert.closeTo(
-          button.getBoundingClientRect().bottom,
-          boxTop,
-          0.5,
-          `standalone ${theme}: ${button.className} ends where the chat starts`,
-        );
-      }
       await checkFades(box, `standalone ${theme}`);
       await saveWindow(win, `edge-fade-standalone-${theme}.png`);
     });

@@ -1800,8 +1800,7 @@ function openChatWindowInstance(
       // actions at the right.
       let followerKindRow: HTMLDivElement | null = null;
       let followerActions: HTMLDivElement | null = null;
-      // The main window's second row: the chat's title at the left, its
-      // actions at the right.
+      // The main window's second row: the chat's title.
       let contentTitleBar: HTMLDivElement | null = null;
       if (linkedToReader) {
         contentTitleBarSpacer.append(
@@ -1812,11 +1811,10 @@ function openChatWindowInstance(
         );
         contentTitleBar = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
         contentTitleBar.className = "llm-standalone-content-title";
-        contentTitleBar.append(
-          titleIcon,
-          contentTitleText,
-          contentTitleBarSpacer,
-        );
+        contentTitleBar.append(titleIcon, contentTitleText);
+        // The chat's actions share the top row's right end with the side
+        // panel toggle (added below, once the side panel exists).
+        tabRowTrailing.append(contentTitleBarSpacer);
       } else {
         const createFollowerAction = (className: string, label: string) => {
           const button = doc.createElementNS(
