@@ -1013,7 +1013,7 @@ const zhCN: Record<string, string> = {
   "Reset to detected": "恢复为检测值",
   "Text size": "文字大小",
   "Reset to 100%": "恢复为 100%",
-  "Reset to 120%": "恢复为 120%",
+  "Reset to 130%": "恢复为 130%",
   // Composer More menu: message typography
   "Some settings differ from their defaults": "部分设置与默认值不同",
   Compact: "紧凑",
