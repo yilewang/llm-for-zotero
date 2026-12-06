@@ -426,8 +426,11 @@
     } @media (prefers-color-scheme: dark) { #__addonRef__-prefs {
     --llm-memory-data: #a8a8a8; --llm-memory-badge-ink: #1f1f1f; } }
     .llm-memory-card { border: 1px solid var(--llm-pref-stroke); border-radius:
-    10px; background: var(--llm-pref-head); overflow: hidden; } /* A section
-    opened from elsewhere (preferencesStartTab.ts) is ringed briefly. */
+    10px; background: var(--llm-pref-surface); overflow: hidden; } /* Like the
+    other cards: the head row on the head surface, the content below on the card
+    surface. */ .llm-memory-head { background: var(--llm-pref-head);
+    border-bottom: 1px solid var(--llm-pref-stroke); } /* A section opened from
+    elsewhere (preferencesStartTab.ts) is ringed briefly. */
     [data-pref-highlight] { border-radius: 10px; animation:
     llm-pref-section-ring 1.6s ease-out; } @keyframes llm-pref-section-ring {
     0%, 45% { box-shadow: 0 0 0 2px var(--color-accent, #2f6fdf); } 100% {
@@ -676,7 +679,7 @@
       </html:div>
 
       <!-- ═══ Tab 2: Customization ═══
-           One card per subject, in the Agent tab's row style: Memory, Display,
+           One card per subject, in the Agent tab's row style: Display, Memory,
            Selection popup and notes, Library index, Keyboard shortcuts. A row
            opens and closes from its head (the same wiring as the Agent tab);
            Keyboard shortcuts starts folded, the others open. -->
@@ -686,9 +689,6 @@
         data-pref-panel="customization"
         style="display: none; flex-direction: column"
       >
-        <!-- Memory card: User, AGENTS.md and Library (memoryPanel.ts). -->
-        <html:div id="__addonRef__-memory-root"></html:div>
-
         <!-- ── Display ── -->
         <html:div class="llm-pref-row" data-open="true">
           <html:div class="llm-pref-row-head llm-pref-row-head--plain">
@@ -932,6 +932,9 @@
             </html:details>
           </html:div>
         </html:div>
+
+        <!-- Memory card: User, AGENTS.md and Library (memoryPanel.ts). -->
+        <html:div id="__addonRef__-memory-root"></html:div>
 
         <!-- ── Selection popup and notes ── -->
         <html:div class="llm-pref-row" data-open="true">
