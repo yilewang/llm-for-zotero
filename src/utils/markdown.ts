@@ -563,7 +563,7 @@ function computeCodeHtml(trimmedCode: string, lang: string): string {
 
 function renderCodeHtml(code: string, lang: string): string {
   const trimmedCode = code.trim();
-  const cacheKey = `${lang} ${trimmedCode}`;
+  const cacheKey = `${lang}\u0000${trimmedCode}`;
   const cached = codeHighlightCache.get(cacheKey);
   if (cached !== undefined) {
     // Refresh recency for LRU ordering.
