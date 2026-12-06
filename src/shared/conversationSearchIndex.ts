@@ -725,15 +725,21 @@ async function getIndexedSearchCoverage(params: {
     requireUserTurns: true,
   });
   const catalogParams = existingCatalogs.map(() => params.libraryID);
+  // One index row per chat is looked up by (system, conversation key). The
+  // unary plus keeps SQLite from choosing the library index for this join:
+  // that index matches more of the terms, so the planner preferred it, and
+  // then read every indexed chat of the library once per chat. Every history
+  // search runs this check, so its time grew with the square of the number
+  // of chats (1.6 s at 4,000 chats).
   const catalogRows = (await db.queryAsync(
     `SELECT COUNT(*) AS catalogRowCount,
             SUM(CASE WHEN si.search_key IS NULL THEN 1 ELSE 0 END) AS missingIndexedRowCount
      FROM (${catalogUnion}) c
      LEFT JOIN ${CONVERSATION_SEARCH_INDEX_TABLE} si
-       ON si.legacy_conversation_key = c.conversation_key
-      AND si.library_id = c.library_id
-      AND si.system = ?
-      AND si.user_turn_count > 0`,
+       ON si.system = ?
+      AND si.legacy_conversation_key = c.conversation_key
+      AND +si.library_id = c.library_id
+      AND +si.user_turn_count > 0`,
     [...catalogParams, params.system],
   )) as
     | Array<{
