@@ -78,19 +78,24 @@ const folderReads = new Map<string, FolderRead & { stamp: string }>();
 type FolderEntry = { relative: string; path: string; stamp: string };
 
 /**
- * Every file under `folder` with its path relative to it, and a stamp made
- * of every file's path, size and change time: equal stamps, same content.
+ * Every file under `folder` with its path relative to it, a stamp made of
+ * every file's path, size and change time (equal stamps, same content),
+ * and when anything in it last changed: the newest change time of the
+ * folder, its subfolders and its files (a removed file changes its
+ * folder's time).
  */
 async function listFolder(
   folder: string,
-): Promise<{ entries: FolderEntry[]; stamp: string }> {
+): Promise<{ entries: FolderEntry[]; stamp: string; changedAt: number }> {
   const io = getIOUtils();
   const entries: FolderEntry[] = [];
+  let changedAt = (await io!.stat!(folder)).lastModified || 0;
   const walk = async (dir: string, prefix: string) => {
     for (const child of (await io!.getChildren!(dir)).sort()) {
       const name = folderName(child);
       const relative = prefix ? `${prefix}/${name}` : name;
       const info = await io!.stat!(child);
+      changedAt = Math.max(changedAt, info.lastModified || 0);
       if (info.type === "directory") await walk(child, relative);
       else {
         entries.push({
@@ -102,7 +107,11 @@ async function listFolder(
     }
   };
   await walk(folder, "");
-  return { entries, stamp: entries.map((entry) => entry.stamp).join("\n") };
+  return {
+    entries,
+    stamp: entries.map((entry) => entry.stamp).join("\n"),
+    changedAt,
+  };
 }
 
 /**
@@ -422,7 +431,8 @@ export const skillsSyncSection: SyncSection = {
       const skillFile = joinLocalPath(child, NATIVE_SKILL_FILE_NAME);
       if (!SAFE_FOLDER.test(name)) continue;
       try {
-        readStamps.set(name, (await listFolder(child)).stamp);
+        const listed = await listFolder(child);
+        readStamps.set(name, listed.stamp);
         if (!(await io.exists(skillFile))) {
           present.add(name);
           continue;
@@ -435,7 +445,6 @@ export const skillsSyncSection: SyncSection = {
           items.set(name, { data: { builtin: true }, changedAt: 0 });
           continue;
         }
-        const info = await io.stat(skillFile);
         const read = await readFolderFiles(child);
         // Kept here only when another computer would refuse it (file
         // names differing only in case, a name with ":"): sent, it would
@@ -450,7 +459,8 @@ export const skillsSyncSection: SyncSection = {
         items.set(name, {
           data: { files: read.files },
           hash: read.hash,
-          changedAt: info.lastModified || undefined,
+          // Any file of the skill may be the edit, not only SKILL.md.
+          changedAt: listed.changedAt || undefined,
         });
       } catch (err) {
         present.add(name);
