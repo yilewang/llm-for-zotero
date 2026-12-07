@@ -82,4 +82,52 @@ describe("sync skills", function () {
       }
     },
   );
+
+  scenario(
+    "K3. a skill's scripts arrive executable, and an update keeps a helper's execute permission",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { A, B } = world.computers;
+      const start = realNow() - 120_000;
+      await A.call("writeSkill", {
+        name: "my-skill",
+        files: {
+          "SKILL.md": { text: "---\nname: my-skill\n---\nRun it.", at: start },
+          "scripts/run.sh": { text: "#!/bin/sh\necho run", at: start },
+          "scripts/helper": { text: "echo help", at: start },
+          "notes.txt": { text: "plain", at: start },
+        },
+      });
+      await world.settle();
+      // A script ("#!") new to B is made executable; other files are not.
+      assert.deepEqual(await B.call("skillExecutables", { name: "my-skill" }), [
+        "scripts/run.sh",
+      ]);
+      // B makes the helper executable by hand; then A edits SKILL.md, and
+      // the whole folder is replaced on B.
+      await B.call("setSkillFileExecutable", {
+        name: "my-skill",
+        file: "scripts/helper",
+        executable: true,
+      });
+      await A.call("writeSkill", {
+        name: "my-skill",
+        files: {
+          "SKILL.md": {
+            text: "---\nname: my-skill\n---\nRun it again.",
+            at: realNow() + 60_000,
+          },
+        },
+      });
+      await world.settle();
+      assert.equal(
+        await B.call("readSkill", { name: "my-skill", file: "SKILL.md" }),
+        "---\nname: my-skill\n---\nRun it again.",
+      );
+      assert.deepEqual(await B.call("skillExecutables", { name: "my-skill" }), [
+        "scripts/helper",
+        "scripts/run.sh",
+      ]);
+    },
+  );
 });

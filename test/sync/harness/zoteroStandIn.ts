@@ -705,9 +705,12 @@ const IOUtils = {
       type: info.isDirectory() ? "directory" : "regular",
       lastModified: Math.floor(info.mtimeMs),
       creationTime: Math.floor(info.birthtimeMs),
+      permissions: info.mode & 0o777,
     };
   },
-  async setPermissions() {},
+  async setPermissions(file: string, permissions: number) {
+    await fs.promises.chmod(file, permissions);
+  },
 };
 
 const PathUtils = {

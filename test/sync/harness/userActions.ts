@@ -224,6 +224,38 @@ export async function writeSkill(args: {
   }
 }
 
+/** Sets a file of a skill folder here executable, or not. */
+export async function setSkillFileExecutable(args: {
+  name: string;
+  file: string;
+  executable: boolean;
+}): Promise<void> {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const { getUserSkillsDir } =
+    await import("../../../src/agent/skills/userSkills");
+  const path = nodePath.join(getUserSkillsDir(), args.name, args.file);
+  fs.chmodSync(path, args.executable ? 0o755 : 0o644);
+}
+
+/** Which files of a skill folder here are executable, by relative path. */
+export async function skillExecutables(args: {
+  name: string;
+}): Promise<string[]> {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const { getUserSkillsDir } =
+    await import("../../../src/agent/skills/userSkills");
+  const folder = nodePath.join(getUserSkillsDir(), args.name);
+  return (fs.readdirSync(folder, { recursive: true }) as string[])
+    .map((relative) => relative.split(nodePath.sep).join("/"))
+    .filter((relative) => {
+      const info = fs.statSync(nodePath.join(folder, relative));
+      return info.isFile() && (info.mode & 0o111) !== 0;
+    })
+    .sort();
+}
+
 /** The text of one file of a skill folder here, or null. */
 export async function readSkill(args: {
   name: string;

@@ -149,6 +149,8 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   writeSkill: (args) => actions.writeSkill(args),
   skillChangedAt: () => actions.skillChangedAt(),
   readSkill: (args) => actions.readSkill(args),
+  setSkillFileExecutable: (args) => actions.setSkillFileExecutable(args),
+  skillExecutables: (args) => actions.skillExecutables(args),
   fillChats: (args) => actions.fillChats(args),
   forkAt: (args) => actions.forkAt(args),
   sendPicture: (args) => actions.sendPicture(args),

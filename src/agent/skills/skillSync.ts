@@ -137,14 +137,47 @@ async function readFolderFiles(folder: string): Promise<FolderRead> {
   return read;
 }
 
-/** Writes a skill's files into a new folder, which must not exist yet. */
+/** "#!" as the start of base64: a script, run as a program. */
+const SCRIPT_START = "IyE";
+
+/**
+ * The permissions a written skill file gets, or null to leave the new
+ * file's own. A skill records only its files' bytes, so permissions do not
+ * travel: a file this computer already had keeps its own (an update does
+ * not take away a helper's execute permission), and a new file starting
+ * with "#!" is made executable where it is readable. Windows has no
+ * execute permission to keep.
+ */
+async function writtenFilePermissions(
+  path: string,
+  content: string,
+  previous: string | null,
+): Promise<number | null> {
+  if (Zotero.isWin) return null;
+  const io = getIOUtils()!;
+  if (previous && (await io.exists!(previous))) {
+    const kept = (await io.stat!(previous)).permissions;
+    if (typeof kept === "number") return kept;
+  }
+  if (!content.startsWith(SCRIPT_START)) return null;
+  const own = (await io.stat!(path)).permissions;
+  return typeof own === "number" ? own | ((own & 0o444) >> 2) : null;
+}
+
+/**
+ * Writes a skill's files into a new folder, which must not exist yet. A
+ * file that `previous` (the folder it replaces) holds keeps its
+ * permissions (writtenFilePermissions).
+ */
 async function writeFolderFiles(
   folder: string,
   files: Record<string, string>,
+  previous: string | null = null,
 ): Promise<void> {
   const io = getIOUtils()!;
   for (const [relative, content] of Object.entries(files)) {
-    const path = joinLocalPath(folder, ...relative.split("/"));
+    const parts = relative.split("/");
+    const path = joinLocalPath(folder, ...parts);
     const parent = path.replace(/[\\/][^\\/]*$/, "");
     await io.makeDirectory!(parent, {
       createAncestors: true,
@@ -153,6 +186,12 @@ async function writeFolderFiles(
     if (!(await writeFileBase64InWorker(path, content))) {
       throw new Error(`skill file ${relative} is not valid base64`);
     }
+    const permissions = await writtenFilePermissions(
+      path,
+      content,
+      previous ? joinLocalPath(previous, ...parts) : null,
+    );
+    if (permissions !== null) await io.setPermissions!(path, permissions);
   }
 }
 
@@ -279,7 +318,7 @@ async function swapSkillFolder(
   const io = getIOUtils()!;
   const staging = files ? swapPath(target, "new", name) : null;
   try {
-    if (staging) await writeFolderFiles(staging, files!);
+    if (staging) await writeFolderFiles(staging, files!, target);
     const aside = await takeFolderAside(name, target);
     if (staging && !(await moveToFreePath(staging, target))) {
       // Something made the folder again meanwhile: keep the old one.
