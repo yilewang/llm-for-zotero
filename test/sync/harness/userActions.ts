@@ -76,6 +76,12 @@ export async function fillChats(args: {
   at: number;
   citations?: number;
   citedItemID?: number;
+  /**
+   * Text as real answers have it: Markdown with line breaks, quotes,
+   * LaTeX backslashes and non-English characters, which JSON escapes or
+   * writes the slow way. Plain filler otherwise.
+   */
+  mixed?: boolean;
 }): Promise<number[]> {
   const cited = Array.from({ length: args.citations || 0 }, (_, index) => ({
     itemId: args.citedItemID || 0,
@@ -86,9 +92,10 @@ export async function fillChats(args: {
     year: "2024",
   }));
   const keys: number[] = [];
-  const filler = "lorem ipsum dolor sit amet ".repeat(
-    Math.ceil(args.size / 27),
-  );
+  const sample = args.mixed
+    ? '## Result\n\nThe "effect size" is $\\beta_{i} = 0.42$ (p < .05).\n- 结果显著\t'
+    : "lorem ipsum dolor sit amet ";
+  const filler = sample.repeat(Math.ceil(args.size / sample.length));
   let at = args.at;
   for (let chat = 0; chat < args.chats; chat++) {
     const key = await chatStore.createGlobalConversation(1);

@@ -146,4 +146,60 @@ describe("sync speed", function () {
       await world.stop();
     }
   });
+
+  it("one 30 MB chat: a small change elsewhere rewrites this computer's file within the budget", async function () {
+    this.timeout(40 * 60_000);
+    const world = await World.create(["A", "B"], { syncOn: true });
+    try {
+      const { A } = world.computers;
+      // 5,000 messages of 6,000 characters of Markdown, LaTeX and Chinese:
+      // a long-running chat with long answers.
+      await A.call<number[]>("fillChats", {
+        chats: 1,
+        turns: 2_500,
+        size: 6_000,
+        at: await world.later(),
+        mixed: true,
+      });
+      const [small] = await A.call<number[]>("fillChats", {
+        chats: 1,
+        turns: 1,
+        size: 100,
+        at: await world.later(),
+      });
+      await world.settle();
+      await world.assertConverged();
+      // A rename of another chat changes the file; the long chat did not
+      // change, yet the file holds it.
+      const rewrites: Timed[] = [];
+      for (let i = 0; i < 2; i++) {
+        await A.call("renameChat", { key: small, title: `Renamed ${i}` });
+        await world.net.zoteroSync(A);
+        rewrites.push(
+          await A.call<Timed>("timedCycle", {
+            profile: process.env[`SYNC_PROFILE_REWRITE_${i + 1}`],
+          }),
+        );
+        await world.net.upload(A);
+      }
+      await world.settle();
+      await world.assertConverged();
+      console.log(
+        rewrites
+          .map(
+            (timed, i) =>
+              `      rewrite ${i + 1} after a rename elsewhere: ${Math.round(timed.ms)} ms, ${stallText(timed)}`,
+          )
+          .join("\n"),
+      );
+      for (const timed of rewrites) {
+        assert.ok(
+          timed.longestStallMs < 50,
+          `rewriting the file held the thread: ${stallText(timed)}`,
+        );
+      }
+    } finally {
+      await world.stop();
+    }
+  });
 });
