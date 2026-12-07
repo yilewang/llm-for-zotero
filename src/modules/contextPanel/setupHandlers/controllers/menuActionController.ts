@@ -73,6 +73,8 @@ type MenuActionControllerDeps = {
   ensureConversationLoaded: (item: Zotero.Item) => Promise<void>;
   getConversationKey: (item: Zotero.Item) => number;
   getHistory: (conversationKey: number) => Message[];
+  /** Every message of the conversation, for an export of the whole chat. */
+  getWholeHistory: (conversationKey: number) => Promise<Message[]>;
   captureOwnership?: (
     operation: string,
     targetConversationKey?: number,
@@ -612,7 +614,7 @@ export function attachMenuActionController(
       const conversationKey = deps.getConversationKey(item);
       const payload = buildChatHistoryNotePayload(
         expandMessagesAnswerFigures(
-          deps.getHistory(conversationKey),
+          await deps.getWholeHistory(conversationKey),
           getConversationAnswerFiguresForKey(conversationKey),
         ),
       );
@@ -642,7 +644,7 @@ export function attachMenuActionController(
           return;
         }
         const conversationKey = deps.getConversationKey(currentItem);
-        const history = deps.getHistory(conversationKey);
+        const history = await deps.getWholeHistory(conversationKey);
         const payload = buildChatHistoryNotePayload(history);
         if (!payload.noteText) {
           setStatusMessage(t("No chat history detected."), "ready");

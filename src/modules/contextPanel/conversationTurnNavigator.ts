@@ -184,10 +184,10 @@ export function buildConversationTurnProjection(
 
 export function getConversationTurnDashWidth(queryText: string): number {
   const length = Array.from(queryText.trim()).length;
-  if (length <= 40) return 7;
-  if (length <= 120) return 9;
-  if (length <= 240) return 11;
-  return 13;
+  if (length <= 40) return 5;
+  if (length <= 120) return 6;
+  if (length <= 240) return 7;
+  return 8;
 }
 
 export function isConversationTurnNavigatorEligible(params: {

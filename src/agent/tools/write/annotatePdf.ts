@@ -10,6 +10,7 @@ import {
 import {
   annotationMatchesPayload,
   stickyNotePosition,
+  type PdfAnnotationType,
   type PdfHighlightPayload,
   type PdfPassageAnnotationType,
 } from "../../../services/pdf/pdfAnnotationState";
@@ -20,8 +21,9 @@ import { trimmedStringOrUndefined } from "../../../core/values";
 
 /**
  * A reader selection the host (Inline Ask's Save) froze from Zotero's own
- * popup draft. Host-only: it is not in the model's input schema, and a call
- * that carries it is refused unless the host built the call.
+ * popup draft, or the box of a screenshot card (an image annotation: one
+ * rect, empty text). Host-only: it is not in the model's input schema, and
+ * a call that carries it is refused unless the host built the call.
  */
 export type AnnotateSelection = {
   pageIndex: number;
@@ -38,7 +40,7 @@ type AnnotateInput = {
   occurrence?: number;
   color: string;
   comment: string;
-  annotationType: PdfPassageAnnotationType;
+  annotationType: PdfAnnotationType;
   selection?: AnnotateSelection;
 };
 
@@ -122,16 +124,20 @@ const ANNOTATION_TYPES: readonly PdfPassageAnnotationType[] = [
 ];
 
 /** The annotation a call makes, as a person reads it. */
-const TYPE_NOUN: Record<PdfPassageAnnotationType, string> = {
+const TYPE_NOUN: Record<PdfAnnotationType, string> = {
   highlight: "highlight",
   underline: "underline",
   note: "sticky note",
+  image: "image annotation",
 };
 
 function nounFor(args: unknown): string {
   const type = (args as { annotationType?: unknown } | null)?.annotationType;
-  return TYPE_NOUN[type as PdfPassageAnnotationType] || "highlight";
+  return TYPE_NOUN[type as PdfAnnotationType] || "highlight";
 }
+
+const IMAGE_NEEDS_SELECTION =
+  "annotationType must be 'highlight', 'underline' or 'note'. Image annotations come only from the plugin's screenshot Save, and ink annotations are not offered.";
 
 /** The model chooses a passage; native PDF text determines its placement. */
 export function createAnnotatePdfTool(
@@ -238,8 +244,12 @@ export function createAnnotatePdfTool(
           "attachmentId is required and must be the PDF attachment's item ID, not the parent paper's.",
         );
       }
-      const text = trimmedStringOrUndefined(args.text);
-      if (!text)
+      const isImage = args.annotationType === "image";
+      // An image annotation marks a box, not a passage: its text is empty.
+      const text = isImage ? "" : trimmedStringOrUndefined(args.text);
+      if (isImage && args.text !== undefined && args.text !== "")
+        return fail("An image annotation has no text.");
+      if (!isImage && !text)
         return fail("text must be the complete quoted passage to highlight.");
       if (
         Object.keys(args).some(
@@ -262,11 +272,14 @@ export function createAnnotatePdfTool(
         );
       }
       const annotationType = (args.annotationType ??
-        "highlight") as PdfPassageAnnotationType;
-      if (!ANNOTATION_TYPES.includes(annotationType))
-        return fail(
-          "annotationType must be 'highlight', 'underline' or 'note'. Image and ink annotations are not offered.",
-        );
+        "highlight") as PdfAnnotationType;
+      if (
+        annotationType !== "image" &&
+        !ANNOTATION_TYPES.includes(annotationType)
+      )
+        return fail(IMAGE_NEEDS_SELECTION);
+      if (annotationType === "image" && args.selection === undefined)
+        return fail(IMAGE_NEEDS_SELECTION);
       const comment = trimmedStringOrUndefined(args.comment) || "";
       if (annotationType === "note" && !comment)
         return fail("A sticky note needs a comment: the text it shows.");
@@ -295,12 +308,14 @@ export function createAnnotatePdfTool(
         );
       }
       if (args.selection !== undefined) {
-        const read = readSelection(args.selection, text);
+        const read = readSelection(args.selection, text || "");
         if (!read.ok) return fail(read.error);
         if (annotationType === "note")
           return fail(
             "A selection is highlighted or underlined; a sticky note does not cover it.",
           );
+        if (annotationType === "image" && read.selection.rects.length !== 1)
+          return fail("An image annotation covers exactly one box.");
         if (occurrence !== undefined)
           return fail("occurrence does not apply to a selection.");
         if (pageIndex !== undefined && pageIndex !== read.selection.pageIndex)
@@ -309,7 +324,7 @@ export function createAnnotatePdfTool(
           attachmentId,
           pageIndex: read.selection.pageIndex,
           color,
-          text,
+          text: text || "",
           comment,
           annotationType,
           selection: read.selection,
@@ -320,7 +335,7 @@ export function createAnnotatePdfTool(
         pageIndex,
         occurrence,
         color,
-        text,
+        text: text || "",
         comment,
         annotationType,
       });
@@ -335,7 +350,9 @@ export function createAnnotatePdfTool(
       const summary =
         input.annotationType === "note"
           ? `Sticky note at the passage${where}`
-          : `${noun[0].toUpperCase()}${noun.slice(1)}${input.comment ? " and comment" : ""}${where}`;
+          : input.annotationType === "image"
+            ? `Image annotation${input.comment ? " and comment" : ""}${where}`
+            : `${noun[0].toUpperCase()}${noun.slice(1)}${input.comment ? " and comment" : ""}${where}`;
       return {
         toolName: "annotate_pdf",
         title: `Add a ${input.annotationType === "note" ? "" : "PDF "}${noun}`,
@@ -383,8 +400,9 @@ export function createAnnotatePdfTool(
       const text =
         data?.text === undefined
           ? input.text
-          : trimmedStringOrUndefined(data.text);
-      if (!text) return fail("The highlighted quotation cannot be empty.");
+          : trimmedStringOrUndefined(data.text) || "";
+      if (!text && input.annotationType !== "image")
+        return fail("The highlighted quotation cannot be empty.");
       // A host selection's text is bound to its rects.
       if (input.selection && text !== input.text)
         return fail("The selected text cannot be changed.");
@@ -472,12 +490,15 @@ export function createAnnotatePdfTool(
           },
           effect: "none" as const,
         };
-      // Zotero refuses text on a note annotation.
+      // Zotero refuses text on a note or an image annotation; it renders an
+      // image annotation's picture from its box itself.
       const json: Record<string, unknown> = {
         key: generateAnnotationKey(),
         type: input.annotationType,
         color: input.color,
-        ...(input.annotationType === "note" ? {} : { text: resolved.text }),
+        ...(input.annotationType === "note" || input.annotationType === "image"
+          ? {}
+          : { text: resolved.text }),
         comment: input.comment,
         pageLabel: resolved.pageLabel,
         sortIndex: resolved.sortIndex,

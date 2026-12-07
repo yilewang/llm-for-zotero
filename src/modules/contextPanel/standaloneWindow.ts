@@ -1,3 +1,4 @@
+import { didConversationTitleJustArrive } from "./conversationAutoTitle";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
@@ -162,10 +163,15 @@ import {
 } from "./setupHandlers/controllers/historySearchController";
 import { createHistorySearchPopupController } from "./setupHandlers/controllers/historySearchPopupController";
 import { primeHistoryNavigationMode } from "./historyNavigationModeSync";
-import { resolveStandalonePaperTabLabel } from "./standaloneTabLabel";
+import { bindStandaloneHeaderMenu } from "./standaloneHeaderMenu";
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
+import { switchWithChatPagePush } from "./chatModePagePush";
 import { resolveFreshConversationDraft } from "./freshConversationDraft";
 import { decidePanelIdentityAdoption } from "./standaloneConversationSwitch";
-import { collapseDuplicateReusableConversationDrafts } from "./standaloneConversationResolution";
+import {
+  collapseDuplicateReusableConversationDrafts,
+  isReusableConversationDraft,
+} from "./standaloneConversationResolution";
 import { buildDefaultClaudeGlobalConversationKey } from "../../claudeCode/constants";
 import {
   resolveRememberedClaudeConversationKey,
@@ -1264,6 +1270,7 @@ function openChatWindowInstance(
   let isInWebChatMode = false;
   let currentChatHooks: SetupHandlersHooks | null = null;
   let standaloneSidebarRenderQueued = false;
+  let sidebarRowsReady = Promise.resolve();
   let standaloneMountGeneration = 0;
   let explicitNewChatInFlight = false;
   let initialRuntimeModeSeeded = false;
@@ -1530,43 +1537,46 @@ function openChatWindowInstance(
       // Switch root from row to column
       root.style.flexDirection = "column";
 
-      // -- Tab group (centered at top of content area) --
+      // The mode switch sits at the centre of the main window's top row.
       const paperTab = doc.createElementNS(
         HTML_NS,
         "button",
       ) as HTMLButtonElement;
       paperTab.className = "llm-standalone-tab";
       paperTab.type = "button";
-      paperTab.textContent = t(resolveStandalonePaperTabLabel());
       paperTab.dataset.tab = "paper";
-
       const openTab = doc.createElementNS(
         HTML_NS,
         "button",
       ) as HTMLButtonElement;
       openTab.className = "llm-standalone-tab";
       openTab.type = "button";
-      openTab.textContent = t("Library chat");
       openTab.dataset.tab = "open";
 
-      paperTab.classList.toggle("active", standaloneMode === "paper");
-      openTab.classList.toggle("active", standaloneMode === "open");
-
       const tabGroup = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
+      tabGroup.id = "llm-standalone-mode-switch";
       tabGroup.className = "llm-standalone-tab-group";
+      tabGroup.setAttribute("role", "group");
+      tabGroup.setAttribute("aria-label", t("Chat mode"));
       tabGroup.append(paperTab, openTab);
+      const syncModeTabs = () =>
+        syncSegmentedChatModeTabs(
+          paperTab,
+          openTab,
+          standaloneMode === "paper",
+          isInWebChatMode,
+        );
+      syncModeTabs();
 
-      // The leading slot is the tab row's single grid cell on the left. It
-      // holds the runtime controls; the window buttons and sidebar toggle
-      // join them whenever the sidebar is collapsed. A follower's top row
-      // holds its window buttons, unlinked icon and title here instead.
+      // The toolbar hosts the window controls when the history panel is closed.
+      // A follower uses this slot for its window controls, unlinked icon and title.
       const tabRowLeading = doc.createElementNS(
         HTML_NS,
         "div",
       ) as HTMLDivElement;
       tabRowLeading.className = "llm-standalone-tab-row-leading";
 
-      // The trailing slot holds the side panel toggle (right edge).
+      // Conversation actions and the side panel toggle share the right edge.
       const tabRowTrailing = doc.createElementNS(
         HTML_NS,
         "div",
@@ -1576,6 +1586,7 @@ function openChatWindowInstance(
       const tabRow = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
       tabRow.className = "llm-standalone-tab-row";
       if (linkedToReader) {
+        tabRow.classList.add("llm-standalone-mode-row");
         tabRow.append(tabRowLeading, tabGroup, tabRowTrailing);
       } else {
         // A follower's actions sit in the row under this one.
@@ -1708,11 +1719,9 @@ function openChatWindowInstance(
       ) as HTMLDivElement;
       contentWrapper.className = "llm-standalone-content-wrapper";
 
-      const contentTitleBar = doc.createElementNS(
-        HTML_NS,
-        "div",
-      ) as HTMLDivElement;
-      contentTitleBar.className = "llm-standalone-content-title";
+      const titleIcon = doc.createElementNS(HTML_NS, "span") as HTMLSpanElement;
+      titleIcon.className = "llm-follower-kind-icon llm-standalone-title-icon";
+      titleIcon.setAttribute("aria-hidden", "true");
 
       const contentTitleText = doc.createElementNS(
         HTML_NS,
@@ -1769,20 +1778,21 @@ function openChatWindowInstance(
       iconExport.title = t("Export");
       iconExport.setAttribute("aria-label", t("Export"));
 
-      const iconClear = doc.createElementNS(
+      const moreButton = doc.createElementNS(
         HTML_NS,
         "button",
       ) as HTMLButtonElement;
-      iconClear.className =
-        "llm-standalone-title-action llm-standalone-icon-clear";
-      iconClear.type = "button";
-      iconClear.title = t("Delete conversation");
-      iconClear.setAttribute("aria-label", t("Delete conversation"));
+      moreButton.type = "button";
+      moreButton.className = "llm-standalone-title-action llm-standalone-more";
+      if (!linkedToReader) moreButton.classList.add("llm-follower-more");
+      moreButton.title = t("More actions");
+      moreButton.setAttribute("aria-label", moreButton.title);
+      moreButton.setAttribute("aria-haspopup", "menu");
+      moreButton.setAttribute("aria-expanded", "false");
       // A follower's own header buttons. Open in main window goes after the
       // side panel toggle (below, once the side panel exists).
       let iconFollowerHistory: HTMLButtonElement | null = null;
       let iconFollowerOpenMain: HTMLButtonElement | null = null;
-      let iconFollowerMore: HTMLButtonElement | null = null;
       // The follower's kind line under its title: an icon, then "Paper chat
       // · Klaus et al., 2017" or "Library chat · My Library".
       let followerKindLine: HTMLDivElement | null = null;
@@ -1790,14 +1800,21 @@ function openChatWindowInstance(
       // actions at the right.
       let followerKindRow: HTMLDivElement | null = null;
       let followerActions: HTMLDivElement | null = null;
+      // The main window's second row: the chat's title.
+      let contentTitleBar: HTMLDivElement | null = null;
       if (linkedToReader) {
         contentTitleBarSpacer.append(
           iconPin,
           iconTaskProgress,
           iconExport,
-          iconClear,
+          moreButton,
         );
-        contentTitleBar.append(contentTitleText, contentTitleBarSpacer);
+        contentTitleBar = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
+        contentTitleBar.className = "llm-standalone-content-title";
+        contentTitleBar.append(titleIcon, contentTitleText);
+        // The chat's actions share the top row's right end with the side
+        // panel toggle (added below, once the side panel exists).
+        tabRowTrailing.append(contentTitleBarSpacer);
       } else {
         const createFollowerAction = (className: string, label: string) => {
           const button = doc.createElementNS(
@@ -1819,12 +1836,6 @@ function openChatWindowInstance(
           "llm-follower-open-main",
           t("Open in main window"),
         );
-        iconFollowerMore = createFollowerAction(
-          "llm-follower-more",
-          t("More actions"),
-        );
-        iconFollowerMore.setAttribute("aria-haspopup", "menu");
-        iconFollowerMore.setAttribute("aria-expanded", "false");
         // One row. Left: the window buttons, the unlinked icon and the chat's
         // title. Right: History, then the side panel toggle and Open in main
         // window (added below, once the side panel exists), then More. Task
@@ -1863,15 +1874,10 @@ function openChatWindowInstance(
         iconTaskProgress,
       );
 
-      // A follower has no second header row; its kind line goes under the
-      // top row instead.
-      if (linkedToReader) {
-        contentWrapper.append(tabRow, contentTitleBar, contentArea);
-      } else if (followerKindRow) {
-        contentWrapper.append(tabRow, followerKindRow, contentArea);
-      } else {
-        contentWrapper.append(tabRow, contentArea);
-      }
+      contentWrapper.append(tabRow);
+      if (contentTitleBar) contentWrapper.append(contentTitleBar);
+      if (followerKindRow) contentWrapper.append(followerKindRow);
+      contentWrapper.append(contentArea);
       // A follower has no chat list: its sidebar is never shown.
       if (linkedToReader) lowerArea.append(sidebar);
       lowerArea.append(contentWrapper);
@@ -1978,83 +1984,13 @@ function openChatWindowInstance(
       convCtxOpenInWindow.textContent = t("Open in New Window");
       convCtxMenu.append(convCtxOpenInWindow);
 
-      // A follower's More menu, built like the chat row menu: Task progress,
-      // Export, a line, then Delete conversation.
-      let followerMoreMenu: HTMLDivElement | null = null;
-      let followerMoreTaskItem: HTMLButtonElement | null = null;
-      let followerMoreExportItem: HTMLButtonElement | null = null;
-      let followerMoreDeleteItem: HTMLButtonElement | null = null;
-      if (!linkedToReader) {
-        const createMoreItem = (
-          action: string,
-          label: string,
-          role = "menuitem",
-        ) => {
-          const item = doc.createElementNS(
-            HTML_NS,
-            "button",
-          ) as HTMLButtonElement;
-          item.className = "llm-standalone-skill-ctx-item";
-          item.type = "button";
-          item.setAttribute("role", role);
-          item.dataset.action = action;
-          item.textContent = label;
-          return item;
-        };
-        followerMoreMenu = doc.createElementNS(
-          HTML_NS,
-          "div",
-        ) as HTMLDivElement;
-        followerMoreMenu.className =
-          "llm-standalone-skill-ctx-menu llm-follower-more-menu";
-        followerMoreMenu.setAttribute("role", "menu");
-        followerMoreMenu.style.display = "none";
-        followerMoreTaskItem = createMoreItem(
-          "task-progress",
-          t("Task progress"),
-          "menuitemcheckbox",
-        );
-        followerMoreExportItem = createMoreItem("export", t("Export"));
-        const separator = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-        separator.className = "llm-follower-menu-separator";
-        separator.setAttribute("role", "separator");
-        followerMoreDeleteItem = createMoreItem(
-          "delete",
-          t("Delete conversation"),
-        );
-        followerMoreDeleteItem.classList.add("llm-standalone-skill-ctx-delete");
-        followerMoreMenu.append(
-          followerMoreTaskItem,
-          followerMoreExportItem,
-          separator,
-          followerMoreDeleteItem,
-        );
-      }
-
       root.append(lowerArea, exportPopup, skillOverlay, skillCtxMenu);
       // Its one item opens a torn-off window, which only the standalone
       // window offers.
       if (linkedToReader) root.append(convCtxMenu);
-      if (followerMoreMenu) root.append(followerMoreMenu);
       // Set once the side panel exists (below); the History pane leaves it
       // its width.
       let standaloneSidePanel: StandaloneSidePanelController | null = null;
-      const standaloneSidebarResize = installStandaloneColumnResizeBehavior(
-        newWin,
-        lowerArea,
-        sidebarPanel,
-        sidebarResizeHandle,
-        {
-          initialWidth: getStandaloneSidebarWidthPref(),
-          onWidthCommit: setStandaloneSidebarWidthPref,
-          // The panel's width, less what the window is about to gain for it.
-          getReservedWidth: () =>
-            (standaloneSidePanel?.getOccupiedWidth() || 0) -
-            (standaloneSidePanel?.getPendingWindowWidthChange() || 0),
-        },
-      );
-      cleanupStandaloneSidebarResize = standaloneSidebarResize.dispose;
-
       // -- Sidebar state management --
       let userManualSidebarState: "expanded" | "collapsed" | null = null;
 
@@ -2064,12 +2000,38 @@ function openChatWindowInstance(
         standaloneSidePanel?.relayout();
       };
 
+      const setManualSidebarState = (state: "expanded" | "collapsed") => {
+        userManualSidebarState = state;
+        setSidebarState(state);
+      };
+
       const toggleSidebar = () => {
         const current = sidebar.dataset.sidebarState || "expanded";
         const next = current === "expanded" ? "collapsed" : "expanded";
-        userManualSidebarState = next;
-        setSidebarState(next);
+        setManualSidebarState(next);
       };
+
+      const standaloneSidebarResize = installStandaloneColumnResizeBehavior(
+        newWin,
+        lowerArea,
+        sidebarPanel,
+        sidebarResizeHandle,
+        {
+          initialWidth: getStandaloneSidebarWidthPref(),
+          minimumWidthElement: linkedToReader
+            ? sidebarView.headerControls
+            : undefined,
+          onWidthCommit: setStandaloneSidebarWidthPref,
+          onCollapse: linkedToReader
+            ? () => setManualSidebarState("collapsed")
+            : undefined,
+          // The panel's width, less what the window is about to gain for it.
+          getReservedWidth: () =>
+            (standaloneSidePanel?.getOccupiedWidth() || 0) -
+            (standaloneSidePanel?.getPendingWindowWidthChange() || 0),
+        },
+      );
+      cleanupStandaloneSidebarResize = standaloneSidebarResize.dispose;
 
       // -----------------------------------------------------------------------
       // Helpers
@@ -2107,14 +2069,6 @@ function openChatWindowInstance(
         } catch {
           return null;
         }
-      };
-
-      const syncPaperTabLabel = () => {
-        paperTab.textContent = t(
-          resolveStandalonePaperTabLabel({
-            isWebChat: isInWebChatMode,
-          }),
-        );
       };
 
       const getCurrentLibraryScopeID = (): number => {
@@ -2490,15 +2444,23 @@ function openChatWindowInstance(
       // A torn-off window's title is never draggable, so on macOS it stays
       // part of the top row that moves the window.
       const syncTitleTearOff = () => {
+        openTab.draggable =
+          standaloneMode === "open" && Boolean(tearOffIdentityForTitle());
         if (tearOffIdentityForTitle()) {
           contentTitleText.setAttribute("draggable", "true");
         } else {
           contentTitleText.removeAttribute("draggable");
         }
       };
-      if (linkedToReader) {
+      if (linkedToReader && contentTitleBar) {
         installTearOffRegion(sidebarList);
+        installTearOffRegion(tabRow);
         installTearOffRegion(contentTitleBar);
+        installTearOffDragSource(
+          openTab,
+          () => (standaloneMode === "open" ? tearOffIdentityForTitle() : null),
+          tabRow,
+        );
         installTearOffDragSource(
           contentTitleText,
           tearOffIdentityForTitle,
@@ -2617,30 +2579,8 @@ function openChatWindowInstance(
         if (cancelled) return;
         isInWebChatMode = isWebChat;
 
-        // Tab labels
-        if (isWebChat) {
-          syncPaperTabLabel();
-          paperTab.classList.add("active");
-          openTab.classList.remove("active");
-          // Force paper tab active since webchat uses that slot
-          if (standaloneMode !== "paper") {
-            standaloneMode = "paper";
-          }
-        } else {
-          // Restore the paper-slot label, not the currently mounted panel item.
-          syncPaperTabLabel();
-          paperTab.classList.toggle("active", standaloneMode === "paper");
-          openTab.classList.toggle("active", standaloneMode === "open");
-        }
-
-        // Delete/Exit action — show "Exit" text only in WebChat.
-        const deleteOrExitLabel = isWebChat
-          ? t("Exit webchat and return to previous model")
-          : t("Delete conversation");
-        iconClear.title = deleteOrExitLabel;
-        iconClear.setAttribute("aria-label", deleteOrExitLabel);
-        iconClear.textContent = isWebChat ? t("Exit") : "";
-        iconClear.classList.toggle("llm-standalone-icon-exit", isWebChat);
+        if (isWebChat) standaloneMode = "paper";
+        syncModeTabs();
 
         // Keep original paper title — webchat mode is already indicated by tabs/mode chip
         updateContentTitle();
@@ -2990,16 +2930,33 @@ function openChatWindowInstance(
           // switch, the panel's own switch), so the registry follows it.
           setTornWindowConversation(newWin, activeConversationKey);
           syncFollowerTitle();
-        } else if (standaloneMode === "paper" && currentBasePaperItem) {
-          try {
-            const title =
-              (currentBasePaperItem as any).getField?.("title") || "";
-            contentTitleText.textContent = title || "Paper chat";
-          } catch {
-            contentTitleText.textContent = "Paper chat";
-          }
         } else {
-          contentTitleText.textContent = "Library chat";
+          let title = "";
+          if (standaloneMode === "paper" && currentBasePaperItem) {
+            try {
+              title = String(currentBasePaperItem.getField("title") || "");
+            } catch {
+              /* The paper can disappear during a reader switch. */
+            }
+          } else if (standaloneMode === "open") {
+            const entry = standaloneSidebarEntriesByKey.get(
+              activeConversationKey,
+            );
+            if (
+              entry?.kind === "global" &&
+              entry.conversationSystem === currentConversationSystem &&
+              entry.libraryID === getCurrentLibraryScopeID() &&
+              !isReusableConversationDraft({ summary: entry })
+            ) {
+              title = normalizeHistoryTitle(entry.title);
+            }
+          }
+          titleIcon.dataset.kind =
+            standaloneMode === "paper" ? "paper" : "library";
+          titleIcon.hidden = !title;
+          contentTitleText.textContent = title;
+          contentTitleText.title = title;
+          contentTitleText.hidden = !title;
         }
         syncTitleTearOff();
         syncPinButton();
@@ -3047,13 +3004,14 @@ function openChatWindowInstance(
       const scheduleStandaloneSidebarRender = () => {
         if (cancelled || standaloneSidebarRenderQueued) return;
         standaloneSidebarRenderQueued = true;
-        newWin.setTimeout(() => {
-          standaloneSidebarRenderQueued = false;
-          void renderSidebar();
-          // A library chat's title can change with its history (its first
-          // question names it).
-          if (!linkedToReader) syncFollowerTitle();
-        }, 0);
+        sidebarRowsReady = new Promise<void>((resolve) => {
+          newWin.setTimeout(() => {
+            standaloneSidebarRenderQueued = false;
+            resolve(renderSidebar());
+            // A library chat's first question names it.
+            if (!linkedToReader) syncFollowerTitle();
+          }, 0);
+        });
       };
 
       // Timing for the debug log of each conversation switch.
@@ -3183,7 +3141,7 @@ function openChatWindowInstance(
                 }
               }
               updateContentTitle();
-              syncPaperTabLabel();
+              syncModeTabs();
               const leftEntry = standaloneSidebarEntriesByKey.get(leftKey);
               if (
                 !markStandaloneSidebarActiveRow(panelKey) ||
@@ -3221,7 +3179,7 @@ function openChatWindowInstance(
             beforeRegister: (panelRoot) => {
               // The left tab represents the preserved paper-side slot, so do
               // not derive its label from a mounted global portal item.
-              syncPaperTabLabel();
+              syncModeTabs();
               if (panelRoot) panelRoot.dataset.standalone = "true";
               bindStandalonePanelHost(contentArea, mountedItem, windowSurface);
             },
@@ -3392,7 +3350,7 @@ function openChatWindowInstance(
           }
         }
         updateContentTitle();
-        syncPaperTabLabel();
+        syncModeTabs();
         // As a mount does, bind the host to the item shown. The new binding
         // also retires the panel leases taken for the chat being left, so a
         // request still running there keeps saving but no longer draws here.
@@ -3742,6 +3700,8 @@ function openChatWindowInstance(
           conversations.map((conv) => [conv.conversationKey, conv]),
         );
 
+        if (linkedToReader && standaloneMode === "open") updateContentTitle();
+
         if (visibleConversations.length === 0) {
           const emptyMsg = doc.createElementNS(
             HTML_NS,
@@ -3813,6 +3773,9 @@ function openChatWindowInstance(
               "span",
             ) as HTMLSpanElement;
             titleSpan.className = "llm-standalone-conv-title";
+            if (didConversationTitleJustArrive(conv.conversationKey)) {
+              titleSpan.classList.add("llm-chat-title-arrived");
+            }
             titleSpan.textContent = conv.title || t("Untitled chat");
             const renameBtn = doc.createElementNS(
               HTML_NS,
@@ -4294,10 +4257,9 @@ function openChatWindowInstance(
         const fingerprint = createHistorySearchDocumentFingerprint(entry);
         const cached = searchDocCache.get(entry.conversationKey);
         if (cached?.fingerprint === fingerprint) return cached.document;
-        const messages = await conversationRepository.loadMessages({
+        const messages = await conversationRepository.loadMessageTexts({
           system: entry.system,
           conversationKey: entry.conversationKey,
-          limit: 200,
         });
         const document = createHistorySearchDocument(entry, messages);
         searchDocCache.set(entry.conversationKey, { fingerprint, document });
@@ -4500,9 +4462,7 @@ function openChatWindowInstance(
               currentPaperItem = paperItem;
               currentBasePaperItem = paperItem;
               currentRawContextItem = paperItem;
-              paperTab.classList.add("active");
-              openTab.classList.remove("active");
-              syncPaperTabLabel();
+              syncModeTabs();
               await showStandaloneConversation(portalItem, paperItem);
               mounted = true;
             } finally {
@@ -4531,8 +4491,7 @@ function openChatWindowInstance(
             try {
               if (!(await adoptTargetRuntime())) return false;
               standaloneMode = "open";
-              paperTab.classList.remove("active");
-              openTab.classList.add("active");
+              syncModeTabs();
               await showStandaloneConversation(portalItem);
               mounted = true;
             } finally {
@@ -4682,7 +4641,7 @@ function openChatWindowInstance(
       if (iconFollowerOpenMain) {
         const openMainButton = iconFollowerOpenMain;
         followerActions?.append(openMainButton);
-        if (iconFollowerMore) followerActions?.append(iconFollowerMore);
+        followerActions?.append(moreButton);
         // The chat moves to the standalone window (opened if closed), and
         // this window closes once that window shows it; otherwise it stays.
         openMainButton.addEventListener("click", () => {
@@ -5086,7 +5045,7 @@ function openChatWindowInstance(
           if (
             !exportPopup.contains(target) &&
             !iconExport.contains(target) &&
-            !iconFollowerMore?.contains(target)
+            !moreButton.contains(target)
           ) {
             exportPopup.style.display = "none";
           }
@@ -5260,8 +5219,7 @@ function openChatWindowInstance(
         const entryMode =
           entry.mode || (entry.kind === "global" ? "open" : "paper");
         standaloneMode = entryMode === "open" ? "open" : "paper";
-        paperTab.classList.toggle("active", standaloneMode === "paper");
-        openTab.classList.toggle("active", standaloneMode === "open");
+        syncModeTabs();
         activeConversationKey = key;
         if (standaloneMode === "open") {
           const currentLibraryID = Number(
@@ -5817,8 +5775,7 @@ function openChatWindowInstance(
           : 0;
         if (normalizedKey <= 0 || cancelled) return false;
         standaloneMode = "open";
-        paperTab.classList.remove("active");
-        openTab.classList.add("active");
+        syncModeTabs();
         activeConversationKey = normalizedKey;
         const currentLibraryID = getCurrentLibraryScopeID();
         rememberStandaloneGlobalConversation(
@@ -5983,80 +5940,30 @@ function openChatWindowInstance(
         ) as HTMLElement | null;
         if (innerBtn) innerBtn.click();
       });
-      iconClear.addEventListener("click", () => {
-        const btn = contentArea.querySelector(
-          "#llm-clear",
-        ) as HTMLElement | null;
-        if (btn) btn.click();
-      });
-
-      // A follower's More menu. Its items run the handlers of the Task
-      // progress, Export and Delete buttons, which a follower keeps out of
-      // the page (the same buttons, so the same state and the same flows).
-      if (
-        iconFollowerMore &&
-        followerMoreMenu &&
-        followerMoreTaskItem &&
-        followerMoreExportItem &&
-        followerMoreDeleteItem
-      ) {
-        const moreButton = iconFollowerMore;
-        const moreMenu = followerMoreMenu;
-        const taskItem = followerMoreTaskItem;
-        const hideMoreMenu = () => {
-          moreMenu.style.display = "none";
-          moreButton.setAttribute("aria-expanded", "false");
-        };
-        const showMoreMenu = () => {
-          // Task progress shows its state, and is off where the row never
-          // shows (a note chat, no conversation).
-          const applies = iconTaskProgress.style.display !== "none";
-          const pressed = iconTaskProgress.getAttribute("aria-pressed");
-          taskItem.setAttribute(
-            "aria-checked",
-            applies && pressed === "true" ? "true" : "false",
-          );
-          taskItem.disabled = !applies;
+      bindStandaloneHeaderMenu({
+        root,
+        button: moreButton,
+        leader: linkedToReader,
+        pin: iconPin,
+        progress: iconTaskProgress,
+        exportButton: iconExport,
+        chatTitle: contentTitleText,
+        canOpenWindow: () => Boolean(tearOffIdentityForTitle()),
+        openWindow: () => {
+          const identity = tearOffIdentityForTitle();
+          if (identity) openTornChatWindow(identity);
+        },
+        closeExport: () => {
           exportPopup.style.display = "none";
-          moreMenu.style.display = "flex";
-          const rect = moreButton.getBoundingClientRect();
-          moreMenu.style.left = "auto";
-          moreMenu.style.right = `${Math.max(
-            8,
-            Math.round(newWin.innerWidth - rect.right),
-          )}px`;
-          moreMenu.style.top = `${Math.round(rect.bottom + 4)}px`;
-          moreButton.setAttribute("aria-expanded", "true");
-        };
-        moreButton.addEventListener("click", () => {
-          if (moreMenu.style.display !== "none") hideMoreMenu();
-          else showMoreMenu();
-        });
-        taskItem.addEventListener("click", () => {
-          hideMoreMenu();
-          iconTaskProgress.click();
-        });
-        followerMoreExportItem.addEventListener("click", () => {
-          hideMoreMenu();
-          openExportPopup(moreButton);
-        });
-        followerMoreDeleteItem.addEventListener("click", () => {
-          hideMoreMenu();
-          iconClear.click();
-        });
-        doc.addEventListener("mousedown", (e: Event) => {
-          if (moreMenu.style.display === "none") return;
-          const target = e.target as Node;
-          if (!moreMenu.contains(target) && !moreButton.contains(target)) {
-            hideMoreMenu();
-          }
-        });
-        doc.addEventListener("keydown", (e: KeyboardEvent) => {
-          if (e.key === "Escape" && moreMenu.style.display !== "none") {
-            hideMoreMenu();
-          }
-        });
-      }
+        },
+        exportChat: () => openExportPopup(moreButton),
+        deleteLabel: () =>
+          isInWebChatMode
+            ? t("Exit webchat and return to previous model")
+            : t("Delete conversation"),
+        deleteChat: () =>
+          contentArea.querySelector<HTMLElement>("#llm-clear")?.click(),
+      });
 
       // -----------------------------------------------------------------------
       // Top bar tab switching
@@ -6296,8 +6203,7 @@ function openChatWindowInstance(
           mode === "open" ? "global" : "paper",
           { surface: windowSurface },
         );
-        paperTab.classList.toggle("active", mode === "paper");
-        openTab.classList.toggle("active", mode === "open");
+        syncModeTabs();
       };
 
       const showNoPaperChatSourceStatus = () => {
@@ -6410,12 +6316,33 @@ function openChatWindowInstance(
         }
       };
 
-      paperTab.addEventListener("click", () => {
-        void switchToMode("paper");
-      });
-      openTab.addEventListener("click", () => {
-        void switchToMode("open");
-      });
+      const historyPage = linkedToReader
+        ? {
+            list: sidebarList,
+            rowsReady: async () => {
+              // A later scheduled read can supersede the one started by the switch.
+              let pending;
+              do {
+                pending = sidebarRowsReady;
+                await pending;
+              } while (pending !== sidebarRowsReady);
+            },
+          }
+        : undefined;
+      for (const button of [paperTab, openTab]) {
+        const library = button === openTab;
+        button.addEventListener("click", () => {
+          void switchWithChatPagePush(
+            contentArea,
+            button,
+            library,
+            () => switchToMode(library ? "open" : "paper"),
+            historyPage,
+          ).catch((err) =>
+            appLogger.warn("LLM: standalone chat page push failed", err),
+          );
+        });
+      }
 
       // Auto-collapse sidebar when window is narrow, respecting manual override.
       // ResizeObserver is unavailable in some Gecko/XUL window contexts —
@@ -6544,7 +6471,7 @@ function openChatWindowInstance(
           currentRawContextItem = rawItem;
           currentBasePaperItem = null;
           currentPaperItem = null;
-          syncPaperTabLabel();
+          syncModeTabs();
           void restoreStandaloneOpenConversation(false).then(() => {
             if (!cancelled) showNoPaperChatSourceStatus();
           });
@@ -6633,7 +6560,7 @@ function openChatWindowInstance(
           currentRawContextItem = null;
           currentBasePaperItem = null;
           currentPaperItem = null;
-          syncPaperTabLabel();
+          syncModeTabs();
           updateContentTitle();
         };
         const paperWatchObserverID = Zotero.Notifier.registerObserver(

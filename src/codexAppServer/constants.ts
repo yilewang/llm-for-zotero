@@ -1,3 +1,4 @@
+import { RECENT_MESSAGE_WINDOW } from "../shared/conversationMessageSql";
 import { getClaudeProfileSignature } from "../claudeCode/projectSkills";
 import {
   buildDefaultConversationKey,
@@ -5,7 +6,7 @@ import {
   getRuntimeAllocatedConversationKeyRange,
 } from "../shared/conversationKeySpace";
 
-export const CODEX_HISTORY_LIMIT = 200;
+export const CODEX_HISTORY_LIMIT = RECENT_MESSAGE_WINDOW;
 
 export type CodexRuntimeModel = string;
 

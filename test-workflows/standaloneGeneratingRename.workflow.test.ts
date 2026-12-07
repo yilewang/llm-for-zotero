@@ -156,5 +156,20 @@ describe("workflow: standalone sidebar rename while generating", function () {
       titleAfter = await storedTitle(sendingKey);
     }
     assert.equal(titleAfter, TITLE_AFTER_REPLY);
+    const heading = doc.querySelector<HTMLElement>(
+      ".llm-standalone-content-wrapper > .llm-standalone-content-title .llm-standalone-content-title-text",
+    )!;
+    await waitFor(
+      () => heading.textContent === TITLE_AFTER_REPLY,
+      "the active library title to reflect its rename",
+    );
+    assert.isAbove(heading.getBoundingClientRect().width, 0);
+    await api.clickStandaloneTab("paper");
+    assert.equal(heading.textContent, "Standalone generating rename");
+    await api.clickStandaloneTab("open");
+    await waitFor(
+      () => heading.textContent === TITLE_AFTER_REPLY,
+      "the library title after switching back",
+    );
   });
 });

@@ -13,12 +13,16 @@ import {
   finalizeQueuedTurnDeletion,
 } from "../../../src/modules/contextPanel/conversationDeletion";
 import { withConversationWriteLock } from "../../../src/shared/conversationWriteFence";
-import { PERSISTED_HISTORY_LIMIT } from "../../../src/modules/contextPanel/constants";
 import {
   getChatDeletedOn,
   keepDeletedChat,
 } from "../../../src/services/sync/sections/chatSection";
-import { messageFileHashes } from "../../../src/services/attachmentStorage";
+import { reconcileConversationAttachmentRefs } from "../../../src/modules/contextPanel/conversationAttachmentRefs";
+import { MESSAGE_REMOVALS_TABLE } from "../../../src/shared/conversationStore/messageRemovals";
+import {
+  storedMessageCursorOf,
+  type StoredMessageCursor,
+} from "../../../src/shared/conversationMessageSql";
 import { keepGeneratedImageFiles } from "../../../src/services/images/generatedImageAssets";
 import { normalizeGeneratedChatImages } from "../../../src/shared/generatedImages";
 import {
@@ -136,13 +140,11 @@ export async function sendTurn(args: {
       text: args.question,
       timestamp: args.at,
     } as never);
-    await chatStore.pruneConversation(key, PERSISTED_HISTORY_LIMIT);
     await chatStore.appendMessage(key, {
       role: "assistant",
       text: args.answer,
       timestamp: args.at + 1,
     } as never);
-    await chatStore.pruneConversation(key, PERSISTED_HISTORY_LIMIT);
     // As persistConversationMessage does after each write: the chat's
     // file references are renewed from what it now holds.
     await renewFileRefs(key);
@@ -278,11 +280,10 @@ export async function sendGeneratedImage(args: {
 }
 
 async function renewFileRefs(key: number): Promise<void> {
-  await replaceOwnerAttachmentRefs(
-    "conversation",
-    key,
-    messageFileHashes(await storedMessages(key)),
-  );
+  await reconcileConversationAttachmentRefs({
+    system: "upstream",
+    conversationKey: key,
+  });
 }
 
 /**
@@ -515,8 +516,109 @@ export async function deleteChat(args: { key: number }): Promise<void> {
     throw new Error(`chat deletion: ${JSON.stringify(errors)}`);
 }
 
-export async function clearChat(args: { key: number }): Promise<void> {
-  await chatStore.clearConversation(args.key);
+/**
+ * A chat read as the panel reads it: its newest `size` messages, then one
+ * older page at a time from the oldest message shown, until the start.
+ * Returns each message's text, oldest first.
+ */
+export async function readByPages(args: {
+  key: number;
+  size: number;
+}): Promise<string[]> {
+  const pages: string[][] = [];
+  let before: StoredMessageCursor | undefined;
+  for (;;) {
+    const page = await conversationRepository.loadMessages({
+      system: "upstream",
+      conversationKey: args.key,
+      limit: args.size,
+      before,
+    });
+    if (page.length) pages.unshift(page.map((message) => message.text));
+    const cursor = page.length ? storedMessageCursorOf(page[0]) : null;
+    if (page.length < args.size || !cursor) break;
+    before = cursor;
+  }
+  return pages.flat();
+}
+
+/** Every message's text, oldest first, read in one go. */
+export async function readWhole(args: { key: number }): Promise<string[]> {
+  return (await storedMessages(args.key)).map((message) => message.text);
+}
+
+/**
+ * How long the panel's reads of a long chat take, and the longest time
+ * either holds the thread without a turn for anything else: its newest
+ * page, and an older page from the middle of the chat.
+ */
+export async function timedPageReads(args: {
+  key: number;
+  size: number;
+}): Promise<{ ms: number; longestStallMs: number; count: number }[]> {
+  const target = { system: "upstream" as const, conversationKey: args.key };
+  const whole = await storedMessages(args.key);
+  const middle = storedMessageCursorOf(whole[Math.floor(whole.length / 2)]);
+  if (!middle) throw new Error("no cursor");
+  const out: { ms: number; longestStallMs: number; count: number }[] = [];
+  for (const before of [undefined, middle]) {
+    let last = performance.now();
+    let longest = 0;
+    let watching = true;
+    const watch = () => {
+      const at = performance.now();
+      longest = Math.max(longest, at - last);
+      last = at;
+      if (watching) setTimeout(watch, 1);
+    };
+    setTimeout(watch, 1);
+    const started = performance.now();
+    const page = await conversationRepository.loadMessages({
+      ...target,
+      limit: args.size,
+      before,
+    });
+    const ms = performance.now() - started;
+    watching = false;
+    longest = Math.max(longest, performance.now() - last);
+    out.push({ ms, longestStallMs: longest, count: page.length });
+  }
+  return out;
+}
+
+/**
+ * What a plugin version before every message was kept did to a long chat:
+ * all but the newest `keep` messages leave the chat's rows and are kept
+ * aside ("carried", messageRemovals.ts), as stored.
+ */
+export async function trimLikeOlderVersion(args: {
+  key: number;
+  keep: number;
+}): Promise<void> {
+  const messages = await storedMessages(args.key);
+  const trimmed = messages.slice(0, Math.max(0, messages.length - args.keep));
+  await Zotero.DB.executeTransaction(async () => {
+    for (const message of trimmed) {
+      await Zotero.DB.queryAsync(
+        `INSERT INTO ${MESSAGE_REMOVALS_TABLE}
+           (store, conversation_key, sync_id, kind, edit_stamp, turn_id,
+            order_at, stored_json, removed_at)
+         VALUES ('upstream', ?, ?, 'carried', ?, NULL, ?, ?, ?)`,
+        [
+          args.key,
+          message.syncId,
+          message.editStamp || 0,
+          message.orderAt || 0,
+          JSON.stringify(message),
+          Date.now(),
+        ],
+      );
+      await Zotero.DB.queryAsync(
+        `DELETE FROM llm_for_zotero_chat_messages WHERE id = ?`,
+        [message.id],
+      );
+    }
+  });
 }
 
 /** The "deleted on another computer" question shown for a chat, if any. */

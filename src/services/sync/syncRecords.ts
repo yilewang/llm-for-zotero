@@ -8,6 +8,8 @@
  * other lacks were changed on two computers at once (a conflict).
  */
 
+import { oncePerDatabase } from "../../shared/oncePerDatabase";
+
 /** `{computerId: number of that computer's changes included}`. */
 export type VersionVector = Record<string, number>;
 
@@ -137,40 +139,31 @@ export type LocalSyncRecord = {
   deleted: boolean;
 };
 
-let tableReady: Promise<void> | null = null;
-
-async function ensureSyncRecordsTable(): Promise<void> {
-  if (!tableReady) {
-    const task = Zotero.DB.queryAsync(
-      `CREATE TABLE IF NOT EXISTS ${SYNC_RECORDS_TABLE} (
-        section TEXT NOT NULL,
-        record_id TEXT NOT NULL,
-        hash TEXT NOT NULL,
-        vv_json TEXT NOT NULL,
-        changed_at INTEGER NOT NULL,
-        changed_by TEXT NOT NULL,
-        deleted INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(section, record_id)
-      )`,
+const ensureSyncRecordsTable = oncePerDatabase(() =>
+  Zotero.DB.queryAsync(
+    `CREATE TABLE IF NOT EXISTS ${SYNC_RECORDS_TABLE} (
+      section TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      vv_json TEXT NOT NULL,
+      changed_at INTEGER NOT NULL,
+      changed_by TEXT NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(section, record_id)
+    )`,
+  )
+    .then(() =>
+      Zotero.DB.queryAsync(
+        `CREATE TABLE IF NOT EXISTS ${SYNC_QUEUED_DELETIONS_TABLE} (
+          section TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          deleted_at INTEGER NOT NULL,
+          PRIMARY KEY(section, record_id)
+        )`,
+      ),
     )
-      .then(() =>
-        Zotero.DB.queryAsync(
-          `CREATE TABLE IF NOT EXISTS ${SYNC_QUEUED_DELETIONS_TABLE} (
-            section TEXT NOT NULL,
-            record_id TEXT NOT NULL,
-            deleted_at INTEGER NOT NULL,
-            PRIMARY KEY(section, record_id)
-          )`,
-        ),
-      )
-      .then(() => undefined);
-    tableReady = task;
-    task.catch(() => {
-      if (tableReady === task) tableReady = null;
-    });
-  }
-  await tableReady;
-}
+    .then(() => undefined),
+);
 
 type SyncRecordRow = {
   record_id: string;

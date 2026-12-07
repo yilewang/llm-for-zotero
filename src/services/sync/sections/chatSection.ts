@@ -88,6 +88,7 @@ import {
   type SyncSection,
   type SyncSectionContext,
 } from "../syncSection";
+import { oncePerDatabase } from "../../../shared/oncePerDatabase";
 
 // ---------------------------------------------------------------------------
 // Data as it travels
@@ -228,42 +229,31 @@ type ChatNote = {
   forkOf?: string;
 };
 
-let tableReady: Promise<void> | null = null;
-
-async function ensureTable(): Promise<void> {
-  if (!tableReady) {
-    const task = (async () => {
-      await Zotero.DB.queryAsync(
-        `CREATE TABLE IF NOT EXISTS ${SYNC_CHATS_TABLE} (
-          sync_id TEXT PRIMARY KEY,
-          system TEXT NOT NULL,
-          conversation_key INTEGER,
-          held_json TEXT,
-          kept_json TEXT,
-          note_json TEXT,
-          updated_at INTEGER NOT NULL
-        )`,
-      );
-      const columns = ((await Zotero.DB.queryAsync(
-        `PRAGMA table_info(${SYNC_CHATS_TABLE})`,
-      )) || []) as Array<{ name?: unknown }>;
-      if (!columns.some((column) => column.name === "note_json")) {
-        await Zotero.DB.queryAsync(
-          `ALTER TABLE ${SYNC_CHATS_TABLE} ADD COLUMN note_json TEXT`,
-        );
-      }
-      await Zotero.DB.queryAsync(
-        `CREATE INDEX IF NOT EXISTS ${SYNC_CHATS_TABLE}_local_idx
-         ON ${SYNC_CHATS_TABLE} (system, conversation_key)`,
-      );
-    })();
-    tableReady = task;
-    task.catch(() => {
-      if (tableReady === task) tableReady = null;
-    });
+const ensureTable = oncePerDatabase(async () => {
+  await Zotero.DB.queryAsync(
+    `CREATE TABLE IF NOT EXISTS ${SYNC_CHATS_TABLE} (
+        sync_id TEXT PRIMARY KEY,
+        system TEXT NOT NULL,
+        conversation_key INTEGER,
+        held_json TEXT,
+        kept_json TEXT,
+        note_json TEXT,
+        updated_at INTEGER NOT NULL
+      )`,
+  );
+  const columns = ((await Zotero.DB.queryAsync(
+    `PRAGMA table_info(${SYNC_CHATS_TABLE})`,
+  )) || []) as Array<{ name?: unknown }>;
+  if (!columns.some((column) => column.name === "note_json")) {
+    await Zotero.DB.queryAsync(
+      `ALTER TABLE ${SYNC_CHATS_TABLE} ADD COLUMN note_json TEXT`,
+    );
   }
-  await tableReady;
-}
+  await Zotero.DB.queryAsync(
+    `CREATE INDEX IF NOT EXISTS ${SYNC_CHATS_TABLE}_local_idx
+       ON ${SYNC_CHATS_TABLE} (system, conversation_key)`,
+  );
+});
 
 function readNote(value: unknown): ChatNote {
   if (!value || typeof value !== "object") return {};

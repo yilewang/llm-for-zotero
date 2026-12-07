@@ -99,6 +99,12 @@ export async function ensureMessageSyncColumns(
     `CREATE INDEX IF NOT EXISTS ${tableName}_order_idx
      ON ${tableName} (conversation_key, order_at)`,
   );
+  // A page of a chat (conversationMessageSql.ts) is read in this order, by
+  // the chat's permanent ID: without it each page sorts the whole chat.
+  await Zotero.DB.queryAsync(
+    `CREATE INDEX IF NOT EXISTS ${tableName}_conversation_id_order_idx
+     ON ${tableName} (conversation_id, order_at)`,
+  );
   const missing = Number(
     await Zotero.DB.valueQueryAsync(
       `SELECT COUNT(*) FROM ${tableName} WHERE sync_id IS NULL`,

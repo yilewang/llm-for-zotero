@@ -11,27 +11,20 @@
  * costs one extra read of that chat, never a missed change.
  */
 
+import { oncePerDatabase } from "../oncePerDatabase";
+
 declare const Zotero: any;
 
 export const CHAT_REVISIONS_TABLE = "llm_for_zotero_chat_revisions";
 
-let tableReady: Promise<void> | null = null;
-
-async function ensureRevisionsTable(): Promise<void> {
-  if (!tableReady) {
-    const task = Zotero.DB.queryAsync(
-      `CREATE TABLE IF NOT EXISTS ${CHAT_REVISIONS_TABLE} (
-         conversation_key INTEGER PRIMARY KEY,
-         rev INTEGER NOT NULL
-       )`,
-    ) as Promise<void>;
-    tableReady = task;
-    task.catch(() => {
-      if (tableReady === task) tableReady = null;
-    });
-  }
-  await tableReady;
-}
+export const ensureRevisionsTable = oncePerDatabase(() =>
+  Zotero.DB.queryAsync(
+    `CREATE TABLE IF NOT EXISTS ${CHAT_REVISIONS_TABLE} (
+       conversation_key INTEGER PRIMARY KEY,
+       rev INTEGER NOT NULL
+     )`,
+  ),
+);
 
 /**
  * The trigger body that raises the counter of the chat `keyExpr` names.
@@ -96,6 +89,20 @@ export async function ensureCatalogRevisionTrigger(
      BEGIN
        ${bump("NEW.conversation_key")}
      END`,
+  );
+}
+
+/**
+ * Drops a deleted chat's counter, last in its deletion transaction (the
+ * deletes before it raise the counter). Sync reads only live chats'
+ * counters, and a deleted chat's key is never used again.
+ */
+export async function deleteChatRevisionInTransaction(
+  conversationKey: number,
+): Promise<void> {
+  await Zotero.DB.queryAsync(
+    `DELETE FROM ${CHAT_REVISIONS_TABLE} WHERE conversation_key = ?`,
+    [conversationKey],
   );
 }
 

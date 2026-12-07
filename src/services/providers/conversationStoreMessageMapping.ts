@@ -6,6 +6,8 @@ import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
 import {
   buildLatestStoredMessagesQuery,
   storedMessageRows,
+  storedMessageCursorParams,
+  type StoredMessagePage,
 } from "../../shared/conversationMessageSql";
 import { parseForcedSkillIdsJson } from "../../shared/skillIds";
 import { readMessageSyncFields } from "../../shared/conversationStore/messageSyncFields";
@@ -44,14 +46,24 @@ export async function loadStoredConversationMessages(config: {
   whereSql: string;
   params: unknown[];
   limit: number;
+  /** Which messages; the newest when not given. */
+  page?: StoredMessagePage;
 }): Promise<StoredChatMessage[]> {
   const rows = (await Zotero.DB.queryAsync(
     buildLatestStoredMessagesQuery({
       tableName: config.messagesTable,
       selectColumnsSql: config.selectColumnsSql,
       whereSql: config.whereSql,
+      before: Boolean(config.page?.before),
+      fromStart: Boolean(config.page?.fromStart),
     }),
-    [...config.params, config.limit],
+    [
+      ...config.params,
+      ...(config.page?.before
+        ? storedMessageCursorParams(config.page.before)
+        : []),
+      config.limit,
+    ],
   )) as Array<{ rowsJson?: unknown }> | undefined;
 
   if (!rows?.length) return [];

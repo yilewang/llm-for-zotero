@@ -11,9 +11,11 @@
  *   and the turn it belonged to (the question's permanent ID). A later edit
  *   of that message, made without seeing the deletion, has a larger stamp
  *   and outlives it.
- * - the store's own length limit trimmed them: one "carried" entry per
- *   message, holding the message as stored, so it still belongs to the chat
- *   (sync sends it on) although this computer no longer shows it.
+ * - the store's own length limit trimmed them (plugin versions before every
+ *   message was kept; nothing trims now): one "carried" entry per message,
+ *   holding the message as stored, so it still belongs to the chat (sync
+ *   sends it on) although this computer no longer shows it. These entries
+ *   are read, sent and forgotten as before; no new ones are made.
  * - a write was rolled back, or sync wrote another computer's version:
  *   nothing is recorded.
  * A whole chat deleted by the user is recorded by sync itself (a deletion
@@ -31,6 +33,7 @@
  */
 import type { MessageConversationSelector } from "./messageConversationSelector";
 import { ensureChatRowRevisionTriggers } from "./chatRevisions";
+import { oncePerDatabase } from "../oncePerDatabase";
 
 declare const Zotero: any;
 
@@ -51,35 +54,23 @@ export type CarriedMessage<T> = {
   message: T;
 };
 
-let tableReady: Promise<void> | null = null;
-
-/** Creates the table; run by each store's startup schema pass. */
-export async function ensureMessageRemovalsTable(): Promise<void> {
-  if (!tableReady) {
-    const task = (async () => {
-      await Zotero.DB.queryAsync(
-        `CREATE TABLE IF NOT EXISTS ${MESSAGE_REMOVALS_TABLE} (
-          store TEXT NOT NULL,
-          conversation_key INTEGER NOT NULL,
-          sync_id TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          edit_stamp INTEGER NOT NULL,
-          turn_id TEXT,
-          order_at INTEGER,
-          stored_json TEXT,
-          removed_at INTEGER NOT NULL,
-          PRIMARY KEY (store, conversation_key, sync_id)
-        )`,
-      );
-      await ensureChatRowRevisionTriggers(MESSAGE_REMOVALS_TABLE);
-    })();
-    tableReady = task;
-    task.catch(() => {
-      if (tableReady === task) tableReady = null;
-    });
-  }
-  await tableReady;
-}
+export const ensureMessageRemovalsTable = oncePerDatabase(async () => {
+  await Zotero.DB.queryAsync(
+    `CREATE TABLE IF NOT EXISTS ${MESSAGE_REMOVALS_TABLE} (
+        store TEXT NOT NULL,
+        conversation_key INTEGER NOT NULL,
+        sync_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        edit_stamp INTEGER NOT NULL,
+        turn_id TEXT,
+        order_at INTEGER,
+        stored_json TEXT,
+        removed_at INTEGER NOT NULL,
+        PRIMARY KEY (store, conversation_key, sync_id)
+      )`,
+  );
+  await ensureChatRowRevisionTriggers(MESSAGE_REMOVALS_TABLE);
+});
 
 /**
  * Records deletions, inside the caller's transaction. `byUser`: the user
@@ -227,45 +218,6 @@ async function carriedMessageRows(
 }
 
 /**
- * Keeps messages the store trims, inside the caller's transaction. A
- * trimmed message that has a deletion recorded (its row was still here, so
- * the merge kept it) keeps the deletion too, and holds the copy beside it.
- */
-export async function carryMessagesInTransaction<T>(
-  store: string,
-  conversationKey: number,
-  messages: ReadonlyArray<CarriedMessage<T>>,
-  at: number,
-): Promise<void> {
-  for (const carried of messages) {
-    if (!carried.syncId) continue;
-    await Zotero.DB.queryAsync(
-      `INSERT INTO ${MESSAGE_REMOVALS_TABLE}
-         (store, conversation_key, sync_id, kind, edit_stamp, turn_id,
-          order_at, stored_json, removed_at)
-       VALUES (?, ?, ?, 'carried', ?, NULL, ?, ?, ?)
-       ON CONFLICT (store, conversation_key, sync_id) DO UPDATE SET
-         edit_stamp = CASE kind
-           WHEN 'carried' THEN excluded.edit_stamp
-           ELSE edit_stamp
-         END,
-         order_at = excluded.order_at,
-         stored_json = excluded.stored_json,
-         removed_at = excluded.removed_at`,
-      [
-        store,
-        conversationKey,
-        carried.syncId,
-        Math.floor(carried.editStamp) || 0,
-        Math.floor(carried.orderAt) || 0,
-        JSON.stringify(carried.message),
-        at,
-      ],
-    );
-  }
-}
-
-/**
  * Forgets carried messages that sync wrote back as rows or removed, inside
  * the caller's transaction.
  */
@@ -294,15 +246,16 @@ export async function forgetCarriedMessagesInTransaction(
   }
 }
 
-/** Removes every entry of a chat, inside its deletion transaction. */
+/**
+ * Removes every entry of a chat, inside its deletion transaction. Chat keys
+ * are unique across all stores, so the key alone names the chat.
+ */
 export async function deleteMessageRemovalsInTransaction(
-  store: string,
   conversationKey: number,
 ): Promise<void> {
   await Zotero.DB.queryAsync(
-    `DELETE FROM ${MESSAGE_REMOVALS_TABLE}
-     WHERE store = ? AND conversation_key = ?`,
-    [store, conversationKey],
+    `DELETE FROM ${MESSAGE_REMOVALS_TABLE} WHERE conversation_key = ?`,
+    [conversationKey],
   );
 }
 

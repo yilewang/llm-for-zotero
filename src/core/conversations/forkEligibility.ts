@@ -88,6 +88,7 @@ export function evaluateConversationForkEligibility(params: {
   }
 
   const assistantMessage = params.assistantMessage || null;
+  if (assistantMessage?.streaming) return blocked("pending_response");
   if (
     assistantMessage?.webchatRunState ||
     assistantMessage?.webchatCompletionReason

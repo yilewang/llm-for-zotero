@@ -36,6 +36,11 @@ import {
   storedMessageDisplayOrderSql,
   type UpdateLatestAssistantMessageOptions,
   type UpdateLatestUserMessageOptions,
+  buildStoredMessageFilesQuery,
+  readStoredMessageFilesJson,
+  type StoredMessageFilesJson,
+  storedMessageCursorParams,
+  type StoredMessagePage,
 } from "../shared/conversationMessageSql";
 import {
   copyConversationMessagesThroughAssistantAnchor,
@@ -152,8 +157,6 @@ import {
   recordUserDeletionOfRowsInTransaction,
 } from "../shared/conversationStore/messageRemovals";
 import {
-  carryTrimmedMessagesInTransaction,
-  deleteMessageRowsByIdInTransaction,
   recordSyncedRemovalsInTransaction,
   type SyncedMessagesBatch,
 } from "../shared/conversationStore/syncedMessageWrites";
@@ -1986,7 +1989,9 @@ export async function initChatStore(): Promise<void> {
         remap.targetKey,
       );
     }
-    await seedConversationKeyLedgerFromTombstones();
+    if (migratedKeyRemaps.length > 0) {
+      await seedConversationKeyLedgerFromTombstones();
+    }
     await retireOrphanedConversationLedgerEntries({
       system: "upstream",
       kind: "global",
@@ -2015,6 +2020,16 @@ export async function initChatStore(): Promise<void> {
       noteChatMigrationID("upstream"),
       NOTE_CHAT_MIGRATION_DESCRIPTION,
       migrateUpstreamNoteChatsInTransaction,
+    );
+    await Zotero.DB.queryAsync(
+      `CREATE INDEX IF NOT EXISTS llm_for_zotero_chat_messages_blank_inst_idx
+       ON ${CHAT_MESSAGES_TABLE} (conversation_key)
+       WHERE conversation_instance_id IS NULL OR TRIM(conversation_instance_id) = ''`,
+    );
+    await Zotero.DB.queryAsync(
+      `CREATE INDEX IF NOT EXISTS llm_for_zotero_chat_messages_blank_cid_idx
+       ON ${CHAT_MESSAGES_TABLE} (conversation_key)
+       WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''`,
     );
     await Zotero.DB.queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
@@ -2223,9 +2238,29 @@ export async function loadConversationTexts(
   return readStoredMessageTexts(rows);
 }
 
+/** The attachment and generated-image lists of every message naming files. */
+export async function loadConversationFilesJson(
+  conversationKey: number,
+): Promise<StoredMessageFilesJson[]> {
+  const normalizedKey = normalizeConversationKey(conversationKey);
+  if (!normalizedKey || !isUpstreamStoreConversationKey(normalizedKey))
+    return [];
+  const selector =
+    await resolveRepairingMessageConversationSelector(normalizedKey);
+  const rows = (await Zotero.DB.queryAsync(
+    buildStoredMessageFilesQuery({
+      tableName: CHAT_MESSAGES_TABLE,
+      whereSql: selector.whereSql,
+    }),
+    selector.params,
+  )) as Array<Record<string, unknown>> | undefined;
+  return readStoredMessageFilesJson(rows);
+}
+
 export async function loadConversation(
   conversationKey: number,
   limit: number,
+  page?: StoredMessagePage,
 ): Promise<StoredChatMessage[]> {
   const normalizedKey = normalizeConversationKey(conversationKey);
   if (!normalizedKey || !isUpstreamStoreConversationKey(normalizedKey))
@@ -2238,25 +2273,33 @@ export async function loadConversation(
     selector.whereSql,
     selector.params,
     normalizedLimit,
+    page,
   );
 }
 
 /**
- * The newest `limit` rows a condition selects, as stored messages, oldest
- * first.
+ * The newest `limit` rows a condition selects (or the page `page` names), as
+ * stored messages, oldest first.
  */
 async function loadUpstreamMessageRows(
   whereSql: string,
   params: unknown[],
   limit: number,
+  page?: StoredMessagePage,
 ): Promise<StoredChatMessage[]> {
   const rows = (await Zotero.DB.queryAsync(
     buildLatestStoredMessagesQuery({
       tableName: CHAT_MESSAGES_TABLE,
       selectColumnsSql: CHAT_MESSAGE_SELECT_COLUMNS_SQL,
       whereSql,
+      before: Boolean(page?.before),
+      fromStart: Boolean(page?.fromStart),
     }),
-    [...params, limit],
+    [
+      ...params,
+      ...(page?.before ? storedMessageCursorParams(page.before) : []),
+      limit,
+    ],
   )) as Array<{ rowsJson?: unknown }> | undefined;
   type UpstreamMessageRow = {
     role: unknown;
@@ -3369,93 +3412,6 @@ export async function updateAssistantMessageQuoteLocations(
   return written;
 }
 
-export async function clearConversation(
-  conversationKey: number,
-  identity?: { instanceID?: string; conversationID?: string },
-  onBeforeCommit?: () => Promise<void>,
-): Promise<void> {
-  const normalizedKey = normalizeConversationKey(conversationKey);
-  if (!normalizedKey || !isUpstreamStoreConversationKey(normalizedKey)) return;
-
-  const catalogTable = isUpstreamPaperConversationKey(normalizedKey)
-    ? PAPER_CONVERSATIONS_TABLE
-    : GLOBAL_CONVERSATIONS_TABLE;
-  const catalogIdentityClause = identity?.instanceID
-    ? `AND conversation_instance_id = ?`
-    : "";
-  const catalogIdentityParams = identity?.instanceID
-    ? [identity.instanceID]
-    : [];
-  const messageIdentityClause = identity?.instanceID
-    ? `AND EXISTS (
-         SELECT 1
-         FROM ${catalogTable} c
-         WHERE c.conversation_key = ?
-           ${catalogIdentityClause.replaceAll(
-             "conversation_instance_id",
-             "c.conversation_instance_id",
-           )}
-       )`
-    : "";
-  const messageIdentityParams = identity?.instanceID
-    ? [normalizedKey, ...catalogIdentityParams]
-    : [];
-
-  const selector = await resolveRepairingMessageConversationSelector(
-    normalizedKey,
-    {
-      destructive: true,
-    },
-  );
-  // Remove the old indexed body in the same transaction as the clear.  The
-  // post-commit refresh is best-effort, but it must never leave cleared text
-  // searchable if that refresh is interrupted or the database is transiently
-  // unavailable.
-  const searchIndexReady = await initConversationSearchIndexStore();
-  await Zotero.DB.executeTransaction(async () => {
-    if (identity?.instanceID) {
-      const witnessRows = (await Zotero.DB.queryAsync(
-        `SELECT 1 AS present
-         FROM ${catalogTable}
-         WHERE conversation_key = ?
-           ${catalogIdentityClause}
-         LIMIT 1`,
-        [normalizedKey, ...catalogIdentityParams],
-      )) as Array<{ present?: unknown }> | undefined;
-      if (!witnessRows?.length) {
-        throw new Error(
-          `Refused to clear upstream conversation ${normalizedKey}: catalog identity changed`,
-        );
-      }
-    }
-    // Clearing is the user's deletion of every message.
-    await recordUserDeletionOfRowsInTransaction({
-      store: "upstream",
-      conversationKey: normalizedKey,
-      messagesTable: CHAT_MESSAGES_TABLE,
-      selector,
-      rowsSql: "",
-      rowsParams: [],
-    });
-    await Zotero.DB.queryAsync(
-      `DELETE FROM ${CHAT_MESSAGES_TABLE}
-       WHERE ${selector.whereSql}
-         ${messageIdentityClause}`,
-      [...selector.params, ...messageIdentityParams],
-    );
-    await refreshUpstreamConversationCatalogSummary(normalizedKey);
-    if (searchIndexReady) {
-      await deleteConversationSearchIndexRowInTransaction({
-        system: "upstream",
-        conversationKey: normalizedKey,
-      });
-    }
-    await onBeforeCommit?.();
-  });
-  await refreshUpstreamConversationSearchIndex(normalizedKey);
-  notifyConversationCatalogChanged("turns", normalizedKey);
-}
-
 export async function deleteTurnMessages(
   reason: TurnDeletionReason,
   conversationKey: number,
@@ -3476,60 +3432,6 @@ export async function deleteTurnMessages(
     onBeforeCommit,
   );
   notifyConversationCatalogChanged("turns", conversationKey);
-}
-
-export async function pruneConversation(
-  conversationKey: number,
-  keep: number,
-): Promise<void> {
-  const normalizedKey = normalizeConversationKey(conversationKey);
-  if (!normalizedKey || !isUpstreamStoreConversationKey(normalizedKey)) return;
-
-  const normalizedKeep = Number.isFinite(keep) ? Math.floor(keep) : 200;
-  if (normalizedKeep <= 0) {
-    await clearConversation(normalizedKey);
-    return;
-  }
-
-  const selector = await resolveRepairingMessageConversationSelector(
-    normalizedKey,
-    {
-      destructive: true,
-    },
-  );
-  // What the limit trims stays part of the chat for sync (carried, see
-  // messageRemovals.ts): read as stored messages before the transaction, and
-  // only those rows are deleted.
-  const trimmed = await loadUpstreamMessageRows(
-    `${selector.whereSql}
-     AND id IN (
-       SELECT id
-       FROM ${CHAT_MESSAGES_TABLE}
-       WHERE ${selector.whereSql}
-       ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
-       LIMIT -1 OFFSET ?
-     )`,
-    [...selector.params, ...selector.params, normalizedKeep],
-    Number.MAX_SAFE_INTEGER,
-  );
-  const searchIndexReady = await initConversationSearchIndexStore();
-  await Zotero.DB.executeTransaction(async () => {
-    await carryTrimmedMessagesInTransaction("upstream", normalizedKey, trimmed);
-    await deleteMessageRowsByIdInTransaction(
-      CHAT_MESSAGES_TABLE,
-      selector,
-      trimmed,
-    );
-    await refreshUpstreamConversationCatalogSummary(normalizedKey);
-    if (searchIndexReady) {
-      await deleteConversationSearchIndexRowInTransaction({
-        system: "upstream",
-        conversationKey: normalizedKey,
-      });
-    }
-  });
-  await refreshUpstreamConversationSearchIndex(normalizedKey);
-  notifyConversationCatalogChanged("turns", normalizedKey);
 }
 
 type GlobalConversationSummaryRow = {
@@ -4420,6 +4322,31 @@ export async function setPaperConversationTitle(
   );
   await refreshUpstreamConversationSearchIndex(normalizedKey);
   notifyConversationCatalogChanged("renamed", normalizedKey);
+}
+
+/**
+ * Whether the conversation has a title of its own (a generated or typed
+ * one). Without one, the catalog shows the first user message instead.
+ */
+export async function hasStoredConversationTitle(
+  conversationKey: number,
+): Promise<boolean> {
+  const normalizedKey = normalizeConversationKey(conversationKey);
+  if (!normalizedKey || !isUpstreamStoreConversationKey(normalizedKey)) {
+    return false;
+  }
+  const catalogTable = isUpstreamPaperConversationKey(normalizedKey)
+    ? PAPER_CONVERSATIONS_TABLE
+    : GLOBAL_CONVERSATIONS_TABLE;
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT 1 AS found
+     FROM ${catalogTable}
+     WHERE conversation_key = ?
+       AND TRIM(COALESCE(title, '')) <> ''
+     LIMIT 1`,
+    [normalizedKey],
+  )) as unknown[] | undefined;
+  return Boolean(rows?.length);
 }
 
 /**

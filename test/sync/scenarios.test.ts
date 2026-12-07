@@ -529,20 +529,40 @@ describe("sync scenarios", function () {
   );
 
   scenario(
-    "5. the 200-message trim on one computer does not delete on another",
+    "5. reading a long chat a page at a time after a sync shows every message once, in the chat's order",
     { computers: ["A", "B"] },
     async (world) => {
       const { A, B } = world.computers;
       const turns: [string, string][] = [];
-      for (let i = 0; i < 100; i++) turns.push([`q${i}`, `a${i}`]);
+      for (let i = 0; i < 30; i++) turns.push([`q${i}`, `a${i}`]);
       await world.newChat(A, turns);
       await world.settle();
-      await world.assertEverywhere("q0");
-      // B's next turn trims its oldest turn locally.
-      await world.send(B, await world.keyOf(B, "q0"), "q100", "a100");
+      // A retry re-stamps an answer in the middle of the chat's history...
+      await world.later();
+      await A.call("retryLastAnswer", {
+        key: await world.keyOf(A, "q29"),
+        answer: "a29 retried",
+      });
+      // ...while B continues, and both send at once.
+      for (let i = 30; i < 34; i++) {
+        await world.send(B, await world.keyOf(B, "q0"), `q${i}`, `a${i}`);
+      }
+      await world.send(A, await world.keyOf(A, "q0"), "qA", "aA");
       await world.settle();
-      await world.assertEverywhere("a100");
-      assert.ok(await A.chatWith("q0"), "A lost q0 although nobody deleted it");
+      await world.assertConverged();
+      for (const computer of [A, B]) {
+        const key = await world.keyOf(computer, "q0");
+        const whole = await computer.call<string[]>("readWhole", { key });
+        assert.ok(whole.includes("a29 retried"));
+        // Page sizes that split turns and fall on the chat's edges.
+        for (const size of [1, 7, 10, whole.length, whole.length + 1]) {
+          const paged = await computer.call<string[]>("readByPages", {
+            key,
+            size,
+          });
+          assert.deepEqual(paged, whole, `${computer.name}, pages of ${size}`);
+        }
+      }
     },
   );
 
@@ -841,54 +861,6 @@ describe("sync scenarios", function () {
   );
 
   scenario(
-    "9f. a cleared chat is cleared everywhere, and stays in sync",
-    { computers: ["A", "B"] },
-    async (world) => {
-      const { A, B } = world.computers;
-      const key = await world.newChat(A, [
-        ["q0", "a0"],
-        ["q1", "a1"],
-      ]);
-      await world.settle();
-      await A.call("clearChat", { key });
-      await world.settle();
-      await world.assertConverged();
-      await world.assertNowhere("q0");
-      await world.assertNowhere("a1");
-      await world.send(A, key, "q2", "a2");
-      await world.settle();
-      await world.assertConverged();
-      await world.assertEverywhere("a2");
-      await world.assertNowhere("q0");
-      assert.ok(await B.chatWith("a2"));
-    },
-  );
-
-  scenario(
-    "10. one computer alone: a message gone without a delete still travels",
-    { computers: ["A", "B"], syncOff: true },
-    async (world) => {
-      const { A, B } = world.computers;
-      const turns: [string, string][] = [];
-      for (let i = 0; i < 100; i++) turns.push([`q${i}`, `a${i}`]);
-      await world.newChat(A, turns);
-      await A.turnSyncOn();
-      await world.net.round(A);
-      // The trim removes q0 here; no user deleted it.
-      await world.send(A, await world.keyOf(A, "q1"), "q100", "a100");
-      await world.net.round(A);
-      // A second computer joins later.
-      await B.turnSyncOn();
-      await world.settle();
-      assert.ok(await B.chatWith("a100"));
-      assert.ok(
-        await B.chatWith("q0"),
-        "q0 never reached B although nobody deleted it",
-      );
-    },
-  );
-
-  scenario(
     "10b. a cycle in which nothing changed reads no message, and a change is read",
     { computers: ["A", "B"] },
     async (world) => {
@@ -1026,53 +998,6 @@ describe("sync scenarios", function () {
       const moved = await onB();
       assert.equal(moved?.apiBase, "https://other.example.net/v1");
       assert.equal(moved?.apiKey, "");
-    },
-  );
-
-  scenario(
-    "9g. a turn that survived a deletion is kept when the length limit trims it later",
-    { computers: ["A", "B"] },
-    async (world) => {
-      const { A, B } = world.computers;
-      await world.newChat(A, [
-        ["q0", "a0"],
-        ["q1", "a1"],
-      ]);
-      await world.settle();
-      await world.later();
-      await A.call("deleteTurn", { key: await world.keyOf(A, "q1"), index: 1 });
-      await B.call("retryLastAnswer", {
-        key: await world.keyOf(B, "q1"),
-        answer: "a1 retried",
-      });
-      await world.settle();
-      await world.assertEverywhere("a1 retried");
-      // B goes on until its store trims the oldest four messages.
-      const key = await world.keyOf(B, "q1");
-      for (let i = 2; i < 102; i++) await world.send(B, key, `q${i}`, `a${i}`);
-      await world.settle();
-      // B's store set the turn aside; A, which shows the whole chat, keeps it.
-      assert.ok(await A.chatWith("q1"));
-      assert.ok(await A.chatWith("a1 retried"));
-      assert.ok(await A.chatWith("a101"));
-    },
-  );
-
-  scenario(
-    "9h. clearing a chat whose oldest turns were trimmed clears them everywhere too",
-    { computers: ["A", "B"] },
-    async (world) => {
-      const { A } = world.computers;
-      const key = await world.newChat(A, [["q0", "a0"]]);
-      for (let i = 1; i < 101; i++) await world.send(A, key, `q${i}`, `a${i}`);
-      await world.settle();
-      // A's store keeps q0 and a0 aside (trimmed); B shows them.
-      assert.ok(await world.computers.B.chatWith("q0"));
-      await A.call("clearChat", { key });
-      await world.settle();
-      await world.assertConverged();
-      await world.assertNowhere("q0");
-      await world.assertNowhere("q100");
     },
   );
 
@@ -1251,7 +1176,6 @@ describe("sync scenarios", function () {
       await world.settle();
       await world.assertConverged();
       await world.assertEverywhere("paper answer");
-      // Step 3.3 adds: a message trimmed meanwhile is not forgotten.
     },
   );
 

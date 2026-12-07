@@ -93,6 +93,173 @@ describe("workflow: per-response larger document view", function () {
     await api.reset();
   });
 
+  for (const surface of ["sidebar", "standalone"] as const) {
+    it(`opens a single table, equation, or code block from the ${surface} chat`, async function () {
+      const fixture = await api.createPaperWithPdfFixture({
+        title: "Reading chat blocks",
+        pdfTitle: "Reading preview",
+      });
+      fixtures.push(fixture);
+      const answer = [
+        "Surrounding answer text.",
+        [
+          "| Paper | Question and system | Evidence | Interpretation | Follow-up | Comparison |",
+          "| --- | --- | --- | --- | --- | --- |",
+          "| Study A | How do response patterns change across repeated sessions? | Same images recorded on several days | Compare early and late responses within each participant | Two weeks | Between sessions |",
+          "| Study B | Do two tasks show similar changes? | Both tasks repeated after a delay | Compare the same task across recording days | Six months | Within tasks |",
+        ].join("\n"),
+        "$$\nE = \\frac{a}{b}\n$$",
+        "```python\n" +
+          Array.from({ length: 24 }, (_, i) => `print(${i})`).join("\n") +
+          "\n```",
+        "An inline equation $a+b$.",
+      ].join("\n\n");
+      let host: Element;
+      if (surface === "sidebar") {
+        const panel = await api.renderPanelForItem(fixture.parentItemId);
+        await api.seedPanelStoredTurn(panel.panelId, "Compare", answer);
+        host = Zotero.getMainWindow().document.querySelector(
+          `[data-workflow-panel-id="${panel.panelId}"]`,
+        )!;
+      } else {
+        await api.openStandaloneForItem(fixture.parentItemId);
+        await api.seedStandaloneConversation([
+          { role: "user", text: "Compare" },
+          { role: "assistant", text: answer },
+        ]);
+        host = (
+          Zotero as any
+        ).LLMForZotero.data.standaloneWindow.document.querySelector(
+          ".llm-standalone-content",
+        );
+      }
+
+      const sourceRoot = host.querySelector(".llm-assistant-answer")!;
+      assert.isNull(
+        sourceRoot.querySelector(".llm-copyable-inline .llm-content-bar"),
+      );
+      for (const [kind, selector, content] of [
+        ["table", ".llm-copyable-flat-table", "table"],
+        ["equation", ".llm-copyable-flat-math", ".katex"],
+        ["code", ".llm-copyable-plain-code", "pre code"],
+      ]) {
+        const block = sourceRoot.querySelector<HTMLElement>(selector)!;
+        const source = block.dataset.llmCopySource!;
+        const bar = block.querySelector(":scope > .llm-content-bar")!;
+        const expand = bar.querySelector<HTMLButtonElement>(
+          ".llm-content-bar-fullview",
+        )!;
+        const move = bar.querySelector<HTMLButtonElement>(".llm-side-move-btn");
+        assert.equal(expand.getAttribute("aria-label"), "Open in larger view");
+        assert.equal(Boolean(move), surface === "standalone");
+        expand.click();
+        let viewer: Window | undefined;
+        try {
+          for (let n = 0; n < 120 && !viewer; n++) {
+            const windows = (Services as any).wm.getEnumerator(null);
+            while (windows.hasMoreElements()) {
+              const candidate = windows.getNext() as Window;
+              if (
+                !candidate.closed &&
+                candidate.document.title.toLowerCase() === kind &&
+                candidate.document.querySelector(".llm-block-larger-view")
+              )
+                viewer = candidate;
+            }
+            if (!viewer) await Zotero.Promise.delay(25);
+          }
+          assert.isOk(viewer, kind + " viewer opened");
+          const article = viewer!.document.querySelector(
+            ".llm-block-larger-view",
+          )!;
+          assert.isOk(
+            article.querySelector(content),
+            `${surface} ${kind}: ${article.innerHTML.slice(0, 440)}`,
+          );
+          assert.equal(
+            article.querySelector<HTMLElement>(selector)?.dataset.llmCopySource,
+            source,
+          );
+          assert.isAbove(
+            article.getBoundingClientRect().width,
+            viewer!.innerWidth - 100,
+            "the block uses the available window width",
+          );
+          if (kind === "table") {
+            for (const width of [680, 1120]) {
+              viewer!.resizeTo(width, 680);
+              await Zotero.Promise.delay(120);
+              const scroller =
+                article.querySelector<HTMLElement>(".llm-table-scroll")!;
+              assert.isAtMost(
+                scroller.scrollWidth,
+                scroller.clientWidth + 1,
+                "prose columns wrap within the reading window",
+              );
+              const firstHeading = viewer!.document.createRange();
+              firstHeading.selectNodeContents(scroller.querySelector("th")!);
+              assert.equal(
+                firstHeading.getClientRects()?.length,
+                1,
+                "a short heading stays on one line",
+              );
+              const lastHeader = scroller
+                .querySelector("th:last-child")!
+                .getBoundingClientRect();
+              assert.isAtMost(lastHeader.right, viewer!.innerWidth);
+              const tools = article
+                .querySelector(".llm-content-bar")!
+                .getBoundingClientRect();
+              assert.isAtMost(
+                tools.bottom,
+                lastHeader.top,
+                "the actions clear every column heading",
+              );
+            }
+          }
+          assert.notInclude(
+            article.textContent || "",
+            "Surrounding answer text.",
+          );
+          assert.isNull(
+            article.querySelector(
+              ".llm-content-bar-fullview, .llm-side-move-btn, .llm-content-fold-btn",
+            ),
+          );
+          viewer!.document
+            .querySelector<HTMLButtonElement>(".llm-mermaid-window-btn")!
+            .click();
+          for (let n = 0; n < 100 && !viewer!.closed; n++)
+            await Zotero.Promise.delay(20);
+          assert.isTrue(viewer!.closed, "Close returns to the chat");
+        } finally {
+          if (viewer && !viewer.closed) viewer.close();
+        }
+        if (move) {
+          assert.equal(expand.nextElementSibling, move);
+          move.click();
+          const target = host.ownerDocument.querySelector(
+            `.llm-standalone-side-panel-item-body[data-item-kind="${kind}"]`,
+          )!;
+          assert.isAbove(target.getBoundingClientRect().width, 0);
+          assert.isOk(target.querySelector(content));
+          assert.equal(
+            target.querySelector<HTMLElement>(selector)?.dataset.llmCopySource,
+            source,
+          );
+          assert.isNull(target.querySelector(".llm-side-move-btn"));
+          move.click();
+          assert.lengthOf(
+            host.ownerDocument.querySelectorAll(
+              `.llm-standalone-side-panel-item-body[data-item-kind="${kind}"]`,
+            ),
+            1,
+          );
+        }
+      }
+    });
+  }
+
   it("opens one completed embedded-panel response without surrounding chat UI", async function () {
     const fixture = await api.createPaperWithPdfFixture({
       title: "Larger Response Panel Paper",

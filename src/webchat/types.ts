@@ -59,8 +59,6 @@ export const WEBCHAT_TARGETS = [
   },
 ] as const satisfies readonly WebChatTargetEntry[];
 
-export type WebChatTarget = (typeof WEBCHAT_TARGETS)[number]["id"];
-
 export function getWebChatTarget(id: string): WebChatTargetEntry | undefined {
   return WEBCHAT_TARGETS.find((t) => t.id === id);
 }
@@ -117,12 +115,4 @@ export function getWebChatConversationId(
   } catch {
     return null;
   }
-}
-
-export function getWebChatTargetDisplayName(modelName: string): string {
-  return getWebChatTargetByModelName(modelName)?.displayName || modelName;
-}
-
-export function getDefaultWebChatTarget(): WebChatTargetEntry {
-  return WEBCHAT_TARGETS[0];
 }

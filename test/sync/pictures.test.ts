@@ -385,7 +385,7 @@ describe("sync pictures", function () {
   );
 
   scenario(
-    "P12. an image in a turn the length limit trimmed still travels after the clean-up of unused files",
+    "P12. a chat an older version trimmed: its set-aside turns and their pictures still travel and outlive the clean-up of unused files",
     { computers: ["A", "B"] },
     async (world) => {
       const { A, B } = world.computers;
@@ -399,21 +399,31 @@ describe("sync pictures", function () {
         kept: true,
       });
       await A.call("removeFile", { path: original });
-      // 100 more turns: A's store trims the image's turn and keeps it
-      // aside, so the chat still holds it.
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 3; i++) {
         await world.send(A, key, `q${i}`, `a${i}`);
       }
+      // An older version kept only the newest 6 messages as rows: the
+      // image's turn is set aside, so the chat still holds it.
+      await A.call("trimLikeOlderVersion", { key, keep: 6 });
+      // The next turn renews the chat's file records from its rows, which
+      // no longer name the image.
+      await world.send(A, key, "q3", "a3");
       assert.equal(await A.chatWith("here is the old pathway"), undefined);
       // The clean-up runs before A ever synced.
       await A.call("cleanUpFiles");
       await world.settle();
-      // B, which keeps every message, shows the image.
+      assert.ok(await B.chatWith("here is the old pathway"));
+      assert.ok(await B.chatWith("a2"));
       const onB = await B.call<Record<string, string[]>>("pictures");
       assert.equal(onB["here is the old pathway"]?.length, 1);
       const items = livePictureItems(world);
-      assert.equal(items.length, 1, "the trimmed turn's image was lost");
+      assert.equal(items.length, 1, "the set-aside turn's image was lost");
       assert.equal(world.net.uploadsByTitle.get(items[0].title), 1);
+      // B keeps every message; A's set-aside turn stays where it was.
+      await B.call("cleanUpFiles");
+      await world.settle();
+      assert.ok(await B.chatWith("here is the old pathway"));
+      assert.equal(livePictureItems(world).length, 1);
     },
   );
 

@@ -95,20 +95,32 @@ function stripTrailingNotice(text: string, notice: string): string {
   return text;
 }
 
+function safeSlicePrefix(text: string, endIndex: number): string {
+  if (endIndex <= 0) return "";
+  if (endIndex >= text.length) return text;
+  // Never split a UTF-16 surrogate pair in half.
+  const last = text.charCodeAt(endIndex - 1);
+  const next = text.charCodeAt(endIndex);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    return text.slice(0, endIndex - 1);
+  }
+  return text.slice(0, endIndex);
+}
+
 function truncateWithNotice(
   text: string,
   maxChars: number,
   notice: string,
 ): string {
-  if (maxChars <= 0) return notice;
+  if (maxChars <= 0) return "";
   const source = stripTrailingNotice(text, notice);
   if (source.length <= maxChars) return source;
   const suffix = `\n\n${notice}`;
   if (maxChars <= suffix.length + 8) {
-    return source.slice(0, maxChars).trimEnd();
+    return safeSlicePrefix(source, maxChars).trimEnd();
   }
   const bodyLimit = Math.max(0, maxChars - suffix.length);
-  return `${source.slice(0, bodyLimit).trimEnd()}${suffix}`;
+  return `${safeSlicePrefix(source, bodyLimit).trimEnd()}${suffix}`;
 }
 
 function cloneMessageContent(
@@ -332,12 +344,15 @@ export function sliceTextToTokenBudget(
   maxTokens: number,
 ): string {
   if (!text) return "";
-  const budget = Math.max(0, maxTokens);
-  if (!budget) return "";
+  if (!Number.isFinite(maxTokens)) return maxTokens > 0 ? text : "";
+  // Floor because estimateTextTokens returns a Math.ceil integer: fractional
+  // budgets (e.g. 0.5) cannot fit any 1-token prefix.
+  const budget = Math.floor(Math.max(0, maxTokens));
+  if (budget <= 0) return "";
   let weight = 0;
   for (let index = 0; index < text.length; index += 1) {
     weight += isCjkLikeCharCode(text.charCodeAt(index)) ? 0.5 : 0.25;
-    if (weight > budget) return text.slice(0, index);
+    if (weight > budget) return safeSlicePrefix(text, index);
   }
   return text;
 }
@@ -366,13 +381,28 @@ const BASE64_CHARS_PER_TOKEN = 40;
 
 function looksLikeBase64Blob(text: string): boolean {
   if (text.length < BASE64_BLOB_MIN_CHARS) return false;
-  const probeStart = text.startsWith("data:")
-    ? text.indexOf(";base64,") + ";base64,".length
-    : 0;
-  if (probeStart < 0) return false;
-  return /^[A-Za-z0-9+/=]+$/.test(
-    text.slice(probeStart, probeStart + BASE64_PROBE_CHARS),
-  );
+  let probeStart = 0;
+  if (text.startsWith("data:")) {
+    const markerIndex = text.indexOf(";base64,");
+    if (markerIndex < 0) return false;
+    probeStart = markerIndex + ";base64,".length;
+    if (text.length - probeStart < BASE64_PROBE_CHARS) return false;
+  }
+  const base64Re = /^[A-Za-z0-9+/=]+$/;
+  if (!base64Re.test(text.slice(probeStart, probeStart + BASE64_PROBE_CHARS))) {
+    return false;
+  }
+  // Also sample middle and tail so prose prefixed by 512 base64-like chars is
+  // not under-counted 10x-20x as binary media.
+  const payloadLen = text.length - probeStart;
+  if (payloadLen > BASE64_PROBE_CHARS * 2) {
+    const mid = probeStart + Math.floor((payloadLen - BASE64_PROBE_CHARS) / 2);
+    if (!base64Re.test(text.slice(mid, mid + BASE64_PROBE_CHARS))) return false;
+    if (!base64Re.test(text.slice(text.length - BASE64_PROBE_CHARS))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -594,23 +624,32 @@ export function applyModelInputTokenCap(
 
   let lastUserIndex = findLastUserIndex(working);
 
-  for (
-    let i = 0;
-    i < working.length && estimatedAfterTokens > softLimitTokens;
-  ) {
-    if (
-      i === lastUserIndex ||
-      working[i].role === "system" ||
-      isDocumentContext(working[i])
-    ) {
-      i++;
-      continue;
+  // Single O(N) compaction pass instead of repeated splice() shifts.
+  if (estimatedAfterTokens > softLimitTokens) {
+    const keptMessages: typeof working = [];
+    const keptTokens: number[] = [];
+    let nextLastUserIndex = -1;
+    for (let i = 0; i < working.length; i += 1) {
+      const mustKeep =
+        estimatedAfterTokens <= softLimitTokens ||
+        i === lastUserIndex ||
+        working[i].role === "system" ||
+        isDocumentContext(working[i]);
+      if (mustKeep) {
+        if (i === lastUserIndex) nextLastUserIndex = keptMessages.length;
+        keptMessages.push(working[i]);
+        keptTokens.push(messageTokens[i]);
+      } else {
+        estimatedAfterTokens -= messageTokens[i];
+        effects.historyDropped = true;
+      }
     }
-    working.splice(i, 1);
-    estimatedAfterTokens -= messageTokens.splice(i, 1)[0];
-    effects.historyDropped = true;
-    if (lastUserIndex >= 0 && i < lastUserIndex) {
-      lastUserIndex -= 1;
+    if (keptMessages.length !== working.length) {
+      working.length = 0;
+      working.push(...keptMessages);
+      messageTokens.length = 0;
+      messageTokens.push(...keptTokens);
+      lastUserIndex = nextLastUserIndex;
     }
   }
 

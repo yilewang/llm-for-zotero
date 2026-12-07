@@ -1,4 +1,5 @@
 import { stepPanelFontScale } from "../../panelTypography";
+import { isDefaultShortcut, matchesShortcut } from "../../../keyboardShortcuts";
 
 export function attachFontScaleShortcutController(panelDoc: Document): void {
   if (
@@ -32,60 +33,47 @@ export function attachFontScaleShortcutController(panelDoc: Document): void {
     stepPanelFontScale(direction);
   };
 
+  // Zoom in, zoom out and reset: the keys set in Settings (Cmd/Ctrl + - 0
+  // by default; keyboardShortcuts.ts).
   panelDoc.addEventListener(
     "keydown",
     (event: Event) => {
       const keyboardEvent = event as KeyboardEvent;
-      if (
-        !(keyboardEvent.metaKey || keyboardEvent.ctrlKey) ||
-        keyboardEvent.altKey
-      ) {
-        return;
-      }
-
-      if (
-        keyboardEvent.key === "+" ||
-        keyboardEvent.key === "=" ||
-        keyboardEvent.code === "Equal" ||
-        keyboardEvent.code === "NumpadAdd"
-      ) {
+      if (matchesShortcut("zoomIn", keyboardEvent)) {
         applyStep(keyboardEvent, 1);
-      } else if (
-        keyboardEvent.key === "-" ||
-        keyboardEvent.key === "_" ||
-        keyboardEvent.code === "Minus" ||
-        keyboardEvent.code === "NumpadSubtract"
-      ) {
+      } else if (matchesShortcut("zoomOut", keyboardEvent)) {
         applyStep(keyboardEvent, -1);
-      } else if (
-        keyboardEvent.key === "0" ||
-        keyboardEvent.code === "Digit0" ||
-        keyboardEvent.code === "Numpad0"
-      ) {
+      } else if (matchesShortcut("zoomReset", keyboardEvent)) {
         applyStep(keyboardEvent, 0);
       }
     },
     true,
   );
 
+  // Zotero's View › Zoom commands (its own Cmd/Ctrl + - 0 keys) zoom the
+  // panel too, but only while that zoom shortcut is the default: a changed
+  // shortcut means the user wants those keys for something else.
   panelDoc.addEventListener(
     "command",
     (event: Event) => {
       const target = event.target as Element | null;
       const commandId = target?.id || "";
       if (
-        commandId === "cmd_fullZoomEnlarge" ||
-        commandId === "cmd_textZoomEnlarge"
+        (commandId === "cmd_fullZoomEnlarge" ||
+          commandId === "cmd_textZoomEnlarge") &&
+        isDefaultShortcut("zoomIn")
       ) {
         applyStep(event, 1);
       } else if (
-        commandId === "cmd_fullZoomReduce" ||
-        commandId === "cmd_textZoomReduce"
+        (commandId === "cmd_fullZoomReduce" ||
+          commandId === "cmd_textZoomReduce") &&
+        isDefaultShortcut("zoomOut")
       ) {
         applyStep(event, -1);
       } else if (
-        commandId === "cmd_fullZoomReset" ||
-        commandId === "cmd_textZoomReset"
+        (commandId === "cmd_fullZoomReset" ||
+          commandId === "cmd_textZoomReset") &&
+        isDefaultShortcut("zoomReset")
       ) {
         applyStep(event, 0);
       }

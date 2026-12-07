@@ -4,7 +4,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 /**
  * The chat composer's More ("⋯") button and its Text size menu, in the real
  * item-pane sidebar: the menu steps the panel font scale that Settings and
- * Cmd/Ctrl + - 0 also change, marks the default (120%) and resets to it;
+ * Cmd/Ctrl + - 0 also change, marks the default (130%) and resets to it;
  * the button shows only while the pointer is over it and Send, or while its
  * menu is open, and is the first control the action row hides when it runs
  * short. Under the Text size block, a folded Advanced section changes the
@@ -177,8 +177,8 @@ describe("workflow: composer text size menu", function () {
     // Start at the default.
     more.click();
     await until(() => menu(panel), "the Text size menu");
-    if (menuValue(panel) !== "120%") step(panel, "reset");
-    await until(() => menuValue(panel) === "120%", "the default size");
+    if (menuValue(panel) !== "130%") step(panel, "reset");
+    await until(() => menuValue(panel) === "130%", "the default size");
     await until(
       () => win.getComputedStyle(more).opacity === "1",
       "More to show while its menu is open",
@@ -200,10 +200,10 @@ describe("workflow: composer text size menu", function () {
     const menuFontBefore = win.getComputedStyle(menu(panel)!).fontSize;
 
     step(panel, "larger");
-    await until(() => menuValue(panel) === "130%", "one step larger");
-    assert.equal(fontScale(panel), "1.3", "the panel scales");
+    await until(() => menuValue(panel) === "140%", "one step larger");
+    assert.equal(fontScale(panel), "1.4", "the panel scales");
     await until(
-      () => Zotero.Prefs.get(FONT_PREF, true) === 130,
+      () => Zotero.Prefs.get(FONT_PREF, true) === 140,
       "the size to be saved",
     );
     assert.isFalse(reset.disabled);
@@ -231,14 +231,14 @@ describe("workflow: composer text size menu", function () {
         cancelable: true,
       }),
     );
-    await until(() => menuValue(panel) === "140%", "the shortcut's step");
-    assert.equal(fontScale(panel), "1.4");
+    await until(() => menuValue(panel) === "150%", "the shortcut's step");
+    assert.equal(fontScale(panel), "1.5");
 
     step(panel, "reset");
-    await until(() => menuValue(panel) === "120%", "Reset");
-    assert.equal(fontScale(panel), "1.2");
+    await until(() => menuValue(panel) === "130%", "Reset");
+    assert.equal(fontScale(panel), "1.3");
     await until(
-      () => Zotero.Prefs.get(FONT_PREF, true) === 120,
+      () => Zotero.Prefs.get(FONT_PREF, true) === 130,
       "the default to be saved",
     );
 

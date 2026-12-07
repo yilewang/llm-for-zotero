@@ -32,6 +32,10 @@ import {
   recordUserDeletionOfRowsInTransaction,
 } from "./messageRemovals";
 import type { MessageConversationSelector } from "./messageConversationSelector";
+import {
+  deleteChatRevisionInTransaction,
+  ensureRevisionsTable,
+} from "./chatRevisions";
 
 /**
  * The deletion kernel every conversation store shares: the upstream store
@@ -200,6 +204,7 @@ export async function deleteConversationLocalRows(
   await initConversationRegistryStore();
   await initConversationSearchIndexStore();
   await initRecentlyDeletedConversationTombstones();
+  await ensureRevisionsTable();
   // The agent purge also marks the conversation's runs as deleted, outside
   // the database; a failed transaction must undo that mark with its rows.
   let agentPurge: ConversationAgentPurge | undefined;
@@ -238,7 +243,7 @@ export async function deleteConversationLocalRows(
     // A deleted conversation leaves no usage rows behind: the local usage
     // ledger is scoped to conversations the user can still see.
     await deleteUsageEventsForConversationInTransaction(normalizedKey);
-    await deleteMessageRemovalsInTransaction(store.system, normalizedKey);
+    await deleteMessageRemovalsInTransaction(normalizedKey);
     await Zotero.DB.queryAsync(
       `DELETE FROM ${catalogTable}
        WHERE conversation_key = ?
@@ -277,6 +282,7 @@ export async function deleteConversationLocalRows(
     }
     await deletionIdentity?.onBeforeCommit?.();
     await deletionIdentity?.onCommit?.();
+    await deleteChatRevisionInTransaction(normalizedKey);
   }).catch((error: unknown) => {
     agentPurge?.rollback();
     throw error;

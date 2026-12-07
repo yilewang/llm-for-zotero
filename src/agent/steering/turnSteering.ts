@@ -43,7 +43,10 @@ export type TurnSteeringRegistration = {
 
 type SteeringListener = (conversationKey: number) => void;
 
-const handles = new Map<number, TurnSteeringHandle>();
+const handles = new Map<
+  number,
+  { token: symbol; handle: TurnSteeringHandle }
+>();
 const listeners = new Set<SteeringListener>();
 
 function normalizeConversationKey(value: unknown): number | null {
@@ -72,14 +75,15 @@ export function openTurnSteering(
 ): TurnSteeringRegistration {
   const key = normalizeConversationKey(conversationKey);
   if (key === null) return { close: () => undefined };
-  handles.set(key, handle);
+  const token = Symbol("turnSteering");
+  handles.set(key, { token, handle });
   notify(key);
   let closed = false;
   return {
     close() {
       if (closed) return;
       closed = true;
-      if (handles.get(key) !== handle) return;
+      if (handles.get(key)?.token !== token) return;
       handles.delete(key);
       notify(key);
     },
@@ -99,7 +103,7 @@ export async function steerTurn(
 ): Promise<TurnSteerResult> {
   const key = normalizeConversationKey(conversationKey);
   const normalized = text.trim();
-  const handle = key === null ? undefined : handles.get(key);
+  const handle = key === null ? undefined : handles.get(key)?.handle;
   if (!handle || !normalized) {
     return { status: "rejected", reason: "no_active_turn" };
   }

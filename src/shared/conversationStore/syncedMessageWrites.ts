@@ -1,12 +1,10 @@
 /**
  * The parts of a chat store's writes that keep messageRemovals.ts right,
- * shared by both stores: sync's batch write of another computer's messages,
- * and the length limit's trim.
+ * shared by both stores: sync's batch write of another computer's messages.
  */
 import type { MessageConversationSelector } from "./messageConversationSelector";
 import type { MessageSyncFields } from "./messageSyncFields";
 import {
-  carryMessagesInTransaction,
   forgetCarriedMessagesInTransaction,
   recordMessageDeletionsInTransaction,
   type MessageDeletion,
@@ -53,49 +51,6 @@ export async function recordSyncedRemovalsInTransaction(
       conversationKey,
       batch.deletions,
       Date.now(),
-    );
-  }
-}
-
-/** Keeps the messages a trim removes, inside its transaction. */
-export async function carryTrimmedMessagesInTransaction<
-  M extends { syncId?: string; editStamp?: number; orderAt?: number },
->(
-  store: string,
-  conversationKey: number,
-  trimmed: ReadonlyArray<M>,
-): Promise<void> {
-  await carryMessagesInTransaction(
-    store,
-    conversationKey,
-    trimmed
-      .filter((message) => message.syncId)
-      .map((message) => ({
-        syncId: message.syncId!,
-        editStamp: Number(message.editStamp) || 0,
-        orderAt: Number(message.orderAt) || 0,
-        message,
-      })),
-    Date.now(),
-  );
-}
-
-/** Deletes the given rows (by row ID), inside the caller's transaction. */
-export async function deleteMessageRowsByIdInTransaction(
-  tableName: string,
-  selector: MessageConversationSelector,
-  rows: ReadonlyArray<{ id?: number }>,
-): Promise<void> {
-  const ids = rows
-    .map((row) => Number(row.id))
-    .filter((id) => Number.isSafeInteger(id) && id > 0);
-  for (let start = 0; start < ids.length; start += 400) {
-    const chunk = ids.slice(start, start + 400);
-    await Zotero.DB.queryAsync(
-      `DELETE FROM ${tableName}
-       WHERE ${selector.whereSql}
-         AND id IN (${chunk.map(() => "?").join(", ")})`,
-      [...selector.params, ...chunk],
     );
   }
 }

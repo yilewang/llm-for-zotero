@@ -216,6 +216,14 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   syncLastResult: "never",
   syncJoinNotice: "never",
   syncCloneNotice: "never",
+
+  // Keyboard shortcuts: which keys are free depends on each computer's
+  // system, keyboard layout and other apps.
+  shortcutOpenStandalone: "device",
+  shortcutScreenshotAsk: "device",
+  shortcutZoomIn: "device",
+  shortcutZoomOut: "device",
+  shortcutZoomReset: "device",
 };
 
 /**
@@ -232,8 +240,6 @@ const UNDECLARED_PREF_CLASSES = {
 
   agentFilesDirectory: "device",
   agentTraceExportEnabled: "device",
-  pdftoppmPath: "device",
-  popplerPdftoppmPath: "device",
   claudeCodeManagedInstructionTemplate: "synced",
   codexDirectReasoningSelections: "synced",
 
@@ -292,6 +298,8 @@ export const INTERNAL_PREF_SYNC_CLASSES: Readonly<
 > = {
   "extensions.zotero.llmForZotero.seededBuiltinSkills": "never",
   "extensions.zotero.llmForZotero.seededSkillsDir": "never",
+  // Skill folders of this computer's earlier data paths, still to copy.
+  "extensions.zotero.llmForZotero.ownSkillsCopy": "never",
   "extensions.zotero.llmForZotero.skillBodyHashes": "never",
 };
 

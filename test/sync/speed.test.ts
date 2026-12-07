@@ -13,6 +13,48 @@ type Timed = { ms: number; longestStallMs: number };
 describe("sync speed", function () {
   this.timeout(10 * 60_000);
 
+  it("a 10,000-message chat: a page of it reads within the budget", async function () {
+    const world = await World.create(["A"], { syncOn: false });
+    try {
+      const { A } = world.computers;
+      const [key] = await A.call<number[]>("fillChats", {
+        chats: 1,
+        turns: 5000,
+        size: 400,
+        at: await world.later(),
+      });
+      type Read = { ms: number; longestStallMs: number; count: number };
+      // The first reads warm up.
+      await A.call("timedPageReads", { key, size: 200 });
+      const runs: Read[][] = [];
+      for (let i = 0; i < 3; i++)
+        runs.push(await A.call<Read[]>("timedPageReads", { key, size: 200 }));
+      const [newest, older] = [0, 1].map((n) =>
+        runs
+          .map((run) => run[n])
+          .reduce((a, b) => (a.longestStallMs < b.longestStallMs ? a : b)),
+      );
+      console.log(
+        `      newest page of 200: ${Math.round(newest.ms)} ms, longest stall ${Math.round(newest.longestStallMs)} ms\n` +
+          `      an older page from the middle: ${Math.round(older.ms)} ms, longest stall ${Math.round(older.longestStallMs)} ms`,
+      );
+      assert.equal(newest.count, 200);
+      assert.equal(older.count, 200);
+      // Zotero's database runs on its own thread; here the reads are on
+      // this one, so the stall counts them too and the budget is stricter.
+      assert.ok(
+        newest.longestStallMs < 50,
+        `the newest page held the thread ${Math.round(newest.longestStallMs)} ms`,
+      );
+      assert.ok(
+        older.longestStallMs < 50,
+        `an older page held the thread ${Math.round(older.longestStallMs)} ms`,
+      );
+    } finally {
+      await world.stop();
+    }
+  });
+
   it("10,000 messages: a quiet cycle stays within the budget", async function () {
     const world = await World.create(["A", "B"], { syncOn: true });
     try {
