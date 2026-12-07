@@ -8,7 +8,12 @@
 import assert from "node:assert/strict";
 import { World } from "./harness/world";
 
-type Timed = { ms: number; longestStallMs: number };
+type Timed = { ms: number; longestStallMs: number; largestGcMs: number };
+
+/** "longest stall 31 ms (largest GC pause 12 ms)". */
+function stallText(timed: Timed): string {
+  return `longest stall ${Math.round(timed.longestStallMs)} ms (largest GC pause ${Math.round(timed.largestGcMs)} ms)`;
+}
 
 describe("sync speed", function () {
   this.timeout(10 * 60_000);
@@ -50,10 +55,10 @@ describe("sync speed", function () {
       const best = quiet.reduce((a, b) => (a.ms < b.ms ? a : b));
       const stall = Math.max(...quiet.map((q) => q.longestStallMs));
       console.log(
-        `      first sync, sending: ${Math.round(firstOut.ms)} ms, longest stall ${Math.round(firstOut.longestStallMs)} ms\n` +
-          `      first sync, taking in: ${Math.round(firstIn.ms)} ms, longest stall ${Math.round(firstIn.longestStallMs)} ms\n` +
-          `      quiet cycle: ${quiet.map((q) => Math.round(q.ms)).join(", ")} ms, longest stall ${Math.round(stall)} ms\n` +
-          `      cycle after one new turn: ${Math.round(changed.ms)} ms, longest stall ${Math.round(changed.longestStallMs)} ms\n` +
+        `      first sync, sending: ${Math.round(firstOut.ms)} ms, ${stallText(firstOut)}\n` +
+          `      first sync, taking in: ${Math.round(firstIn.ms)} ms, ${stallText(firstIn)}\n` +
+          `      quiet cycle: ${quiet.map((q) => Math.round(q.ms)).join(", ")} ms, longest stall ${Math.round(stall)} ms (largest GC pause ${Math.round(Math.max(...quiet.map((q) => q.largestGcMs)))} ms)\n` +
+          `      cycle after one new turn: ${Math.round(changed.ms)} ms, ${stallText(changed)}\n` +
           `      that turn reaching the other computer: ${Math.round(settleMs)} ms`,
       );
       await world.assertEverywhere("one more answer");
@@ -64,7 +69,7 @@ describe("sync speed", function () {
       ] as const) {
         assert.ok(
           timed.longestStallMs < 50,
-          `the first sync, ${what}, held the thread ${Math.round(timed.longestStallMs)} ms`,
+          `the first sync, ${what}, held the thread: ${stallText(timed)}`,
         );
       }
       assert.ok(best.ms < 500, `a quiet cycle took ${Math.round(best.ms)} ms`);
@@ -74,7 +79,7 @@ describe("sync speed", function () {
       );
       assert.ok(
         changed.longestStallMs < 50,
-        `a cycle after one turn held the thread ${Math.round(changed.longestStallMs)} ms`,
+        `a cycle after one turn held the thread: ${stallText(changed)}`,
       );
     } finally {
       await world.stop();
@@ -120,11 +125,11 @@ describe("sync speed", function () {
       await world.assertEverywhere("answer on A");
       await world.assertEverywhere("answer on B");
       console.log(
-        `      merge of a 10,000-message chat: ${Math.round(merged.ms)} ms, longest stall ${Math.round(merged.longestStallMs)} ms`,
+        `      merge of a 10,000-message chat: ${Math.round(merged.ms)} ms, ${stallText(merged)}`,
       );
       assert.ok(
         merged.longestStallMs < 50,
-        `merging the long chat held the thread ${Math.round(merged.longestStallMs)} ms`,
+        `merging the long chat held the thread: ${stallText(merged)}`,
       );
     } finally {
       await world.stop();

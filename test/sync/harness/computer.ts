@@ -162,6 +162,15 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       await session.post("Profiler.setSamplingInterval", { interval: 200 });
       await session.post("Profiler.start");
     }
+    // The engine's own clean-up pauses (garbage collection) in this
+    // thread, so a long stall shows whether it was the sync code or GC.
+    const { PerformanceObserver } = await import("node:perf_hooks");
+    let largestGcMs = 0;
+    const gcWatch = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries())
+        largestGcMs = Math.max(largestGcMs, entry.duration);
+    });
+    gcWatch.observe({ entryTypes: ["gc"] });
     let last = performance.now();
     let lastWorker = workerMs();
     let longest = 0;
@@ -197,7 +206,15 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       );
       session.disconnect();
     }
-    return { ms, longestStallMs: longest, status: engine.getSyncStatus() };
+    // Entries arrive on a later turn: let them in before reading.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gcWatch.disconnect();
+    return {
+      ms,
+      longestStallMs: longest,
+      largestGcMs,
+      status: engine.getSyncStatus(),
+    };
   },
   autoTitleChat: (args) => actions.autoTitleChat(args),
   chatDeletedOn: (args) => actions.chatDeletedOn(args),

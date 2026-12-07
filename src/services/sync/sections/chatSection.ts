@@ -469,23 +469,36 @@ async function loadInlineChatFile(
   return undefined;
 }
 
+function isInlinePicture(value: string): boolean {
+  return value.length >= INLINE_DATA_LIMIT && value.startsWith("data:");
+}
+
+/**
+ * The inline pictures in a value, found without a promise per field: a
+ * long chat has millions of fields and almost no pictures.
+ */
+function inlinePicturesIn(value: unknown, found: string[] = []): string[] {
+  if (typeof value === "string") {
+    if (isInlinePicture(value)) found.push(value);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) inlinePicturesIn(entry, found);
+  } else if (value && typeof value === "object") {
+    for (const key in value) {
+      inlinePicturesIn((value as Record<string, unknown>)[key], found);
+    }
+  }
+  return found;
+}
+
 /** Hashes every inline picture of a value into `inlineFiles`. */
 async function collectInlinePictures(value: unknown): Promise<void> {
-  if (typeof value === "string") {
-    await inlineToBlobRef(value);
-  } else if (Array.isArray(value)) {
-    for (const entry of value) await collectInlinePictures(entry);
-  } else if (value && typeof value === "object") {
-    for (const entry of Object.values(value)) {
-      await collectInlinePictures(entry);
-    }
+  for (const picture of inlinePicturesIn(value)) {
+    await inlineToBlobRef(picture);
   }
 }
 
 async function inlineToBlobRef(value: string): Promise<string | null> {
-  if (value.length < INLINE_DATA_LIMIT || !value.startsWith("data:")) {
-    return null;
-  }
+  if (!isInlinePicture(value)) return null;
   // Decoded and hashed in the worker, off Zotero's main thread.
   const info = await hashDataUrlInWorker(value);
   if (!info) return null;
@@ -622,13 +635,28 @@ async function exportValue(
   value: unknown,
   lookup: ChatIdLookup,
 ): Promise<unknown> {
+  // The pictures are hashed in the worker first; the rest is plain work,
+  // done in one synchronous pass with no promise per field.
+  const refs = new Map<string, string>();
+  for (const picture of inlinePicturesIn(value)) {
+    const ref = await inlineToBlobRef(picture);
+    if (ref) refs.set(picture, ref);
+  }
+  return exportValueWith(value, lookup, refs);
+}
+
+function exportValueWith(
+  value: unknown,
+  lookup: ChatIdLookup,
+  refs: ReadonlyMap<string, string>,
+): unknown {
   if (typeof value === "string") {
-    return (await inlineToBlobRef(value)) ?? value;
+    return refs.size ? (refs.get(value) ?? value) : value;
   }
   if (Array.isArray(value)) {
     const out: unknown[] = [];
     for (const entry of value) {
-      const exported = await exportValue(entry, lookup);
+      const exported = exportValueWith(entry, lookup, refs);
       if (exported !== undefined) out.push(exported);
     }
     return out;
@@ -656,7 +684,7 @@ async function exportValue(
       const syncId = syncIdAnswer(lookup, system, Number(entry));
       if (syncId) out[key] = syncId;
     } else {
-      out[key] = await exportValue(entry, lookup);
+      out[key] = exportValueWith(entry, lookup, refs);
     }
   }
   return out;

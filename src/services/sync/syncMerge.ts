@@ -41,9 +41,9 @@ const WORKER_HASHED_TEXT_LENGTH = 1024 * 1024;
 export async function hashSyncData(data: unknown): Promise<string> {
   const pieces = await jsonTextPieces(data, {
     sortKeys: true,
-    replaceString: async (text) =>
+    replaceString: (text) =>
       text.length >= WORKER_HASHED_TEXT_LENGTH
-        ? `{"$sha256":"${await hashTextInWorker(text)}"}`
+        ? hashTextInWorker(text).then((hash) => `{"$sha256":"${hash}"}`)
         : undefined,
   });
   return hashTextPiecesInWorker(pieces);

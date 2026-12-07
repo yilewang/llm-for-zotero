@@ -9,11 +9,17 @@
  * in a list written as null), with object keys sorted when asked. A piece
  * ends only between two tokens, so it never splits a character.
  */
-import { yieldWhenBusy } from "./mainThreadTurns";
+import { mainThreadBusy, yieldWhenBusy } from "./mainThreadTurns";
 
 type Frame =
   | { list: unknown[]; next: number }
-  | { entries: Array<[string, unknown]>; next: number };
+  | {
+      object: Record<string, unknown>;
+      keys: string[];
+      next: number;
+      /** A field is written already, so the next one follows a comma. */
+      written: boolean;
+    };
 
 /** Characters per piece: small enough to join or send without a stall. */
 const PIECE_LENGTH = 64 * 1024;
@@ -21,11 +27,28 @@ const PIECE_LENGTH = 64 * 1024;
 export type JsonTextOptions = {
   /** Object keys in sorted order, so equal content gives equal text. */
   sortKeys?: boolean;
-  /** Text to write in place of a string, or undefined to write it as is. */
-  replaceString?: (text: string) => Promise<string | undefined>;
+  /**
+   * Text to write in place of a string, or undefined to write it as is.
+   * May answer at once; a promise is awaited.
+   */
+  replaceString?: (
+    text: string,
+  ) => string | undefined | Promise<string | undefined>;
 };
 
-/** The JSON text of `value`, as pieces to be joined in order. */
+function compareKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The JSON text of `value`, as pieces to be joined in order.
+ *
+ * A long chat has millions of tokens, so the loop allocates as little as
+ * it can per token (the garbage it leaves is collected in pauses that hold
+ * the thread too): it is synchronous until the thread has been busy long
+ * enough to yield, an object's keys are one array, and each key's
+ * `"key":` text is made once per call.
+ */
 export async function jsonTextPieces(
   value: unknown,
   options: JsonTextOptions = {},
@@ -42,10 +65,26 @@ export async function jsonTextPieces(
       length = 0;
     }
   };
+  const keyTexts = new Map<string, string>();
+  const keyText = (key: string) => {
+    let text = keyTexts.get(key);
+    if (text === undefined) {
+      text = `${JSON.stringify(key)}:`;
+      keyTexts.set(key, text);
+    }
+    return text;
+  };
   const stack: Frame[] = [];
-  const open = async (entry: unknown) => {
-    if (typeof entry === "string" && options.replaceString) {
-      const replaced = await options.replaceString(entry);
+  const replaceString = options.replaceString;
+  /** Writes a value or opens it; a promise only while a replacement runs. */
+  const open = (entry: unknown): Promise<void> | void => {
+    if (typeof entry === "string" && replaceString) {
+      const replaced = replaceString(entry);
+      if (replaced instanceof Promise) {
+        return replaced.then((text) => {
+          write(text !== undefined ? text : JSON.stringify(entry));
+        });
+      }
       if (replaced !== undefined) {
         write(replaced);
         return;
@@ -58,38 +97,47 @@ export async function jsonTextPieces(
       stack.push({ list: entry, next: 0 });
     } else {
       write("{");
-      const entries = Object.entries(entry as Record<string, unknown>).filter(
-        ([, field]) => field !== undefined,
-      );
-      if (options.sortKeys) {
-        entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      }
-      stack.push({ entries, next: 0 });
+      const object = entry as Record<string, unknown>;
+      const keys = Object.keys(object);
+      if (options.sortKeys) keys.sort(compareKeys);
+      stack.push({ object, keys, next: 0, written: false });
     }
   };
-  await open(value);
+  const opened = open(value);
+  if (opened) await opened;
   while (stack.length) {
     const frame = stack[stack.length - 1];
+    let opening: Promise<void> | void = undefined;
     if ("list" in frame) {
       if (frame.next >= frame.list.length) {
         write("]");
         stack.pop();
-        continue;
+      } else {
+        if (frame.next > 0) write(",");
+        opening = open(frame.list[frame.next++]);
       }
-      if (frame.next > 0) write(",");
-      await open(frame.list[frame.next++]);
     } else {
-      if (frame.next >= frame.entries.length) {
+      // Undefined fields are left out, as JSON.stringify leaves them.
+      let key: string | undefined;
+      while (frame.next < frame.keys.length) {
+        const candidate = frame.keys[frame.next++];
+        if (frame.object[candidate] !== undefined) {
+          key = candidate;
+          break;
+        }
+      }
+      if (key === undefined) {
         write("}");
         stack.pop();
-        continue;
+      } else {
+        if (frame.written) write(",");
+        frame.written = true;
+        write(keyText(key));
+        opening = open(frame.object[key]);
       }
-      const [key, field] = frame.entries[frame.next];
-      write(`${frame.next > 0 ? "," : ""}${JSON.stringify(key)}:`);
-      frame.next++;
-      await open(field);
     }
-    await yieldWhenBusy();
+    if (opening) await opening;
+    if (mainThreadBusy()) await yieldWhenBusy();
   }
   if (out.length) pieces.push(out.join(""));
   return pieces;

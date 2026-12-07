@@ -66,6 +66,26 @@ describe("main-thread turns", function () {
     assert.equal(pieces.join(""), `{"a":"short","b":{"long":100}}`);
   });
 
+  it("leaves out undefined fields first, last and alone, and takes a replacement given at once", async function () {
+    const value = {
+      a: undefined,
+      b: { x: undefined },
+      c: [],
+      d: {},
+      e: [{ y: undefined, z: 1 }, undefined],
+      f: "long text",
+      g: undefined,
+    };
+    assert.equal(
+      (await jsonTextPieces(value, { sortKeys: true })).join(""),
+      JSON.stringify(value),
+    );
+    const replaced = await jsonTextPieces(value, {
+      replaceString: (text) => (text.length > 5 ? "0" : undefined),
+    });
+    assert.equal(replaced.join(""), JSON.stringify({ ...value, f: 0 }));
+  });
+
   it("sorts as the built-in stable sort does, ties kept in order", async function () {
     for (const size of [0, 1, 255, 256, 257, 1_000, 10_007]) {
       const items = Array.from({ length: size }, (_, i) => ({
