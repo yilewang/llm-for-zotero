@@ -73,6 +73,11 @@ export type PdfFigureCropCache = {
   attachmentKey?: string;
   manifestHash: string;
   pdfFingerprint: string;
+  /**
+   * "sha256:<hex>" of the PDF the figures were cut from. An index without
+   * it, or with another PDF's, is extracted again when the PDF is here.
+   */
+  sourceHash?: string;
   renderScale: number;
   algorithmVersion: number;
   generatedAt: number;

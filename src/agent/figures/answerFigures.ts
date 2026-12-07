@@ -225,23 +225,30 @@ export function answerFigureRecipe(figure: AnswerFigure): AnswerFigureRecipe {
 }
 
 /**
- * The recipes an answer records for the figures its text places: from the
- * figures this computer's runs returned, or else from a recipe an earlier
- * message recorded (an answer can place a figure an earlier turn found).
- * Figures neither knows are left out; undefined when none is known.
+ * The recipes an answer records for the figures its text places. A figure
+ * ID names a paper's figure by label and page, so the same ID can stand for
+ * crops of different extractions; the answer's own run decides first, then
+ * a recipe an earlier message recorded (an answer can place a figure an
+ * earlier turn found), then the figures the conversation's other runs
+ * returned on this computer. Figures none knows are left out; undefined
+ * when none is known.
  */
 export function answerFigureRecipesForText(
   text: string,
-  figures: AnswerFigureIndex,
-  earlier: ReadonlyMap<string, AnswerFigureRecipe>,
+  sources: {
+    run: AnswerFigureIndex;
+    earlier: ReadonlyMap<string, AnswerFigureRecipe>;
+    conversation: AnswerFigureIndex;
+  },
 ): AnswerFigureRecipe[] | undefined {
+  const known = (figure: AnswerFigure | undefined) =>
+    figure && !figure.unresolved ? answerFigureRecipe(figure) : undefined;
   const recipes: AnswerFigureRecipe[] = [];
   for (const id of answerFigureTokenIds(text)) {
-    const figure = figures.get(id);
     const recipe =
-      figure && !figure.unresolved
-        ? answerFigureRecipe(figure)
-        : earlier.get(id);
+      known(sources.run.get(id)) ||
+      sources.earlier.get(id) ||
+      known(sources.conversation.get(id));
     if (recipe) recipes.push(recipe);
   }
   return recipes.length ? recipes : undefined;

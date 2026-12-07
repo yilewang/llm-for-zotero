@@ -38,6 +38,7 @@ import { fileUrlToPath, joinLocalPath } from "../../utils/localPath";
 import {
   resolvePdfFigureExtractionRuntime,
   resolveSystemPdfFigurePdftoppmPath as resolvePdftoppmPath,
+  resolvePdfFigureRegionPdftoppmPath,
   type PdfFigureExtractionRuntime,
 } from "./pdfFigureRuntimeService";
 import { collapseWhitespace, positiveIntOrUndefined } from "../../core/values";
@@ -1805,6 +1806,7 @@ export async function cropPdfFigureRegion(params: {
     rect: params.crop.rect,
     dpi: params.crop.dpi,
     sourcePageSize: params.crop.pageSize,
+    command: await resolvePdfFigureRegionPdftoppmPath(),
   });
 }
 
@@ -1814,8 +1816,11 @@ async function cropPdfRegionWithPdftoppm(params: {
   rect: PdfFigureRect;
   dpi?: number;
   sourcePageSize?: PdfFigurePageSize;
+  /** The pdftoppm to run; by default a configured or system one. */
+  command?: string | null;
 }): Promise<PdfFigureHeadlessCropResult | null> {
-  const command = await resolvePdftoppmPath();
+  const command =
+    params.command === undefined ? await resolvePdftoppmPath() : params.command;
   if (!command) return null;
   const Subprocess = await loadSubprocessModule();
   if (!Subprocess?.call) return null;

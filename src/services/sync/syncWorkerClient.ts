@@ -269,6 +269,14 @@ export async function saveFileInWorker(
   });
 }
 
+/**
+ * The SHA-256 (hex) of a file's bytes, read and hashed off the main thread;
+ * null when it cannot be read.
+ */
+export function hashFileInWorker(path: string): Promise<string | null> {
+  return request("hashFile", { path });
+}
+
 /** The SHA-256 of a text's UTF-8 bytes, computed off the main thread. */
 export function hashTextInWorker(text: string): Promise<string> {
   return hashTextPiecesInWorker([text]);
