@@ -1,14 +1,17 @@
 import { stepPanelFontScale } from "../../panelTypography";
 import { isDefaultShortcut, matchesShortcut } from "../../../keyboardShortcuts";
+import { holdDocumentHandlers } from "./documentHandlers";
 
-export function attachFontScaleShortcutController(panelDoc: Document): void {
-  if (
-    (panelDoc as unknown as { __llmFontScaleShortcut?: boolean })
-      .__llmFontScaleShortcut
-  ) {
-    return;
-  }
+/** Attaches the zoom keys to `panelDoc`; returns the panel's release. */
+export function attachFontScaleShortcutController(
+  panelDoc: Document,
+): () => void {
+  return holdDocumentHandlers(panelDoc, "fontScaleShortcut", () =>
+    attachToDocument(panelDoc),
+  );
+}
 
+function attachToDocument(panelDoc: Document): () => void {
   const isEventWithinActivePanel = (event: Event) => {
     const panel = panelDoc.querySelector("#llm-main") as HTMLElement | null;
     if (!panel) return null;
@@ -35,53 +38,48 @@ export function attachFontScaleShortcutController(panelDoc: Document): void {
 
   // Zoom in, zoom out and reset: the keys set in Settings (Cmd/Ctrl + - 0
   // by default; keyboardShortcuts.ts).
-  panelDoc.addEventListener(
-    "keydown",
-    (event: Event) => {
-      const keyboardEvent = event as KeyboardEvent;
-      if (matchesShortcut("zoomIn", keyboardEvent)) {
-        applyStep(keyboardEvent, 1);
-      } else if (matchesShortcut("zoomOut", keyboardEvent)) {
-        applyStep(keyboardEvent, -1);
-      } else if (matchesShortcut("zoomReset", keyboardEvent)) {
-        applyStep(keyboardEvent, 0);
-      }
-    },
-    true,
-  );
+  const onKeyDown = (event: Event) => {
+    const keyboardEvent = event as KeyboardEvent;
+    if (matchesShortcut("zoomIn", keyboardEvent)) {
+      applyStep(keyboardEvent, 1);
+    } else if (matchesShortcut("zoomOut", keyboardEvent)) {
+      applyStep(keyboardEvent, -1);
+    } else if (matchesShortcut("zoomReset", keyboardEvent)) {
+      applyStep(keyboardEvent, 0);
+    }
+  };
+  panelDoc.addEventListener("keydown", onKeyDown, true);
 
   // Zotero's View › Zoom commands (its own Cmd/Ctrl + - 0 keys) zoom the
   // panel too, but only while that zoom shortcut is the default: a changed
   // shortcut means the user wants those keys for something else.
-  panelDoc.addEventListener(
-    "command",
-    (event: Event) => {
-      const target = event.target as Element | null;
-      const commandId = target?.id || "";
-      if (
-        (commandId === "cmd_fullZoomEnlarge" ||
-          commandId === "cmd_textZoomEnlarge") &&
-        isDefaultShortcut("zoomIn")
-      ) {
-        applyStep(event, 1);
-      } else if (
-        (commandId === "cmd_fullZoomReduce" ||
-          commandId === "cmd_textZoomReduce") &&
-        isDefaultShortcut("zoomOut")
-      ) {
-        applyStep(event, -1);
-      } else if (
-        (commandId === "cmd_fullZoomReset" ||
-          commandId === "cmd_textZoomReset") &&
-        isDefaultShortcut("zoomReset")
-      ) {
-        applyStep(event, 0);
-      }
-    },
-    true,
-  );
+  const onCommand = (event: Event) => {
+    const target = event.target as Element | null;
+    const commandId = target?.id || "";
+    if (
+      (commandId === "cmd_fullZoomEnlarge" ||
+        commandId === "cmd_textZoomEnlarge") &&
+      isDefaultShortcut("zoomIn")
+    ) {
+      applyStep(event, 1);
+    } else if (
+      (commandId === "cmd_fullZoomReduce" ||
+        commandId === "cmd_textZoomReduce") &&
+      isDefaultShortcut("zoomOut")
+    ) {
+      applyStep(event, -1);
+    } else if (
+      (commandId === "cmd_fullZoomReset" ||
+        commandId === "cmd_textZoomReset") &&
+      isDefaultShortcut("zoomReset")
+    ) {
+      applyStep(event, 0);
+    }
+  };
+  panelDoc.addEventListener("command", onCommand, true);
 
-  (
-    panelDoc as unknown as { __llmFontScaleShortcut?: boolean }
-  ).__llmFontScaleShortcut = true;
+  return () => {
+    panelDoc.removeEventListener("keydown", onKeyDown, true);
+    panelDoc.removeEventListener("command", onCommand, true);
+  };
 }

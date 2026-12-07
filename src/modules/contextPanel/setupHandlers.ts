@@ -9581,7 +9581,7 @@ export function setupHandlers(
     }
   });
 
-  attachFontScaleShortcutController(panelDoc);
+  const releaseFontScaleShortcut = attachFontScaleShortcutController(panelDoc);
   attachComposerTextSizeController({
     panelDoc,
     button: textSizeBtn,
@@ -9791,7 +9791,7 @@ export function setupHandlers(
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, true);
   };
 
-  attachFloatingMenuInteractionController({
+  const releaseFloatingMenuDismiss = attachFloatingMenuInteractionController({
     body,
     panelDoc,
     chatBox,
@@ -10051,6 +10051,8 @@ export function setupHandlers(
   const cleanupSetupHandlers = () => {
     if (setupHandlersCleaned) return;
     setupHandlersCleaned = true;
+    releaseFontScaleShortcut();
+    releaseFloatingMenuDismiss();
     // WebChat first, exactly where its undo used to sit: the connection-check
     // interval and preload token outlive the detached body otherwise.
     disposeWebChatFeature();
