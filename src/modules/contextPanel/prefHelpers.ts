@@ -35,14 +35,11 @@ import {
   webChatIsolatedConversationKeys,
 } from "./state";
 import {
-  deriveProviderLabel,
   getDefaultModelEntry,
   getLastUsedModelEntryId,
   getModelEntryById,
-  getModelProviderGroups,
   getRuntimeModelEntries,
   setLastUsedModelEntryId,
-  type ModelProviderGroup,
   type RuntimeModelEntry,
 } from "../../utils/modelProviders";
 import {
@@ -516,10 +513,6 @@ export function removeLastUsedPaperConversationKey(
   forgetPaperRestoreTarget({ system: "upstream", libraryID, paperItemID });
 }
 
-export function getModelConfigGroups(): ModelProviderGroup[] {
-  return getModelProviderGroups();
-}
-
 export function getAvailableModelEntries(): RuntimeModelEntry[] {
   return getRuntimeModelEntries();
 }
@@ -558,13 +551,6 @@ export function getAdvancedModelParamsForEntry(
 ): RuntimeModelEntry["advanced"] | undefined {
   const selected = getModelEntryById(entryId);
   return selected?.advanced;
-}
-
-export function getProviderLabelForSettings(
-  apiBase: string,
-  providerIndex: number,
-): string {
-  return deriveProviderLabel(apiBase, providerIndex);
 }
 
 export function applyPanelFontScale(panel: HTMLElement | null): void {

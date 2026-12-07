@@ -347,17 +347,19 @@ function enrichResolvedContextSource(
   };
 }
 
-function resolveContextSourceItemBase(
+function resolveDirectContextSource(
   panelItem: Zotero.Item,
-): ResolvedContextSource {
+): { resolved: ResolvedContextSource } | { panelParentItem: Zotero.Item | null } {
   if (
     isGlobalPortalItem(panelItem) ||
     resolveDisplayConversationKind(panelItem) === "global"
   ) {
     return {
-      contextItem: null,
-      statusText: "No active paper context. Type / to add papers.",
-      sourceKind: "none",
+      resolved: {
+        contextItem: null,
+        statusText: "No active paper context. Type / to add papers.",
+        sourceKind: "none",
+      },
     };
   }
 
@@ -369,9 +371,11 @@ function resolveContextSourceItemBase(
   if (resolveContextAttachmentSupport(panelItem)) {
     const label = getContextItemLabel(panelItem);
     return {
-      contextItem: panelItem,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "direct-attachment",
+      resolved: {
+        contextItem: panelItem,
+        statusText: `using the selected ${label} as context`,
+        sourceKind: "direct-attachment",
+      },
     };
   }
 
@@ -384,9 +388,11 @@ function resolveContextSourceItemBase(
   ) {
     const label = getContextItemLabel(selectedPanelAttachment);
     return {
-      contextItem: selectedPanelAttachment,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "selected-child",
+      resolved: {
+        contextItem: selectedPanelAttachment,
+        statusText: `using the selected ${label} as context`,
+        sourceKind: "selected-child",
+      },
     };
   }
 
@@ -402,13 +408,23 @@ function resolveContextSourceItemBase(
   if (activeItem) {
     const label = getContextItemLabel(activeItem);
     return {
-      contextItem: activeItem,
-      statusText: `Using context: ${label} (active tab)`,
-      sourceKind: "active-reader",
+      resolved: {
+        contextItem: activeItem,
+        statusText: `Using context: ${label} (active tab)`,
+        sourceKind: "active-reader",
+      },
     };
   }
 
-  const parentItem = panelParentItem;
+  return { panelParentItem };
+}
+
+function resolveContextSourceItemBase(
+  panelItem: Zotero.Item,
+): ResolvedContextSource {
+  const direct = resolveDirectContextSource(panelItem);
+  if ("resolved" in direct) return direct.resolved;
+  const parentItem = direct.panelParentItem;
   const firstPdfChild = getFirstPdfChildAttachment(parentItem);
   if (firstPdfChild && parentItem) {
     const parentTitle =
@@ -442,64 +458,9 @@ function resolveContextSourceItemBase(
 async function resolveContextSourceItemAsyncBase(
   panelItem: Zotero.Item,
 ): Promise<ResolvedContextSource> {
-  if (
-    isGlobalPortalItem(panelItem) ||
-    resolveDisplayConversationKind(panelItem) === "global"
-  ) {
-    return {
-      contextItem: null,
-      statusText: "No active paper context. Type / to add papers.",
-      sourceKind: "none",
-    };
-  }
-
-  const selectedAttachment = getSelectedSupportedAttachmentFromLibraryPane();
-  const panelParentItem =
-    panelItem.isAttachment() && panelItem.parentID
-      ? Zotero.Items.get(panelItem.parentID) || null
-      : panelItem;
-  if (resolveContextAttachmentSupport(panelItem)) {
-    const label = getContextItemLabel(panelItem);
-    return {
-      contextItem: panelItem,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "direct-attachment",
-    };
-  }
-
-  const selectedPanelAttachment = selectedAttachment as Zotero.Item | null;
-  if (
-    selectedPanelAttachment &&
-    (selectedPanelAttachment.id === panelItem.id ||
-      (panelParentItem &&
-        selectedPanelAttachment.parentID === panelParentItem.id))
-  ) {
-    const label = getContextItemLabel(selectedPanelAttachment);
-    return {
-      contextItem: selectedPanelAttachment,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "selected-child",
-    };
-  }
-
-  const activeTabItem = getActiveContextAttachmentFromTabs();
-  // A regular panel item (a torn-off window's paper) only accepts a reader
-  // that shows its own attachment, never another paper's.
-  const activeItem =
-    activeTabItem &&
-    (activeTabItem.id === panelItem.id ||
-      (panelParentItem && activeTabItem.parentID === panelParentItem.id))
-      ? activeTabItem
-      : null;
-  if (activeItem) {
-    const label = getContextItemLabel(activeItem);
-    return {
-      contextItem: activeItem,
-      statusText: `Using context: ${label} (active tab)`,
-      sourceKind: "active-reader",
-    };
-  }
-
+  const direct = resolveDirectContextSource(panelItem);
+  if ("resolved" in direct) return direct.resolved;
+  const { panelParentItem } = direct;
   const bestAttachment =
     await getBestSupportedContextAttachment(panelParentItem);
   if (bestAttachment && panelParentItem) {

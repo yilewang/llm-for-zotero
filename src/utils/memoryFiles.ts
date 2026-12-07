@@ -122,8 +122,12 @@ export function isMemoryFilePath(path: string | undefined | null): boolean {
 }
 
 function normalizeForCompare(path: string): string {
-  const unified = path.replace(/\\/g, "/").replace(/\/+/g, "/");
-  const isWindows = /^[a-zA-Z]:\//.test(unified) || unified.startsWith("//");
+  const slashes = path.replace(/\\/g, "/");
+  const isUnc = slashes.startsWith("//");
+  const unified = isUnc
+    ? `//${slashes.slice(2).replace(/\/+/g, "/")}`
+    : slashes.replace(/\/+/g, "/");
+  const isWindows = /^[a-zA-Z]:\//.test(unified) || isUnc;
   return isWindows ? unified.toLowerCase() : unified;
 }
 
@@ -219,48 +223,54 @@ export async function readAllMemoryFiles(): Promise<
  * Saves a file and records the change. Returns the new version, or null when
  * the text did not change.
  */
+async function writeMemoryFileUnlocked(
+  id: MemoryFileId,
+  text: string,
+  source: MemoryEditSource,
+): Promise<MemoryVersion | null> {
+  const path = memoryFilePath(id);
+  if (!path) throw new Error("Zotero has no data folder for memory files.");
+  const index = await loadHistory();
+  const current = (await readText(path)) ?? "";
+  // An edit nobody recorded yet (another editor) is kept as its own step,
+  // so undoing this save restores it rather than skipping it. Agent edits
+  // were already recorded when their reply finished.
+  recordUnrecorded(
+    index,
+    id,
+    current,
+    (await modifiedAt(path)) ?? Date.now(),
+    "user",
+  );
+  if (current === text) {
+    await saveHistory(index);
+    updateCache(id, text);
+    return null;
+  }
+  await writeText(path, text);
+  const at = Date.now();
+  const version: MemoryVersion = {
+    id: newVersionId(at),
+    file: id,
+    at,
+    source,
+    before: current,
+    after: text,
+  };
+  index.versions.push(version);
+  index.known[id] = text;
+  await saveHistory(index);
+  updateCache(id, text);
+  notifyMemoryChanged();
+  return version;
+}
+
 export function writeMemoryFile(
   id: MemoryFileId,
   text: string,
   source: MemoryEditSource,
 ): Promise<MemoryVersion | null> {
-  return serialized(async () => {
-    const path = memoryFilePath(id);
-    if (!path) throw new Error("Zotero has no data folder for memory files.");
-    const index = await loadHistory();
-    const current = (await readText(path)) ?? "";
-    // An edit nobody recorded yet (another editor) is kept as its own step,
-    // so undoing this save restores it rather than skipping it. Agent edits
-    // were already recorded when their reply finished.
-    recordUnrecorded(
-      index,
-      id,
-      current,
-      (await modifiedAt(path)) ?? Date.now(),
-      "user",
-    );
-    if (current === text) {
-      await saveHistory(index);
-      updateCache(id, text);
-      return null;
-    }
-    await writeText(path, text);
-    const at = Date.now();
-    const version: MemoryVersion = {
-      id: newVersionId(at),
-      file: id,
-      at,
-      source,
-      before: current,
-      after: text,
-    };
-    index.versions.push(version);
-    index.known[id] = text;
-    await saveHistory(index);
-    updateCache(id, text);
-    notifyMemoryChanged();
-    return version;
-  });
+  return serialized(() => writeMemoryFileUnlocked(id, text, source));
 }
 
 function recordUnrecorded(
@@ -331,16 +341,34 @@ export async function listMemoryHistory(
  * Puts a file back to what it was before `versionId`. Refuses when the file
  * changed again since, so an undo never silently drops a later edit.
  */
-export async function undoMemoryVersion(
+export function undoMemoryVersion(
   versionId: string,
 ): Promise<"undone" | "changed_since" | "missing"> {
-  const history = await listMemoryHistory();
-  const version = history.find((entry) => entry.id === versionId);
-  if (!version) return "missing";
-  const current = await readMemoryFile(version.file);
-  if (current !== version.after) return "changed_since";
-  await writeMemoryFile(version.file, version.before, "undo");
-  return "undone";
+  return serialized(async () => {
+    const index = await loadHistory();
+    const version = index.versions.find((entry) => entry.id === versionId);
+    if (!version) return "missing";
+    const path = memoryFilePath(version.file);
+    const current = path ? ((await readText(path)) ?? "") : "";
+    updateCache(version.file, current);
+    if (current !== version.after) return "changed_since";
+    await writeMemoryFileUnlocked(version.file, version.before, "undo");
+    return "undone";
+  });
+}
+
+function isSafeMemoryStateName(name: string): boolean {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    name.length <= 128 &&
+    !name.includes("\0") &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    name !== "." &&
+    name !== ".." &&
+    !name.includes("..")
+  );
 }
 
 /**
@@ -348,6 +376,7 @@ export async function undoMemoryVersion(
  * looked like when its briefing was written). Null when absent or unreadable.
  */
 export async function readMemoryState<T>(name: string): Promise<T | null> {
+  if (!isSafeMemoryStateName(name)) return null;
   const dir = getMemoryDirectory();
   if (!dir) return null;
   const raw = await readText(
@@ -365,6 +394,9 @@ export async function writeMemoryState(
   name: string,
   value: unknown,
 ): Promise<void> {
+  if (!isSafeMemoryStateName(name)) {
+    throw new Error(`Invalid memory state name: ${name}`);
+  }
   const dir = getMemoryDirectory();
   if (!dir) return;
   await writeText(

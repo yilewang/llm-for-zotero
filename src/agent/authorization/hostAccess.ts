@@ -31,17 +31,27 @@ function windowsHost(): boolean {
 
 /** Lexical normalization used after an optional native realpath resolution. */
 function normalizeLocalPath(value: string): string | null {
-  if (!isAbsoluteLocalPath(value)) return null;
+  if (!value || value.includes("\0") || !isAbsoluteLocalPath(value)) return null;
   const raw = value.replace(/\\/g, "/");
   const drive = raw.match(/^([A-Za-z]:)\//)?.[1];
   const unc = !drive && raw.startsWith("//");
   const prefix = drive ? `${drive}/` : unc ? "//" : "/";
   const body = drive ? raw.slice(3) : raw.replace(/^\/+/, "");
+  const parts = body.split("/");
+  let minDepth = 0;
   const segments: string[] = [];
-  for (const segment of body.split("/")) {
+  if (unc) {
+    const nonEmpty = parts.filter((s) => s.length > 0);
+    if (nonEmpty.length < 2) return null;
+    if (nonEmpty[0] === "." || nonEmpty[0] === ".." || nonEmpty[1] === "." || nonEmpty[1] === "..") {
+      return null;
+    }
+    minDepth = 2;
+  }
+  for (const segment of parts) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
-      if (!segments.length) return null;
+      if (segments.length <= minDepth) return null;
       segments.pop();
       continue;
     }
@@ -189,9 +199,14 @@ async function resolveAccessPath(value: string): Promise<string | null> {
         ? await io.realPath(cursor)
         : nativePath || (nodeRuntime ? normalizeLocalPath(cursor) : null);
     if (!base) return null;
-    return normalizeLocalPath(
-      [base.replace(/[\\/]+$/g, ""), ...suffix].join("/"),
-    );
+    const trimmedBase =
+      base === "/" || /^[A-Za-z]:[\\/]?$/.test(base)
+        ? base.replace(/\\$/, "/")
+        : base.replace(/[\\/]+$/g, "");
+    const joined = suffix.length
+      ? `${trimmedBase.endsWith("/") ? trimmedBase.slice(0, -1) : trimmedBase}/${suffix.join("/")}`
+      : trimmedBase === "" ? "/" : /^[A-Za-z]:$/.test(trimmedBase) ? `${trimmedBase}/` : trimmedBase;
+    return normalizeLocalPath(joined);
   } catch {
     return null;
   }
@@ -205,7 +220,9 @@ async function resolvedUnique(paths: readonly string[]): Promise<string[]> {
 }
 
 function inside(path: string, directory: string): boolean {
-  return path === directory || path.startsWith(`${directory}/`);
+  if (path === directory) return true;
+  if (directory.endsWith("/")) return path.startsWith(directory);
+  return path.startsWith(`${directory}/`);
 }
 
 export function resolveConfiguredHostAccess(
@@ -239,6 +256,13 @@ export async function evaluateHostAccess(params: {
         };
   }
   if (params.toolName !== "file_io") return { kind: "allow" };
+  if (!params.plan.targets.length) {
+    return {
+      kind: "block",
+      targets: [],
+      reason: "File access requires at least one explicit absolute target path.",
+    };
+  }
   if (
     params.executionContext.configuredAccess.unrestrictedFileAccess === true
   ) {

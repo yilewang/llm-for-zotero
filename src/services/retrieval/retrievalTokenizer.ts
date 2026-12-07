@@ -162,7 +162,7 @@ const MATH_SYMBOL_PATTERN = new RegExp(
 
 // Longest name first so `\textbf` cannot be consumed as `\text` + "bf".
 const LATEX_FORMATTING_PATTERN = new RegExp(
-  `\\\\(?:${[...LATEX_FORMATTING_COMMANDS]
+  `\\\\+(?:${[...LATEX_FORMATTING_COMMANDS]
     .sort((a, b) => b.length - a.length)
     .join("|")})\\b`,
   "g",
@@ -178,9 +178,27 @@ const LATEX_FORMATTING_PATTERN = new RegExp(
  * its compound token.
  */
 function applyMathRewrites(text: string): string {
-  return text
-    .replace(MATH_SYMBOL_PATTERN, (symbol) => ` ${MATH_SYMBOL_TOKENS[symbol]} `)
-    .replace(LATEX_FORMATTING_PATTERN, " ");
+  const hasNonAscii = NON_ASCII_PATTERN.test(text);
+  const hasBackslash = text.includes("\\");
+  if (!hasNonAscii && !hasBackslash) return text;
+  let out = hasNonAscii
+    ? text.replace(
+        MATH_SYMBOL_PATTERN,
+        (symbol) => ` ${MATH_SYMBOL_TOKENS[symbol]} `,
+      )
+    : text;
+  if (hasBackslash) {
+    // Only strip formatting commands preceded by an odd number of backslashes
+    // so LaTeX newline `\\text` leaves `text` intact.
+    out = out.replace(LATEX_FORMATTING_PATTERN, (match) => {
+      let slashes = 0;
+      while (slashes < match.length && match.charCodeAt(slashes) === 92) {
+        slashes += 1;
+      }
+      return slashes % 2 === 1 ? `${match.slice(0, slashes - 1)} ` : match;
+    });
+  }
+  return out;
 }
 
 let cachedWordSegmenter: SegmenterLike | null | undefined;
@@ -202,8 +220,17 @@ function getWordSegmenter(): SegmenterLike | null {
   return cachedWordSegmenter;
 }
 
+const NON_ASCII_PATTERN = /[^\x00-\x7f]/;
+const ASCII_WORD_SCAN_PATTERN = /[a-z0-9]+/g;
+const CJK_RUN_PATTERN = /[\p{Script=Han}]{2,}/gu;
+const KANA_RUN_PATTERN = /[\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu;
+const HANGUL_RUN_PATTERN = /[\p{Script=Hangul}]{2,}/gu;
+
 export function normalizeRetrievalText(text: string): string {
-  return (text || "").normalize("NFKC").toLowerCase();
+  if (!text) return "";
+  return NON_ASCII_PATTERN.test(text)
+    ? text.normalize("NFKC").toLowerCase()
+    : text.toLowerCase();
 }
 
 function isPlainAsciiStopword(token: string): boolean {
@@ -248,8 +275,11 @@ function collectProtectedTerms(text: string): {
   return { tokens, maskedText };
 }
 
-function segmentWordTokens(text: string): string[] {
+function segmentWordTokens(text: string, isPureAscii = false): string[] {
   if (!text) return [];
+  if (isPureAscii && !text.includes("'") && !text.includes(".")) {
+    return text.match(ASCII_WORD_SCAN_PATTERN) || [];
+  }
   const segmenter = getWordSegmenter();
   if (!segmenter) return text.match(WORD_PATTERN) || [];
 
@@ -265,23 +295,24 @@ function segmentWordTokens(text: string): string[] {
   return tokens;
 }
 
-function buildAdjacentBigrams(chars: string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < chars.length - 1; i++) {
-    out.push(chars[i] + chars[i + 1]);
+function pushRunBigrams(out: string[], runs: RegExpMatchArray | null): void {
+  if (!runs) return;
+  for (const run of runs) {
+    const chars = Array.from(run);
+    for (let i = 0; i < chars.length - 1; i += 1) {
+      out.push(chars[i] + chars[i + 1]);
+    }
   }
-  return out;
 }
 
+/** Emit adjacent bigrams strictly within contiguous script runs (never across spaces/English). */
 function collectScriptBigrams(text: string): string[] {
-  const cjkChars = text.match(CJK_PATTERN) || [];
-  const kanaChars = text.match(KANA_PATTERN) || [];
-  const hangulChars = text.match(HANGUL_PATTERN) || [];
-  return [
-    ...buildAdjacentBigrams(cjkChars),
-    ...buildAdjacentBigrams(kanaChars),
-    ...buildAdjacentBigrams(hangulChars),
-  ];
+  if (!NON_ASCII_PATTERN.test(text)) return [];
+  const out: string[] = [];
+  pushRunBigrams(out, text.match(CJK_RUN_PATTERN));
+  pushRunBigrams(out, text.match(KANA_RUN_PATTERN));
+  pushRunBigrams(out, text.match(HANGUL_RUN_PATTERN));
+  return out;
 }
 
 const STEM_CACHE_LIMIT = 50_000;
@@ -334,12 +365,42 @@ export function findFirstIndexTermMatch(
   }
   if (!wanted.size || !text) return null;
   const lower = text.toLowerCase();
+  let lowerToSource: number[] | null = null;
+  if (lower.length !== text.length) {
+    // Handle case expansions such as "\u0130".toLowerCase() -> "i\u0307" so
+    // returned offsets always stay strictly within [0, text.length].
+    lowerToSource = [];
+    for (let srcIdx = 0; srcIdx < text.length; srcIdx += 1) {
+      const code = text.charCodeAt(srcIdx);
+      const step =
+        code >= 0xd800 &&
+        code <= 0xdbff &&
+        srcIdx + 1 < text.length &&
+        text.charCodeAt(srcIdx + 1) >= 0xdc00 &&
+        text.charCodeAt(srcIdx + 1) <= 0xdfff
+          ? 2
+          : 1;
+      const piece = text.slice(srcIdx, srcIdx + step).toLowerCase();
+      for (let k = 0; k < piece.length; k += 1) {
+        lowerToSource.push(srcIdx);
+      }
+      if (step === 2) srcIdx += 1;
+    }
+    lowerToSource.push(text.length);
+  }
   for (const match of lower.matchAll(SURFACE_WORD_PATTERN)) {
     const word = match[0];
     if (!PLAIN_ASCII_WORD_PATTERN.test(word)) continue;
     if (wanted.has(toRetrievalIndexTerm(word))) {
-      const start = match.index || 0;
-      return { start, end: start + word.length };
+      const rawStart = match.index || 0;
+      const rawEnd = rawStart + word.length;
+      if (lowerToSource) {
+        return {
+          start: lowerToSource[rawStart] ?? text.length,
+          end: lowerToSource[rawEnd] ?? text.length,
+        };
+      }
+      return { start: rawStart, end: rawEnd };
     }
   }
   return null;
@@ -362,17 +423,23 @@ export function tokenizeRetrievalText(
 ): string[] {
   const normalized = normalizeRetrievalText(text);
   if (!normalized) return [];
+  if (options?.maxTokens !== undefined && Number.isFinite(options.maxTokens)) {
+    if (Math.floor(options.maxTokens) <= 0) return [];
+  }
 
   const filterStopwords = options?.filterStopwords !== false;
+  const isPureAscii = !NON_ASCII_PATTERN.test(normalized);
   const { tokens: protectedTokens, maskedText } =
     collectProtectedTerms(normalized);
   // Rewrite maths only outside the protected compounds, which are already
   // masked out here: "m/h" and "δ-opioid" keep their own tokens.
-  const rawTokens = [
-    ...protectedTokens,
-    ...segmentWordTokens(applyMathRewrites(maskedText)),
-    ...collectScriptBigrams(normalized),
-  ];
+  const rewritten = applyMathRewrites(maskedText);
+  const segmented = segmentWordTokens(rewritten, isPureAscii);
+  const rawTokens = isPureAscii
+    ? protectedTokens.length
+      ? [...protectedTokens, ...segmented]
+      : segmented
+    : [...protectedTokens, ...segmented, ...collectScriptBigrams(normalized)];
   const filtered = rawTokens.filter((token) =>
     shouldKeepToken(token, { filterStopwords }),
   );
@@ -381,10 +448,12 @@ export function tokenizeRetrievalText(
       ? filtered
       : rawTokens.filter((token) => token);
   const tokens = options?.stem ? surface.map(toRetrievalIndexTerm) : surface;
-  const maxTokens = Number.isFinite(options?.maxTokens)
-    ? Math.max(1, Math.floor(options?.maxTokens as number))
-    : 0;
-  return maxTokens > 0 ? tokens.slice(0, maxTokens) : tokens;
+  const hasCap =
+    options?.maxTokens !== undefined && Number.isFinite(options.maxTokens);
+  const maxTokens = hasCap
+    ? Math.max(0, Math.floor(options!.maxTokens as number))
+    : -1;
+  return maxTokens >= 0 ? tokens.slice(0, maxTokens) : tokens;
 }
 
 export function tokenizeRetrievalQuery(query: string): string[] {
@@ -501,7 +570,7 @@ export function extractCjkKeywordProbes(text: string, maxProbes = 6): string[] {
     for (const bigram of collectScriptBigrams(normalized)) push(bigram);
   }
   const limit = Number.isFinite(maxProbes)
-    ? Math.max(1, Math.floor(maxProbes))
+    ? Math.max(0, Math.floor(maxProbes))
     : 6;
   return probes.slice(0, limit);
 }

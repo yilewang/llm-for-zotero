@@ -1567,12 +1567,6 @@ async function restoreMineruRuntimeCacheFromPackage(
   }
 }
 
-export async function restoreSyncedMineruCacheForAttachment(
-  sourceAttachment: Zotero.Item,
-): Promise<MineruSyncRestoreResult> {
-  return ensureMineruRuntimeCacheForAttachment(sourceAttachment);
-}
-
 export async function ensureMineruCacheDirForAttachment(
   sourceAttachment: Zotero.Item | null | undefined,
 ): Promise<string | undefined> {
@@ -2091,8 +2085,6 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
   };
 }
 
-let migrationTask: Promise<MineruSyncMigrationResult> | null = null;
-
 async function getAllLibraryPdfAttachments(): Promise<Zotero.Item[]> {
   const libraryID = Number(Zotero.Libraries.userLibraryID);
   if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
@@ -2349,26 +2341,6 @@ export async function repairMineruSyncPackages(
   options: MineruSyncMigrationOptions = {},
 ): Promise<MineruSyncMigrationResult> {
   return publishExistingMineruCaches(options);
-}
-
-export function startMineruSyncMigrationIfEnabled(): void {
-  if (!isMineruSyncEnabled() || migrationTask) return;
-  migrationTask = publishExistingMineruCaches()
-    .catch((error) => {
-      appLogger.warn("LLM: MinerU sync migration failed", error);
-      return {
-        scanned: 0,
-        published: 0,
-        restored: 0,
-        upToDate: 0,
-        diverged: 0,
-        skipped: 0,
-        failed: 1,
-      };
-    })
-    .finally(() => {
-      migrationTask = null;
-    }) as Promise<MineruSyncMigrationResult>;
 }
 
 function getLibraryIdsForCleanup(): number[] {

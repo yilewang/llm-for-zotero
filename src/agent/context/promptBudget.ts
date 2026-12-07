@@ -182,13 +182,19 @@ function estimateMessageTokens(message: AgentModelMessage): number {
 }
 
 function truncateStringToTokenBudget(value: string, maxTokens: number): string {
-  if (estimateTextTokens(value) <= maxTokens) return value;
+  const budget = Number.isFinite(maxTokens) ? Math.floor(Math.max(0, maxTokens)) : 0;
+  if (budget <= 0) return "";
+  if (estimateTextTokens(value) <= budget) return value;
   const notice = "\n\n[Content truncated to fit the model context budget.]";
-  // Slice by real token weight (CJK counts double) so the truncated result
-  // actually fits the budget it claims — a chars = tokens * 4 inverse never
-  // converges for CJK-heavy content.
-  const bodyTokens = Math.max(16, maxTokens - estimateTextTokens(notice));
-  return `${sliceTextToTokenBudget(value, bodyTokens).trimEnd()}${notice}`;
+  const noticeTokens = estimateTextTokens(notice);
+  if (budget <= noticeTokens) {
+    return sliceTextToTokenBudget(value, budget).trimEnd();
+  }
+  const bodyTokens = budget - noticeTokens;
+  const candidate = `${sliceTextToTokenBudget(value, bodyTokens).trimEnd()}${notice}`;
+  return estimateTextTokens(candidate) <= budget
+    ? candidate
+    : `${sliceTextToTokenBudget(value, Math.max(0, bodyTokens - 1)).trimEnd()}${notice}`;
 }
 
 function compactScalar(value: unknown, maxChars = 240): unknown {
@@ -550,7 +556,9 @@ function buildLibraryCompactToolResult(params: {
     referenceTitle: compactScalar(source.referenceTitle),
     totalCount,
     returnedCount,
-    limited: source.limited === true || totalCount !== returnedCount,
+    limited:
+      source.limited === true ||
+      (totalCount !== undefined && totalCount !== returnedCount),
     warnings: Array.isArray(source.warnings)
       ? source.warnings.map((entry) => compactScalar(entry)).slice(0, 8)
       : undefined,

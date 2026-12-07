@@ -810,15 +810,3 @@ export async function uninstallClaudeBridgeLifecycle(): Promise<void> {
   lifecycleObserverIds = [];
   await shutdownClaudeBridge();
 }
-
-export function resetClaudeBridgeProcessForTests(): void {
-  status = { state: "stopped" };
-  statusListeners.clear();
-  running = null;
-  startPromise = null;
-  crashTimes = [];
-  unregisterQuitBlocker = null;
-  authToken = "";
-  shuttingDown = false;
-  lifecycleObserverIds = [];
-}

@@ -1033,8 +1033,6 @@ export function createAntigravityRuntime(
     },
     runTurn: (params: RunTurnParams): Promise<AgentRuntimeOutcome> =>
       runExternalRuntimeTurn(params, { coreRuntime, transport }),
-    listExternalActionsSync: () => [],
-    refreshExternalActions: async () => undefined,
     listSlashCommandsSync: () =>
       listAntigravitySlashCommands().map((command) => ({
         ...command,
@@ -1049,10 +1047,6 @@ export function createAntigravityRuntime(
     invalidateSession: async () => null,
     invalidateSessionWithinWriteLock: async () => null,
     invalidateAllHotRuntimes: async () => null,
-    runExternalAction: async () => ({
-      ok: false,
-      error: "Antigravity has no external actions.",
-    }),
   };
 }
 

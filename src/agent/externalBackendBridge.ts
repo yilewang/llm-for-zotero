@@ -66,7 +66,6 @@ import { dbg, dbgError } from "../utils/debugLogger";
 import {
   externalRuntimeCommandEffect,
   externalRuntimeFileEffect,
-  recordExternalRuntimeEffect,
   type ExternalRuntimeEffect,
 } from "./contracts/externalRuntimeEffects";
 import type { AgentRuntime } from "./runtime";
@@ -91,13 +90,9 @@ import {
   type ResolvedExternalRunTurnParams,
 } from "./externalRuntimeTurnHost";
 import { buildAgentModelCapabilities } from "./model/contentCapabilities";
+import type { AgentPendingAction } from "./types";
 import type {
-  ActionConfirmationMode,
-  ActionProgressEvent,
-  ActionResult,
-} from "./actions/types";
-import type { AgentConfirmationResolution, AgentPendingAction } from "./types";
-import type {
+  AgentConfirmationResolution,
   AgentEvent,
   AgentModelCapabilities,
   AgentRuntimeOutcome,
@@ -168,17 +163,6 @@ export type AgentRuntimeLike = Pick<
     options?: ClaudeBridgeGateOptions,
   ): AgentModelCapabilities;
   runTurn(params: RunTurnParams): Promise<AgentRuntimeOutcome>;
-  listExternalActionsSync(options?: ClaudeBridgeGateOptions): Array<{
-    name: string;
-    description: string;
-    inputSchema: object;
-    source: "backend";
-    backendToolName: string;
-    riskLevel: "low" | "medium" | "high";
-    requiresConfirmation: boolean;
-    mutability: "read" | "write";
-  }>;
-  refreshExternalActions(force?: boolean): Promise<void>;
   listSlashCommandsSync(options?: ClaudeBridgeGateOptions): Array<{
     name: string;
     description: string;
@@ -212,20 +196,6 @@ export type AgentRuntimeLike = Pick<
     params: SessionInvalidationParams,
   ): Promise<SessionInvalidationResponse | null>;
   invalidateAllHotRuntimes(): Promise<{ invalidated: boolean } | null>;
-  runExternalAction(
-    name: string,
-    input: unknown,
-    opts?: {
-      conversationKey?: number;
-      libraryID?: number;
-      confirmationMode?: ActionConfirmationMode;
-      onProgress?: (event: ActionProgressEvent) => void;
-      requestConfirmation?: (
-        requestId: string,
-        action: AgentPendingAction,
-      ) => Promise<AgentConfirmationResolution>;
-    },
-  ): Promise<ActionResult<unknown>>;
 };
 
 /**
@@ -243,20 +213,6 @@ type BridgeLine =
   | { type: "event"; event: AgentEvent }
   | { type: "outcome"; outcome: BridgeTurnOutcome }
   | { type: "error"; error: string };
-
-type ToolMutability = "read" | "write";
-type ToolRiskLevel = "low" | "medium" | "high";
-type ToolSource = "claude-runtime" | "zotero-bridge" | "mcp";
-
-type ExternalToolDescriptor = {
-  name: string;
-  description: string;
-  inputSchema: object;
-  mutability: ToolMutability;
-  riskLevel: ToolRiskLevel;
-  requiresConfirmation: boolean;
-  source: ToolSource;
-};
 
 type ExternalSlashCommandDescriptor = {
   name: string;
@@ -281,11 +237,6 @@ type SessionInvalidationResponse = {
   scopedConversationKey: string;
   invalidated: boolean;
 };
-
-const EXTERNAL_ACTION_PREFIX = "cc_tool::";
-
-/** Distinguishes two provider actions dispatched within the same millisecond. */
-let externalActionSequence = 0;
 
 type ContextEnvelope = {
   activeItemId?: number;
@@ -956,10 +907,6 @@ async function invalidateExternalBridgeSession(params: {
   return (await response.json()) as unknown as SessionInvalidationResponse;
 }
 
-function toExternalActionName(toolName: string): string {
-  return `${EXTERNAL_ACTION_PREFIX}${toolName}`;
-}
-
 /**
  * Claude Code's own tools that change something outside the host.
  *
@@ -1012,12 +959,6 @@ export function describeClaudeRuntimeToolEffect(
       typeof value === "string" && Boolean(value.trim()),
   );
   return externalRuntimeFileEffect("claude_code", path ? [path] : []);
-}
-
-function fromExternalActionName(actionName: string): string | null {
-  if (!actionName.startsWith(EXTERNAL_ACTION_PREFIX)) return null;
-  const tool = actionName.slice(EXTERNAL_ACTION_PREFIX.length).trim();
-  return tool || null;
 }
 
 /**
@@ -1978,54 +1919,6 @@ function signatureForContextEnvelope(envelope: ContextEnvelope): string {
   });
 }
 
-async function fetchExternalTools(
-  baseUrl: string,
-  encodedSources: string,
-): Promise<ExternalToolDescriptor[]> {
-  const response = await claudeBridgeFetch(
-    `${normalizeBaseUrl(baseUrl)}/tools?settingSources=${encodedSources}`,
-    {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    },
-  );
-  if (!response.ok) {
-    throw new Error(`Bridge HTTP ${response.status}`);
-  }
-  const json = (await response.json()) as { tools?: unknown[] };
-  const rawTools = Array.isArray(json.tools) ? json.tools : [];
-  const tools: ExternalToolDescriptor[] = [];
-  for (const raw of rawTools) {
-    if (!raw || typeof raw !== "object") continue;
-    const tool = raw as Record<string, unknown>;
-    if (typeof tool.name !== "string" || !tool.name.trim()) continue;
-    tools.push({
-      name: tool.name,
-      description:
-        typeof tool.description === "string" ? tool.description : tool.name,
-      inputSchema:
-        tool.inputSchema && typeof tool.inputSchema === "object"
-          ? (tool.inputSchema as object)
-          : { type: "object", properties: {} },
-      mutability: tool.mutability === "write" ? "write" : "read",
-      riskLevel:
-        tool.riskLevel === "high" ||
-        tool.riskLevel === "medium" ||
-        tool.riskLevel === "low"
-          ? tool.riskLevel
-          : "medium",
-      requiresConfirmation: Boolean(tool.requiresConfirmation),
-      source:
-        tool.source === "claude-runtime" ||
-        tool.source === "mcp" ||
-        tool.source === "zotero-bridge"
-          ? tool.source
-          : "claude-runtime",
-    });
-  }
-  return tools;
-}
-
 async function fetchExternalEfforts(
   baseUrl: string,
   encodedSources: string,
@@ -2256,81 +2149,6 @@ export async function fetchExternalBridgeSessionInfo(params: {
   return firstSession;
 }
 
-async function runExternalBridgeAction(
-  baseUrl: string,
-  params: {
-    conversationKey: number;
-    toolName: string;
-    args: unknown;
-    libraryID?: number;
-    approved?: boolean;
-    signal?: AbortSignal;
-    onEvent?: (event: AgentEvent) => void | Promise<void>;
-    onStart?: (runId: string) => void | Promise<void>;
-    metadata?: Record<string, unknown>;
-  },
-): Promise<BridgeTurnOutcome> {
-  const response = await claudeBridgeFetch(
-    `${normalizeBaseUrl(baseUrl)}/run-action`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        conversationKey: params.conversationKey,
-        toolName: params.toolName,
-        args: params.args,
-        libraryID: params.libraryID,
-        approved: Boolean(params.approved),
-        scopeType:
-          typeof params.metadata?.scopeType === "string"
-            ? params.metadata.scopeType
-            : undefined,
-        scopeId:
-          typeof params.metadata?.scopeId === "string"
-            ? params.metadata.scopeId
-            : undefined,
-        scopeLabel:
-          typeof params.metadata?.scopeLabel === "string"
-            ? params.metadata.scopeLabel
-            : undefined,
-        metadata: params.metadata,
-      }),
-      signal: params.signal,
-    },
-  );
-  if (!response.ok) {
-    throw new Error(`Bridge HTTP ${response.status}`);
-  }
-  let finalOutcome: BridgeTurnOutcome | null = null;
-  await streamBridgeLines(response, async (line) => {
-    if (line.type === "start") {
-      await params.onStart?.(line.runId);
-      return;
-    }
-    if (line.type === "event") {
-      await params.onEvent?.(line.event);
-      return;
-    }
-    if (line.type === "outcome") {
-      finalOutcome = line.outcome;
-      return;
-    }
-    if (line.type === "error") {
-      throw new Error(line.error || "Bridge stream error");
-    }
-  });
-
-  if (!finalOutcome) {
-    return {
-      kind: "fallback",
-      runId: `bridge-action-${Date.now()}`,
-      reason: "Bridge ended without outcome",
-      usedFallback: true,
-    };
-  }
-  return finalOutcome;
-}
-
 /**
  * The bridge runtime as seen by one turn or panel: every system gate answers
  * for `conversationSystem` instead of the saved one; everything else is the
@@ -2344,7 +2162,6 @@ export function bindClaudeBridgeConversationSystem(
   return {
     ...runtime,
     getCapabilities: (request) => runtime.getCapabilities(request, gate),
-    listExternalActionsSync: () => runtime.listExternalActionsSync(gate),
     listSlashCommandsSync: () => runtime.listSlashCommandsSync(gate),
     listEfforts: (model, context) => runtime.listEfforts(model, context, gate),
     listModels: (force, context) => runtime.listModels(force, context, gate),
@@ -2612,9 +2429,6 @@ export function createExternalBackendBridgeRuntime(options: {
         "External agent backend unavailable",
       ),
   };
-  let cachedTools: ExternalToolDescriptor[] = [];
-  let cacheExpiresAt = 0;
-  let refreshInFlight: Promise<void> | null = null;
   let cachedSlashCommands: ExternalSlashCommandDescriptor[] = [];
   let slashCommandsCacheExpiresAt = 0;
   let slashCommandsRefreshInFlight: Promise<void> | null = null;
@@ -2631,7 +2445,6 @@ export function createExternalBackendBridgeRuntime(options: {
   const EFFORT_CACHE_TTL_MS = 60_000;
   const conversationContextSignature = new Map<number, string>();
   const conversationScopeByKey = new Map<number, BridgeScope>();
-  const TOOL_CACHE_TTL_MS = 5 * 60_000;
   let lastCapabilityConfigKey = "";
 
   const resolveCapabilityConfigKey = (): string => {
@@ -2652,8 +2465,6 @@ export function createExternalBackendBridgeRuntime(options: {
   // keyed by the same config identity and must be cleared together whenever
   // that identity changes; keep this the single place that does so.
   const resetCapabilityCaches = (nextConfigKey: string): void => {
-    cachedTools = [];
-    cacheExpiresAt = 0;
     cachedSlashCommands = [];
     slashCommandsCacheExpiresAt = 0;
     cachedEffortsByModel.clear();
@@ -2661,40 +2472,6 @@ export function createExternalBackendBridgeRuntime(options: {
     cachedModelCatalogKey = "";
     modelCatalogCacheExpiresAt = 0;
     lastCapabilityConfigKey = nextConfigKey;
-  };
-
-  const refreshExternalActions = async (force = false): Promise<void> => {
-    const bridgeUrl = normalizeBaseUrl(getBridgeUrl());
-    if (!bridgeUrl) {
-      resetCapabilityCaches("");
-      return;
-    }
-    const configKey = resolveCapabilityConfigKey();
-    if (configKey !== lastCapabilityConfigKey) {
-      force = true;
-      resetCapabilityCaches(configKey);
-    }
-    if (!force && Date.now() < cacheExpiresAt && cachedTools.length > 0) {
-      return;
-    }
-    if (refreshInFlight) {
-      await refreshInFlight;
-      return;
-    }
-    refreshInFlight = (async () => {
-      try {
-        const encodedSources = encodeURIComponent(
-          getClaudeSettingSourcesByPref().join(","),
-        );
-        cachedTools = await fetchExternalTools(bridgeUrl, encodedSources);
-        cacheExpiresAt = Date.now() + TOOL_CACHE_TTL_MS;
-      } catch (error) {
-        appLogger.warn("LLM Agent: Failed to refresh external actions", error);
-      } finally {
-        refreshInFlight = null;
-      }
-    })();
-    await refreshInFlight;
   };
 
   const listEfforts = async (
@@ -2951,22 +2728,6 @@ export function createExternalBackendBridgeRuntime(options: {
         reasoning: true,
       });
     },
-    listExternalActionsSync: (options) => {
-      if (!normalizeBaseUrl(getBridgeUrl()) || !isClaudeBridgeActive(options)) {
-        return [];
-      }
-      return cachedTools.map((tool) => ({
-        name: toExternalActionName(tool.name),
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        source: "backend" as const,
-        backendToolName: tool.name,
-        riskLevel: tool.riskLevel,
-        requiresConfirmation: tool.requiresConfirmation,
-        mutability: tool.mutability,
-      }));
-    },
-    refreshExternalActions,
     listSlashCommandsSync,
     refreshSlashCommands,
     listEfforts,
@@ -3046,186 +2807,6 @@ export function createExternalBackendBridgeRuntime(options: {
       conversationScopeByKey.clear();
       conversationContextSignature.clear();
       return { invalidated: true };
-    },
-    runExternalAction: async (name, input, opts = {}) => {
-      const bridgeUrl = normalizeBaseUrl(getBridgeUrl());
-      if (!bridgeUrl) {
-        return {
-          ok: false,
-          error: "External backend bridge is not configured",
-        };
-      }
-      const toolName = fromExternalActionName(name);
-      if (!toolName) {
-        return { ok: false, error: `Not an external action: ${name}` };
-      }
-      const tool = cachedTools.find((entry) => entry.name === toolName);
-      const onProgress = opts.onProgress ?? (() => {});
-      const actionConversationKey =
-        typeof opts.conversationKey === "number" &&
-        Number.isFinite(opts.conversationKey)
-          ? Math.floor(opts.conversationKey)
-          : Date.now();
-      const actionGeneration =
-        actionConversationKey > 0
-          ? getConversationWriteGeneration(actionConversationKey)
-          : 0;
-      const actionScope = conversationScopeByKey.get(actionConversationKey);
-      const actionCallId = `${toolName}:${Date.now()}:${++externalActionSequence}`;
-      // Set when the host never let the action run at all — the user answered
-      // the review card with No, or the conversation moved on first. That is a
-      // different outcome from a run that was attempted and failed, and only
-      // one of the two may claim an effect was even started.
-      let cancelled = false;
-
-      onProgress({
-        type: "step_start",
-        step: `Run ${toolName}`,
-        index: 1,
-        total: 1,
-      });
-      const doRun = async (
-        approved = false,
-      ): Promise<ActionResult<unknown>> => {
-        if (
-          actionConversationKey > 0 &&
-          (areConversationWritesFrozen(actionConversationKey) ||
-            !isConversationWriteGenerationCurrent(
-              actionConversationKey,
-              actionGeneration,
-            ))
-        ) {
-          cancelled = true;
-          return {
-            ok: false,
-            error:
-              "Conversation lifecycle changed before this action could execute",
-          };
-        }
-        const providerIdentityStack = await buildClaudeProviderIdentityStack();
-        const providerIdentity = hashProviderIdentityStack(
-          providerIdentityStack,
-        );
-        const run = () =>
-          runExternalBridgeAction(bridgeUrl, {
-            conversationKey: actionConversationKey,
-            toolName,
-            args: input,
-            libraryID: opts.libraryID,
-            approved,
-            metadata: {
-              runType: "action",
-              claudeConfigSource: getClaudeConfigSourcePref(),
-              claudeSettingSources: getClaudeSettingSourcesByPref(),
-              settingSources: getClaudeSettingSourcesCsvByPref(),
-              ...buildAgentPermissionMetadata(),
-              providerIdentity,
-              providerIdentityStack,
-              scopeType: actionScope?.scopeType,
-              scopeId: actionScope?.scopeId,
-              scopeLabel: actionScope?.scopeLabel,
-            },
-            onEvent: async (event) => {
-              if (event.type === "status") {
-                onProgress({ type: "status", message: event.text });
-              }
-            },
-          });
-        // A provider action that is already approved (or has no separate
-        // confirmation phase) is serialized with Clear/deletion.  An
-        // unapproved action that is expected to return `approval_required`
-        // must not hold the conversation lock while the UI confirmation card
-        // is waiting, otherwise Clear could never acquire the lock to cancel
-        // it.
-        const holdLifecycleLock =
-          actionConversationKey > 0 &&
-          (approved || tool?.requiresConfirmation !== true);
-        const outcome = holdLifecycleLock
-          ? await withConversationWriteLock(actionConversationKey, run)
-          : await run();
-
-        if (
-          outcome.kind === "fallback" &&
-          outcome.reason === "approval_required"
-        ) {
-          if (
-            opts.confirmationMode === "native_ui" &&
-            typeof opts.requestConfirmation === "function"
-          ) {
-            const requestId = `ext-confirm-${Date.now()}`;
-            const riskLevel =
-              tool?.riskLevel === "high" ||
-              tool?.riskLevel === "medium" ||
-              tool?.riskLevel === "low"
-                ? tool.riskLevel
-                : "high";
-            const pendingAction: AgentPendingAction = {
-              toolName,
-              title: `Approve ${toolName}`,
-              mode: "approval",
-              confirmLabel: "Run",
-              cancelLabel: "Cancel",
-              description: `This action is marked as ${riskLevel} risk.`,
-              fields: [],
-            };
-            onProgress({
-              type: "confirmation_required",
-              requestId,
-              action: pendingAction,
-            });
-            const resolution = await opts.requestConfirmation(
-              requestId,
-              pendingAction,
-            );
-            if (
-              actionConversationKey > 0 &&
-              (areConversationWritesFrozen(actionConversationKey) ||
-                !isConversationWriteGenerationCurrent(
-                  actionConversationKey,
-                  actionGeneration,
-                ))
-            ) {
-              cancelled = true;
-              return {
-                ok: false,
-                error: "Conversation lifecycle changed before action approval",
-              };
-            }
-            if (!resolution.approved) {
-              cancelled = true;
-              return { ok: false, error: "User denied action" };
-            }
-            return doRun(true);
-          }
-          cancelled = true;
-          return { ok: false, error: "Approval required" };
-        }
-
-        if (outcome.kind === "fallback") {
-          return { ok: false, error: outcome.reason || "Action failed" };
-        }
-        return { ok: true, output: outcome.text };
-      };
-
-      const result = await doRun(false);
-      // A `cc_tool::` action is Claude Code's own Write/Edit/Bash, run inside
-      // the connected runtime. The host authorized it and can never re-read
-      // what it did, so the receipt says exactly that and no more.
-      const effect = describeClaudeRuntimeToolEffect(toolName, input);
-      if (effect)
-        await recordExternalRuntimeEffect({
-          effect,
-          outcome: result.ok ? "executed" : cancelled ? "declined" : "failed",
-          callId: actionCallId,
-          reason: result.ok ? undefined : result.error,
-          conversationKey: actionConversationKey,
-        });
-      onProgress({
-        type: "step_done",
-        step: `Run ${toolName}`,
-        summary: result.ok ? "Completed" : `Failed: ${result.error}`,
-      });
-      return result;
     },
     runTurn: (rawParams: RunTurnParams): Promise<AgentRuntimeOutcome> =>
       runExternalRuntimeTurn(rawParams, {

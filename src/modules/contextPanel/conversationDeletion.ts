@@ -46,6 +46,7 @@ import {
 import { getRegisteredConversationScope } from "../../shared/conversationRegistry";
 import {
   enqueueConversationCleanupJob,
+  hasPendingEmptyClaudeCleanupJob,
   listDueConversationCleanupJobs,
   performConversationCleanupJobAttempt,
   scheduleConversationCleanupJobsChangedNotification,
@@ -1067,24 +1068,46 @@ async function classifyQueuedConversationDeletionStaleness(
 async function ensureQueuedProviderCleanupJob(
   entry: PendingConversationDeletionEntry,
 ): Promise<boolean> {
-  if (entry.providerCleanupState === "complete") return true;
+  if (
+    entry.providerCleanupState === "complete" ||
+    entry.providerCleanupState === "not_required"
+  ) {
+    return true;
+  }
   const providerSessionId = trimmedString(entry.providerSessionId);
   if (!isRuntimeConversationSystem(entry.system)) return true;
   const operation = RUNTIME_PROVIDER_CLEANUP_OPERATIONS[entry.system];
   if (!operation) return true;
   if (!providerSessionId && entry.system !== "claude_code") return true;
+  const providerScope = getClaudeProviderScope({
+    conversationSystem: entry.system,
+    providerScope: undefined,
+    libraryID: entry.libraryID,
+    kind: entry.conversationKind,
+    paperItemID: entry.paperItemID,
+  });
+  if (entry.system === "claude_code" && !providerSessionId && !providerScope) {
+    // Once local rows commit, scrubCommittedConversationManifest clears
+    // libraryID to 0. If the process crashed right before withdrawing the
+    // pending-deletion row, the empty-session cleanup job was already queued
+    // (or the deletion had already marked state === "complete").
+    if (entry.state === "complete") return true;
+    if (
+      await hasPendingEmptyClaudeCleanupJob({
+        conversationKey: entry.conversationKey,
+        instanceID: entry.instanceID,
+      })
+    ) {
+      return true;
+    }
+    if (entry.state === "cleanup_pending") return true;
+  }
   try {
     const job = await enqueueConversationCleanupJob({
       operation,
       system: entry.system,
       conversationKey: entry.conversationKey,
-      providerScope: getClaudeProviderScope({
-        conversationSystem: entry.system,
-        providerScope: undefined,
-        libraryID: entry.libraryID,
-        kind: entry.conversationKind,
-        paperItemID: entry.paperItemID,
-      }),
+      providerScope,
       instanceID: entry.instanceID,
       providerSessionId,
     });

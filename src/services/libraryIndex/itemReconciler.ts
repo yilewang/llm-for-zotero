@@ -390,18 +390,47 @@ export function reconcileItems(
       delta.automaticDeletes,
     );
     const variants = new Set<string>();
-    for (const itemId of new Set<number>([...manual, ...automatic])) {
-      const item = itemById.get(itemId);
-      if (!item || item.deleted) continue;
-      for (const value of item.tags) {
-        if (normalizeLibraryIndexTagIdentity(value) !== normalizedName)
-          continue;
-        variants.add(value);
+    const pureAddition =
+      previous !== undefined &&
+      delta.manualDeletes.size === 0 &&
+      delta.automaticDeletes.size === 0;
+    if (pureAddition) {
+      // Fast path for adding a popular tag to a few items: union previous
+      // display variants with the added/updated items' variants in O(|delta|)
+      // instead of scanning every item carrying the tag across the library.
+      for (const value of previous.displayVariants) variants.add(value);
+      const changedIds = new Set<number>([
+        ...delta.manualAdds,
+        ...delta.automaticAdds,
+      ]);
+      for (const itemId of changedIds) {
+        const item = itemById.get(itemId);
+        if (!item || item.deleted) continue;
+        for (const value of item.tags) {
+          if (normalizeLibraryIndexTagIdentity(value) === normalizedName) {
+            variants.add(value);
+          }
+        }
+        for (const value of item.automaticTags) {
+          if (normalizeLibraryIndexTagIdentity(value) === normalizedName) {
+            variants.add(value);
+          }
+        }
       }
-      for (const value of item.automaticTags) {
-        if (normalizeLibraryIndexTagIdentity(value) !== normalizedName)
-          continue;
-        variants.add(value);
+    } else {
+      for (const itemId of new Set<number>([...manual, ...automatic])) {
+        const item = itemById.get(itemId);
+        if (!item || item.deleted) continue;
+        for (const value of item.tags) {
+          if (normalizeLibraryIndexTagIdentity(value) !== normalizedName)
+            continue;
+          variants.add(value);
+        }
+        for (const value of item.automaticTags) {
+          if (normalizeLibraryIndexTagIdentity(value) !== normalizedName)
+            continue;
+          variants.add(value);
+        }
       }
     }
     if (!manual.size && !automatic.size) {

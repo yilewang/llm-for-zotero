@@ -918,7 +918,10 @@ export class TurnBoundary {
     );
     for (const fingerprint of classified.newFingerprints)
       this.seenFingerprints.add(fingerprint);
-    if (settledRose && this.searchPhase === "checkpointed") {
+    if (
+      settledRose &&
+      (this.searchPhase === "checkpointed" || this.searchPhase === "final_only")
+    ) {
       // Settling a paper is real progress: the search starts a new phase.
       this.searchPhase = "searching";
       this.navigationRounds = 0;
@@ -929,6 +932,10 @@ export class TurnBoundary {
       this.navigationRounds = 0;
       this.navigationCalls = 0;
       this.toolRoundsWithoutProgress = 0;
+    } else if (this.searchPhase === "final_only") {
+      // Once in final_only without settling new targets or making progress,
+      // stay absorbed in final_only rather than drifting back to continue.
+      decision = { kind: "final_only" };
     } else {
       if (classified.kind === "navigation") {
         this.navigationRounds += 1;
@@ -1037,10 +1044,15 @@ export class TurnBoundary {
     if (round.hadSuccessfulResult) {
       this.consecutiveToolErrorRounds = 0;
       this.consecutiveInputRejectionRounds = 0;
+    } else if (round.hadToolFailure) {
+      this.consecutiveToolErrorRounds += 1;
+      this.consecutiveInputRejectionRounds = 0;
+    } else if (round.hadInputRejection) {
+      this.consecutiveInputRejectionRounds += 1;
+      this.consecutiveToolErrorRounds = 0;
     } else {
-      if (round.hadToolFailure) this.consecutiveToolErrorRounds += 1;
-      if (round.hadInputRejection && !round.hadToolFailure)
-        this.consecutiveInputRejectionRounds += 1;
+      this.consecutiveToolErrorRounds = 0;
+      this.consecutiveInputRejectionRounds = 0;
     }
     if (this.consecutiveInputRejectionRounds >= REPEATED_INPUT_REJECTION_ROUNDS)
       return "repeated_input_rejections";
@@ -1077,11 +1089,14 @@ export class TurnBoundary {
     pageSize: () => number;
   }): number | undefined {
     if (params.doneThisRound > 0) this.failedInARow = 0;
-    if (params.givenUp && !this.failedInARow)
+    if (params.givenUp && !this.failedInARow) {
+      const rawPageSize = Number(params.pageSize());
+      const safePageSize = Number.isFinite(rawPageSize) ? rawPageSize : 0;
       this.failedInARowLimit = Math.max(
         MIN_PAPERS_FAILED_IN_A_ROW,
-        params.pageSize(),
+        safePageSize,
       );
+    }
     this.failedInARow += params.givenUp;
     return params.givenUp && this.failedInARow >= this.failedInARowLimit
       ? this.failedInARow

@@ -1933,7 +1933,9 @@ export async function initChatStore(): Promise<void> {
         remap.targetKey,
       );
     }
-    await seedConversationKeyLedgerFromTombstones();
+    if (migratedKeyRemaps.length > 0) {
+      await seedConversationKeyLedgerFromTombstones();
+    }
     await retireOrphanedConversationLedgerEntries({
       system: "upstream",
       kind: "global",
@@ -1962,6 +1964,16 @@ export async function initChatStore(): Promise<void> {
       noteChatMigrationID("upstream"),
       NOTE_CHAT_MIGRATION_DESCRIPTION,
       migrateUpstreamNoteChatsInTransaction,
+    );
+    await Zotero.DB.queryAsync(
+      `CREATE INDEX IF NOT EXISTS llm_for_zotero_chat_messages_blank_inst_idx
+       ON ${CHAT_MESSAGES_TABLE} (conversation_key)
+       WHERE conversation_instance_id IS NULL OR TRIM(conversation_instance_id) = ''`,
+    );
+    await Zotero.DB.queryAsync(
+      `CREATE INDEX IF NOT EXISTS llm_for_zotero_chat_messages_blank_cid_idx
+       ON ${CHAT_MESSAGES_TABLE} (conversation_key)
+       WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''`,
     );
     await Zotero.DB.queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}

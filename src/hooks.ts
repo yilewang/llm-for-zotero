@@ -399,10 +399,32 @@ function scheduleAttachmentMaintenance(): void {
   });
 }
 
+let unsubscribeWebChatRelayProviders: (() => void) | null = null;
+
 function scheduleWebChatRelayRegistration(): void {
   runDeferredStartupTask("webchat relay registration", async () => {
-    const { registerWebChatRelay } = await import("./webchat/relayServer");
-    registerWebChatRelay();
+    const [
+      { registerWebChatRelay, unregisterWebChatRelay },
+      { getModelProviderGroups, subscribeModelProviderGroups },
+    ] = await Promise.all([
+      import("./webchat/relayServer"),
+      import("./utils/modelProviders"),
+    ]);
+    const syncRelayRegistration = () => {
+      const hasWebChatProvider = getModelProviderGroups().some(
+        (group) => group.authMode === "webchat",
+      );
+      if (hasWebChatProvider) {
+        registerWebChatRelay();
+      } else {
+        unregisterWebChatRelay();
+      }
+    };
+    syncRelayRegistration();
+    unsubscribeWebChatRelayProviders?.();
+    unsubscribeWebChatRelayProviders = subscribeModelProviderGroups(
+      syncRelayRegistration,
+    );
   });
 }
 
@@ -888,6 +910,8 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("main window DOM", () => {
     for (const win of Zotero.getMainWindows()) removePluginWindowDom(win);
   });
+  unsubscribeWebChatRelayProviders?.();
+  unsubscribeWebChatRelayProviders = null;
   try {
     const { unregisterWebChatRelay } = require("./webchat/relayServer");
     unregisterWebChatRelay();

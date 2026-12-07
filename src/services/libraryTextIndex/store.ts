@@ -173,22 +173,37 @@ export class LibraryTextIndexStore {
           now,
         ],
       );
-      for (const chunk of doc.chunks) {
-        await this.q(
-          `INSERT INTO chunks (attachment_id, chunk_index, text, token_count, meta_json) VALUES (?,?,?,?,?)`,
-          [
+      // Multi-row batched INSERTs keep bind parameters <= 900 per query
+      // (turning 4,000+ sequential async round-trips into ~25 batches).
+      for (const batch of chunked(doc.chunks, 180)) {
+        if (!batch.length) continue;
+        const placeholders = batch.map(() => "(?,?,?,?,?)").join(",");
+        const values: unknown[] = [];
+        for (const chunk of batch) {
+          values.push(
             doc.attachmentId,
             chunk.chunkIndex,
             chunk.text,
             chunk.tokenCount,
             JSON.stringify(chunk.meta),
-          ],
+          );
+        }
+        await this.q(
+          `INSERT INTO chunks (attachment_id, chunk_index, text, token_count, meta_json) VALUES ${placeholders}`,
+          values,
         );
       }
-      for (const [term, hits] of byTerm) {
+      const termEntries = Array.from(byTerm.entries());
+      for (const batch of chunked(termEntries, 200)) {
+        if (!batch.length) continue;
+        const placeholders = batch.map(() => "(?,?,?,?)").join(",");
+        const values: unknown[] = [];
+        for (const [term, hits] of batch) {
+          values.push(term, doc.attachmentId, JSON.stringify(hits), hits.length);
+        }
         await this.q(
-          `INSERT INTO postings (term, attachment_id, hits_json, hit_count) VALUES (?,?,?,?)`,
-          [term, doc.attachmentId, JSON.stringify(hits), hits.length],
+          `INSERT INTO postings (term, attachment_id, hits_json, hit_count) VALUES ${placeholders}`,
+          values,
         );
       }
       await this.q(
@@ -277,23 +292,34 @@ export class LibraryTextIndexStore {
       // in the middle of it and sees its uncommitted rows. Written in this
       // order, every state it can see holds the document's old postings, its
       // new ones, or both, so the document never drops out of a search.
-      for (const [term, hits] of byTerm) {
+      const termEntries = Array.from(byTerm.entries());
+      for (const batch of chunked(termEntries, 200)) {
+        if (!batch.length) continue;
+        const placeholders = batch.map(() => "(?,?,?,?)").join(",");
+        const values: unknown[] = [];
+        for (const [term, hits] of batch) {
+          values.push(term, attachmentId, JSON.stringify(hits), hits.length);
+        }
         await this.q(
-          `INSERT OR REPLACE INTO postings (term, attachment_id, hits_json, hit_count) VALUES (?,?,?,?)`,
-          [term, attachmentId, JSON.stringify(hits), hits.length],
+          `INSERT OR REPLACE INTO postings (term, attachment_id, hits_json, hit_count) VALUES ${placeholders}`,
+          values,
         );
       }
       const kept = (await this.q(
         `SELECT term FROM postings WHERE attachment_id = ?`,
         [attachmentId],
       )) as Array<{ term: string }>;
+      const staleTerms: string[] = [];
       for (const row of kept) {
         const term = String(row.term);
-        if (!byTerm.has(term))
-          await this.q(
-            `DELETE FROM postings WHERE term = ? AND attachment_id = ?`,
-            [term, attachmentId],
-          );
+        if (!byTerm.has(term)) staleTerms.push(term);
+      }
+      for (const batch of chunked(staleTerms, 400)) {
+        if (!batch.length) continue;
+        await this.q(
+          `DELETE FROM postings WHERE attachment_id = ? AND term IN (${batch.map(() => "?").join(",")})`,
+          [attachmentId, ...batch],
+        );
       }
       await this.q(
         `UPDATE documents SET byte_estimate = ?, chunker_version = CASE WHEN chunker_version = ? THEN ? ELSE chunker_version END WHERE attachment_id = ?`,
@@ -365,9 +391,67 @@ export class LibraryTextIndexStore {
     return rows.map(toDocumentRow);
   }
 
-  async getPostings(terms: string[]): Promise<PostingRow[]> {
+  async hasDocuments(libraryID: number): Promise<boolean> {
+    const rows = (await this.q(
+      `SELECT 1 AS present FROM documents WHERE library_id = ? LIMIT 1`,
+      [libraryID],
+    )) as Array<{ present?: unknown }>;
+    return rows.length > 0;
+  }
+
+  async getDocuments(
+    attachmentIds: readonly number[],
+  ): Promise<Map<number, IndexDocumentRow>> {
+    const out = new Map<number, IndexDocumentRow>();
+    const unique = [...new Set(attachmentIds)];
+    for (const batch of chunked(unique, 400)) {
+      if (!batch.length) continue;
+      const rows = (await this.q(
+        `SELECT * FROM documents WHERE attachment_id IN (${batch.map(() => "?").join(",")})`,
+        batch,
+      )) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const doc = toDocumentRow(row);
+        out.set(doc.attachmentId, doc);
+      }
+    }
+    return out;
+  }
+
+  async getPostings(
+    terms: string[],
+    scopeAttachmentIds?: readonly number[],
+  ): Promise<PostingRow[]> {
     const out: PostingRow[] = [];
-    for (const batch of chunked([...new Set(terms)])) {
+    const uniqueTerms = [...new Set(terms)];
+    if (!uniqueTerms.length) return out;
+    const scope =
+      scopeAttachmentIds !== undefined ? [...new Set(scopeAttachmentIds)] : null;
+    if (scope && !scope.length) return out;
+    // Push attachment_id filter into SQL when scope is bounded so scoped
+    // searches use PRIMARY KEY (term, attachment_id) instead of JSON-parsing
+    // the entire library's postings.
+    if (scope && scope.length <= 800) {
+      const termBatchSize = Math.max(1, Math.min(200, 900 - scope.length));
+      for (const termBatch of chunked(uniqueTerms, termBatchSize)) {
+        for (const idBatch of chunked(scope, Math.max(1, 900 - termBatch.length))) {
+          const rows = (await this.q(
+            `SELECT term, attachment_id, hits_json FROM postings
+             WHERE term IN (${termBatch.map(() => "?").join(",")})
+               AND attachment_id IN (${idBatch.map(() => "?").join(",")})`,
+            [...termBatch, ...idBatch],
+          )) as Array<{ term: string; attachment_id: number; hits_json: string }>;
+          for (const row of rows)
+            out.push({
+              term: row.term,
+              attachmentId: Number(row.attachment_id),
+              hits: JSON.parse(row.hits_json),
+            });
+        }
+      }
+      return out;
+    }
+    for (const batch of chunked(uniqueTerms)) {
       if (!batch.length) continue;
       const rows = (await this.q(
         `SELECT term, attachment_id, hits_json FROM postings WHERE term IN (${batch.map(() => "?").join(",")})`,
@@ -427,7 +511,7 @@ export class LibraryTextIndexStore {
   async getCorpusStats(): Promise<CorpusStats> {
     if (this.stats) return this.stats;
     const rows = (await this.q(
-      `SELECT COUNT(*) AS chunk_count, COALESCE(SUM(token_count), 0) AS total_tokens, (SELECT COUNT(*) FROM documents) AS document_count FROM chunks`,
+      `SELECT COALESCE(SUM(chunk_count), 0) AS chunk_count, COALESCE(SUM(total_tokens), 0) AS total_tokens, COUNT(*) AS document_count FROM documents`,
     )) as Array<{
       chunk_count: number;
       total_tokens: number;
@@ -527,11 +611,23 @@ export class LibraryTextIndexStore {
     if (!rows.length) return;
     const now = Date.now();
     await this.db.executeTransaction(async () => {
-      for (const row of rows) {
+      for (const batch of chunked(rows, 180)) {
+        if (!batch.length) continue;
+        const placeholders = batch.map(() => "(?,?,?,?,?,0,0,NULL)").join(",");
+        const values: unknown[] = [];
+        for (const row of batch) {
+          values.push(
+            row.attachmentId,
+            row.libraryID,
+            row.priority,
+            row.reason,
+            now,
+          );
+        }
         await this.q(
-          `INSERT INTO queue (attachment_id, library_id, priority, reason, enqueued_at, attempts, next_attempt_at, last_error) VALUES (?,?,?,?,?,0,0,NULL)
+          `INSERT INTO queue (attachment_id, library_id, priority, reason, enqueued_at, attempts, next_attempt_at, last_error) VALUES ${placeholders}
            ON CONFLICT(attachment_id) DO UPDATE SET priority = MAX(priority, excluded.priority), reason = excluded.reason, attempts = 0, next_attempt_at = 0, last_error = NULL`,
-          [row.attachmentId, row.libraryID, row.priority, row.reason, now],
+          values,
         );
       }
     });
@@ -612,15 +708,6 @@ export class LibraryTextIndexStore {
       `INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)`,
       [key, value],
     );
-  }
-
-  /** Every index_meta row whose key starts with `prefix`. */
-  async listIndexMeta(prefix: string): Promise<Array<[string, string]>> {
-    const rows = (await this.q(
-      `SELECT key, value FROM index_meta WHERE substr(key, 1, ?) = ?`,
-      [prefix.length, prefix],
-    )) as Array<{ key: string; value: string }>;
-    return rows.map((row) => [String(row.key), String(row.value)]);
   }
 
   async getDbBytes(): Promise<number> {

@@ -93,6 +93,8 @@ const SCHEMA_SQL = [
      next_attempt_at INTEGER NOT NULL DEFAULT 0,
      last_error TEXT
    )`,
+  `CREATE INDEX IF NOT EXISTS queue_dequeue_idx ON queue (attempts, priority DESC, enqueued_at ASC, next_attempt_at)`,
+  `CREATE INDEX IF NOT EXISTS queue_library_idx ON queue (library_id, attempts)`,
 ];
 const TABLES = [
   "postings",

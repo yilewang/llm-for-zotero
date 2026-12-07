@@ -213,7 +213,10 @@ export function buildConversationID(params: {
   ].join(":");
 }
 
-function normalizeScope(params: ConversationRegistryScope):
+function normalizeScope(
+  params: ConversationRegistryScope,
+  options?: { allowBlankInstanceID?: boolean; profileSignature?: string },
+):
   | (ConversationRegistryRow & {
       createdAt: number;
       updatedAt: number;
@@ -228,10 +231,15 @@ function normalizeScope(params: ConversationRegistryScope):
   const paperItemID =
     kind === "paper" ? positiveIntOrNull(params.paperItemID) : null;
   if (kind === "paper" && !paperItemID) return null;
+  const profileSignature =
+    normalizeText(params.profileSignature, 128) ||
+    options?.profileSignature ||
+    getCurrentProfileSignature();
+  const explicitInstanceID = normalizeInstanceID(params.instanceID);
   return {
     instanceID:
-      normalizeInstanceID(params.instanceID) ||
-      generateConversationInstanceID(),
+      explicitInstanceID ||
+      (options?.allowBlankInstanceID ? "" : generateConversationInstanceID()),
     conversationID:
       normalizeConversationID(params.conversationID) ||
       buildConversationID({
@@ -240,16 +248,12 @@ function normalizeScope(params: ConversationRegistryScope):
         kind,
         libraryID,
         paperItemID,
-        profileSignature:
-          normalizeText(params.profileSignature, 128) ||
-          getCurrentProfileSignature(),
+        profileSignature,
       }),
     conversationKey,
     system,
     kind,
-    profileSignature:
-      normalizeText(params.profileSignature, 128) ||
-      getCurrentProfileSignature(),
+    profileSignature,
     libraryID,
     paperItemID,
     valid: true,
@@ -640,6 +644,42 @@ async function initConversationRegistryStoreUncached(): Promise<void> {
   );
 }
 
+function mapRegisteredScopeRow(
+  row: Record<string, unknown>,
+  normalizedKey: number,
+  currentProfileSignature: string,
+): ConversationRegistryRow | null {
+  const system = normalizeSystem(row.system);
+  const kind = normalizeKind(row.kind);
+  const libraryID = positiveIntOrNull(row.libraryID);
+  if (!system || !kind || !libraryID) return null;
+  const profileSignature = normalizeText(row.profileSignature, 128);
+  const paperItemID = positiveIntOrNull(row.paperItemID);
+  return {
+    instanceID:
+      normalizeInstanceID(row.instanceID) ||
+      `${currentProfileSignature}:${normalizedKey}`,
+    conversationID:
+      normalizeConversationID(row.conversationID) ||
+      buildConversationID({
+        conversationKey: normalizedKey,
+        system,
+        kind,
+        profileSignature,
+        libraryID,
+        paperItemID,
+      }),
+    conversationKey: normalizedKey,
+    system,
+    kind,
+    profileSignature,
+    libraryID,
+    paperItemID,
+    valid: Number(row.valid) !== 0,
+    invalidReason: normalizeText(row.invalidReason, 256) || undefined,
+  };
+}
+
 export async function getRegisteredConversationScope(
   conversationKey: number,
 ): Promise<ConversationRegistryRow | null> {
@@ -667,33 +707,55 @@ export async function getRegisteredConversationScope(
   )) as Array<Record<string, unknown>> | undefined;
   const row = rows?.[0];
   if (!row) return null;
-  const system = normalizeSystem(row.system);
-  const kind = normalizeKind(row.kind);
-  const libraryID = positiveIntOrNull(row.libraryID);
-  if (!system || !kind || !libraryID) return null;
-  return {
-    instanceID:
-      normalizeInstanceID(row.instanceID) ||
-      `${getCurrentProfileSignature()}:${normalizedKey}`,
-    conversationID:
-      normalizeConversationID(row.conversationID) ||
-      buildConversationID({
-        conversationKey: normalizedKey,
-        system,
-        kind,
-        profileSignature: normalizeText(row.profileSignature, 128),
-        libraryID,
-        paperItemID: positiveIntOrNull(row.paperItemID),
-      }),
-    conversationKey: normalizedKey,
-    system,
-    kind,
-    profileSignature: normalizeText(row.profileSignature, 128),
-    libraryID,
-    paperItemID: positiveIntOrNull(row.paperItemID),
-    valid: Number(row.valid) !== 0,
-    invalidReason: normalizeText(row.invalidReason, 256) || undefined,
-  };
+  return mapRegisteredScopeRow(row, normalizedKey, getCurrentProfileSignature());
+}
+
+/** Batch-load the latest registry scope for many conversation keys (chunks of 400). */
+export async function getRegisteredConversationScopesBatch(
+  conversationKeys: readonly number[],
+): Promise<Map<number, ConversationRegistryRow>> {
+  const result = new Map<number, ConversationRegistryRow>();
+  const uniqueKeys: number[] = [];
+  const seen = new Set<number>();
+  for (const raw of conversationKeys) {
+    const key = positiveIntOrNull(raw);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    uniqueKeys.push(key);
+  }
+  if (!uniqueKeys.length) return result;
+  const db = getZoteroDb();
+  if (!db?.queryAsync) return result;
+  await initConversationRegistryStore();
+  const profileSignature = getCurrentProfileSignature();
+  const CHUNK_SIZE = 400;
+  for (let offset = 0; offset < uniqueKeys.length; offset += CHUNK_SIZE) {
+    const chunk = uniqueKeys.slice(offset, offset + CHUNK_SIZE);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const rows = (await db.queryAsync(
+      `SELECT instance_id AS instanceID,
+              conversation_id AS conversationID,
+              legacy_conversation_key AS conversationKey,
+              system,
+              kind,
+              profile_signature AS profileSignature,
+              library_id AS libraryID,
+              paper_item_id AS paperItemID,
+              valid,
+              invalid_reason AS invalidReason
+       FROM ${CONVERSATION_REGISTRY_TABLE}
+       WHERE legacy_conversation_key IN (${placeholders})
+       ORDER BY updated_at ASC, rowid ASC`,
+      chunk,
+    )) as Array<Record<string, unknown>> | undefined;
+    for (const row of rows || []) {
+      const key = positiveIntOrNull(row.conversationKey);
+      if (!key) continue;
+      const mapped = mapRegisteredScopeRow(row, key, profileSignature);
+      if (mapped) result.set(key, mapped);
+    }
+  }
+  return result;
 }
 
 export async function registerConversationScope(
@@ -1030,15 +1092,25 @@ export async function repairRegisteredConversationScope(
   return true;
 }
 
-export async function getConversationScopeValidationDetails(
+/** Pure read-only validation against a pre-fetched registry row (no UUID minting). */
+export function validateConversationScopeAgainstRegistered(
   params: ConversationRegistryScope,
-): Promise<ConversationScopeValidationDetails> {
-  const normalized = normalizeScope(params);
+  existing: ConversationRegistryRow | null,
+  options?: { hasDb?: boolean; profileSignature?: string },
+): ConversationScopeValidationDetails {
+  const normalized = normalizeScope(params, {
+    allowBlankInstanceID: true,
+    profileSignature: options?.profileSignature,
+  });
   if (!normalized) {
     return { valid: false, reason: "invalid_target" };
   }
+  const hasDb = options?.hasDb ?? Boolean(getZoteroDb()?.queryAsync);
   const target: ConversationRegistryRow = {
-    instanceID: normalized.instanceID,
+    instanceID:
+      normalized.instanceID ||
+      existing?.instanceID ||
+      generateConversationInstanceID(),
     conversationID: normalized.conversationID,
     conversationKey: normalized.conversationKey,
     system: normalized.system,
@@ -1048,12 +1120,8 @@ export async function getConversationScopeValidationDetails(
     paperItemID: normalized.paperItemID,
     valid: normalized.valid,
   };
-  const db = getZoteroDb();
-  const existing = await getRegisteredConversationScope(
-    normalized.conversationKey,
-  );
   if (!existing) {
-    if (!db?.queryAsync || normalized.system === "upstream") {
+    if (!hasDb || normalized.system === "upstream") {
       return { valid: true, target, registered: null };
     }
     return {
@@ -1079,10 +1147,8 @@ export async function getConversationScopeValidationDetails(
       registered: existing,
     };
   }
-  if (
-    normalizeInstanceID(params.instanceID) &&
-    existing.instanceID !== normalizeInstanceID(params.instanceID)
-  ) {
+  const explicitInstanceID = normalizeInstanceID(params.instanceID);
+  if (explicitInstanceID && existing.instanceID !== explicitInstanceID) {
     return {
       valid: false,
       reason: "instance_id_mismatch",
@@ -1103,6 +1169,17 @@ export async function getConversationScopeValidationDetails(
     };
   }
   return { valid: true, target, registered: existing };
+}
+
+export async function getConversationScopeValidationDetails(
+  params: ConversationRegistryScope,
+): Promise<ConversationScopeValidationDetails> {
+  const key = positiveIntOrNull(params.conversationKey);
+  if (!key) {
+    return { valid: false, reason: "invalid_target" };
+  }
+  const existing = await getRegisteredConversationScope(key);
+  return validateConversationScopeAgainstRegistered(params, existing);
 }
 
 export function isLegacyAmbiguousPaperContextInvalidReason(

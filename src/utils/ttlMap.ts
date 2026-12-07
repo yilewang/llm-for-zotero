@@ -9,8 +9,10 @@ export class TTLMap<K, V> {
   private readonly maxEntries: number;
 
   constructor(ttlMs: number, maxEntries = 500) {
-    this.ttlMs = ttlMs;
-    this.maxEntries = maxEntries;
+    this.ttlMs = Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 0;
+    this.maxEntries = Number.isFinite(maxEntries)
+      ? Math.max(0, Math.floor(maxEntries))
+      : 500;
   }
 
   get(key: K): V | undefined {
@@ -24,6 +26,9 @@ export class TTLMap<K, V> {
   }
 
   set(key: K, value: V): this {
+    if (this.maxEntries <= 0) return this;
+    // Refresh insertion order so MRU keys survive same-millisecond tie evictions.
+    this.data.delete(key);
     this.data.set(key, { value, expiresAt: Date.now() + this.ttlMs });
     if (this.data.size > this.maxEntries) {
       this.prune();
@@ -32,7 +37,13 @@ export class TTLMap<K, V> {
   }
 
   has(key: K): boolean {
-    return this.get(key) !== undefined;
+    const entry = this.data.get(key);
+    if (!entry) return false;
+    if (Date.now() > entry.expiresAt) {
+      this.data.delete(key);
+      return false;
+    }
+    return true;
   }
 
   delete(key: K): boolean {

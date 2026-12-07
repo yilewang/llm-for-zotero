@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
@@ -540,12 +540,7 @@ test("grouping papers into works does not depend on their order and never joins 
             }
           }
         }
-        // Order can matter when one title's copies span more than two years;
-        // see the known case in the next test.
-        const years = papers
-          .map((p) => Number(p.year))
-          .filter((year) => year > 0);
-        if (years.length && Math.max(...years) - Math.min(...years) > 2) return;
+        // Permutation invariance holds for all year spans (canonicalized by year, itemId).
         const rotated = papers.map(
           (_, i) => papers[(i + (seed % papers.length)) % papers.length],
         );
@@ -557,11 +552,8 @@ test("grouping papers into works does not depend on their order and never joins 
   );
 });
 
-// Finding 2026-12-05, reported and not yet decided. Copies of one title by one
-// author dated 2019, 2021 and 2023: neighbours are within the two-year gap but
-// the ends are not, so which two are joined depends on the order they arrive
-// in. When that is settled, delete this test and the early return above.
-test("known: three copies spanning four years group differently by order", () => {
+// Fixed: three copies spanning four years now group identically in every input order.
+test("three copies spanning four years group identically regardless of order", () => {
   const copy = (itemId: number, year: string): PaperWorkFacts => ({
     itemId,
     title: "Cortical dynamics of working memory in primates",
@@ -569,11 +561,25 @@ test("known: three copies spanning four years group differently by order", () =>
     year,
   });
   const papers = [copy(1, "2019"), copy(2, "2021"), copy(3, "2023")];
-  assert.deepEqual([...groupPaperWorks(papers).keys()], [1, 2]);
-  assert.deepEqual(
-    [...groupPaperWorks([...papers].reverse()).keys()].sort(),
-    [2, 3],
+  const expected = [...groupPaperWorks(papers).entries()].sort(
+    (a, b) => a[0] - b[0],
   );
+  assert.deepEqual(expected, [
+    [1, "work-1"],
+    [2, "work-1"],
+  ]);
+  for (const perm of [
+    [papers[0], papers[2], papers[1]],
+    [papers[1], papers[0], papers[2]],
+    [papers[1], papers[2], papers[0]],
+    [papers[2], papers[0], papers[1]],
+    [papers[2], papers[1], papers[0]],
+  ]) {
+    assert.deepEqual(
+      [...groupPaperWorks(perm).entries()].sort((a, b) => a[0] - b[0]),
+      expected,
+    );
+  }
 });
 
 // e0306fca: two different sets of items could share one signature.
@@ -620,15 +626,37 @@ test("a batch's item signature is the same for any order and different for diffe
 // e0306fca again: the separator was a raw NUL byte in the source file, which
 // made search tools skip the whole file. One more was found this way in
 // src/utils/markdown.ts on 2026-12-05.
+function walkSourceFiles(root: string, relDir: string, out: string[]): void {
+  const absDir = join(root, relDir);
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    const rel = `${relDir}/${entry.name}`;
+    if (entry.isDirectory()) walkSourceFiles(root, rel, out);
+    else if (/\.(ts|tsx|js|mjs|cjs|css|json|md|ftl|xhtml|html)$/.test(entry.name)) {
+      out.push(rel);
+    }
+  }
+}
+
 test("no source file contains a raw control byte", () => {
-  const files = execFileSync("git", ["ls-files", "src", "addon"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  })
-    .split("\n")
-    .filter((file) =>
-      /\.(ts|tsx|js|mjs|cjs|css|json|md|ftl|xhtml|html)$/.test(file),
-    );
+  let files: string[];
+  try {
+    files = execFileSync("git", ["ls-files", "src", "addon"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split("\n")
+      .filter((file) =>
+        /\.(ts|tsx|js|mjs|cjs|css|json|md|ftl|xhtml|html)$/.test(file),
+      );
+  } catch {
+    // Sandboxed git worktrees whose .git pointer targets a host directory
+    // fall back to walking src/ and addon/ directly.
+    files = [];
+    walkSourceFiles(repoRoot, "src", files);
+    walkSourceFiles(repoRoot, "addon", files);
+  }
   const bad: string[] = [];
   for (const file of files) {
     const bytes = readFileSync(join(repoRoot, file));
@@ -644,7 +672,7 @@ test("no source file contains a raw control byte", () => {
   assert.deepEqual(bad, []);
 });
 
-// 817c168f, b2b9a260, 1d75bae1, 9517c598, 1759ad8f and about twenty more:
+// 817c168f, b2b9a260, 1d75bae1, 1759ad8f and about twenty more:
 // some mix of dollar signs, equations, lists and tables broke the renderer.
 test("turning Markdown into a page never fails and never lets a script through", () => {
   const piece = fc.constantFrom(

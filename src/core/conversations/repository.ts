@@ -100,7 +100,7 @@ import {
   storedMessageCursorOf,
   type StoredMessageCursor,
   type StoredMessagePage,
-} from "../../shared/conversationMessageSql";
+} from "./conversationMessageSql";
 import { codexAppServerForkService } from "../../codexAppServer/forkService";
 import { getCodexProfileSignature } from "../../codexAppServer/constants";
 import { getConversationKeyLedgerEntry } from "../../shared/conversationKeyLedger";

@@ -1,8 +1,5 @@
 import type { ConversationSystem } from "../../shared/types";
-import {
-  conversationInstanceIdentityDigest,
-  isConversationRecentlyDeleted,
-} from "./recentlyDeletedConversations";
+import { conversationInstanceIdentityDigest } from "./recentlyDeletedConversations";
 import {
   bumpConversationWriteGeneration,
   freezeConversationWrites,
@@ -740,19 +737,32 @@ async function finalizeInternalUnsafe(
     return false;
   }
   if (entry.kind === "conversation") {
+    const previousState = entry.state;
+    const previousNextRetryAt = entry.nextRetryAt;
+    const previousLastErrorCode = entry.lastErrorCode;
     entry.state = "committing";
     entry.nextRetryAt = undefined;
     entry.lastErrorCode = undefined;
-    await persistConversationState(entry);
+    if (!(await persistConversationState(entry))) {
+      entry.state = previousState;
+      entry.nextRetryAt = previousNextRetryAt;
+      entry.lastErrorCode = previousLastErrorCode;
+      armTimer(id, getFinalizeRetryDelayMs(entry.attempts + 1));
+      return false;
+    }
     notify({ type: "committing", entry });
   } else if (entry.state === undefined || entry.state === "undoable") {
     // Establish a durable non-undoable boundary before turn rows are deleted.
     // If this marker cannot be persisted, abort before the destructive
     // transaction; a restart must never see an undoable manifest for rows that
     // were already purged.
+    const previousState = entry.state;
+    const previousProviderCleanupState = entry.providerCleanupState;
     entry.state = "committing";
     entry.providerCleanupState = "pending";
     if (!(await persistDeletionState(entry))) {
+      entry.state = previousState;
+      entry.providerCleanupState = previousProviderCleanupState;
       armTimer(id, getFinalizeRetryDelayMs(entry.attempts + 1));
       return false;
     }
@@ -805,16 +815,22 @@ async function finalizeInternalUnsafe(
   if (ok) {
     if (entry.kind === "conversation" && dropped) {
       // The captured instance was already absent or the key is owned by a
-      // different witness.  Preserve that live owner: release only this
-      // process-local freeze and advance the generation for stale callbacks.
+      // different witness.  Preserve that live owner and any unrelated live
+      // turn intents: release only if no other entries/intents remain.
       bumpConversationWriteGeneration(entry.conversationKey);
-      unfreezeConversationWrites(entry.conversationKey);
+      const hasOtherEntries = Array.from(entries.values()).some(
+        (other) =>
+          other.id !== id && other.conversationKey === entry.conversationKey,
+      );
+      if (!hasOtherEntries && !hasUnrecordedQueueIntent(entry.conversationKey)) {
+        unfreezeConversationWrites(entry.conversationKey);
+      }
     }
-    if (entry.kind === "conversation") {
+    if (entry.kind === "conversation" && !dropped) {
       // Whole-conversation deletion owns all of its pending turn intents.
-      // Clear them only after the conversation finalizer reports success, so
-      // an Undo or a failed local preflight never discards an independent turn
-      // decision.
+      // Clear them only after a non-dropped conversation finalizer succeeds,
+      // so an Undo, dropped stale intent, or failed local preflight never
+      // discards an independent live turn decision.
       if (
         !(await purgePendingTurnEntriesForConversation(entry.conversationKey))
       ) {
@@ -915,9 +931,13 @@ async function finalizeInternalUnsafe(
     retryInMs: getFinalizeRetryDelayMs(entry.attempts),
   });
   if (entry.kind === "conversation") {
-    entry.state = "retrying_local";
+    // Once local rows committed (state is already "cleanup_pending" or
+    // "complete"), never regress back to "retrying_local".
+    if (entry.state !== "cleanup_pending" && entry.state !== "complete") {
+      entry.state = "retrying_local";
+      entry.lastErrorCode = "local_finalize_failed";
+    }
     entry.nextRetryAt = env.now() + getFinalizeRetryDelayMs(entry.attempts);
-    entry.lastErrorCode = "local_finalize_failed";
     await persistConversationState(entry);
   }
   await persistAttempts(entry);
@@ -1214,8 +1234,8 @@ export const pendingDeletionStore = {
         if (
           !intentPersisted &&
           conversationKey > 0 &&
-          !hasUnrecordedConversationQueueIntent(conversationKey) &&
-          !hasConversationEntriesForConversation(conversationKey)
+          !hasUnrecordedQueueIntent(conversationKey) &&
+          !hasEntriesForConversation(conversationKey)
         ) {
           // A failed write-ahead insert did not establish a deletion intent;
           // restore the live conversation's write boundary.  The generation
@@ -1324,33 +1344,6 @@ export const pendingDeletionStore = {
     return run;
   },
 
-  finalizeForConversation(
-    conversationKey: number,
-    reason: string,
-  ): Promise<boolean> {
-    // Nothing queued for this key: answer without joining the shared chain.
-    // Same answer the queued path gives ("no matching entries counts as
-    // finalized"), without inheriting an unrelated conversation's latency.
-    if (
-      !hasUnrecordedQueueIntent(conversationKey) &&
-      !hasEntriesForConversation(conversationKey)
-    ) {
-      return Promise.resolve(true);
-    }
-    return enqueueConversationOp(conversationKey, async () => {
-      const matching = Array.from(entries.values()).filter(
-        (entry) => entry.conversationKey === conversationKey,
-      );
-      let allFinalized = true;
-      for (const entry of matching) {
-        if (!(await finalizeInternal(entry.id, reason))) {
-          allFinalized = false;
-        }
-      }
-      return allFinalized;
-    });
-  },
-
   // Turn-only variant for user-action paths (send/retry/edit). Those actions
   // commit hidden-turn removals, but must never commit a pending CONVERSATION
   // deletion: the same chat can still be mounted elsewhere while its deletion
@@ -1359,8 +1352,8 @@ export const pendingDeletionStore = {
     conversationKey: number,
     reason: string,
   ): Promise<boolean> {
-    // See finalizeForConversation: no pending turns means no work, and the user
-    // path must not queue behind another conversation's finalize.
+    // No pending turns means no work, and the user path must not queue behind
+    // another conversation's finalize.
     if (
       !hasUnrecordedQueueIntent(conversationKey) &&
       !hasTurnEntriesForConversation(conversationKey)
@@ -1380,32 +1373,6 @@ export const pendingDeletionStore = {
       }
       return allFinalized;
     });
-  },
-
-  // A user action inside a conversation whose deletion is still undoable means
-  // the surface is stale. User activity is never an implicit Undo: only the
-  // visible Undo action may call undo(id). Returns false while an intent exists
-  // so callers abort rather than writing into a frozen conversation.
-  restoreConversationDeletionsFor(conversationKey: number): Promise<boolean> {
-    const hasUnrecordedConversationIntent =
-      hasUnrecordedConversationQueueIntent(conversationKey);
-    // Nothing to withdraw AND no deletion intent still waiting to be recorded:
-    // answer without joining the shared chain. The counter is what makes this
-    // safe — a queue op that has been requested but not yet run would not be
-    // visible in `entries`, and skipping the chain would let the caller write
-    // into a chat that is about to be hidden.
-    if (
-      !hasUnrecordedConversationIntent &&
-      !hasConversationEntriesForConversation(conversationKey)
-    ) {
-      // A surface can still be mounted on a key after the store has emitted
-      // `finalized` and removed its entry. Its tombstone means this is not an
-      // ordinary no-op restore: the conversation is already gone, so callers
-      // must abort instead of writing into the stale item.
-      return Promise.resolve(!isConversationRecentlyDeleted(conversationKey));
-    }
-
-    return Promise.resolve(false);
   },
 
   getLatestPending(): PendingDeletionEntry | null {
@@ -1478,9 +1445,9 @@ export const pendingDeletionStore = {
         if (expectedMessageID !== undefined && expectedMessageID > 0) {
           // Once an intent captured an immutable row ID, it is authoritative:
           // a different row that happens to share its timestamp is not part of
-          // the deletion. Legacy/timestamp-only intents have no such witness,
-          // so they intentionally fall through to the timestamp match below.
-          return expectedMessageID === normalizedMessageID;
+          // this entry's deletion, though another pending turn entry may match.
+          if (expectedMessageID === normalizedMessageID) return true;
+          continue;
         }
       }
       const matchesUser =
@@ -1520,24 +1487,6 @@ export const pendingDeletionStore = {
     entry.catalogCreatedAt = Math.floor(identity.catalogCreatedAt);
     entry.identityDigest = undefined;
     return persistConversationState(entry);
-  },
-
-  findPendingTurn(
-    conversationKey: number,
-    userTimestamp: number,
-    assistantTimestamp: number,
-  ): PendingTurnDeletionEntry | null {
-    for (const entry of entries.values()) {
-      if (
-        entry.kind === "turn" &&
-        entry.conversationKey === conversationKey &&
-        entry.userTimestamp === Math.floor(userTimestamp) &&
-        entry.assistantTimestamp === Math.floor(assistantTimestamp)
-      ) {
-        return entry;
-      }
-    }
-    return null;
   },
 
   subscribe(listener: (event: PendingDeletionEvent) => void): () => void {
@@ -1580,15 +1529,6 @@ export const pendingDeletionStore = {
       });
       if (loaded) persistedFenceLoaded = true;
     });
-  },
-
-  /**
-   * True once the durable intents have been reloaded in this process. Until
-   * then the process-local freeze set is incomplete, so a conversation the
-   * user deleted in an earlier session may not be frozen yet.
-   */
-  isPersistedFenceLoaded(): boolean {
-    return persistedFenceLoaded;
   },
 
   /**

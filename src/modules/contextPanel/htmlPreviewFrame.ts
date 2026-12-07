@@ -29,13 +29,59 @@ export const HTML_PREVIEW_CSP =
 
 export const HTML_PREVIEW_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">`;
 
+function findHtmlTagEndSkippingQuotes(source: string, start: number): number {
+  let quote: string | null = null;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+function skipLeadingWhitespaceAndComments(
+  source: string,
+  start: number,
+): number {
+  let cursor = start;
+  while (cursor < source.length) {
+    while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1;
+    if (source.startsWith("<!--", cursor)) {
+      const end = source.indexOf("-->", cursor + 4);
+      if (end < 0) return start;
+      cursor = end + 3;
+      continue;
+    }
+    break;
+  }
+  return cursor;
+}
+
 /**
- * Leading tags that may stay ahead of the CSP meta: a doctype (so the page
- * keeps standards mode), then an opening <html> and <head>. None of them can
- * run script, so the meta is still parsed before any of the model's content.
+ * Extract leading tags (`<!doctype ...>`, `<html ...>`, `<head ...>`) using a
+ * quote-aware scanner so a `>` inside a quoted attribute value (such as
+ * `<html x="a>">`) can never swallow the injected CSP `<meta>` element.
  */
-const SRCDOC_PREAMBLE_PATTERN =
-  /^(\s*<!doctype[^>]*>)?(\s*<html(?:\s[^>]*)?>)?(\s*<head(?:\s[^>]*)?>)?/i;
+function extractSrcdocPreamble(source: string): string {
+  let cursor = 0;
+  for (const tagRe of [
+    /^<!doctype(?=[\s>])/i,
+    /^<html(?=[\s/>])/i,
+    /^<head(?=[\s/>])/i,
+  ]) {
+    const next = skipLeadingWhitespaceAndComments(source, cursor);
+    if (!tagRe.test(source.slice(next, next + 12))) continue;
+    const end = findHtmlTagEndSkippingQuotes(source, next + 1);
+    if (end < 0) break;
+    cursor = end;
+  }
+  return source.slice(0, cursor);
+}
 
 /**
  * The frame document: the CSP meta first, so it is parsed before the markup.
@@ -47,7 +93,7 @@ export function buildHtmlPreviewSrcdoc(
   appTheme?: PreviewThemeKey,
   fit?: HtmlPreviewFit,
 ): string {
-  const preamble = source.match(SRCDOC_PREAMBLE_PATTERN)?.[0] ?? "";
+  const preamble = extractSrcdocPreamble(source);
   const sheet = appTheme
     ? buildHtmlPreviewThemeSheet(
         previewThemeFor(source, appTheme),
@@ -171,12 +217,22 @@ function fitFrameToPage(
     last = -1;
     measure();
     try {
-      const PageResizeObserver = (
-        pageWindow as unknown as { ResizeObserver: typeof ResizeObserver }
-      ).ResizeObserver;
-      const observer = new PageResizeObserver(() => measure());
-      if (page.documentElement) observer.observe(page.documentElement);
-      if (page.body) observer.observe(page.body);
+      const HostResizeObserver =
+        (
+          doc.defaultView as unknown as
+            | { ResizeObserver?: typeof ResizeObserver }
+            | null
+        )?.ResizeObserver ||
+        (
+          globalThis as unknown as {
+            ResizeObserver?: typeof ResizeObserver;
+          }
+        ).ResizeObserver;
+      if (HostResizeObserver) {
+        const observer = new HostResizeObserver(() => measure());
+        if (page.documentElement) observer.observe(page.documentElement);
+        if (page.body) observer.observe(page.body);
+      }
     } catch (_error) {
       // The timed checks below still fit the page.
     }

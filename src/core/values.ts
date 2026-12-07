@@ -54,31 +54,35 @@ export function lowerTrimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
+function parseSafePositiveInt(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 1) return null;
+  const floored = Math.floor(parsed);
+  return Number.isSafeInteger(floored) && floored >= 1 ? floored : null;
+}
+
 /**
- * The value as a number above zero, rounded down. Anything else gives
- * undefined. A value between 0 and 1 rounds down to 0.
+ * The value as a positive safe integer (>= 1), rounded down. Anything else
+ * (including booleans, arrays, values in (0, 1), NaN, Infinity, or unsafe
+ * integers) gives undefined.
  */
 export function positiveIntOrUndefined(value: unknown): number | undefined {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-  return Math.floor(parsed);
+  return parseSafePositiveInt(value) ?? undefined;
 }
 
 /**
- * The value as a number above zero, rounded down. Anything else gives null.
- * A value between 0 and 1 rounds down to 0.
+ * The value as a positive safe integer (>= 1), rounded down. Anything else
+ * gives null.
  */
 export function positiveIntOrNull(value: unknown): number | null {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.floor(parsed);
+  return parseSafePositiveInt(value);
 }
 
-/** The value as a number above zero, rounded down. Anything else gives 0. */
+/** The value as a positive safe integer (>= 1), rounded down. Anything else gives 0. */
 export function positiveIntOrZero(value: unknown): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.floor(parsed);
+  return parseSafePositiveInt(value) ?? 0;
 }
 
 /**

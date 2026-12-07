@@ -61,21 +61,6 @@ const GONE = {
   frozen: false,
 };
 
-// Finding 2026-12-05, reported and not yet decided. A Claude Code chat with no
-// Claude session, killed after its rows are deleted and just before the
-// delete record is removed: the chat is gone, but the record stays and is
-// retried for ever. Once the rows are gone the record's library number is
-// blanked (scrubCommittedConversationManifest), and the restart path needs
-// that number to look up the chat's Claude cleanup job
-// (ensureQueuedProviderCleanupJob). When that is fixed this becomes GONE.
-const GONE_BUT_RECORD_STUCK = {
-  ...GONE,
-  deleteRecords: 1,
-  frozen: true,
-};
-const isKnownStuckCase = (system: string, crashAt: number, units: number) =>
-  system === "claude_code" && crashAt === units;
-
 /** Runs `tasks` a few at a time, keeping the order of results. */
 async function pooled<T>(tasks: (() => Promise<T>)[], size = 8): Promise<T[]> {
   const results: T[] = new Array(tasks.length);
@@ -96,7 +81,6 @@ test("a kill at any point of a delete leaves the chat wholly there or wholly gon
   try {
     const failures: string[] = [];
     const summary: string[] = [];
-    let stuckTotal = 0;
     for (const system of CONVERSATION_SYSTEMS) {
       const dry = await runChild([
         "run",
@@ -108,7 +92,6 @@ test("a kill at any point of a delete leaves the chat wholly there or wholly gon
       assert.ok(dry.code === 0 && units > 0, `${system}: the dry run failed`);
       let intact = 0;
       let gone = 0;
-      let stuck = 0;
       await pooled(
         Array.from({ length: units }, (_, index) => async () => {
           const crashAt = index + 1;
@@ -134,11 +117,6 @@ test("a kill at any point of a delete leaves the chat wholly there or wholly gon
           const victim = JSON.stringify(state.victim);
           if (victim === JSON.stringify(INTACT)) intact++;
           else if (victim === JSON.stringify(GONE)) gone++;
-          else if (
-            victim === JSON.stringify(GONE_BUT_RECORD_STUCK) &&
-            isKnownStuckCase(system, crashAt, units)
-          )
-            stuck++;
           else
             failures.push(`${system} unit ${crashAt}: half-deleted ${victim}`);
           if (JSON.stringify(state.bystander) !== JSON.stringify(INTACT))
@@ -147,18 +125,12 @@ test("a kill at any point of a delete leaves the chat wholly there or wholly gon
             );
         }),
       );
-      stuckTotal += stuck;
       summary.push(
-        `${system}: ${units} crash points, ${intact} left the chat whole, ${gone} finished the delete${stuck ? `, ${stuck} known stuck record` : ""}`,
+        `${system}: ${units} crash points, ${intact} left the chat whole, ${gone} finished the delete`,
       );
     }
     console.log(summary.join("\n"));
     assert.deepEqual(failures, []);
-    assert.equal(
-      stuckTotal,
-      1,
-      "the known stuck case changed; update the note above",
-    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

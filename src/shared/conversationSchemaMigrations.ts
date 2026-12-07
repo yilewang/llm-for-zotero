@@ -251,9 +251,12 @@ export async function rekeyConversationOwnedRowsInTransaction(
   }
 }
 
+const initializedMigrationLedgerDbs = new WeakSet<object>();
+
 export async function initConversationSchemaMigrationLedger(): Promise<boolean> {
   const db = getZoteroDb();
   if (!db?.queryAsync) return false;
+  if (initializedMigrationLedgerDbs.has(db)) return true;
   await db.queryAsync(
     `CREATE TABLE IF NOT EXISTS ${CONVERSATION_SCHEMA_MIGRATIONS_TABLE} (
       id TEXT PRIMARY KEY,
@@ -261,6 +264,7 @@ export async function initConversationSchemaMigrationLedger(): Promise<boolean> 
       description TEXT
     )`,
   );
+  initializedMigrationLedgerDbs.add(db);
   return true;
 }
 

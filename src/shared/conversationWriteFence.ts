@@ -31,10 +31,9 @@ export function isConversationWriteGenerationCurrent(
   conversationKey: number,
   expectedGeneration: number,
 ): boolean {
-  return (
-    getConversationWriteGeneration(conversationKey) ===
-    Math.max(0, Math.floor(Number(expectedGeneration)))
-  );
+  const expected = Number(expectedGeneration);
+  if (!Number.isFinite(expected) || expected < 0) return false;
+  return getConversationWriteGeneration(conversationKey) === Math.floor(expected);
 }
 
 export function freezeConversationWrites(conversationKey: number): void {

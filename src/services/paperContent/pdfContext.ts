@@ -112,19 +112,17 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   "&nbsp;": " ",
 };
 
+const NAMED_ENTITY_PATTERN = /&(?:amp|lt|gt|quot|#39|#x27|apos|nbsp);|&#(\d+);|&#x([0-9a-fA-F]+);/g;
+
 function decodeHtmlEntities(text: string): string {
-  let result = text;
-  for (const [entity, char] of Object.entries(HTML_ENTITY_MAP)) {
-    result = result.split(entity).join(char);
-  }
-  // Decode numeric entities: &#123; and &#x1A;
-  result = result.replace(/&#(\d+);/g, (_, code) =>
-    String.fromCharCode(Number(code)),
-  );
-  result = result.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) =>
-    String.fromCharCode(parseInt(hex, 16)),
-  );
-  return result;
+  if (!text.includes("&")) return text;
+  return text.replace(NAMED_ENTITY_PATTERN, (match, dec?: string, hex?: string) => {
+    if (dec !== undefined) return String.fromCharCode(Number(dec));
+    if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+    return Object.prototype.hasOwnProperty.call(HTML_ENTITY_MAP, match)
+      ? HTML_ENTITY_MAP[match]
+      : match;
+  });
 }
 
 function htmlTableToMarkdown(tableHtml: string): string {
@@ -2229,23 +2227,38 @@ export function scoreChunkBM25(
   totalChunks: number,
   avgChunkLength: number,
 ): number {
-  if (!terms.length || !chunk.length) return 0;
+  if (
+    !terms.length ||
+    !chunk.length ||
+    !Number.isFinite(avgChunkLength) ||
+    avgChunkLength <= 0 ||
+    !Number.isFinite(totalChunks) ||
+    totalChunks <= 0
+  ) {
+    return 0;
+  }
   const k1 = 1.2;
   const b = 0.75;
+  const lengthNorm = k1 * (1 - b + (b * chunk.length) / avgChunkLength);
   let score = 0;
 
   for (const term of toRetrievalIndexTerms(terms)) {
-    const tf = chunk.tf[term] || 0;
-    if (!tf) continue;
-    const df = docFreq[term] || 0;
-    const idf = Math.log(1 + (totalChunks - df + 0.5) / (df + 0.5));
-    const norm =
-      (tf * (k1 + 1)) /
-      (tf + k1 * (1 - b + (b * chunk.length) / avgChunkLength));
+    const tf = Object.prototype.hasOwnProperty.call(chunk.tf, term)
+      ? chunk.tf[term]
+      : 0;
+    if (!tf || !Number.isFinite(tf) || tf <= 0) continue;
+    const rawDf = Object.prototype.hasOwnProperty.call(docFreq, term)
+      ? docFreq[term]
+      : 0;
+    const df = Number.isFinite(rawDf) && rawDf > 0 ? rawDf : 0;
+    const ratio = (totalChunks - df + 0.5) / (df + 0.5);
+    const idf = ratio > 0 ? Math.log(1 + ratio) : 0;
+    if (idf <= 0) continue;
+    const norm = (tf * (k1 + 1)) / (tf + lengthNorm);
     score += idf * norm;
   }
 
-  return score;
+  return Number.isFinite(score) && score > 0 ? score : 0;
 }
 
 export function buildPaperKey(ref: PaperContextRef): string {
@@ -2436,20 +2449,47 @@ export function buildTruncatedFullPaperContext(
     "",
     isSelectedAttachment ? "Selected Attachment Text:" : "Paper Text:",
   ];
-  let text = parts.join("\n");
-  let estimatedTokens = estimateTextTokens(text);
+  const headerText = parts.join("\n");
+  const countCjkQuarterWeight = (value: string): number => {
+    // Matches estimateTextTokens exactly: CJK-like chars = 2/4 token, others = 1/4 token.
+    // Derive from estimateTextTokens-compatible CJK scan in O(|chunk|) so
+    // accumulating C chunks is O(total chars) instead of O(C^2).
+    let q = value.length;
+    for (let i = 0; i < value.length; i += 1) {
+      const code = value.charCodeAt(i);
+      if (
+        (code >= 0x3000 && code <= 0x30ff) ||
+        (code >= 0x3400 && code <= 0x4dbf) ||
+        (code >= 0x4e00 && code <= 0x9fff) ||
+        (code >= 0xac00 && code <= 0xd7af) ||
+        (code >= 0xf900 && code <= 0xfaff) ||
+        (code >= 0xff00 && code <= 0xffef)
+      ) {
+        q += 1;
+      }
+    }
+    return q;
+  };
+  const acceptedChunks: string[] = [headerText];
+  let totalQuarters = countCjkQuarterWeight(headerText);
+  let estimatedTokens = Math.ceil(totalQuarters / 4);
   let includedChunks = 0;
 
   for (const chunk of pdfContext.chunks) {
-    const nextText = `${text}\n\n${chunk}`;
-    const nextTokens = estimateTextTokens(nextText);
+    // "\n\n" contributes 2 non-CJK quarter-tokens.
+    const nextQuarters = totalQuarters + 2 + countCjkQuarterWeight(chunk);
+    const nextTokens = Math.ceil(nextQuarters / 4);
     if (nextTokens > maxTokens) {
       break;
     }
-    text = nextText;
+    acceptedChunks.push(chunk);
+    totalQuarters = nextQuarters;
     estimatedTokens = nextTokens;
     includedChunks += 1;
   }
+  let text = acceptedChunks.join("\n\n");
+  // Confirm exact parity with estimateTextTokens (e.g. if extended CJK block differs).
+  estimatedTokens = estimateTextTokens(text);
 
   const truncated = includedChunks < pdfContext.chunks.length;
   if (!includedChunks) {
