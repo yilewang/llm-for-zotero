@@ -20,6 +20,9 @@ function livePictureItems(world: World) {
 }
 
 describe("sync pictures", function () {
+  // Each scenario starts several computers: about 2 s here, more on a
+  // shared CI runner, past Mocha's 2 s default.
+  this.timeout(120_000);
   scenario(
     "P1. a picture reaches a computer that downloads files as needed; nothing is uploaded twice, and a quiet cycle searches nothing",
     { computers: ["A", "B"], onDemand: ["B"] },
