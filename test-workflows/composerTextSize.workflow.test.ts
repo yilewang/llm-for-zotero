@@ -220,13 +220,14 @@ describe("workflow: composer text size menu", function () {
     );
 
     // Cmd/Ctrl + in the panel moves the same size, and the open menu shows it.
+    // The platform's own Accel key alone: Cmd+Ctrl+= is another shortcut.
     const input = panel.querySelector("#llm-input") as HTMLElement;
     input.dispatchEvent(
       new win.KeyboardEvent("keydown", {
         key: "=",
         code: "Equal",
-        metaKey: true,
-        ctrlKey: true,
+        metaKey: Boolean(Zotero.isMac),
+        ctrlKey: !Zotero.isMac,
         bubbles: true,
         cancelable: true,
       }),

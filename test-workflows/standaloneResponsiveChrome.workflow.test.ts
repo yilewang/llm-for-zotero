@@ -376,9 +376,11 @@ describe("workflow: standalone responsive chrome", function () {
       const steps = Math.round((percent - currentSize()) / 10);
       for (let i = 0; i < Math.abs(steps); i++) {
         doc.dispatchEvent(
+          // The platform's Accel key (Cmd on a Mac), as the user presses.
           new (win as any).KeyboardEvent("keydown", {
             key: steps > 0 ? "=" : "-",
-            ctrlKey: true,
+            metaKey: Boolean(Zotero.isMac),
+            ctrlKey: !Zotero.isMac,
             bubbles: true,
             cancelable: true,
           }),
