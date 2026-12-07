@@ -539,6 +539,34 @@ export async function renameChat(args: {
 }
 
 /**
+ * The user renames the chat while a sync cycle is merging it: the rename
+ * lands once, just before that cycle writes the chat's synced title (or
+ * clears it), after the merge has read the title.
+ */
+export async function renameBeforeSyncTitle(args: {
+  key: number;
+  title: string;
+}): Promise<void> {
+  const repository = conversationRepository as unknown as Record<
+    "setCatalogTitle" | "clearCatalogTitle",
+    (target: { conversationKey: number }) => Promise<void>
+  >;
+  const originals = {
+    setCatalogTitle: repository.setCatalogTitle,
+    clearCatalogTitle: repository.clearCatalogTitle,
+  };
+  for (const name of ["setCatalogTitle", "clearCatalogTitle"] as const) {
+    repository[name] = async function (target) {
+      if (target.conversationKey === args.key) {
+        Object.assign(repository, originals);
+        await renameChat(args);
+      }
+      return originals[name].call(conversationRepository, target);
+    };
+  }
+}
+
+/**
  * An automatic title (the generated title after the first answer, or the
  * first question): written only while the chat has none.
  */

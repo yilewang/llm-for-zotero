@@ -2164,12 +2164,14 @@ async function writeMessagesAndTitle(
   }
   rows.set(syncId, done);
 
+  // The title is written apart from the messages, so a rename can land in
+  // between: the merged title goes in only while the title here is still
+  // the one this merge read. A rename since is later, wins, and goes out in
+  // the next cycle.
   const title = data.title?.trim() || "";
   const titleAt = data.ta || 0;
-  if (
-    title !== (entry.title?.trim() || "") ||
-    titleAt !== (current?.data.ta || 0)
-  ) {
+  const readTitleAt = current?.data.ta || 0;
+  if (title !== (entry.title?.trim() || "") || titleAt !== readTitleAt) {
     if (title) {
       await conversationRepository.setCatalogTitle({
         system: data.system,
@@ -2177,6 +2179,7 @@ async function writeMessagesAndTitle(
         kind: entry.kind,
         title,
         titleAt,
+        expectedTitleAt: readTitleAt,
       });
     } else {
       await conversationRepository.clearCatalogTitle({
@@ -2185,6 +2188,7 @@ async function writeMessagesAndTitle(
         kind: entry.kind,
         instanceID: entry.instanceID,
         titleAt,
+        expectedTitleAt: readTitleAt,
       });
     }
   }

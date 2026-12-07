@@ -1350,6 +1350,20 @@ function storeFor(system: ConversationSystem): ConversationStoreAdapter {
   return isRuntimeConversationSystem(system) ? STORES[system] : UPSTREAM_STORE;
 }
 
+/**
+ * True when `target` expects no title time, or the chat's title was still
+ * set at `expectedTitleAt` (0: no time recorded). Read under the chat's
+ * write lock, so a rename cannot land between this and the write.
+ */
+async function titleStillAt(
+  target: { system: ConversationSystem; expectedTitleAt?: number },
+  conversationKey: number,
+): Promise<boolean> {
+  if (target.expectedTitleAt === undefined) return true;
+  const now = await storeFor(target.system).loadTitleAt(conversationKey);
+  return (now || 0) === target.expectedTitleAt;
+}
+
 export const conversationRepository = {
   async getCatalogEntry(
     target: ConversationCatalogMutationTarget,
@@ -1787,12 +1801,15 @@ export const conversationRepository = {
 
   /**
    * Sets a chat's title: a user's rename, stamped now, or with `titleAt` a
-   * title sync carries with its own time (titleTime.ts).
+   * title sync carries with its own time (titleTime.ts). With
+   * `expectedTitleAt` (sync), only while the title is still the one set at
+   * that time: a rename made since is later and wins.
    */
   async setCatalogTitle(
     target: ConversationCatalogMutationTarget & {
       title: string;
       titleAt?: number;
+      expectedTitleAt?: number;
     },
   ): Promise<void> {
     const conversationKey = positiveIntOrZero(target.conversationKey);
@@ -1808,6 +1825,7 @@ export const conversationRepository = {
       ) {
         return;
       }
+      if (!(await titleStillAt(target, conversationKey))) return;
       await storeFor(target.system).setCatalogTitle(
         conversationKey,
         target.kind,
@@ -1817,17 +1835,26 @@ export const conversationRepository = {
     });
   },
 
-  /** Removes a chat's title, for sync: `titleAt` is that version's time. */
+  /**
+   * Removes a chat's title, for sync: `titleAt` is that version's time, and
+   * `expectedTitleAt` as for setCatalogTitle.
+   */
   async clearCatalogTitle(
-    target: ConversationCatalogMutationTarget & { titleAt?: number },
+    target: ConversationCatalogMutationTarget & {
+      titleAt?: number;
+      expectedTitleAt?: number;
+    },
   ): Promise<void> {
     const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
-    await storeFor(target.system).clearCatalogTitle(conversationKey, {
-      instanceID: target.instanceID,
-      conversationID: target.conversationID,
-      inTransaction: target.inTransaction,
-      titleAt: target.titleAt,
+    await withConversationWriteLock(conversationKey, async () => {
+      if (!(await titleStillAt(target, conversationKey))) return;
+      await storeFor(target.system).clearCatalogTitle(conversationKey, {
+        instanceID: target.instanceID,
+        conversationID: target.conversationID,
+        inTransaction: target.inTransaction,
+        titleAt: target.titleAt,
+      });
     });
   },
 

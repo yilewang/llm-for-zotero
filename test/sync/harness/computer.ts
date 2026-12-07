@@ -139,6 +139,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   deleteChat: (args) => actions.deleteChat(args),
   clearChat: (args) => actions.clearChat(args),
   renameChat: (args) => actions.renameChat(args),
+  renameBeforeSyncTitle: (args) => actions.renameBeforeSyncTitle(args),
   fillChats: (args) => actions.fillChats(args),
   forkAt: (args) => actions.forkAt(args),
   sendPicture: (args) => actions.sendPicture(args),

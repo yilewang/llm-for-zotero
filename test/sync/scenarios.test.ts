@@ -529,6 +529,34 @@ describe("sync scenarios", function () {
   );
 
   scenario(
+    "4d. a rename made while a merge writes the chat beats the older incoming title",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { A, B } = world.computers;
+      await world.newChat(A, [["q0", "a0"]]);
+      await world.settle();
+      await world.later();
+      await B.call("renameChat", {
+        key: await world.keyOf(B, "q0"),
+        title: "Earlier rename, on B",
+      });
+      await world.net.zoteroSync(B);
+      await B.call("cycle");
+      await world.net.upload(B);
+      // A takes in B's rename; the user renames on A in the middle of it.
+      await world.later();
+      await A.call("renameBeforeSyncTitle", {
+        key: await world.keyOf(A, "q0"),
+        title: "Later rename, on A",
+      });
+      await world.settle();
+      const chats = await world.assertConverged();
+      assert.equal(chats.length, 1);
+      assert.equal(chats[0].title, "Later rename, on A");
+    },
+  );
+
+  scenario(
     "5. the 200-message trim on one computer does not delete on another",
     { computers: ["A", "B"] },
     async (world) => {
