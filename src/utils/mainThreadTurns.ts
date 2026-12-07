@@ -22,10 +22,30 @@ function elapsedMs(): number {
 
 let busySince = elapsedMs();
 
-export async function yieldWhenBusy(): Promise<void> {
-  if (elapsedMs() - busySince < BUSY_BUDGET_MS) return;
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  busySince = elapsedMs();
+/** True once the main thread has been busy for the budget. */
+export function mainThreadBusy(): boolean {
+  return elapsedMs() - busySince >= BUSY_BUDGET_MS;
+}
+
+/** One promise for every call that need not wait: no garbage per call. */
+const NOT_BUSY: Promise<void> = Promise.resolve();
+
+function nextTurn(): Promise<void> {
+  return new Promise<void>((resolve) =>
+    setTimeout(() => {
+      busySince = elapsedMs();
+      resolve();
+    }, 0),
+  );
+}
+
+/**
+ * Resolves at once while within the budget, else after one turn of the
+ * event loop. Not an async function: loops call it per item, and an async
+ * function makes a new promise on every call.
+ */
+export function yieldWhenBusy(): Promise<void> {
+  return mainThreadBusy() ? nextTurn() : NOT_BUSY;
 }
 
 /** The items `keep` accepts, in order, with turns for Zotero. */
