@@ -22,7 +22,7 @@ import {
   writeFileBytes,
   readFileBytes,
 } from "../../utils/geckoFs";
-import { stringifyWithTurns } from "../../utils/jsonWithTurns";
+import { jsonTextPieces } from "../../utils/jsonWithTurns";
 import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 import {
   findAttachmentBlobPath,
@@ -43,6 +43,7 @@ import {
 } from "./syncPackage";
 import {
   hashTextInWorker,
+  hashTextPiecesInWorker,
   packSyncFileInWorker,
   findNamesInSyncFileInWorker,
   readSyncFileInWorker,
@@ -548,25 +549,27 @@ async function writeBackup(
     localData: ReadonlyMap<string, unknown>;
   }>,
 ): Promise<void> {
-  // SectionBackup as text, one item at a time so Zotero keeps its turns.
-  const texts: Array<[string, string]> = [];
+  // SectionBackup as text, in pieces with turns, never joined here: a
+  // backup of a long chat is a long text.
+  const texts: Array<[string, string[]]> = [];
   for (const entry of entries) {
-    const items: string[] = [];
-    for (const id of entry.ids) {
-      await yieldWhenBusy();
+    const pieces = [`{"section":${JSON.stringify(entry.section)},"items":{`];
+    for (let index = 0; index < entry.ids.length; index++) {
+      const id = entry.ids[index];
       const data = entry.localData.has(id) ? entry.localData.get(id) : null;
-      items.push(`${JSON.stringify(id)}:${JSON.stringify(data ?? null)}`);
+      pieces.push(`${index ? "," : ""}${JSON.stringify(id)}:`);
+      for (const piece of await jsonTextPieces(data ?? null)) {
+        pieces.push(piece);
+      }
     }
-    texts.push([
-      entry.section,
-      `{"section":${JSON.stringify(entry.section)},"items":{${items.join(",")}}}`,
-    ]);
+    pieces.push("}}");
+    texts.push([entry.section, pieces]);
   }
-  // Hashed and written in the worker: a backup of a large chat is a long
-  // text, and encoding it here would hold the window.
+  // Hashed and written in the worker: encoding a long text here would
+  // hold the window.
   const sectionHashes: string[] = [];
-  for (const [section, text] of texts) {
-    sectionHashes.push(`${section}:${await hashTextInWorker(text)}`);
+  for (const [section, pieces] of texts) {
+    sectionHashes.push(`${section}:${await hashTextPiecesInWorker(pieces)}`);
   }
   const fingerprint = await hashTextInWorker(sectionHashes.join("\n"));
   const backups = await listSyncBackups();
@@ -576,8 +579,8 @@ async function writeBackup(
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const folder = PathUtils.join(backupsRoot(), stamp);
   await ensureDir(folder);
-  for (const [section, text] of texts) {
-    await writeTextInWorker(PathUtils.join(folder, `${section}.json`), text);
+  for (const [section, pieces] of texts) {
+    await writeTextInWorker(PathUtils.join(folder, `${section}.json`), pieces);
   }
   // Written last: a folder without it is not listed as a backup.
   await writeFileBytes(
@@ -1588,32 +1591,34 @@ function fileFingerprint(
   });
 }
 
+type DataText = { hash: string; pieces: string[] };
+
 /**
  * The JSON text of each record's data in this computer's file as last
- * written, by section and record id, with the hash it was written from.
- * A chat is one record and can be tens of megabytes: a file rewritten for
- * a small change elsewhere reuses the text of every record whose content
- * did not change, instead of writing it again. Holds only what the last
- * file held.
+ * written (as pieces), by section and record id, with the hash it was
+ * written from. A chat is one record and can be a hundred megabytes: a
+ * file rewritten for a small change elsewhere reuses the text of every
+ * record whose content did not change, instead of writing it again. Holds
+ * only what the last file held.
  */
-let writtenDataText = new Map<string, { hash: string; text: string }>();
+let writtenDataText = new Map<string, DataText>();
 
-async function recordDataText(
+async function recordDataPieces(
   sectionId: string,
   record: LocalSyncRecord,
   data: unknown,
-  next: Map<string, { hash: string; text: string }>,
-): Promise<string> {
+  next: Map<string, DataText>,
+): Promise<string[]> {
   const key = `${sectionId}\u0000${record.id}`;
   const known = writtenDataText.get(key);
-  // The text is written with turns: JSON.stringify of a long chat holds
-  // the window for as long as it runs.
-  const text =
+  // The text is written with turns and never joined here: JSON.stringify
+  // of a long chat, or joining its pieces, holds the window as it runs.
+  const pieces =
     known && record.hash && known.hash === record.hash
-      ? known.text
-      : await stringifyWithTurns(data);
-  if (record.hash) next.set(key, { hash: record.hash, text });
-  return text;
+      ? known.pieces
+      : await jsonTextPieces(data);
+  if (record.hash) next.set(key, { hash: record.hash, pieces });
+  return pieces;
 }
 
 async function writeOwnFile(
@@ -1642,7 +1647,7 @@ async function writeOwnFile(
   // Each record as text, one at a time so Zotero keeps its turns; the
   // worker packs, adds the files and writes.
   const sections: PackSection[] = [];
-  const dataTexts = new Map<string, { hash: string; text: string }>();
+  const dataTexts = new Map<string, DataText>();
   for (const { entry, records } of exported) {
     const packed: PackSection["records"] = [];
     for (const record of records) {
@@ -1654,24 +1659,21 @@ async function writeOwnFile(
         by: record.by,
       };
       if (record.deleted) {
-        packed.push({
-          id: record.id,
-          text: JSON.stringify({ ...base, deleted: true }),
-        });
+        packed.push([JSON.stringify({ ...base, deleted: true })]);
         continue;
       }
       // As JSON.stringify writes {...base, h, data}: data comes last.
       const head = JSON.stringify({ ...base, h: record.hash });
-      const dataText = await recordDataText(
-        entry.section.id,
-        record,
-        entry.localData.get(record.id),
-        dataTexts,
-      );
-      packed.push({
-        id: record.id,
-        text: `${head.slice(0, -1)},"data":${dataText}}`,
-      });
+      packed.push([
+        `${head.slice(0, -1)},"data":`,
+        ...(await recordDataPieces(
+          entry.section.id,
+          record,
+          entry.localData.get(record.id),
+          dataTexts,
+        )),
+        "}",
+      ]);
     }
     sections.push({ id: entry.section.id, records: packed });
   }

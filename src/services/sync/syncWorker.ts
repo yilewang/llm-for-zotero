@@ -65,13 +65,61 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export type PackRecord = { id: string; text: string };
+/**
+ * Texts the client sent ahead of the request that uses them (sendTexts in
+ * syncWorkerClient.ts), by id: each text as its pieces, in order.
+ */
+const receivedTexts = new Map<number, string[][]>();
+
+/**
+ * Texts a request answered with, by id, for the client to fetch in
+ * messages of bounded size (giveTexts): what is fetched so far is the
+ * number of texts given whole and the characters given of the next.
+ */
+const textsToGive = new Map<
+  number,
+  { texts: string[]; index: number; at: number }
+>();
+let nextTextsToGive = 0;
+
+/** Keeps texts for the client to fetch (fetchTexts in the client). */
+function giveTexts(texts: string[]): { texts: number; count: number } {
+  const id = ++nextTextsToGive;
+  textsToGive.set(id, { texts, index: 0, at: 0 });
+  return { texts: id, count: texts.length };
+}
+
+/** The texts sent under `id`, which no other request can take again. */
+function takeTexts(id: number): string[][] {
+  const texts = receivedTexts.get(id);
+  if (!texts) throw new Error(`Sync worker has no texts ${id}`);
+  receivedTexts.delete(id);
+  return texts;
+}
+
+/** A text's UTF-8 bytes, from its pieces, never joined as text. */
+function utf8Of(pieces: ReadonlyArray<string>): Uint8Array {
+  const encoder = new TextEncoder();
+  const parts = pieces.map((piece) => encoder.encode(piece));
+  const bytes = new Uint8Array(
+    parts.reduce((total, part) => total + part.length, 0),
+  );
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  return bytes;
+}
 
 export type PackRequest = {
   /** Where the zip goes; written atomically through `${out}.part`. */
   out: string;
   header: SyncPackageHeader;
-  sections: Array<{ id: string; records: PackRecord[] }>;
+  /** Each section's id and its number of records, in order. */
+  sections: Array<{ id: string; records: number }>;
+  /** The records' texts, every section's in order (sendTexts). */
+  texts: number;
   /**
    * The size and change time (`size:lastModified`) `out` must still have
    * when it is replaced, or null when it must still be absent; otherwise
@@ -94,6 +142,32 @@ export type ReadResult =
         | Extract<ParsedSyncPackage, { ok: false }>;
     };
 
+/**
+ * A record of a read file as the worker answers it: its text, or its
+ * pieces (RecordPieces), each text named by its place among the texts
+ * the client fetches.
+ */
+export type RecordTextsAt =
+  | number
+  | { head: number; lists: Array<[string, number[]]> };
+
+/** ReadResult as the worker answers it, its texts to be fetched. */
+export type ReadAnswer =
+  | Extract<ReadResult, { same: true }>
+  | {
+      checksum: string;
+      same: false;
+      parsed:
+        | {
+            ok: true;
+            header: SyncPackageHeader;
+            sections: Array<[string, RecordTextsAt[]]>;
+            texts: number;
+            count: number;
+          }
+        | Extract<ParsedSyncPackage, { ok: false }>;
+    };
+
 const actions: Record<
   string,
   (data: any) => Promise<{ result: unknown; transfer?: Transferable[] }>
@@ -111,8 +185,28 @@ const actions: Record<
       headerOnly: data.headerOnly,
     });
     if (!parsed.ok) {
-      return { result: { checksum, same: false, parsed } satisfies ReadResult };
+      return { result: { checksum, same: false, parsed } satisfies ReadAnswer };
     }
+    // The records' texts are fetched apart, in messages of bounded size.
+    const texts: string[] = [];
+    const at = (text: string) => texts.push(text) - 1;
+    const sections = [...parsed.sections].map(
+      ([id, records]): [string, RecordTextsAt[]] => [
+        id,
+        records.map((text) => {
+          const record = recordInPieces(text);
+          return typeof record === "string"
+            ? at(record)
+            : {
+                head: at(record.head),
+                lists: record.lists.map(([key, pieces]): [string, number[]] => [
+                  key,
+                  pieces.map(at),
+                ]),
+              };
+        }),
+      ],
+    );
     return {
       result: {
         checksum,
@@ -120,12 +214,10 @@ const actions: Record<
         parsed: {
           ok: true,
           header: parsed.header,
-          sections: [...parsed.sections].map(([id, texts]) => [
-            id,
-            texts.map(recordInPieces),
-          ]),
+          sections,
+          ...giveTexts(texts),
         },
-      } satisfies ReadResult,
+      } satisfies ReadAnswer,
     };
   },
 
@@ -175,8 +267,8 @@ const actions: Record<
   },
 
   /** The SHA-256 and type of a picture stored as a data URL. */
-  async hashDataUrl(data: { dataUrl: string }) {
-    const decoded = decodeDataUrl(data.dataUrl);
+  async hashDataUrl(data: { texts: number }) {
+    const decoded = decodeDataUrl(takeTexts(data.texts)[0].join(""));
     if (!decoded) return { result: null };
     return {
       result: {
@@ -191,7 +283,9 @@ const actions: Record<
   async encodeFile(data: { path: string; mime: string }) {
     try {
       const bytes = await IOUtils.read(data.path);
-      return { result: `data:${data.mime};base64,${toBase64(bytes)}` };
+      return {
+        result: giveTexts([`data:${data.mime};base64,${toBase64(bytes)}`]),
+      };
     } catch {
       return { result: null };
     }
@@ -200,10 +294,40 @@ const actions: Record<
   /** A file's content as base64, or null when it cannot be read. */
   async readBase64(data: { path: string }) {
     try {
-      return { result: toBase64(await IOUtils.read(data.path)) };
+      return {
+        result: giveTexts([toBase64(await IOUtils.read(data.path))]),
+      };
     } catch {
       return { result: null };
     }
+  },
+
+  /**
+   * The next texts kept under `id` (giveTexts), up to `chars` characters,
+   * as pieces: [index of the text, piece]. A text longer than that comes
+   * in several pieces, cut between characters; `done` with the last.
+   */
+  async giveTexts(data: { id: number; chars: number }) {
+    const giving = textsToGive.get(data.id);
+    if (!giving) throw new Error(`Sync worker has no texts ${data.id} to give`);
+    const pieces: Array<[number, string]> = [];
+    let room = data.chars;
+    while (giving.index < giving.texts.length && room > 1) {
+      const text = giving.texts[giving.index];
+      let end = Math.min(text.length, giving.at + room);
+      const last = text.charCodeAt(end - 1);
+      if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+      pieces.push([giving.index, text.slice(giving.at, end)]);
+      room -= end - giving.at;
+      giving.at = end;
+      if (giving.at >= text.length) {
+        giving.index++;
+        giving.at = 0;
+      }
+    }
+    const done = giving.index >= giving.texts.length;
+    if (done) textsToGive.delete(data.id);
+    return { result: { pieces, done } };
   },
 
   /**
@@ -211,7 +335,8 @@ const actions: Record<
    * bytes match `hash`. False when it cannot be read or does not match.
    */
   async saveFile(data: {
-    source: { path: string } | { dataUrl: string };
+    /** A path, or a data URL sent ahead (sendTexts in the client). */
+    source: { path: string } | { texts: number };
     hash: string;
     out: string;
   }) {
@@ -220,7 +345,8 @@ const actions: Record<
       bytes =
         "path" in data.source
           ? await IOUtils.read(data.source.path)
-          : (decodeDataUrl(data.source.dataUrl)?.bytes ?? null);
+          : (decodeDataUrl(takeTexts(data.source.texts)[0].join(""))?.bytes ??
+            null);
     } catch {
       bytes = null;
     }
@@ -231,41 +357,57 @@ const actions: Record<
     return { result: true };
   },
 
-  /** The SHA-256 of the UTF-8 bytes of a text given as pieces, in order. */
-  async hashText(data: { pieces: string[] }) {
-    const encoder = new TextEncoder();
-    const parts = data.pieces.map((piece) => encoder.encode(piece));
-    const bytes = new Uint8Array(
-      parts.reduce((total, part) => total + part.length, 0),
-    );
-    let at = 0;
-    for (const part of parts) {
-      bytes.set(part, at);
-      at += part.length;
+  /**
+   * Pieces of texts the client sends ahead of a request; `count`, with the
+   * last of them, says how many texts there are.
+   */
+  async receiveTexts(data: {
+    id: number;
+    pieces: Array<[number, string]>;
+    count?: number;
+  }) {
+    let texts = receivedTexts.get(data.id);
+    if (!texts) {
+      texts = [];
+      receivedTexts.set(data.id, texts);
     }
-    return { result: await sha256Hex(bytes) };
+    for (const [index, piece] of data.pieces) {
+      (texts[index] ??= []).push(piece);
+    }
+    if (data.count !== undefined) {
+      for (let index = 0; index < data.count; index++) texts[index] ??= [];
+    }
+    return { result: true };
   },
 
-  /** Writes a text as UTF-8, whole or not at all. */
-  async writeText(data: { path: string; text: string }) {
-    await IOUtils.write(data.path, new TextEncoder().encode(data.text), {
+  /** The SHA-256 of the UTF-8 bytes of a text sent as pieces. */
+  async hashText(data: { texts: number }) {
+    const [pieces] = takeTexts(data.texts);
+    return { result: await sha256Hex(utf8Of(pieces)) };
+  },
+
+  /** Writes a text sent as pieces as UTF-8, whole or not at all. */
+  async writeText(data: { path: string; texts: number }) {
+    const [pieces] = takeTexts(data.texts);
+    await IOUtils.write(data.path, utf8Of(pieces), {
       tmpPath: `${data.path}.part`,
     });
     return { result: true };
   },
 
-  /** Whether every text is valid base64. */
-  async checkBase64(data: { texts: string[] }) {
+  /** Whether every text sent is valid base64. */
+  async checkBase64(data: { texts: number }) {
     return {
-      result: data.texts.every(
-        (text) => text.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(text),
-      ),
+      result: takeTexts(data.texts).every((pieces) => {
+        const text = pieces.join("");
+        return text.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(text);
+      }),
     };
   },
 
-  /** Writes base64 content to a file; false when it is not valid base64. */
-  async writeBase64(data: { path: string; base64: string }) {
-    const bytes = fromBase64(data.base64);
+  /** Writes base64 sent as a text to a file; false when it is not valid. */
+  async writeBase64(data: { path: string; texts: number }) {
+    const bytes = fromBase64(takeTexts(data.texts)[0].join(""));
     if (!bytes) return { result: false };
     await IOUtils.write(data.path, bytes);
     return { result: true };
@@ -273,9 +415,13 @@ const actions: Record<
 
   /** Builds and writes a sync file. */
   async pack(data: PackRequest) {
+    const texts = takeTexts(data.texts);
+    let next = 0;
     const sections = data.sections.map((section) => ({
       id: section.id,
-      records: section.records.map((record) => record.text),
+      records: texts
+        .slice(next, (next += section.records))
+        .map((pieces) => pieces.join("")),
     }));
     const zip = buildSyncPackage(data.header, sections);
     const checksum = await sha256Hex(zip);

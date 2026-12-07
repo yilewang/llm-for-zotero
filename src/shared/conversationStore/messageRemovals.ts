@@ -31,6 +31,7 @@
  */
 import type { MessageConversationSelector } from "./messageConversationSelector";
 import { ensureChatRowRevisionTriggers } from "./chatRevisions";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 
 declare const Zotero: any;
 
@@ -210,20 +211,29 @@ async function carriedMessageRows(
      WHERE store = ? AND conversation_key = ? AND stored_json IS NOT NULL`,
     [store, conversationKey],
   )) || []) as Array<Record<string, unknown>>;
-  return rows.map((row) => {
+  // Each copy is a whole message: a long chat keeps thousands of them.
+  const carried: Array<{
+    syncId: string;
+    editStamp: unknown;
+    orderAt: unknown;
+    role: unknown;
+  }> = [];
+  for (const row of rows) {
+    await yieldWhenBusy();
     let copy: { role?: unknown; editStamp?: unknown } = {};
     try {
       copy = JSON.parse(String(row.storedJson || "{}"));
     } catch {
       // An unreadable copy still has its ID and stamp.
     }
-    return {
+    carried.push({
       syncId: String(row.syncId),
       editStamp: row.kind === "carried" ? row.editStamp : copy.editStamp,
       role: copy.role,
       orderAt: row.orderAt,
-    };
-  });
+    });
+  }
+  return carried;
 }
 
 /**
@@ -320,6 +330,7 @@ export async function loadAllKeptMessageCopies<T>(): Promise<T[]> {
   )) as Array<Record<string, unknown>> | null;
   const messages: T[] = [];
   for (const row of rows || []) {
+    await yieldWhenBusy();
     if (typeof row.storedJson !== "string") continue;
     try {
       messages.push(JSON.parse(row.storedJson) as T);
@@ -346,7 +357,9 @@ export async function loadMessageRemovals<T>(
   )) as Array<Record<string, unknown>> | null;
   const deletions: MessageDeletion[] = [];
   const carried: CarriedMessage<T>[] = [];
+  // A long chat's trimmed messages are thousands of copies to parse.
   for (const row of rows || []) {
+    await yieldWhenBusy();
     const syncId = String(row.syncId || "");
     if (!syncId) continue;
     const editStamp = Number(row.editStamp) || 0;

@@ -104,7 +104,10 @@ export async function fillChats(args: {
       for (const role of ["user", "assistant"] as const) {
         await chatStore.appendMessage(key, {
           role,
-          text: `${role} ${chat}.${turn} ${filler}`.slice(0, args.size),
+          // As a message is stored: no white space at its end.
+          text: `${role} ${chat}.${turn} ${filler}`
+            .slice(0, args.size)
+            .trimEnd(),
           timestamp: at++,
           ...(role === "assistant" && cited.length
             ? { citationPaperContexts: cited }

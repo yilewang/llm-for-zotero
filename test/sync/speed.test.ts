@@ -202,4 +202,96 @@ describe("sync speed", function () {
       await world.stop();
     }
   });
+  // Ten minutes of filling: run it with SYNC_SPEED_LARGE=1.
+  (process.env.SYNC_SPEED_LARGE ? it : it.skip)(
+    "one 100 MB chat: sending it, taking it in, rewriting the file around it and merging it stay within the budget",
+    async function () {
+      this.timeout(60 * 60_000);
+      const world = await World.create(["A", "B"], { syncOn: true });
+      try {
+        const { A, B } = world.computers;
+        // 5,000 messages of 20,000 characters of Markdown, LaTeX and Chinese:
+        // a long-running chat with long answers, about 100 MB as JSON.
+        const [long] = await A.call<number[]>("fillChats", {
+          chats: 1,
+          turns: 2_500,
+          size: 20_000,
+          at: await world.later(),
+          mixed: true,
+        });
+        const [small] = await A.call<number[]>("fillChats", {
+          chats: 1,
+          turns: 1,
+          size: 100,
+          at: await world.later(),
+        });
+        const timed: Array<[string, Timed]> = [];
+        const cycle = async (
+          what: string,
+          computer: typeof A,
+          profile?: string,
+        ) => {
+          await world.net.zoteroSync(computer);
+          timed.push([
+            what,
+            await computer.call<Timed>("timedCycle", {
+              profile: process.env[profile || ""],
+            }),
+          ]);
+          await world.net.upload(computer);
+        };
+        await cycle("sending it", A, "SYNC_PROFILE_BIG_SEND");
+        await cycle("taking it in", B, "SYNC_PROFILE_BIG_IN");
+        await world.settle();
+        await world.assertConverged();
+        // A rename of another chat changes the file; the long chat did not
+        // change, yet the file holds it.
+        for (let i = 0; i < 2; i++) {
+          await A.call("renameChat", { key: small, title: `Renamed ${i}` });
+          await cycle(
+            `rewriting the file around it (${i + 1})`,
+            A,
+            `SYNC_PROFILE_BIG_REWRITE_${i + 1}`,
+          );
+        }
+        await world.settle();
+        // Both computers add a turn before seeing the other's: B merges the
+        // two versions, backing up its own first.
+        await world.send(A, long, "question on A", "answer on A");
+        await cycle("adding a turn", A, "SYNC_PROFILE_BIG_ADD");
+        await world.send(
+          B,
+          (await B.chats()).find((chat) => chat.messages.length > 2)!.key,
+          "question on B",
+          "answer on B",
+        );
+        await cycle("merging it", B, "SYNC_PROFILE_BIG_MERGE");
+        await world.settle();
+        await world.assertConverged();
+        await world.assertEverywhere("answer on A");
+        await world.assertEverywhere("answer on B");
+        console.log(
+          timed
+            .map(
+              ([what, t]) =>
+                `      100 MB chat, ${what}: ${Math.round(t.ms)} ms, ${stallText(t)}`,
+            )
+            .join("\n"),
+        );
+        // Merging it is measured only: its longest stall is a major garbage
+        // collection of the heap that holds the chat (about 50 ms here),
+        // accepted on 2026-12-07 (known-limits.md, "Very long chats").
+        for (const [what, t] of timed.filter(
+          ([what]) => what !== "merging it",
+        )) {
+          assert.ok(
+            t.longestStallMs < 50,
+            `the 100 MB chat, ${what}, held the thread: ${stallText(t)}`,
+          );
+        }
+      } finally {
+        await world.stop();
+      }
+    },
+  );
 });

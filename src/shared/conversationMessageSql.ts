@@ -41,8 +41,13 @@ function selectedColumnNames(selectColumnsSql: string): string[] {
   });
 }
 
-/** Messages per result row of buildLatestStoredMessagesQuery. */
-const MESSAGES_PER_RESULT_ROW = 500;
+/**
+ * Characters of message JSON per result row of
+ * buildLatestStoredMessagesQuery: each row is parsed in one go, so its
+ * size, not its number of messages, bounds that step (a million
+ * characters parse in a few milliseconds; 500 long answers took 30).
+ */
+const CHARS_PER_RESULT_ROW = 1024 * 1024;
 
 /**
  * The latest `?` messages of a conversation, oldest first: each result row
@@ -64,20 +69,26 @@ export function buildLatestStoredMessagesQuery(params: {
     .join(", ");
   // The inner rows carry the order columns under their own names, for the
   // ORDER BY that numbers them (the select list may rename them).
+  // A message's part: the characters of the messages before it, in
+  // CHARS_PER_RESULT_ROW steps (a longer message has a part of its own).
   return `SELECT json_group_array(json(message)) AS rowsJson
     FROM (
-      SELECT json_object('_n', place, ${fields}) AS message,
-             (place - 1) / ${MESSAGES_PER_RESULT_ROW} AS part
+      SELECT message,
+             (SUM(LENGTH(message)) OVER (ORDER BY place) - LENGTH(message))
+               / ${CHARS_PER_RESULT_ROW} AS part
       FROM (
-        SELECT *, row_number() OVER (
-          ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}
-        ) AS place
+        SELECT json_object('_n', place, ${fields}) AS message, place
         FROM (
-          SELECT ${params.selectColumnsSql}, order_at, sync_id
-          FROM ${params.tableName}
-          WHERE ${params.whereSql}
-          ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
-          LIMIT ?
+          SELECT *, row_number() OVER (
+            ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}
+          ) AS place
+          FROM (
+            SELECT ${params.selectColumnsSql}, order_at, sync_id
+            FROM ${params.tableName}
+            WHERE ${params.whereSql}
+            ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
+            LIMIT ?
+          )
         )
       )
     )
