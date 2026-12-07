@@ -33,7 +33,9 @@ export function isConversationWriteGenerationCurrent(
 ): boolean {
   const expected = Number(expectedGeneration);
   if (!Number.isFinite(expected) || expected < 0) return false;
-  return getConversationWriteGeneration(conversationKey) === Math.floor(expected);
+  return (
+    getConversationWriteGeneration(conversationKey) === Math.floor(expected)
+  );
 }
 
 export function freezeConversationWrites(conversationKey: number): void {

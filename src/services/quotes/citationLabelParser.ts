@@ -134,7 +134,11 @@ export function isNonSourceCitationLabel(value: string): boolean {
   }
   // Treat author-year citations like "(Box, 1976)" or "(Box & Jenkins, 1970)"
   // as genuine source citations rather than figure/box labels ("Box 1").
-  if (/^box(?:\s+(?:and|&)\s+[^,]+|\s+et\s+al\.?)?,\s*(?:1[89]\d{2}|20\d{2})[a-z]?(?:\b|$)/i.test(inner)) {
+  if (
+    /^box(?:\s+(?:and|&)\s+[^,]+|\s+et\s+al\.?)?,\s*(?:1[89]\d{2}|20\d{2})[a-z]?(?:\b|$)/i.test(
+      inner,
+    )
+  ) {
     return false;
   }
   return (

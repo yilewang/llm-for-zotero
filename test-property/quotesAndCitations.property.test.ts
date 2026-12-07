@@ -107,7 +107,10 @@ test("F14: quote token IDs normalize idempotently and match quoteTokenPattern", 
 test("F15: paragraph citation runs never overlap and stripPartialTrailingCitationToken trims incomplete tails", () => {
   fc.assert(
     fc.property(
-      fc.array(fc.stringMatching(/^[a-z0-9]{6,10}$/), { minLength: 1, maxLength: 5 }),
+      fc.array(fc.stringMatching(/^[a-z0-9]{6,10}$/), {
+        minLength: 1,
+        maxLength: 5,
+      }),
       (ids) => {
         const text = `First claim ${ids.map((id) => `[[CITE:${id}]]`).join(" ")}.`;
         const runsList = Array.from(iterateCitationRuns(text));
@@ -118,7 +121,10 @@ test("F15: paragraph citation runs never overlap and stripPartialTrailingCitatio
         const extracted = paragraphCitationIds(text);
         assert.ok(extracted instanceof Set || Array.isArray(extracted));
         const normalized = normalizeParagraphCitations(text, validIds);
-        assert.equal(normalizeParagraphCitations(normalized, validIds), normalized);
+        assert.equal(
+          normalizeParagraphCitations(normalized, validIds),
+          normalized,
+        );
         const indexed = indexAnswerCitations(text, validIds);
         assert.ok(indexed instanceof Map || Array.isArray(indexed));
       },
@@ -147,9 +153,18 @@ test("F16 / Bug #21: inline citation cue stripping preserves surnames and recogn
       `cue regex corrupted surname label "${label}"`,
     );
   }
-  assert.equal(stripLeadingInlineCitationCue("see Smith, 2020").stripped, "Smith, 2020");
-  assert.equal(stripLeadingInlineCitationCue("e.g., Smith, 2020").stripped, "Smith, 2020");
-  assert.equal(stripLeadingInlineCitationCue("cf. Jones, 2019").stripped, "Jones, 2019");
+  assert.equal(
+    stripLeadingInlineCitationCue("see Smith, 2020").stripped,
+    "Smith, 2020",
+  );
+  assert.equal(
+    stripLeadingInlineCitationCue("e.g., Smith, 2020").stripped,
+    "Smith, 2020",
+  );
+  assert.equal(
+    stripLeadingInlineCitationCue("cf. Jones, 2019").stripped,
+    "Jones, 2019",
+  );
   assert.equal(isNonSourceCitationLabel("Box, 1976"), false);
   assert.equal(isNonSourceCitationLabel("(Box, 1976)"), false);
   assert.equal(isNonSourceCitationLabel("Table 1"), true);
@@ -177,7 +192,8 @@ test("F16 / Bug #21: inline citation cue stripping preserves surnames and recogn
 // F17 + Bug #48: Quote normalization/alignment memoization & escaped backslash-dollar parity.
 test("F17 / Bug #48: quote normalization is deterministic, alignment handles layout fragments, and \\\\$ closes inline math", () => {
   // Bug #48 regression: literal backslash before `$` (`\\$`) must NOT escape `$`.
-  const source = "We observe $x = 1\\\\$ and then the cortex responds robustly across trials.";
+  const source =
+    "We observe $x = 1\\\\$ and then the cortex responds robustly across trials.";
   const idx = buildQuoteTextIndex(source);
   const spans = findQuoteSourceSpansAllowingLayoutArtifacts(
     idx,
@@ -189,7 +205,16 @@ test("F17 / Bug #48: quote normalization is deterministic, alignment handles lay
   fc.assert(
     fc.property(
       fc.array(
-        fc.constantFrom("alpha", "beta", "gamma", "cortex", "memory", "model", "12", "trials"),
+        fc.constantFrom(
+          "alpha",
+          "beta",
+          "gamma",
+          "cortex",
+          "memory",
+          "model",
+          "12",
+          "trials",
+        ),
         { minLength: 4, maxLength: 20 },
       ),
       fc.integer({ min: 0, max: 10 }),
@@ -200,13 +225,31 @@ test("F17 / Bug #48: quote normalization is deterministic, alignment handles lay
         const q = words.slice(start, start + len).join(" ");
         const sIdx = buildQuoteTextIndex(doc);
         const qIdx = buildQuoteTextIndex(q);
-        const runs1 = collectQuoteTextAlignmentRunsAllowingLayoutFragments(sIdx, qIdx);
-        const runs2 = collectQuoteTextAlignmentRunsAllowingLayoutFragments(sIdx, qIdx);
-        assert.deepEqual(runs1, runs2, "cached alignment must match uncached alignment");
+        const runs1 = collectQuoteTextAlignmentRunsAllowingLayoutFragments(
+          sIdx,
+          qIdx,
+        );
+        const runs2 = collectQuoteTextAlignmentRunsAllowingLayoutFragments(
+          sIdx,
+          qIdx,
+        );
+        assert.deepEqual(
+          runs1,
+          runs2,
+          "cached alignment must match uncached alignment",
+        );
         for (const r of runs1) {
-          assert.ok(r.sourceTokenStart >= 0 && r.sourceTokenEnd <= sIdx.tokens.length);
-          assert.ok(r.queryTokenStart >= 0 && r.queryTokenEnd <= qIdx.tokens.length);
-          assert.ok(r.sourceStart >= 0 && r.sourceEnd <= doc.length && r.sourceStart <= r.sourceEnd);
+          assert.ok(
+            r.sourceTokenStart >= 0 && r.sourceTokenEnd <= sIdx.tokens.length,
+          );
+          assert.ok(
+            r.queryTokenStart >= 0 && r.queryTokenEnd <= qIdx.tokens.length,
+          );
+          assert.ok(
+            r.sourceStart >= 0 &&
+              r.sourceEnd <= doc.length &&
+              r.sourceStart <= r.sourceEnd,
+          );
         }
         assert.equal(
           normalizeQuoteTextCanonical(normalizeQuoteTextCanonical(doc)),
@@ -221,21 +264,31 @@ test("F17 / Bug #48: quote normalization is deterministic, alignment handles lay
   assert.equal(stripBoundaryEllipsis("...core finding..."), "core finding");
   assert.ok(Array.isArray(splitQuoteAtEllipsis("first half ... second half")));
   assert.ok(normalizeLocatorText("  Hello   World  ").length > 0);
-  const queries = buildQuoteTextSearchQueries("The neural signal doubled after stimulation.");
+  const queries = buildQuoteTextSearchQueries(
+    "The neural signal doubled after stimulation.",
+  );
   assert.ok(Array.isArray(queries));
   const hit = findUniqueQuoteTextSearchMatch(
-    [{ id: "p1", text: "Intro text. The neural signal doubled after stimulation. Outro." }],
+    [
+      {
+        id: "p1",
+        text: "Intro text. The neural signal doubled after stimulation. Outro.",
+      },
+    ],
     "The neural signal doubled after stimulation.",
   );
   assert.ok(hit === null || hit.entryId === "p1");
-  assert.ok(splitQuoteAtPairedInlineMath("value $x=1$ equals $y=2$") !== undefined);
+  assert.ok(
+    splitQuoteAtPairedInlineMath("value $x=1$ equals $y=2$") !== undefined,
+  );
   const mathCompat = assessQuoteMathCompatibility("p < 0.01", "p < 0.05");
   assert.equal(typeof mathCompat, "string");
 });
 
 // F18 + F19 + F20: Claim anchoring, answerSentence, quoteCitations, renderPlan, locationStorage, figure tokens.
 test("F18 / F19 / F20: claim anchoring, quote citations, render plan, location storage, and figure tokens stay consistent", () => {
-  const answer = "Working memory depends on recurrent delay activity. Synaptic weights stabilize representations.";
+  const answer =
+    "Working memory depends on recurrent delay activity. Synaptic weights stabilize representations.";
   const claims = extractClaimSentences(answer);
   assert.ok(claims instanceof Map);
   const reanchored = reanchorQuoteCitationsToClaims({
@@ -245,14 +298,25 @@ test("F18 / F19 / F20: claim anchoring, quote citations, render plan, location s
   });
   assert.ok(Array.isArray(reanchored.quoteCitations));
   assert.equal(typeof leadingSentenceClose("."), "string");
-  assert.equal(quoteAroundOffset('He wrote "exact phrase" clearly.', 12) !== undefined, true);
+  assert.equal(
+    quoteAroundOffset('He wrote "exact phrase" clearly.', 12) !== undefined,
+    true,
+  );
   assert.ok(
     closedSentenceBefore("First. Second.", 10) === undefined ||
       typeof closedSentenceBefore("First. Second.", 10) === "string",
   );
 
-  const id1 = buildQuoteCitationId({ itemId: 1, quote: "recurrent delay activity", page: 2 } as any);
-  const id2 = buildQuoteCitationId({ itemId: 1, quote: "recurrent delay activity", page: 2 } as any);
+  const id1 = buildQuoteCitationId({
+    itemId: 1,
+    quote: "recurrent delay activity",
+    page: 2,
+  } as any);
+  const id2 = buildQuoteCitationId({
+    itemId: 1,
+    quote: "recurrent delay activity",
+    page: 2,
+  } as any);
   assert.equal(id1, id2);
   assert.deepEqual(normalizeQuoteCitations([]), []);
   const srcIndex = buildQuoteSourceIndex({
@@ -269,15 +333,22 @@ test("F18 / F19 / F20: claim anchoring, quote citations, render plan, location s
     sourceIndex: srcIndex,
     displayedText: "Working memory depends on recurrent delay activity",
   } as any);
-  assert.ok(resolved === undefined || resolved === null || typeof resolved === "object");
+  assert.ok(
+    resolved === undefined || resolved === null || typeof resolved === "object",
+  );
   assert.equal(
     stripQuoteCitationAnchorsFromDisplayText("Clean prose."),
     "Clean prose.",
   );
 
   const ph = paragraphCitationPlaceholder(["abc12345"]);
-  assert.ok(paragraphCitationPlaceholderIds(`Text ${ph}.`).includes("abc12345"));
-  const plan = buildQuoteRenderPlan({ markdown: "Hello world.", quoteCitations: [] });
+  assert.ok(
+    paragraphCitationPlaceholderIds(`Text ${ph}.`).includes("abc12345"),
+  );
+  const plan = buildQuoteRenderPlan({
+    markdown: "Hello world.",
+    quoteCitations: [],
+  });
   assert.equal(typeof plan.displayMarkdown, "string");
 
   const fs1 = normalizeQuoteSourceFileState({ size: 100, mtime: 200 });
@@ -293,9 +364,17 @@ test("F18 / F19 / F20: claim anchoring, quote citations, render plan, location s
     } as any,
   );
   assert.equal(mergedLoc.pageHintIndex, 3);
-  assert.equal(mergedLoc.pageHintLabel, undefined, "stale location field must be cleared on write");
+  assert.equal(
+    mergedLoc.pageHintLabel,
+    undefined,
+    "stale location field must be cleared on write",
+  );
 
-  const figId = mintAnswerFigureId({ contextItemId: 1, label: "Figure 1", pageNumber: 1 });
+  const figId = mintAnswerFigureId({
+    contextItemId: 1,
+    label: "Figure 1",
+    pageNumber: 1,
+  });
   const figTok = answerFigureToken(figId);
   assert.deepEqual(answerFigureTokenIds(`Look at ${figTok}.`), [figId]);
   assert.ok(!stripAnswerFigureTokens(`Look at ${figTok}.`).includes(figId));
@@ -303,14 +382,21 @@ test("F18 / F19 / F20: claim anchoring, quote citations, render plan, location s
 
 // Bug #32: sentenceSplit heading exclusion & escaped math delimiters.
 test("Bug #32: windowBodyRanges skips heading lines even when body repeats heading text; findMathSpans tracks backslash parity", () => {
-  const doc = "# Summary\nSummary of results.\n\n## Methods\nMethods details follow here.";
+  const doc =
+    "# Summary\nSummary of results.\n\n## Methods\nMethods details follow here.";
   assert.equal(hasHeadingLine(doc), true);
   const windows = windowBodyRanges(doc, { start: 0, end: doc.length });
   for (const w of windows) {
     assert.ok(w.start >= 0 && w.end <= doc.length && w.start <= w.end);
     const slice = doc.slice(w.start, w.end);
-    assert.ok(!slice.includes("# Summary"), `heading leaked into body range: ${JSON.stringify(slice)}`);
-    assert.ok(!slice.includes("## Methods"), `heading leaked into body range: ${JSON.stringify(slice)}`);
+    assert.ok(
+      !slice.includes("# Summary"),
+      `heading leaked into body range: ${JSON.stringify(slice)}`,
+    );
+    assert.ok(
+      !slice.includes("## Methods"),
+      `heading leaked into body range: ${JSON.stringify(slice)}`,
+    );
   }
 
   // Escaped closing paren `\\)` has even backslashes -> closes math span.

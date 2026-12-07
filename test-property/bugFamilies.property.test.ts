@@ -632,7 +632,9 @@ function walkSourceFiles(root: string, relDir: string, out: string[]): void {
     if (entry.name === "node_modules" || entry.name === ".git") continue;
     const rel = `${relDir}/${entry.name}`;
     if (entry.isDirectory()) walkSourceFiles(root, rel, out);
-    else if (/\.(ts|tsx|js|mjs|cjs|css|json|md|ftl|xhtml|html)$/.test(entry.name)) {
+    else if (
+      /\.(ts|tsx|js|mjs|cjs|css|json|md|ftl|xhtml|html)$/.test(entry.name)
+    ) {
       out.push(rel);
     }
   }

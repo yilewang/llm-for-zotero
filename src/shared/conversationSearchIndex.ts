@@ -55,9 +55,9 @@ const CONTROL_CHAR_GLOBAL_PATTERN =
 
 async function readSearchDbChangeToken(db: ZoteroDb): Promise<string | null> {
   try {
-    const tcRows = (await db.queryAsync?.(
-      `SELECT total_changes() AS tc`,
-    )) as Array<{ tc?: unknown }> | undefined;
+    const tcRows = (await db.queryAsync?.(`SELECT total_changes() AS tc`)) as
+      | Array<{ tc?: unknown }>
+      | undefined;
     const dvRows = (await db.queryAsync?.(`PRAGMA data_version`)) as
       | Array<{ data_version?: unknown }>
       | undefined;

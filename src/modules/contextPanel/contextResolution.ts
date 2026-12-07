@@ -349,7 +349,9 @@ function enrichResolvedContextSource(
 
 function resolveDirectContextSource(
   panelItem: Zotero.Item,
-): { resolved: ResolvedContextSource } | { panelParentItem: Zotero.Item | null } {
+):
+  | { resolved: ResolvedContextSource }
+  | { panelParentItem: Zotero.Item | null } {
   if (
     isGlobalPortalItem(panelItem) ||
     resolveDisplayConversationKind(panelItem) === "global"

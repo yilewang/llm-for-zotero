@@ -940,7 +940,11 @@ function hasCorroboratingCitationStyle(
   let qualifying = corroboratingCitationIndicesCache.get(index);
   if (!qualifying) {
     qualifying = [];
-    for (let tokenIndex = 0; tokenIndex < index.tokens.length; tokenIndex += 1) {
+    for (
+      let tokenIndex = 0;
+      tokenIndex < index.tokens.length;
+      tokenIndex += 1
+    ) {
       const candidate = parseCitationSuffix(index, tokenIndex);
       if (
         candidate &&
@@ -1349,9 +1353,7 @@ export function collectQuoteTextAlignmentRunsAllowingLayoutFragments(
       sourceAlignmentCache = new Map();
       quoteAlignmentRunsCache.set(sourceIndex, sourceAlignmentCache);
     }
-    if (
-      sourceAlignmentCache.size >= MAX_CACHED_ALIGNMENT_QUERIES_PER_SOURCE
-    ) {
+    if (sourceAlignmentCache.size >= MAX_CACHED_ALIGNMENT_QUERIES_PER_SOURCE) {
       const oldestKey = sourceAlignmentCache.keys().next().value;
       if (oldestKey !== undefined) sourceAlignmentCache.delete(oldestKey);
     }

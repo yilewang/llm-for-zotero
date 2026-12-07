@@ -23,7 +23,13 @@ test("F64: claude-bridge model alias resolution is idempotent; session mapper & 
     { id: "claude-opus-4-1", name: "Claude Opus 4.1" },
     { id: "claude-haiku-3-5", name: "Claude Haiku 3.5" },
   ] as any[];
-  for (const name of ["sonnet", "opus", "haiku", "claude-sonnet-4-5", "  claude-opus-4-1  "]) {
+  for (const name of [
+    "sonnet",
+    "opus",
+    "haiku",
+    "claude-sonnet-4-5",
+    "  claude-opus-4-1  ",
+  ]) {
     const norm = normalizeProviderModelName(name);
     assert.equal(normalizeProviderModelName(norm), norm);
     const alias = resolveModelAlias(norm, catalog);
@@ -56,11 +62,14 @@ test("F64: claude-bridge LocalPdfOutputStreamSanitizer matches whole-string sani
   ];
   fc.assert(
     fc.property(
-      fc.array(
-        fc.constantFrom("See ", secret, " and details.\n"),
-        { minLength: 1, maxLength: 8 },
-      ),
-      fc.array(fc.integer({ min: 1, max: 15 }), { minLength: 1, maxLength: 16 }),
+      fc.array(fc.constantFrom("See ", secret, " and details.\n"), {
+        minLength: 1,
+        maxLength: 8,
+      }),
+      fc.array(fc.integer({ min: 1, max: 15 }), {
+        minLength: 1,
+        maxLength: 16,
+      }),
       (parts, sizes) => {
         const full = parts.join("");
         const whole = sanitizeLocalPdfOutput(full, pdfs);

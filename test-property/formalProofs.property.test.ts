@@ -17,7 +17,10 @@ import type {
   ActionRiskSignal,
   AuthorizationAssessment,
 } from "../src/agent/authorization/types";
-import type { AgentExecutionContext, AgentInvocationPlan } from "../src/agent/types";
+import type {
+  AgentExecutionContext,
+  AgentInvocationPlan,
+} from "../src/agent/types";
 import type { OriginalAgentPermissionMode } from "../src/shared/originalAgentPermissionMode";
 import { CONVERSATION_SYSTEMS } from "../src/core/conversations/conversationSystems";
 import {
@@ -354,7 +357,10 @@ test("PROOF 1: AuthorizationPolicy satisfies integrity fail-closed, mode monoton
       }
     }
   }
-  assert.ok(statesChecked > 100_000, `expected >100k states, got ${statesChecked}`);
+  assert.ok(
+    statesChecked > 100_000,
+    `expected >100k states, got ${statesChecked}`,
+  );
 });
 
 // Proof 2: Exact interval-arithmetic verification of ConversationKeySpace.
@@ -397,7 +403,11 @@ test("PROOF 2: ConversationKeySpace bands are pairwise disjoint, safe integers, 
         system === "upstream"
           ? getConversationKeyRange("upstream", kind)
           : getRuntimeKindKeyBand(system, kind);
-      for (const sample of [band.start, band.start + 1, band.endExclusive - 1]) {
+      for (const sample of [
+        band.start,
+        band.start + 1,
+        band.endExclusive - 1,
+      ]) {
         const cls = classifyConversationKey(sample);
         assert.equal(cls?.system, system);
         assert.equal(cls?.kind, kind);
@@ -437,7 +447,8 @@ test("PROOF 2: ConversationKeySpace bands are pairwise disjoint, safe integers, 
       for (const eb of ephBands) {
         if (capped > s) {
           // Interval [s, capped) must have empty intersection with [eb.start, eb.endExclusive).
-          const overlap = Math.max(s, eb.start) < Math.min(capped, eb.endExclusive);
+          const overlap =
+            Math.max(s, eb.start) < Math.min(capped, eb.endExclusive);
           assert.ok(
             !overlap,
             `[${s}, ${capped}) overlaps ${eb.label} [${eb.start}, ${eb.endExclusive})`,
@@ -445,7 +456,11 @@ test("PROOF 2: ConversationKeySpace bands are pairwise disjoint, safe integers, 
         }
       }
       if (isEphemeralConversationKey(s)) {
-        assert.equal(capped, s, `start ${s} inside ephemeral band must cap to empty range`);
+        assert.equal(
+          capped,
+          s,
+          `start ${s} inside ephemeral band must cap to empty range`,
+        );
       }
     }
   }
@@ -462,7 +477,10 @@ test("PROOF 2: ConversationKeySpace bands are pairwise disjoint, safe integers, 
     if (system === "upstream") {
       for (const kind of ["paper", "global"] as const) {
         const range = getConversationKeyRange(system, kind);
-        const capped = capAllocationRangeEndBelowEphemeralBand(range.start, range.endExclusive);
+        const capped = capAllocationRangeEndBelowEphemeralBand(
+          range.start,
+          range.endExclusive,
+        );
         assert.ok(capped > range.start);
         assert.equal(isEphemeralConversationKey(capped - 1), false);
       }
@@ -473,14 +491,29 @@ test("PROOF 2: ConversationKeySpace bands are pairwise disjoint, safe integers, 
       const seenSlots = new Set<number>();
       const subRanges: NamedRange[] = [];
       for (const profile of profileSamples) {
-        const def = getRuntimeDefaultConversationKeyRange(system, kind, profile);
-        const alloc = getRuntimeAllocatedConversationKeyRange(system, kind, profile);
-        assert.ok(def.start >= band.start && def.endExclusive <= band.endExclusive);
-        assert.ok(alloc.start >= band.start && alloc.endExclusive <= band.endExclusive);
+        const def = getRuntimeDefaultConversationKeyRange(
+          system,
+          kind,
+          profile,
+        );
+        const alloc = getRuntimeAllocatedConversationKeyRange(
+          system,
+          kind,
+          profile,
+        );
+        assert.ok(
+          def.start >= band.start && def.endExclusive <= band.endExclusive,
+        );
+        assert.ok(
+          alloc.start >= band.start && alloc.endExclusive <= band.endExclusive,
+        );
         assert.ok(def.endExclusive <= alloc.start);
         if (seenSlots.has(def.start)) continue;
         seenSlots.add(def.start);
-        subRanges.push({ label: `def:${profile}`, ...def }, { label: `alloc:${profile}`, ...alloc });
+        subRanges.push(
+          { label: `def:${profile}`, ...def },
+          { label: `alloc:${profile}`, ...alloc },
+        );
       }
       for (let i = 0; i < subRanges.length; i += 1) {
         for (let j = i + 1; j < subRanges.length; j += 1) {
@@ -528,8 +561,9 @@ test("PROOF 3: TurnBoundary FSM proves termination, final_only absorption, settl
     let lastDecision: ReturnType<TurnBoundary["afterToolRound"]>["decision"] = {
       kind: "continue",
     };
-    let lastReport: ReturnType<TurnBoundary["afterToolRound"]>["report"] | null =
-      null;
+    let lastReport:
+      | ReturnType<TurnBoundary["afterToolRound"]>["report"]
+      | null = null;
     for (let i = 0; i < trace.length; i += 1) {
       const act = trace[i];
       const prevPhase = tb.phase;
@@ -542,7 +576,11 @@ test("PROOF 3: TurnBoundary FSM proves termination, final_only absorption, settl
         settled += 1;
         calls = [navCall(i)];
       }
-      const res = tb.afterToolRound({ round: i + 1, calls, settledTargets: settled });
+      const res = tb.afterToolRound({
+        round: i + 1,
+        calls,
+        settledTargets: settled,
+      });
       lastDecision = res.decision;
       lastReport = res.report;
 
@@ -551,7 +589,11 @@ test("PROOF 3: TurnBoundary FSM proves termination, final_only absorption, settl
         assert.equal(tb.phase, "searching");
       }
       // Invariant 3b: Once in final_only, non-progress without settling stays absorbed in final_only.
-      if (prevPhase === "final_only" && act !== "progress" && act !== "settle") {
+      if (
+        prevPhase === "final_only" &&
+        act !== "progress" &&
+        act !== "settle"
+      ) {
         assert.equal(tb.phase, "final_only");
         assert.equal(res.decision.kind, "final_only");
       }
@@ -584,17 +626,37 @@ test("PROOF 3: TurnBoundary FSM proves termination, final_only absorption, settl
       }
     }
   }
-  assert.ok(visited.size >= 15, `expected rich reachable state space, got ${visited.size}`);
+  assert.ok(
+    visited.size >= 15,
+    `expected rich reachable state space, got ${visited.size}`,
+  );
   assert.ok(transitionsChecked >= 75);
 
   // Proof 3d: Exhaustive verification of consecutive error/rejection streaks over all 4^5 = 1024 histories.
   const outcomes = [
-    { hadSuccessfulResult: true, hadToolFailure: false, hadInputRejection: false },
-    { hadSuccessfulResult: false, hadToolFailure: true, hadInputRejection: false },
-    { hadSuccessfulResult: false, hadToolFailure: false, hadInputRejection: true },
-    { hadSuccessfulResult: false, hadToolFailure: false, hadInputRejection: false },
+    {
+      hadSuccessfulResult: true,
+      hadToolFailure: false,
+      hadInputRejection: false,
+    },
+    {
+      hadSuccessfulResult: false,
+      hadToolFailure: true,
+      hadInputRejection: false,
+    },
+    {
+      hadSuccessfulResult: false,
+      hadToolFailure: false,
+      hadInputRejection: true,
+    },
+    {
+      hadSuccessfulResult: false,
+      hadToolFailure: false,
+      hadInputRejection: false,
+    },
   ] as const;
-  const maxLen = Math.max(REPEATED_TOOL_ERROR_ROUNDS, REPEATED_INPUT_REJECTION_ROUNDS) + 2;
+  const maxLen =
+    Math.max(REPEATED_TOOL_ERROR_ROUNDS, REPEATED_INPUT_REJECTION_ROUNDS) + 2;
   const total = 4 ** maxLen;
   for (let mask = 0; mask < total; mask += 1) {
     const tb = new TurnBoundary({ maxRounds: 10, settledTargets: 0 });
@@ -692,7 +754,10 @@ test("PROOF 4: StoredMessageCursor SQL total order tiles every role including sy
         const oldest = pageRows[0];
         const cursor = storedMessageCursorOf(oldest);
         assert.ok(cursor);
-        assert.equal(storedMessageCursorParams(cursor)[1], roleRank(oldest.role));
+        assert.equal(
+          storedMessageCursorParams(cursor)[1],
+          roleRank(oldest.role),
+        );
         before = cursor;
       }
       const flat = collectedReverse.reverse().flat();
@@ -704,10 +769,17 @@ test("PROOF 4: StoredMessageCursor SQL total order tiles every role including sy
     }
 
     // Proof 4b: latestUserRowFilter fails closed on non-finite timestamps.
-    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    for (const bad of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
       const f = latestUserRowFilter({ expectedTimestamp: bad });
       assert.equal(f.exact, true);
-      const matched = db.all(`SELECT id FROM msgs WHERE role = 'user'${f.sql}`, f.params);
+      const matched = db.all(
+        `SELECT id FROM msgs WHERE role = 'user'${f.sql}`,
+        f.params,
+      );
       assert.equal(matched.length, 0);
     }
   } finally {
@@ -717,51 +789,153 @@ test("PROOF 4: StoredMessageCursor SQL total order tiles every role including sy
 
 // Proof 5: Exhaustive k!-permutation invariance of groupPaperWorks on adversarial cases.
 test("PROOF 5: groupPaperWorks is strictly invariant over all k! permutations on adversarial 3- and 4-paper sets", () => {
-  const sets: Array<{ name: string; papers: PaperWorkFacts[]; expected: string[] }> = [
+  const sets: Array<{
+    name: string;
+    papers: PaperWorkFacts[];
+    expected: string[];
+  }> = [
     {
       name: "3-copy 4-year span",
       papers: [
-        { itemId: 1, title: "Cortical dynamics of working memory", firstCreatorLastName: "Wang", year: "2018" },
-        { itemId: 2, title: "Cortical dynamics of working memory", firstCreatorLastName: "Wang", year: "2020" },
-        { itemId: 3, title: "Cortical dynamics of working memory", firstCreatorLastName: "Wang", year: "2022" },
+        {
+          itemId: 1,
+          title: "Cortical dynamics of working memory",
+          firstCreatorLastName: "Wang",
+          year: "2018",
+        },
+        {
+          itemId: 2,
+          title: "Cortical dynamics of working memory",
+          firstCreatorLastName: "Wang",
+          year: "2020",
+        },
+        {
+          itemId: 3,
+          title: "Cortical dynamics of working memory",
+          firstCreatorLastName: "Wang",
+          year: "2022",
+        },
       ],
       expected: ["1,2"],
     },
     {
       name: "arXiv subtitle bridge (Part I vs Part II via plain title)",
       papers: [
-        { itemId: 1, title: "Cortical dynamics: Part I. Theory", firstCreatorLastName: "Wang", year: "2019", doi: "", extra: "" },
-        { itemId: 2, title: "Cortical dynamics: Part II. Experiments", firstCreatorLastName: "Wang", year: "2019", doi: "", extra: "arXiv:2101.00001" },
-        { itemId: 3, title: "Cortical dynamics", firstCreatorLastName: "Wang", year: "2019", doi: "", extra: "arXiv:2101.00001v2" },
+        {
+          itemId: 1,
+          title: "Cortical dynamics: Part I. Theory",
+          firstCreatorLastName: "Wang",
+          year: "2019",
+          doi: "",
+          extra: "",
+        },
+        {
+          itemId: 2,
+          title: "Cortical dynamics: Part II. Experiments",
+          firstCreatorLastName: "Wang",
+          year: "2019",
+          doi: "",
+          extra: "arXiv:2101.00001",
+        },
+        {
+          itemId: 3,
+          title: "Cortical dynamics",
+          firstCreatorLastName: "Wang",
+          year: "2019",
+          doi: "",
+          extra: "arXiv:2101.00001v2",
+        },
       ],
       expected: ["2,3"],
     },
     {
       name: "shared DOI Part I / Part II / plain title (4! = 24 perms)",
       papers: [
-        { itemId: 10, title: "Neural scaling laws: Part I", firstCreatorLastName: "Lee", year: "2021", doi: "10.1000/series" },
-        { itemId: 20, title: "Neural scaling laws: Part II", firstCreatorLastName: "Lee", year: "2021", doi: "10.1000/series" },
-        { itemId: 30, title: "Neural scaling laws", firstCreatorLastName: "Lee", year: "2021", doi: "10.1000/series" },
-        { itemId: 40, title: "Neural scaling laws: Part II", firstCreatorLastName: "Lee", year: "2021", doi: "https://doi.org/10.1000/series." },
+        {
+          itemId: 10,
+          title: "Neural scaling laws: Part I",
+          firstCreatorLastName: "Lee",
+          year: "2021",
+          doi: "10.1000/series",
+        },
+        {
+          itemId: 20,
+          title: "Neural scaling laws: Part II",
+          firstCreatorLastName: "Lee",
+          year: "2021",
+          doi: "10.1000/series",
+        },
+        {
+          itemId: 30,
+          title: "Neural scaling laws",
+          firstCreatorLastName: "Lee",
+          year: "2021",
+          doi: "10.1000/series",
+        },
+        {
+          itemId: 40,
+          title: "Neural scaling laws: Part II",
+          firstCreatorLastName: "Lee",
+          year: "2021",
+          doi: "https://doi.org/10.1000/series.",
+        },
       ],
       expected: ["10,30", "20,40"],
     },
     {
       name: "4-paper title-bucket subtitle conflict (4! = 24 perms)",
       papers: [
-        { itemId: 1, title: "Attention mechanisms in modern transformers: Theory", firstCreatorLastName: "Kim", year: "2020" },
-        { itemId: 2, title: "Attention mechanisms in modern transformers", firstCreatorLastName: "Kim", year: "2020" },
-        { itemId: 3, title: "Attention mechanisms in modern transformers: Practice", firstCreatorLastName: "Kim", year: "2020" },
-        { itemId: 4, title: "Attention mechanisms in modern transformers: Practice", firstCreatorLastName: "Kim", year: "2021" },
+        {
+          itemId: 1,
+          title: "Attention mechanisms in modern transformers: Theory",
+          firstCreatorLastName: "Kim",
+          year: "2020",
+        },
+        {
+          itemId: 2,
+          title: "Attention mechanisms in modern transformers",
+          firstCreatorLastName: "Kim",
+          year: "2020",
+        },
+        {
+          itemId: 3,
+          title: "Attention mechanisms in modern transformers: Practice",
+          firstCreatorLastName: "Kim",
+          year: "2020",
+        },
+        {
+          itemId: 4,
+          title: "Attention mechanisms in modern transformers: Practice",
+          firstCreatorLastName: "Kim",
+          year: "2021",
+        },
       ],
       expected: ["1,2", "3,4"],
     },
     {
       name: "duplicate itemId records",
       papers: [
-        { itemId: 7, title: "Synaptic plasticity", firstCreatorLastName: "Chen", year: "2020", doi: "10.1000/a" },
-        { itemId: 7, title: "Synaptic plasticity", firstCreatorLastName: "Chen", year: "2020", doi: "10.1000/a" },
-        { itemId: 8, title: "Synaptic plasticity", firstCreatorLastName: "Chen", year: "2020", doi: "10.1000/a" },
+        {
+          itemId: 7,
+          title: "Synaptic plasticity",
+          firstCreatorLastName: "Chen",
+          year: "2020",
+          doi: "10.1000/a",
+        },
+        {
+          itemId: 7,
+          title: "Synaptic plasticity",
+          firstCreatorLastName: "Chen",
+          year: "2020",
+          doi: "10.1000/a",
+        },
+        {
+          itemId: 8,
+          title: "Synaptic plasticity",
+          firstCreatorLastName: "Chen",
+          year: "2020",
+          doi: "10.1000/a",
+        },
       ],
       expected: ["7,8"],
     },
@@ -814,12 +988,19 @@ test("PROOF 6: OutputTokenPolicy strictly preserves guardedInput + tokens <= con
   for (const w of windows) {
     for (const policy of policies) {
       const alloc = resolveContextAllocation({ contextWindow: w, policy });
-      assert.ok(Number.isSafeInteger(alloc.contextWindow) && alloc.contextWindow >= 1);
-      assert.ok(Number.isSafeInteger(alloc.usableTokens) && alloc.usableTokens >= 1);
+      assert.ok(
+        Number.isSafeInteger(alloc.contextWindow) && alloc.contextWindow >= 1,
+      );
+      assert.ok(
+        Number.isSafeInteger(alloc.usableTokens) && alloc.usableTokens >= 1,
+      );
       assert.ok(alloc.usableTokens <= alloc.contextWindow);
       assert.ok(alloc.inputBudgetTokens >= 1);
       assert.ok(alloc.answerReserveTokens >= 0);
-      assert.equal(alloc.inputBudgetTokens + alloc.answerReserveTokens, alloc.usableTokens);
+      assert.equal(
+        alloc.inputBudgetTokens + alloc.answerReserveTokens,
+        alloc.usableTokens,
+      );
 
       const inputs = [
         Number.NaN,
@@ -850,7 +1031,8 @@ test("PROOF 6: OutputTokenPolicy strictly preserves guardedInput + tokens <= con
           : 1;
         assert.ok(tx.tokens <= expectedReq);
         const guarded = Math.ceil(
-          (Number.isFinite(est) && est > 0 ? est : 0) * INPUT_ESTIMATE_SAFETY_RATIO,
+          (Number.isFinite(est) && est > 0 ? est : 0) *
+            INPUT_ESTIMATE_SAFETY_RATIO,
         );
         if (guarded < alloc.contextWindow) {
           assert.ok(
@@ -905,11 +1087,21 @@ test("PROOF 7: PendingDeletionStore preserves exact multi-turn membership, freez
     // Bug #7 proof: even when turn 1 has a non-matching userMessageID, turns 2 and 3 MUST match.
     for (const active of turns) {
       assert.equal(
-        pendingDeletionStore.isMessageInPendingTurn(convKey, active.ut, "user", active.uid),
+        pendingDeletionStore.isMessageInPendingTurn(
+          convKey,
+          active.ut,
+          "user",
+          active.uid,
+        ),
         true,
       );
       assert.equal(
-        pendingDeletionStore.isMessageInPendingTurn(convKey, active.at, "assistant", active.aid),
+        pendingDeletionStore.isMessageInPendingTurn(
+          convKey,
+          active.at,
+          "assistant",
+          active.aid,
+        ),
         true,
       );
     }
@@ -968,7 +1160,13 @@ test("PROOF 8: ConversationWriteFence FIFO & generation bounds + Steering/LivePe
   const g0 = getConversationWriteGeneration(key);
   assert.equal(isConversationWriteGenerationCurrent(key, g0), true);
   // Bug #43 proof: negative, NaN, Infinity expectedGeneration must always be rejected.
-  for (const bad of [-1, -100, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+  for (const bad of [
+    -1,
+    -100,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  ]) {
     assert.equal(isConversationWriteGenerationCurrent(key, bad), false);
   }
   const g1 = bumpConversationWriteGeneration(key);
@@ -985,7 +1183,11 @@ test("PROOF 8: ConversationWriteFence FIFO & generation bounds + Steering/LivePe
         }),
       ),
     );
-    assert.deepEqual(observed, perm, "write lock must strictly preserve FIFO order");
+    assert.deepEqual(
+      observed,
+      perm,
+      "write lock must strictly preserve FIFO order",
+    );
   }
 
   // Bug #38 proof: same-tick mode change withdrawal & stale close/timer isolation across steering & livePermissionMode.

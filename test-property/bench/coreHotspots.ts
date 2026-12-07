@@ -87,13 +87,16 @@ bench(
   5,
 );
 
-const sharedDoiPapers: PaperWorkFacts[] = Array.from({ length: 300 }, (_, i) => ({
-  itemId: i + 1,
-  title: `Proceedings of Neural Systems Conference 2024: Track ${i % 40} Analysis Paper ${i}`,
-  firstCreatorLastName: `Author${i % 15}`,
-  year: "2024",
-  doi: "10.1000/proceedings.2024",
-}));
+const sharedDoiPapers: PaperWorkFacts[] = Array.from(
+  { length: 300 },
+  (_, i) => ({
+    itemId: i + 1,
+    title: `Proceedings of Neural Systems Conference 2024: Track ${i % 40} Analysis Paper ${i}`,
+    firstCreatorLastName: `Author${i % 15}`,
+    year: "2024",
+    doi: "10.1000/proceedings.2024",
+  }),
+);
 bench(
   "groupPaperWorks (300 shared-DOI papers)",
   () => {

@@ -20,9 +20,9 @@ async function listExistingTables(db: ZoteroDb): Promise<Set<string>> {
 
 async function readDbChangeToken(db: ZoteroDb): Promise<string | null> {
   try {
-    const tcRows = (await db.queryAsync?.(
-      `SELECT total_changes() AS tc`,
-    )) as Array<{ tc?: unknown }> | undefined;
+    const tcRows = (await db.queryAsync?.(`SELECT total_changes() AS tc`)) as
+      | Array<{ tc?: unknown }>
+      | undefined;
     const dvRows = (await db.queryAsync?.(`PRAGMA data_version`)) as
       | Array<{ data_version?: unknown }>
       | undefined;
@@ -156,107 +156,103 @@ export async function auditConversationIntegrity(): Promise<ConversationIntegrit
   }
 
   const issues: ConversationIntegrityIssue[] = [];
-    const tables = await listExistingTables(db);
-    const registryExists = tables.has(CONVERSATION_REGISTRY_TABLE);
+  const tables = await listExistingTables(db);
+  const registryExists = tables.has(CONVERSATION_REGISTRY_TABLE);
 
-    if (registryExists) {
-      const regRows = (await db.queryAsync(
-        `SELECT SUM(CASE WHEN conversation_id IS NULL OR TRIM(conversation_id) = '' THEN 1 ELSE 0 END) AS blankCount,
+  if (registryExists) {
+    const regRows = (await db.queryAsync(
+      `SELECT SUM(CASE WHEN conversation_id IS NULL OR TRIM(conversation_id) = '' THEN 1 ELSE 0 END) AS blankCount,
                 SUM(CASE WHEN valid = 0 THEN 1 ELSE 0 END) AS invalidCount
          FROM ${CONVERSATION_REGISTRY_TABLE}`,
-      )) as
-        | Array<{ blankCount?: unknown; invalidCount?: unknown }>
-        | undefined;
-      addIssue(issues, {
-        code: "registry_blank_conversation_id",
-        tableName: CONVERSATION_REGISTRY_TABLE,
-        rowCount: toNonNegativeInt(regRows?.[0]?.blankCount),
-      });
-      addIssue(issues, {
-        code: "registry_invalid_scope",
-        tableName: CONVERSATION_REGISTRY_TABLE,
-        rowCount: toNonNegativeInt(regRows?.[0]?.invalidCount),
-      });
-    }
+    )) as Array<{ blankCount?: unknown; invalidCount?: unknown }> | undefined;
+    addIssue(issues, {
+      code: "registry_blank_conversation_id",
+      tableName: CONVERSATION_REGISTRY_TABLE,
+      rowCount: toNonNegativeInt(regRows?.[0]?.blankCount),
+    });
+    addIssue(issues, {
+      code: "registry_invalid_scope",
+      tableName: CONVERSATION_REGISTRY_TABLE,
+      rowCount: toNonNegativeInt(regRows?.[0]?.invalidCount),
+    });
+  }
 
-    for (const store of CONVERSATION_CATALOG_TABLES) {
-      if (!tables.has(store.catalogTable)) continue;
-      if (registryExists) {
-        const catRows = (await db.queryAsync(
-          `SELECT SUM(CASE WHEN c.conversation_id IS NULL OR TRIM(c.conversation_id) = '' THEN 1 ELSE 0 END) AS blankCount,
+  for (const store of CONVERSATION_CATALOG_TABLES) {
+    if (!tables.has(store.catalogTable)) continue;
+    if (registryExists) {
+      const catRows = (await db.queryAsync(
+        `SELECT SUM(CASE WHEN c.conversation_id IS NULL OR TRIM(c.conversation_id) = '' THEN 1 ELSE 0 END) AS blankCount,
                   SUM(CASE WHEN c.conversation_id IS NOT NULL AND TRIM(c.conversation_id) <> '' AND r.conversation_id IS NULL THEN 1 ELSE 0 END) AS missingCount
            FROM ${store.catalogTable} c
            LEFT JOIN ${CONVERSATION_REGISTRY_TABLE} r
              ON r.conversation_id = c.conversation_id`,
-        )) as
-          | Array<{ blankCount?: unknown; missingCount?: unknown }>
-          | undefined;
-        addIssue(issues, {
-          code: "catalog_blank_conversation_id",
-          tableName: store.catalogTable,
-          system: store.system,
-          rowCount: toNonNegativeInt(catRows?.[0]?.blankCount),
-        });
-        addIssue(issues, {
-          code: "catalog_missing_registry_row",
-          tableName: store.catalogTable,
-          system: store.system,
-          rowCount: toNonNegativeInt(catRows?.[0]?.missingCount),
-        });
-      } else {
-        addIssue(issues, {
-          code: "catalog_blank_conversation_id",
-          tableName: store.catalogTable,
-          system: store.system,
-          rowCount: await countRows(
-            db,
-            `SELECT COUNT(*) AS rowCount
+      )) as Array<{ blankCount?: unknown; missingCount?: unknown }> | undefined;
+      addIssue(issues, {
+        code: "catalog_blank_conversation_id",
+        tableName: store.catalogTable,
+        system: store.system,
+        rowCount: toNonNegativeInt(catRows?.[0]?.blankCount),
+      });
+      addIssue(issues, {
+        code: "catalog_missing_registry_row",
+        tableName: store.catalogTable,
+        system: store.system,
+        rowCount: toNonNegativeInt(catRows?.[0]?.missingCount),
+      });
+    } else {
+      addIssue(issues, {
+        code: "catalog_blank_conversation_id",
+        tableName: store.catalogTable,
+        system: store.system,
+        rowCount: await countRows(
+          db,
+          `SELECT COUNT(*) AS rowCount
              FROM ${store.catalogTable}
              WHERE conversation_id IS NULL
                 OR TRIM(conversation_id) = ''`,
-          ),
-        });
-      }
+        ),
+      });
     }
+  }
 
-    const blankMsgIdCache = new Map<string, boolean>();
-    const hasBlankMessageConversationId = async (
-      messageTable: string,
-    ): Promise<boolean> => {
-      const cached = blankMsgIdCache.get(messageTable);
-      if (cached !== undefined) return cached;
-      const rows = (await db.queryAsync!(
-        `SELECT 1 AS present
+  const blankMsgIdCache = new Map<string, boolean>();
+  const hasBlankMessageConversationId = async (
+    messageTable: string,
+  ): Promise<boolean> => {
+    const cached = blankMsgIdCache.get(messageTable);
+    if (cached !== undefined) return cached;
+    const rows = (await db.queryAsync!(
+      `SELECT 1 AS present
          FROM ${messageTable}
          WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''
          LIMIT 1`,
-      )) as Array<{ present?: unknown }> | undefined;
-      const value = Boolean(rows?.length);
-      blankMsgIdCache.set(messageTable, value);
-      return value;
-    };
+    )) as Array<{ present?: unknown }> | undefined;
+    const value = Boolean(rows?.length);
+    blankMsgIdCache.set(messageTable, value);
+    return value;
+  };
 
-    for (const store of SUMMARY_TABLES) {
-      if (!tables.has(store.catalogTable) || !tables.has(store.messageTable)) {
-        continue;
-      }
-      const hasBlank = await hasBlankMessageConversationId(store.messageTable);
-      const summaryRows = hasBlank
-        ? ((await db.queryAsync(
-            `SELECT
+  for (const store of SUMMARY_TABLES) {
+    if (!tables.has(store.catalogTable) || !tables.has(store.messageTable)) {
+      continue;
+    }
+    const hasBlank = await hasBlankMessageConversationId(store.messageTable);
+    const summaryRows = hasBlank
+      ? ((await db.queryAsync(
+          `SELECT
                SUM(CASE WHEN COALESCE(c.first_user_title, '') <> COALESCE(${firstUserTitleSql(store.messageTable)}, '') THEN 1 ELSE 0 END) AS titleMismatch,
                SUM(CASE WHEN COALESCE(c.last_activity_at, 0) <> COALESCE(${lastActivitySql(store.messageTable, store.activityFallbackSql)}, 0) THEN 1 ELSE 0 END) AS activityMismatch,
                SUM(CASE WHEN COALESCE(c.user_turn_count, 0) <> ${userTurnCountSql(store.messageTable)} THEN 1 ELSE 0 END) AS turnMismatch
              FROM ${store.catalogTable} c`,
-          )) as
-            | Array<{
-                titleMismatch?: unknown;
-                activityMismatch?: unknown;
-                turnMismatch?: unknown;
-              }>
-            | undefined)
-        : ((await db.queryAsync(
-            `WITH agg AS (
+        )) as
+          | Array<{
+              titleMismatch?: unknown;
+              activityMismatch?: unknown;
+              turnMismatch?: unknown;
+            }>
+          | undefined)
+      : ((await db.queryAsync(
+          `WITH agg AS (
                SELECT conversation_id,
                       MAX(timestamp) AS max_ts,
                       SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END) AS user_turn_count,
@@ -282,70 +278,70 @@ export async function auditConversationIntegrity(): Promise<ConversationIntegrit
              LEFT JOIN agg a ON a.conversation_id = c.conversation_id
              LEFT JOIN first_ids f ON f.conversation_id = c.conversation_id
              LEFT JOIN ${store.messageTable} m0 ON m0.id = f.first_id`,
-          )) as
-            | Array<{
-                titleMismatch?: unknown;
-                activityMismatch?: unknown;
-                turnMismatch?: unknown;
-              }>
-            | undefined);
-      addIssue(issues, {
-        code: "catalog_summary_first_user_title_mismatch",
-        tableName: store.catalogTable,
-        system: store.system,
-        rowCount: toNonNegativeInt(summaryRows?.[0]?.titleMismatch),
-      });
-      addIssue(issues, {
-        code: "catalog_summary_last_activity_mismatch",
-        tableName: store.catalogTable,
-        system: store.system,
-        rowCount: toNonNegativeInt(summaryRows?.[0]?.activityMismatch),
-      });
-      addIssue(issues, {
-        code: "catalog_summary_user_turn_count_mismatch",
-        tableName: store.catalogTable,
-        system: store.system,
-        rowCount: toNonNegativeInt(summaryRows?.[0]?.turnMismatch),
-      });
-    }
+        )) as
+          | Array<{
+              titleMismatch?: unknown;
+              activityMismatch?: unknown;
+              turnMismatch?: unknown;
+            }>
+          | undefined);
+    addIssue(issues, {
+      code: "catalog_summary_first_user_title_mismatch",
+      tableName: store.catalogTable,
+      system: store.system,
+      rowCount: toNonNegativeInt(summaryRows?.[0]?.titleMismatch),
+    });
+    addIssue(issues, {
+      code: "catalog_summary_last_activity_mismatch",
+      tableName: store.catalogTable,
+      system: store.system,
+      rowCount: toNonNegativeInt(summaryRows?.[0]?.activityMismatch),
+    });
+    addIssue(issues, {
+      code: "catalog_summary_user_turn_count_mismatch",
+      tableName: store.catalogTable,
+      system: store.system,
+      rowCount: toNonNegativeInt(summaryRows?.[0]?.turnMismatch),
+    });
+  }
 
-    for (const store of MESSAGE_TABLES) {
-      if (!tables.has(store.messageTable)) continue;
-      const hasBlank = await hasBlankMessageConversationId(store.messageTable);
-      if (hasBlank) {
-        addIssue(issues, {
-          code: "message_blank_conversation_id",
-          tableName: store.messageTable,
-          system: store.system,
-          rowCount: await countRows(
-            db,
-            `SELECT COUNT(*) AS rowCount
+  for (const store of MESSAGE_TABLES) {
+    if (!tables.has(store.messageTable)) continue;
+    const hasBlank = await hasBlankMessageConversationId(store.messageTable);
+    if (hasBlank) {
+      addIssue(issues, {
+        code: "message_blank_conversation_id",
+        tableName: store.messageTable,
+        system: store.system,
+        rowCount: await countRows(
+          db,
+          `SELECT COUNT(*) AS rowCount
              FROM ${store.messageTable}
              WHERE conversation_id IS NULL
                 OR TRIM(conversation_id) = ''`,
-          ),
-        });
-      }
+        ),
+      });
+    }
 
-      const existingCatalogs = store.catalogTables.filter((t) => tables.has(t));
-      if (existingCatalogs.length) {
-        const joins = existingCatalogs
-          .map(
-            (catalogTable, index) =>
-              `LEFT JOIN ${catalogTable} c${index}
+    const existingCatalogs = store.catalogTables.filter((t) => tables.has(t));
+    if (existingCatalogs.length) {
+      const joins = existingCatalogs
+        .map(
+          (catalogTable, index) =>
+            `LEFT JOIN ${catalogTable} c${index}
                ON c${index}.conversation_id = g.conversation_id`,
-          )
-          .join("\n");
-        const missingPredicates = existingCatalogs
-          .map((_, index) => `c${index}.conversation_id IS NULL`)
-          .join("\n               AND ");
-        addIssue(issues, {
-          code: "message_missing_catalog_row",
-          tableName: store.messageTable,
-          system: store.system,
-          rowCount: await countRows(
-            db,
-            `WITH grouped AS (
+        )
+        .join("\n");
+      const missingPredicates = existingCatalogs
+        .map((_, index) => `c${index}.conversation_id IS NULL`)
+        .join("\n               AND ");
+      addIssue(issues, {
+        code: "message_missing_catalog_row",
+        tableName: store.messageTable,
+        system: store.system,
+        rowCount: await countRows(
+          db,
+          `WITH grouped AS (
                SELECT conversation_id, COUNT(*) AS cnt
                FROM ${store.messageTable}
                WHERE conversation_id IS NOT NULL
@@ -356,10 +352,10 @@ export async function auditConversationIntegrity(): Promise<ConversationIntegrit
              FROM grouped g
              ${joins}
              WHERE ${missingPredicates}`,
-          ),
-        });
-      }
+        ),
+      });
     }
+  }
 
   return {
     ok: issues.length === 0,

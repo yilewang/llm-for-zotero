@@ -822,7 +822,10 @@ async function finalizeInternalUnsafe(
         (other) =>
           other.id !== id && other.conversationKey === entry.conversationKey,
       );
-      if (!hasOtherEntries && !hasUnrecordedQueueIntent(entry.conversationKey)) {
+      if (
+        !hasOtherEntries &&
+        !hasUnrecordedQueueIntent(entry.conversationKey)
+      ) {
         unfreezeConversationWrites(entry.conversationKey);
       }
     }

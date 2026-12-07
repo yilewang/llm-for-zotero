@@ -7,7 +7,9 @@
 
 /** Lowercase a DOI and strip nested `doi:` / resolver-URL prefixes idempotently. */
 export function normalizeDoi(value: unknown): string {
-  let current = String(value || "").trim().toLowerCase();
+  let current = String(value || "")
+    .trim()
+    .toLowerCase();
   while (current) {
     const next = current
       .replace(/^doi:\s*/, "")
@@ -292,8 +294,8 @@ export function groupPaperWorks(
     bucket.push(index);
   }
 
-  const sortedStrongKeys = Array.from(holdersByKey.entries()).sort(([a], [b]) =>
-    a < b ? -1 : a > b ? 1 : 0,
+  const sortedStrongKeys = Array.from(holdersByKey.entries()).sort(
+    ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
   );
   for (const [key, holders] of sortedStrongKeys) {
     if (holders.length < 2) continue;

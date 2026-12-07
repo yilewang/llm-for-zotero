@@ -182,7 +182,9 @@ function estimateMessageTokens(message: AgentModelMessage): number {
 }
 
 function truncateStringToTokenBudget(value: string, maxTokens: number): string {
-  const budget = Number.isFinite(maxTokens) ? Math.floor(Math.max(0, maxTokens)) : 0;
+  const budget = Number.isFinite(maxTokens)
+    ? Math.floor(Math.max(0, maxTokens))
+    : 0;
   if (budget <= 0) return "";
   if (estimateTextTokens(value) <= budget) return value;
   const notice = "\n\n[Content truncated to fit the model context budget.]";

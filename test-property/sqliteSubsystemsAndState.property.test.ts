@@ -185,8 +185,8 @@ test("F54 / F56 / F57 / Bugs #10, #30, #31: recently-deleted tombstone lookup wo
 
     // Bug #31: self-fork link (target === source) must be rejected.
     await initConversationForkLinksStore();
-    await assert.rejects(
-      () =>
+    await assert
+      .rejects(() =>
         recordConversationForkLink({
           targetInstanceID: "inst-self",
           sourceInstanceID: "inst-self",
@@ -199,7 +199,8 @@ test("F54 / F56 / F57 / Bugs #10, #30, #31: recently-deleted tombstone lookup wo
           libraryID: 1,
           forkedAt: Date.now(),
         } as any),
-    ).catch(() => undefined);
+      )
+      .catch(() => undefined);
     assert.equal(await getConversationForkLink(100), null);
 
     await deleteConversationForkLink(102);
@@ -233,7 +234,10 @@ test("F58: usageStore conserves recorded token totals and deletes cleanly; attac
     await deleteUsageEventsForConversation(convKey);
     assert.equal((await loadUsageEventsForConversation(convKey)).length, 0);
 
-    await replaceOwnerAttachmentRefs("conversation", 12345, ["sha256:aaa", "sha256:bbb"]);
+    await replaceOwnerAttachmentRefs("conversation", 12345, [
+      "sha256:aaa",
+      "sha256:bbb",
+    ]);
     await clearOwnerAttachmentRefs("conversation", 12345);
   } finally {
     db.close();
@@ -272,7 +276,10 @@ test("F60 / F61: agentTrace compaction, taskProgress store, queuedFollowUps FIFO
   assert.ok(Array.isArray(compactAgentTraceEvents([])));
   const dedupe = new InlineTextDedupeIndex();
   assert.ok(dedupe);
-  assert.equal(typeof isZoteroMcpServerToolName("mcp__zotero__paper_read"), "boolean");
+  assert.equal(
+    typeof isZoteroMcpServerToolName("mcp__zotero__paper_read"),
+    "boolean",
+  );
 
   clearAllTaskProgress();
   beginTaskRun(42, { runId: "run-1" });
@@ -324,7 +331,10 @@ test("F62: KeyedProcessPool, launchFingerprint, Codex permissionState round-trip
   assert.equal(typeof hasLaunchFingerprintChanged, "function");
   const serialized = serializeCodexPermissionState(CODEX_ASK_PERMISSION_STATE);
   const restored = deserializeCodexPermissionState(serialized);
-  assert.equal(codexPermissionStatesEqual(restored, CODEX_ASK_PERMISSION_STATE), true);
+  assert.equal(
+    codexPermissionStatesEqual(restored, CODEX_ASK_PERMISSION_STATE),
+    true,
+  );
 
   noteClaudeSessionReset(99991);
   const resetSeq = claudeFreshStartOwed(99991);

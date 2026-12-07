@@ -153,8 +153,12 @@ function shortenPathSegment(segment: string, sourcePath: string): string {
   const { stem, ext: rawExt } = splitFileName(segment);
   const hash = stableHash(sourcePath).slice(0, 8);
   // Cap ext so the shortened segment NEVER exceeds MAX_CACHE_PATH_SEGMENT_LENGTH.
-  const maxExtLength = Math.max(0, MAX_CACHE_PATH_SEGMENT_LENGTH - hash.length - 2);
-  const ext = rawExt.length > maxExtLength ? rawExt.slice(0, maxExtLength) : rawExt;
+  const maxExtLength = Math.max(
+    0,
+    MAX_CACHE_PATH_SEGMENT_LENGTH - hash.length - 2,
+  );
+  const ext =
+    rawExt.length > maxExtLength ? rawExt.slice(0, maxExtLength) : rawExt;
   const maxStemLength = Math.max(
     1,
     MAX_CACHE_PATH_SEGMENT_LENGTH - ext.length - hash.length - 1,

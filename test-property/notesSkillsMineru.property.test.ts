@@ -107,7 +107,10 @@ test("F43: localPath classification & file URL round-trip and parseDataUrl bound
 
   fc.assert(
     fc.property(
-      fc.array(fc.stringMatching(/^[A-Za-z0-9._-]{1,12}$/), { minLength: 1, maxLength: 5 }),
+      fc.array(fc.stringMatching(/^[A-Za-z0-9._-]{1,12}$/), {
+        minLength: 1,
+        maxLength: 5,
+      }),
       (segments) => {
         const clean = segments.filter((s) => s !== "." && s !== "..");
         if (!clean.length) return;
@@ -129,12 +132,16 @@ test("F43: localPath classification & file URL round-trip and parseDataUrl bound
 // F44 + F45 + Bug #39: noteHtml comment stripping & sorting, noteRendering entity nonce, stripZoteroNoteWrapper, saveOpenNoteEditors.
 test("F44 / F45 / Bug #39: noteHtml strips comments idempotently; stripZoteroNoteWrapper balances <div>; noteRendering handles entity-encoded nonces", async () => {
   // Bug #39: stripZoteroNoteWrapper must NOT strip across sibling <div>s, and handles empty body.
-  assert.equal(stripZoteroNoteWrapper('<div class="zotero-note znv1"></div>'), "");
+  assert.equal(
+    stripZoteroNoteWrapper('<div class="zotero-note znv1"></div>'),
+    "",
+  );
   assert.equal(
     stripZoteroNoteWrapper('<div class="zotero-note znv1"><p>ok</p></div>'),
     "<p>ok</p>",
   );
-  const siblings = '<div class="zotero-note znv1"><p>a</p></div><div><p>b</p></div>';
+  const siblings =
+    '<div class="zotero-note znv1"><p>a</p></div><div><p>b</p></div>';
   assert.equal(stripZoteroNoteWrapper(siblings), siblings);
 
   // Bug #39: canonicalNoteHtml strips HTML comments before trimming whitespace and is deterministic.
@@ -145,7 +152,10 @@ test("F44 / F45 / Bug #39: noteHtml strips comments idempotently; stripZoteroNot
 
   // Attribute order invariance.
   assert.equal(
-    noteHtmlMatches('<a href="https://a.example" title="T">x</a>', '<a title="T" href="https://a.example">x</a>'),
+    noteHtmlMatches(
+      '<a href="https://a.example" title="T">x</a>',
+      '<a title="T" href="https://a.example">x</a>',
+    ),
     true,
   );
 
@@ -167,19 +177,40 @@ test("F44 / F45 / Bug #39: noteHtml strips comments idempotently; stripZoteroNot
   }
 
   // noteText / noteEdit / noteEmbeds / noteRendering.
-  assert.equal(decodeNoteHtmlEntities("&lt;a&gt; &amp; &quot;b&quot;"), '<a> & "b"');
-  assert.equal(normalizeNotePlainText(stripNoteHtml("<p>One</p><p>Two</p>")).includes("One"), true);
-  assert.ok(locateNoteTextOccurrence("<p>Hello world</p>", "Hello world", "world") !== undefined);
-  assert.ok((replaceTextContentInHtml("<p>Hello world</p>", "world", "Zotero") ?? "").includes("Zotero"));
+  assert.equal(
+    decodeNoteHtmlEntities("&lt;a&gt; &amp; &quot;b&quot;"),
+    '<a> & "b"',
+  );
+  assert.equal(
+    normalizeNotePlainText(stripNoteHtml("<p>One</p><p>Two</p>")).includes(
+      "One",
+    ),
+    true,
+  );
+  assert.ok(
+    locateNoteTextOccurrence("<p>Hello world</p>", "Hello world", "world") !==
+      undefined,
+  );
+  assert.ok(
+    (
+      replaceTextContentInHtml("<p>Hello world</p>", "world", "Zotero") ?? ""
+    ).includes("Zotero"),
+  );
   const embeds = collectNoteEmbeds("<p>Plain note</p>");
   assert.equal(embeds.length, 0);
   const tok = formatNoteEmbedToken({ kind: "image", id: "1", label: "Fig" });
   assert.equal(typeof tok, "string");
   assert.ok(tok.length > 0);
   assert.equal(hasNoteEmbedTokens("plain text"), false);
-  assert.equal(replaceNoteEmbedsWithTokens("<p>Plain</p>").includes("Plain"), true);
+  assert.equal(
+    replaceNoteEmbedsWithTokens("<p>Plain</p>").includes("Plain"),
+    true,
+  );
   assert.equal(isLikelyHtmlNoteContent("<p>hi</p>"), true);
-  const rendered = renderNoteMarkdownWithEmbeds("Hello &#x5f; world **bold**", new Map());
+  const rendered = renderNoteMarkdownWithEmbeds(
+    "Hello &#x5f; world **bold**",
+    new Map(),
+  );
   assert.ok(rendered.html.includes("<strong>bold</strong>"));
   assert.ok(expandNewCitationTokens("plain text", () => null));
 });
@@ -188,7 +219,10 @@ test("F44 / F45 / Bug #39: noteHtml strips comments idempotently; stripZoteroNot
 test("F46: skill managed blocks splice/extract idempotently; frontmatter patcher and skillLoader handle arbitrary safe bodies", () => {
   fc.assert(
     fc.property(
-      fc.string({ unit: fc.constantFrom("a", "b", " ", "\n", "#", "-"), maxLength: 60 }),
+      fc.string({
+        unit: fc.constantFrom("a", "b", " ", "\n", "#", "-"),
+        maxLength: 60,
+      }),
       fc.string({ unit: fc.constantFrom("x", "y", " ", "\n"), maxLength: 60 }),
       (userPrefix, managed) => {
         const doc = `${userPrefix}\n${MANAGED_BEGIN_MARKER}\nold\n${MANAGED_END_MARKER}\nfooter`;
@@ -202,12 +236,17 @@ test("F46: skill managed blocks splice/extract idempotently; frontmatter patcher
     runs(150),
   );
 
-  const skillMd = "---\nname: demo-skill\ndescription: Demo\nversion: 1\n---\n\n# Demo\nBody text.\n";
-  const shippedMd = "---\nname: demo-skill\ndescription: Updated\nversion: 2\n---\n\n# Demo\nBody text.\n";
+  const skillMd =
+    "---\nname: demo-skill\ndescription: Demo\nversion: 1\n---\n\n# Demo\nBody text.\n";
+  const shippedMd =
+    "---\nname: demo-skill\ndescription: Updated\nversion: 2\n---\n\n# Demo\nBody text.\n";
   const patched = patchSkillFrontmatter(skillMd, shippedMd);
   assert.ok(patched === null || patched.includes("Updated"));
   assert.equal(hasSkillRuntimeMarker(skillMd), false);
-  assert.equal(typeof skillBodyForRuntime(skillMd, "original" as any), "string");
+  assert.equal(
+    typeof skillBodyForRuntime(skillMd, "original" as any),
+    "string",
+  );
   const parsed = parseSkill(skillMd);
   assert.equal(parsed.name, "demo-skill");
 });
@@ -218,11 +257,20 @@ test("F47: stableJson & canonicalJson are invariant to key order; journal & batc
     fc.property(
       fc.dictionary(
         fc.stringMatching(/^[a-z]{1,8}$/),
-        fc.oneof(fc.integer(), fc.string({ maxLength: 12 }), fc.boolean(), fc.constant(null)),
+        fc.oneof(
+          fc.integer(),
+          fc.string({ maxLength: 12 }),
+          fc.boolean(),
+          fc.constant(null),
+        ),
         { maxKeys: 8 },
       ),
       (obj) => {
-        const rev = Object.fromEntries(Object.keys(obj).reverse().map((k) => [k, obj[k]]));
+        const rev = Object.fromEntries(
+          Object.keys(obj)
+            .reverse()
+            .map((k) => [k, obj[k]]),
+        );
         assert.equal(stableJson(obj), stableJson(rev));
         assert.equal(canonicalJson(obj), canonicalJson(rev));
         assert.equal(canonicalJsonEqual(obj, rev), true);
@@ -236,7 +284,10 @@ test("F47: stableJson & canonicalJson are invariant to key order; journal & batc
     await initAgentChangeJournal();
     await initAgentBatchItemStore();
     await initAgentBatchJobStore();
-    assert.deepEqual(await listJournalActions({ conversationKey: 1 } as any), []);
+    assert.deepEqual(
+      await listJournalActions({ conversationKey: 1 } as any),
+      [],
+    );
     await createBatchJob({
       jobId: "job-1",
       conversationKey: 1,
@@ -261,16 +312,25 @@ test("F47: stableJson & canonicalJson are invariant to key order; journal & batc
 test("F51 / F52 / F53 / Bug #35: MinerU cache rejects traversal, bounds path segment length <= 80, tombstones 3-way ambiguous variants, and checks hashes", async () => {
   const longName = `${"segment_".repeat(25)}image.png`;
   const normalized = normalizeMineruCacheFiles("Hello world\n![](dup.png)\n", [
-    { relativePath: `images/${longName}`, data: new Uint8Array([1, 2, 3]) } as any,
+    {
+      relativePath: `images/${longName}`,
+      data: new Uint8Array([1, 2, 3]),
+    } as any,
     { relativePath: "a/dup.png", data: new Uint8Array([1]) } as any,
     { relativePath: "b/dup.png", data: new Uint8Array([2]) } as any,
     { relativePath: "c/dup.png", data: new Uint8Array([3]) } as any,
     { relativePath: "../escape.png", data: new Uint8Array([9]) } as any,
   ]);
   for (const file of normalized.files) {
-    assert.ok(!file.relativePath.includes(".."), `traversal path leaked: ${file.relativePath}`);
+    assert.ok(
+      !file.relativePath.includes(".."),
+      `traversal path leaked: ${file.relativePath}`,
+    );
     for (const seg of file.relativePath.split("/")) {
-      assert.ok(seg.length <= 80, `segment exceeded 80 chars (${seg.length}): ${seg}`);
+      assert.ok(
+        seg.length <= 80,
+        `segment exceeded 80 chars (${seg.length}): ${seg}`,
+      );
     }
   }
   // 3-way duplicate basename "dup.png" MUST stay ambiguous (not resolved to c/dup.png).
@@ -285,7 +345,9 @@ test("F51 / F52 / F53 / Bug #35: MinerU cache rejects traversal, bounds path seg
   assert.equal(isDurableMineruCacheArtifactPath("full.md"), true);
   assert.equal(isDurableMineruCacheArtifactPath("../bad"), false);
   assert.equal(
-    stripMineruSourceImageEmbedsFromMarkdown("Text ![](images/fig1.jpg) end").includes("images/fig1.jpg"),
+    stripMineruSourceImageEmbedsFromMarkdown(
+      "Text ![](images/fig1.jpg) end",
+    ).includes("images/fig1.jpg"),
     false,
   );
   assert.doesNotThrow(() =>

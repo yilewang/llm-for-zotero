@@ -146,7 +146,12 @@ function isDoubleConsonant(s: string, i: number): boolean {
 }
 
 function isCvc(s: string, i: number): boolean {
-  if (i < 2 || !isConsonant(s, i) || isConsonant(s, i - 1) || !isConsonant(s, i - 2)) {
+  if (
+    i < 2 ||
+    !isConsonant(s, i) ||
+    isConsonant(s, i - 1) ||
+    !isConsonant(s, i - 2)
+  ) {
     return false;
   }
   const code = s.charCodeAt(i);

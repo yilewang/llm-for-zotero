@@ -112,17 +112,21 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   "&nbsp;": " ",
 };
 
-const NAMED_ENTITY_PATTERN = /&(?:amp|lt|gt|quot|#39|#x27|apos|nbsp);|&#(\d+);|&#x([0-9a-fA-F]+);/g;
+const NAMED_ENTITY_PATTERN =
+  /&(?:amp|lt|gt|quot|#39|#x27|apos|nbsp);|&#(\d+);|&#x([0-9a-fA-F]+);/g;
 
 function decodeHtmlEntities(text: string): string {
   if (!text.includes("&")) return text;
-  return text.replace(NAMED_ENTITY_PATTERN, (match, dec?: string, hex?: string) => {
-    if (dec !== undefined) return String.fromCharCode(Number(dec));
-    if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
-    return Object.prototype.hasOwnProperty.call(HTML_ENTITY_MAP, match)
-      ? HTML_ENTITY_MAP[match]
-      : match;
-  });
+  return text.replace(
+    NAMED_ENTITY_PATTERN,
+    (match, dec?: string, hex?: string) => {
+      if (dec !== undefined) return String.fromCharCode(Number(dec));
+      if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+      return Object.prototype.hasOwnProperty.call(HTML_ENTITY_MAP, match)
+        ? HTML_ENTITY_MAP[match]
+        : match;
+    },
+  );
 }
 
 function htmlTableToMarkdown(tableHtml: string): string {

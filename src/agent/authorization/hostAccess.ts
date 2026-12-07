@@ -31,7 +31,8 @@ function windowsHost(): boolean {
 
 /** Lexical normalization used after an optional native realpath resolution. */
 function normalizeLocalPath(value: string): string | null {
-  if (!value || value.includes("\0") || !isAbsoluteLocalPath(value)) return null;
+  if (!value || value.includes("\0") || !isAbsoluteLocalPath(value))
+    return null;
   const raw = value.replace(/\\/g, "/");
   const drive = raw.match(/^([A-Za-z]:)\//)?.[1];
   const unc = !drive && raw.startsWith("//");
@@ -43,7 +44,12 @@ function normalizeLocalPath(value: string): string | null {
   if (unc) {
     const nonEmpty = parts.filter((s) => s.length > 0);
     if (nonEmpty.length < 2) return null;
-    if (nonEmpty[0] === "." || nonEmpty[0] === ".." || nonEmpty[1] === "." || nonEmpty[1] === "..") {
+    if (
+      nonEmpty[0] === "." ||
+      nonEmpty[0] === ".." ||
+      nonEmpty[1] === "." ||
+      nonEmpty[1] === ".."
+    ) {
       return null;
     }
     minDepth = 2;
@@ -205,7 +211,11 @@ async function resolveAccessPath(value: string): Promise<string | null> {
         : base.replace(/[\\/]+$/g, "");
     const joined = suffix.length
       ? `${trimmedBase.endsWith("/") ? trimmedBase.slice(0, -1) : trimmedBase}/${suffix.join("/")}`
-      : trimmedBase === "" ? "/" : /^[A-Za-z]:$/.test(trimmedBase) ? `${trimmedBase}/` : trimmedBase;
+      : trimmedBase === ""
+        ? "/"
+        : /^[A-Za-z]:$/.test(trimmedBase)
+          ? `${trimmedBase}/`
+          : trimmedBase;
     return normalizeLocalPath(joined);
   } catch {
     return null;
@@ -260,7 +270,8 @@ export async function evaluateHostAccess(params: {
     return {
       kind: "block",
       targets: [],
-      reason: "File access requires at least one explicit absolute target path.",
+      reason:
+        "File access requires at least one explicit absolute target path.",
     };
   }
   if (

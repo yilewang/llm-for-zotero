@@ -199,7 +199,12 @@ export class LibraryTextIndexStore {
         const placeholders = batch.map(() => "(?,?,?,?)").join(",");
         const values: unknown[] = [];
         for (const [term, hits] of batch) {
-          values.push(term, doc.attachmentId, JSON.stringify(hits), hits.length);
+          values.push(
+            term,
+            doc.attachmentId,
+            JSON.stringify(hits),
+            hits.length,
+          );
         }
         await this.q(
           `INSERT INTO postings (term, attachment_id, hits_json, hit_count) VALUES ${placeholders}`,
@@ -426,7 +431,9 @@ export class LibraryTextIndexStore {
     const uniqueTerms = [...new Set(terms)];
     if (!uniqueTerms.length) return out;
     const scope =
-      scopeAttachmentIds !== undefined ? [...new Set(scopeAttachmentIds)] : null;
+      scopeAttachmentIds !== undefined
+        ? [...new Set(scopeAttachmentIds)]
+        : null;
     if (scope && !scope.length) return out;
     // Push attachment_id filter into SQL when scope is bounded so scoped
     // searches use PRIMARY KEY (term, attachment_id) instead of JSON-parsing
@@ -434,13 +441,20 @@ export class LibraryTextIndexStore {
     if (scope && scope.length <= 800) {
       const termBatchSize = Math.max(1, Math.min(200, 900 - scope.length));
       for (const termBatch of chunked(uniqueTerms, termBatchSize)) {
-        for (const idBatch of chunked(scope, Math.max(1, 900 - termBatch.length))) {
+        for (const idBatch of chunked(
+          scope,
+          Math.max(1, 900 - termBatch.length),
+        )) {
           const rows = (await this.q(
             `SELECT term, attachment_id, hits_json FROM postings
              WHERE term IN (${termBatch.map(() => "?").join(",")})
                AND attachment_id IN (${idBatch.map(() => "?").join(",")})`,
             [...termBatch, ...idBatch],
-          )) as Array<{ term: string; attachment_id: number; hits_json: string }>;
+          )) as Array<{
+            term: string;
+            attachment_id: number;
+            hits_json: string;
+          }>;
           for (const row of rows)
             out.push({
               term: row.term,

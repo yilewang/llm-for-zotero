@@ -132,25 +132,36 @@ test("F21 / Bugs #15, #33: porterStem survives 20k 'y's; CJK bigrams stay contig
 
   // Bug #33: no phantom cross-gap CJK bigrams like "京大" in "北京 and 大阪".
   const tokens = tokenizeRetrievalText("北京 and 大阪");
-  assert.ok(!tokens.includes("京大"), `phantom cross-gap bigram leaked: ${tokens}`);
+  assert.ok(
+    !tokens.includes("京大"),
+    `phantom cross-gap bigram leaked: ${tokens}`,
+  );
   assert.ok(tokens.includes("北京") && tokens.includes("大阪"));
 
   // Bug #33: Turkish dotted İ expands length under .toLowerCase() -> source offset must remain valid.
   const turkish = "İ error in model";
   const match = findFirstIndexTermMatch(turkish, ["error"]);
   assert.ok(match);
-  assert.ok(match.start >= 0 && match.end <= turkish.length && match.start < match.end);
+  assert.ok(
+    match.start >= 0 && match.end <= turkish.length && match.start < match.end,
+  );
   assert.equal(turkish.slice(match.start, match.end).toLowerCase(), "error");
 
   // maxTokens: 0 and maxProbes: 0 return [].
-  assert.deepEqual(tokenizeRetrievalText("alpha beta gamma", { maxTokens: 0 }), []);
+  assert.deepEqual(
+    tokenizeRetrievalText("alpha beta gamma", { maxTokens: 0 }),
+    [],
+  );
   assert.deepEqual(extractCjkKeywordProbes("神经网络模型训练方法", 0), []);
   assert.equal(isCjkDominantText("神经网络模型训练方法"), true);
   assert.equal(isCjkDominantText("neural network training"), false);
 
   // Even backslashes before \text leave `text` intact.
   const latexTokens = tokenizeRetrievalText("line1\\\\text line2");
-  assert.ok(latexTokens.includes("text"), `\\\\text should keep 'text': ${latexTokens}`);
+  assert.ok(
+    latexTokens.includes("text"),
+    `\\\\text should keep 'text': ${latexTokens}`,
+  );
   assert.equal(typeof normalizeRetrievalText("Hello"), "string");
   assert.ok(toRetrievalIndexTerms(["neural"]).length >= 1);
   assert.ok(tokenizeRetrievalQuery("protein folding").length >= 2);
@@ -174,7 +185,10 @@ test("F22 / Bug #34: scoreChunkBM25 is non-negative and prototype-safe; truncate
         chunks.length,
         index.avgChunkLength,
       );
-      assert.ok(Number.isFinite(s) && s >= 0, `invalid BM25 score ${s} for q=${q}`);
+      assert.ok(
+        Number.isFinite(s) && s >= 0,
+        `invalid BM25 score ${s} for q=${q}`,
+      );
     }
   }
   const longChunks = chunks.map((c) => c.repeat(15));
@@ -204,32 +218,48 @@ test("F22 / Bug #34: scoreChunkBM25 is non-negative and prototype-safe; truncate
 
   assert.equal(isFrontMatterSection("Abstract"), true);
   assert.equal(admitsAsBodyEvidence(["methods"], "body"), true);
-  assert.equal(typeof normalizeEvidenceSectionLabel("1. Introduction"), "string");
+  assert.equal(
+    typeof normalizeEvidenceSectionLabel("1. Introduction"),
+    "string",
+  );
   assert.equal(typeof chunkKindFromSectionLabel("Methods"), "string");
-  assert.ok(wantedSectionKinds({ question: "what method did they use?" }).length >= 0);
+  assert.ok(
+    wantedSectionKinds({ question: "what method did they use?" }).length >= 0,
+  );
 });
 
 // F23 + F24: PDF page splitting, blank-leading offset, document map, readScope & sectionPicker.
 test("F23 / F24: splitPdfTextPages, documentStructure, readScope, and sectionPicker preserve bounds and idempotence", () => {
   const pages = splitPdfTextPages("\fPage 2 content\fPage 3 content");
   assert.ok(pages && pages.length >= 2);
-  assert.equal(typeof normalizeForStructureMatch("1.2  Methods—Overview"), "string");
+  assert.equal(
+    typeof normalizeForStructureMatch("1.2  Methods—Overview"),
+    "string",
+  );
   const struct = detectDocumentStructure({
     text: "Abstract\nSummary.\n\n1 Introduction\nBody.\n\nReferences\n[1] Doe.",
   });
   if (struct) {
     assert.ok(Array.isArray(struct.sections));
     assert.equal(
-      typeof formatDocumentMap({ sections: struct.sections, totalChunks: 3 } as any),
+      typeof formatDocumentMap({
+        sections: struct.sections,
+        totalChunks: 3,
+      } as any),
       "string",
     );
   }
-  assert.equal(typeof formatSectionPages({ pageStart: 2, pageEnd: 2 } as any), "string");
+  assert.equal(
+    typeof formatSectionPages({ pageStart: 2, pageEnd: 2 } as any),
+    "string",
+  );
   assert.ok(textPageOffset !== undefined);
 
   const parsedFull = parseReadScope({ mode: "full" }, "read_scope");
   assert.equal(
-    typeof isFullReadScope(parsedFull.ok ? parsedFull.scope : ({ source: "full_text" } as any)),
+    typeof isFullReadScope(
+      parsedFull.ok ? parsedFull.scope : ({ source: "full_text" } as any),
+    ),
     "boolean",
   );
   const fullScope = { source: "full_text" as const };
@@ -237,7 +267,12 @@ test("F23 / F24: splitPdfTextPages, documentStructure, readScope, and sectionPic
   assert.equal(typeof describeReadScope(fullScope as any), "string");
   assert.equal(isAbstractSectionName("Abstract"), true);
   assert.equal(outlineFirstLine("First line\nSecond line"), "First line");
-  assert.ok(parseSectionPick("not json", ["Methods"], { kind: "chunks", entries: [] } as any) !== undefined);
+  assert.ok(
+    parseSectionPick("not json", ["Methods"], {
+      kind: "chunks",
+      entries: [],
+    } as any) !== undefined,
+  );
   const pageSel = selectPageScope(
     [
       { pageNumber: 1, text: "Page one" },
@@ -258,7 +293,9 @@ test("F25 / F26: libraryTextIndex batched upsert/repost/delete/search matches gr
     assert.equal(await store.hasDocuments(1), false);
 
     // Upsert doc with >950 distinct terms to exercise multi-batch multi-row INSERT chunking.
-    const hippoTerm = toRetrievalIndexTerms(tokenizeRetrievalQuery("hippocampus"))[0] || "hippocampu";
+    const hippoTerm =
+      toRetrievalIndexTerms(tokenizeRetrievalQuery("hippocampus"))[0] ||
+      "hippocampu";
     const bigTf: Record<string, number> = { [hippoTerm]: 3 };
     for (let i = 0; i < 1050; i += 1) bigTf[`term${i}`] = 1;
     await store.upsertDocument({
@@ -305,7 +342,12 @@ test("F25 / F26: libraryTextIndex batched upsert/repost/delete/search matches gr
           chunkIndex: 0,
           text: "Catalytic hydrogenation over palladium.",
           tokenCount: 5,
-          meta: { sectionLabel: "Methods", sectionIndex: 0, pageStart: 1, pageEnd: 1 } as any,
+          meta: {
+            sectionLabel: "Methods",
+            sectionIndex: 0,
+            pageStart: 1,
+            pageEnd: 1,
+          } as any,
           tf: { catalyt: 1, hydrogen: 1, palladium: 1, [hippoTerm]: 1 },
         },
       ],
@@ -345,9 +387,45 @@ test("F25 / F26: libraryTextIndex batched upsert/repost/delete/search matches gr
 test("F27 / F28 / F29 / Bug #36: collectionReconciler handles cycles & moved parents; librarySortKeys is a strict weak order", () => {
   // Bug #36: cycle in collections must not hang or poison sibling paths.
   const liveCollections = new Map<number, any>([
-    [1, { id: 1, key: "C1", libraryID: 1, name: "Root", parentID: 2, deleted: false, getChildItems: () => [], getChildCollections: () => [] }],
-    [2, { id: 2, key: "C2", libraryID: 1, name: "Child", parentID: 1, deleted: false, getChildItems: () => [], getChildCollections: () => [] }],
-    [3, { id: 3, key: "C3", libraryID: 1, name: "Leaf", parentID: 2, deleted: false, getChildItems: () => [], getChildCollections: () => [] }],
+    [
+      1,
+      {
+        id: 1,
+        key: "C1",
+        libraryID: 1,
+        name: "Root",
+        parentID: 2,
+        deleted: false,
+        getChildItems: () => [],
+        getChildCollections: () => [],
+      },
+    ],
+    [
+      2,
+      {
+        id: 2,
+        key: "C2",
+        libraryID: 1,
+        name: "Child",
+        parentID: 1,
+        deleted: false,
+        getChildItems: () => [],
+        getChildCollections: () => [],
+      },
+    ],
+    [
+      3,
+      {
+        id: 3,
+        key: "C3",
+        libraryID: 1,
+        name: "Leaf",
+        parentID: 2,
+        deleted: false,
+        getChildItems: () => [],
+        getChildCollections: () => [],
+      },
+    ],
   ]);
   (globalThis as any).Zotero = {
     ...(globalThis as any).Zotero,
@@ -357,9 +435,39 @@ test("F27 / F28 / F29 / Bug #36: collectionReconciler handles cycles & moved par
   const snapshot = {
     libraryID: 1,
     collectionById: new Map<number, any>([
-      [1, { collectionId: 1, key: "C1", name: "Root", parentCollectionId: 0, path: "Root", deleted: false }],
-      [2, { collectionId: 2, key: "C2", name: "Child", parentCollectionId: 1, path: "Root / Child", deleted: false }],
-      [3, { collectionId: 3, key: "C3", name: "Leaf", parentCollectionId: 2, path: "Root / Child / Leaf", deleted: false }],
+      [
+        1,
+        {
+          collectionId: 1,
+          key: "C1",
+          name: "Root",
+          parentCollectionId: 0,
+          path: "Root",
+          deleted: false,
+        },
+      ],
+      [
+        2,
+        {
+          collectionId: 2,
+          key: "C2",
+          name: "Child",
+          parentCollectionId: 1,
+          path: "Root / Child",
+          deleted: false,
+        },
+      ],
+      [
+        3,
+        {
+          collectionId: 3,
+          key: "C3",
+          name: "Leaf",
+          parentCollectionId: 2,
+          path: "Root / Child / Leaf",
+          deleted: false,
+        },
+      ],
     ]),
     collectionPathById: new Map<number, string>([
       [1, "Root"],
@@ -396,7 +504,10 @@ test("F27 / F28 / F29 / Bug #36: collectionReconciler handles cycles & moved par
   assert.ok(scope);
 
   // F29 strict weak ordering: irreflexivity, asymmetry, transitivity on compareSortValues.
-  const valArb = fc.oneof(fc.constant(""), fc.stringMatching(/^[a-z0-9]{1,12}$/));
+  const valArb = fc.oneof(
+    fc.constant(""),
+    fc.stringMatching(/^[a-z0-9]{1,12}$/),
+  );
   fc.assert(
     fc.property(
       fc.constantFrom(...LIBRARY_SORT_KEYS),
@@ -446,10 +557,21 @@ test("F30 / Bug #26: normalizeDoi and normalizeArxivId are idempotent across wra
   }
 
   fc.assert(
-    fc.property(fc.oneof(fc.integer({ min: -50, max: 500 }), fc.constant(undefined), fc.constant(Number.NaN)), (raw) => {
-      const c = parseDiscoveryCount(raw as any);
-      assert.ok(c === null || c === undefined || (Number.isInteger(c) && c >= 1 && c <= MAX_DISCOVERY_COUNT));
-    }),
+    fc.property(
+      fc.oneof(
+        fc.integer({ min: -50, max: 500 }),
+        fc.constant(undefined),
+        fc.constant(Number.NaN),
+      ),
+      (raw) => {
+        const c = parseDiscoveryCount(raw as any);
+        assert.ok(
+          c === null ||
+            c === undefined ||
+            (Number.isInteger(c) && c >= 1 && c <= MAX_DISCOVERY_COUNT),
+        );
+      },
+    ),
     runs(100),
   );
 });

@@ -219,9 +219,9 @@ function fitFrameToPage(
     try {
       const HostResizeObserver =
         (
-          doc.defaultView as unknown as
-            | { ResizeObserver?: typeof ResizeObserver }
-            | null
+          doc.defaultView as unknown as {
+            ResizeObserver?: typeof ResizeObserver;
+          } | null
         )?.ResizeObserver ||
         (
           globalThis as unknown as {

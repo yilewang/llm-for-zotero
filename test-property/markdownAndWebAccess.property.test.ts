@@ -29,7 +29,10 @@ import {
   looseWebUrlKey,
   translateWebSourceLinks,
 } from "../src/webAccess/sourceLinks";
-import { WEB_PAGE_MAX_CHARS, normalizePageText } from "../src/webAccess/pageText";
+import {
+  WEB_PAGE_MAX_CHARS,
+  normalizePageText,
+} from "../src/webAccess/pageText";
 
 const runs = (n: number) => ({
   numRuns: Number(process.env.PROPERTY_RUNS) || n,
@@ -37,7 +40,13 @@ const runs = (n: number) => ({
 
 // F01 + Bug #13 + Bug #14 + Bug #40: block boundaries, prototype keys, ReDoS guard.
 test("F01 / Bugs #13, #14, #40: normalizeBlockBoundaries is total; prototype fence/tag names never throw; image-space input stays linear", () => {
-  for (const key of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+  for (const key of [
+    "constructor",
+    "toString",
+    "valueOf",
+    "hasOwnProperty",
+    "__proto__",
+  ]) {
     const fenced = renderMarkdown(`\`\`\`${key}\nconst x = 1;\n\`\`\``);
     assert.equal(typeof fenced, "string");
     assert.ok(fenced.includes("const x = 1;"));
@@ -52,13 +61,18 @@ test("F01 / Bugs #13, #14, #40: normalizeBlockBoundaries is total; prototype fen
   const out = renderMarkdown(pathological);
   const elapsed = performance.now() - start;
   assert.equal(typeof out, "string");
-  assert.ok(elapsed < 100, `expected linear-time render, took ${elapsed.toFixed(1)} ms`);
+  assert.ok(
+    elapsed < 100,
+    `expected linear-time render, took ${elapsed.toFixed(1)} ms`,
+  );
 
   // Bug #40: unclosed safe raw HTML tag drained cleanly; renderMarkdownForNote never leaks raw script.
   const unclosed = renderMarkdown("hello <b>world <sup>2");
   assert.equal(typeof unclosed, "string");
   assert.ok(unclosed.includes("world"));
-  const noteHtml = renderMarkdownForNote("~~strike~~ ~single~ <script>x</script>");
+  const noteHtml = renderMarkdownForNote(
+    "~~strike~~ ~single~ <script>x</script>",
+  );
   assert.ok(!/<script/i.test(noteHtml));
 
   fc.assert(
@@ -95,25 +109,33 @@ test("F01 / Bugs #13, #14, #40: normalizeBlockBoundaries is total; prototype fen
 // F02: matchDelimitedMathAt bounds and display/inline delimiter consistency.
 test("F02: matchDelimitedMathAt returns strictly bounded, balanced spans and ignores escaped delimiters", () => {
   const exprArb = fc.string({
-    unit: fc.constantFrom("x", "y", "1", "+", " ", "\\frac{a}{b}", "\\left(", "\\right)", "\\$", "_i", "^2"),
+    unit: fc.constantFrom(
+      "x",
+      "y",
+      "1",
+      "+",
+      " ",
+      "\\frac{a}{b}",
+      "\\left(",
+      "\\right)",
+      "\\$",
+      "_i",
+      "^2",
+    ),
     minLength: 1,
     maxLength: 12,
   });
   fc.assert(
-    fc.property(
-      exprArb,
-      fc.constantFrom("$$", "\\[", "\\("),
-      (body, open) => {
-        const close = open === "$$" ? "$$" : open === "\\[" ? "\\]" : "\\)";
-        const text = `${open}${body}${close} tail`;
-        const span = matchDelimitedMathAt(text, 0);
-        if (span) {
-          assert.ok(span.end > 0 && span.end <= text.length);
-          assert.equal(typeof span.math, "string");
-          assert.equal(span.source, text.slice(0, span.end));
-        }
-      },
-    ),
+    fc.property(exprArb, fc.constantFrom("$$", "\\[", "\\("), (body, open) => {
+      const close = open === "$$" ? "$$" : open === "\\[" ? "\\]" : "\\)";
+      const text = `${open}${body}${close} tail`;
+      const span = matchDelimitedMathAt(text, 0);
+      if (span) {
+        assert.ok(span.end > 0 && span.end <= text.length);
+        assert.equal(typeof span.math, "string");
+        assert.equal(span.source, text.slice(0, span.end));
+      }
+    }),
     runs(300),
   );
 
@@ -158,19 +180,39 @@ test("F05: inline code protect/restore round-trips verbatim and maskInlineCode p
   fc.assert(
     fc.property(
       fc.string({
-        unit: fc.constantFrom("`", "a", " ", "\n", "x=1", "[link](url)", "中文", "\\"),
+        unit: fc.constantFrom(
+          "`",
+          "a",
+          " ",
+          "\n",
+          "x=1",
+          "[link](url)",
+          "中文",
+          "\\",
+        ),
         maxLength: 80,
       }),
       (text) => {
         const spans = findInlineCodeSpans(text);
         for (let i = 0; i < spans.length; i += 1) {
-          assert.ok(spans[i].start >= 0 && spans[i].end > spans[i].start && spans[i].end <= text.length);
-          if (i > 0) assert.ok(spans[i].start >= spans[i - 1].end, "inline code spans must not overlap");
+          assert.ok(
+            spans[i].start >= 0 &&
+              spans[i].end > spans[i].start &&
+              spans[i].end <= text.length,
+          );
+          if (i > 0)
+            assert.ok(
+              spans[i].start >= spans[i - 1].end,
+              "inline code spans must not overlap",
+            );
         }
         const masked = maskInlineCode(text);
         assert.equal(masked.length, text.length);
         const protectedState = protectInlineCode(text);
-        assert.equal(restoreInlineCode(protectedState.text, protectedState.spans), text);
+        assert.equal(
+          restoreInlineCode(protectedState.text, protectedState.spans),
+          text,
+        );
       },
     ),
     runs(400),
@@ -204,8 +246,13 @@ test("F06: web source markers canonicalize/strip cleanly, looseWebUrlKey normali
   const sampleUrl = "https://example.org/a/b";
   assert.equal(looseWebUrlKey(sampleUrl), looseWebUrlKey(sampleUrl + "/"));
 
-  const sources = [{ id: "W1", title: "Example", url: "https://example.org/p" }];
-  const translated = translateWebSourceLinks("See [Example](https://example.org/p).", sources as never);
+  const sources = [
+    { id: "W1", title: "Example", url: "https://example.org/p" },
+  ];
+  const translated = translateWebSourceLinks(
+    "See [Example](https://example.org/p).",
+    sources as never,
+  );
   const inlined = inlineSourceLinks(translated, sources as never);
   const extracted = extractInlineSourceTokens(inlined.text, inlined.tokens);
   assert.equal(typeof extracted.text, "string");

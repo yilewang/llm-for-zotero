@@ -18,7 +18,10 @@ import {
 } from "../src/utils/markdown";
 import { buildActionCallDigest } from "../src/agent/authorization/proposal";
 import { evaluateHostAccess } from "../src/agent/authorization/hostAccess";
-import type { AgentExecutionContext, AgentInvocationPlan } from "../src/agent/types";
+import type {
+  AgentExecutionContext,
+  AgentInvocationPlan,
+} from "../src/agent/types";
 import {
   isMemoryFilePath,
   readMemoryState,
@@ -64,10 +67,7 @@ const runs = (n: number) => ({
   numRuns: Number(process.env.PROPERTY_RUNS) || n,
 });
 
-function walkParse5(
-  node: any,
-  visit: (n: any) => void,
-): void {
+function walkParse5(node: any, visit: (n: any) => void): void {
   visit(node);
   if (Array.isArray(node.childNodes)) {
     for (const child of node.childNodes) walkParse5(child, visit);
@@ -158,9 +158,17 @@ test("F04 / Bugs #2, #4: SVG sanitizer blocks namespaced dangerous tags, SMIL, u
   for (const raw of dangerousSvgs) {
     const safe = buildSafeSvgMarkup(raw);
     if (safe !== null) {
-      assert.ok(!/<(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|object|embed|set|animate)/i.test(safe), `unsafe tag leaked: ${safe}`);
+      assert.ok(
+        !/<(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|object|embed|set|animate)/i.test(
+          safe,
+        ),
+        `unsafe tag leaked: ${safe}`,
+      );
       assert.ok(!/javascript\s*:/i.test(safe), `javascript: leaked: ${safe}`);
-      assert.ok(!/https?:\/\/evil\.example/i.test(safe), `external URL leaked: ${safe}`);
+      assert.ok(
+        !/https?:\/\/evil\.example/i.test(safe),
+        `external URL leaked: ${safe}`,
+      );
       assert.ok(safe.toLowerCase().endsWith("</svg>"), `unclosed svg: ${safe}`);
     }
   }
@@ -181,10 +189,17 @@ test("F04 / Bugs #2, #4: SVG sanitizer blocks namespaced dangerous tags, SMIL, u
   );
 
   // KaTeX trust: blocks clickable javascript:/data:/vbscript:/file: <a href=...>, allows https:/mailto:/#.
-  for (const scheme of ["javascript:alert(1)", "data:text/html,<script>", "vbscript:x", "file:///etc/passwd"]) {
+  for (const scheme of [
+    "javascript:alert(1)",
+    "data:text/html,<script>",
+    "vbscript:x",
+    "file:///etc/passwd",
+  ]) {
     const html = renderMarkdown(`$\\href{${scheme}}{click}$`);
     assert.ok(
-      !/<a\b[^>]*href\s*=\s*["']?\s*(?:javascript|data|vbscript|file):/i.test(html),
+      !/<a\b[^>]*href\s*=\s*["']?\s*(?:javascript|data|vbscript|file):/i.test(
+        html,
+      ),
       `KaTeX emitted unsafe link for ${scheme}: ${html}`,
     );
   }
@@ -210,7 +225,9 @@ test("F35 / Bugs #5, #6, #17: buildActionCallDigest handles cycles/BigInt/Date/R
       ),
       (obj) => {
         const keys = Object.keys(obj);
-        const reversed = Object.fromEntries(keys.reverse().map((k) => [k, obj[k]]));
+        const reversed = Object.fromEntries(
+          keys.reverse().map((k) => [k, obj[k]]),
+        );
         assert.equal(
           buildActionCallDigest("tool", obj),
           buildActionCallDigest("tool", reversed),
@@ -238,8 +255,20 @@ test("F35 / Bugs #5, #6, #17: buildActionCallDigest handles cycles/BigInt/Date/R
     buildActionCallDigest("t", new Set(["a", "b"])),
   );
   assert.equal(
-    buildActionCallDigest("t", new Map([["b", 1], ["a", 2]])),
-    buildActionCallDigest("t", new Map([["a", 2], ["b", 1]])),
+    buildActionCallDigest(
+      "t",
+      new Map([
+        ["b", 1],
+        ["a", 2],
+      ]),
+    ),
+    buildActionCallDigest(
+      "t",
+      new Map([
+        ["a", 2],
+        ["b", 1],
+      ]),
+    ),
   );
 });
 
@@ -277,31 +306,67 @@ test("F35 / Bug #17: evaluateHostAccess fails closed on empty targets, NUL bytes
 
   // Empty targets must block (never vacuously allow).
   assert.equal(
-    (await evaluateHostAccess({ toolName: "file_io", plan: plan([]), executionContext: makeCtx(["/tmp"]) })).kind,
+    (
+      await evaluateHostAccess({
+        toolName: "file_io",
+        plan: plan([]),
+        executionContext: makeCtx(["/tmp"]),
+      })
+    ).kind,
     "block",
   );
   // NUL bytes must block.
   assert.equal(
-    (await evaluateHostAccess({ toolName: "file_io", plan: plan(["/tmp/a\0b"]), executionContext: makeCtx(["/tmp"]) })).kind,
+    (
+      await evaluateHostAccess({
+        toolName: "file_io",
+        plan: plan(["/tmp/a\0b"]),
+        executionContext: makeCtx(["/tmp"]),
+      })
+    ).kind,
     "block",
   );
   // Root directory grant must include '/etc/hosts' without double-slash miss.
   assert.equal(
-    (await evaluateHostAccess({ toolName: "file_io", plan: plan(["/etc/hosts"]), executionContext: makeCtx(["/"]) })).kind,
+    (
+      await evaluateHostAccess({
+        toolName: "file_io",
+        plan: plan(["/etc/hosts"]),
+        executionContext: makeCtx(["/"]),
+      })
+    ).kind,
     "allow",
   );
   // Sibling prefix must NOT be granted (/tmp vs /tmp2).
   assert.equal(
-    (await evaluateHostAccess({ toolName: "file_io", plan: plan(["/tmp2/secret"]), executionContext: makeCtx(["/tmp"]) })).kind,
+    (
+      await evaluateHostAccess({
+        toolName: "file_io",
+        plan: plan(["/tmp2/secret"]),
+        executionContext: makeCtx(["/tmp"]),
+      })
+    ).kind,
     "expand",
   );
   // Traversal above root or UNC share must block.
   assert.equal(
-    (await evaluateHostAccess({ toolName: "file_io", plan: plan(["/tmp/../../etc/passwd"]), executionContext: makeCtx(["/tmp"]) })).kind,
+    (
+      await evaluateHostAccess({
+        toolName: "file_io",
+        plan: plan(["/tmp/../../etc/passwd"]),
+        executionContext: makeCtx(["/tmp"]),
+      })
+    ).kind,
     "block",
   );
   assert.equal(
-    (await evaluateHostAccess({ toolName: "file_io", plan: plan(["//server/share/../../other/file"]), executionContext: makeCtx(["//server/share"]) })).kind,
+    (
+      await evaluateHostAccess({
+        toolName: "file_io",
+        plan: plan(["//server/share/../../other/file"]),
+        executionContext: makeCtx(["//server/share"]),
+      })
+    ).kind,
     "block",
   );
 });
@@ -311,12 +376,25 @@ test("F35 / Bug #6: memoryFiles rejects path traversal state names and distingui
   (globalThis as any).Zotero.DataDirectory = { dir: "/zotero/data" };
   resetMemoryStateForTests();
   try {
-    const badNames = ["", ".", "..", "../escape", "a/b", "a\\b", "foo\0bar", "a..b", "x".repeat(129)];
+    const badNames = [
+      "",
+      ".",
+      "..",
+      "../escape",
+      "a/b",
+      "a\\b",
+      "foo\0bar",
+      "a..b",
+      "x".repeat(129),
+    ];
     for (const bad of badNames) {
       assert.equal(await readMemoryState(bad), null);
       await assert.rejects(() => writeMemoryState(bad, { ok: true }));
     }
-    assert.equal(isMemoryFilePath("//zotero/data/llm-for-zotero/memory/AGENTS.md"), false);
+    assert.equal(
+      isMemoryFilePath("//zotero/data/llm-for-zotero/memory/AGENTS.md"),
+      false,
+    );
   } finally {
     resetMemoryStateForTests();
     db.close();
@@ -340,12 +418,28 @@ test("F40 / F41: shellSyntax fails closed on expansion/subshell/unterminated quo
     "| ls",
   ];
   for (const cmd of opaqueInputs) {
-    assert.equal(parseShellCommands(cmd), null, `expected fail-closed null for: ${cmd}`);
+    assert.equal(
+      parseShellCommands(cmd),
+      null,
+      `expected fail-closed null for: ${cmd}`,
+    );
     assert.equal(parseSimpleShellWords(cmd), null);
   }
-  assert.equal(isReadOnlyCommand({ words: ["ls", "-la"], redirects: [] }), true);
-  assert.equal(isReadOnlyCommand({ words: ["ls"], redirects: [{ operator: ">", target: "out.txt" }] }), false);
-  assert.equal(isReadOnlyCommand({ words: ["rm", "-rf", "/tmp/x"], redirects: [] }), false);
+  assert.equal(
+    isReadOnlyCommand({ words: ["ls", "-la"], redirects: [] }),
+    true,
+  );
+  assert.equal(
+    isReadOnlyCommand({
+      words: ["ls"],
+      redirects: [{ operator: ">", target: "out.txt" }],
+    }),
+    false,
+  );
+  assert.equal(
+    isReadOnlyCommand({ words: ["rm", "-rf", "/tmp/x"], redirects: [] }),
+    false,
+  );
 
   // Random strings with $ / ` / ( outside single quotes must return null.
   fc.assert(
@@ -363,10 +457,21 @@ test("F40 / F41: shellSyntax fails closed on expansion/subshell/unterminated quo
   // F41 authorization tampering detection vs benign HTTP Authorization header.
   assert.equal(reachesAuthorizationState("originalAgentPermissionMode"), true);
   assert.equal(reachesAuthorizationState("codexZoteroMcpBearerToken"), true);
-  assert.equal(reachesAuthorizationState("Zotero.Prefs.set('extensions.zotero.llmforzotero.foo', 1)"), true);
+  assert.equal(
+    reachesAuthorizationState(
+      "Zotero.Prefs.set('extensions.zotero.llmforzotero.foo', 1)",
+    ),
+    true,
+  );
   assert.equal(reachesAuthorizationState("const x = grantStore.get()"), true);
-  assert.equal(reachesAuthorizationState("authorizeOriginalAction(p, c)"), true);
-  assert.equal(reachesAuthorizationState("headers: { Authorization: 'Bearer token' }"), false);
+  assert.equal(
+    reachesAuthorizationState("authorizeOriginalAction(p, c)"),
+    true,
+  );
+  assert.equal(
+    reachesAuthorizationState("headers: { Authorization: 'Bearer token' }"),
+    false,
+  );
 });
 
 // F42: localDocumentPathRedaction chunk-split invariance.
@@ -399,11 +504,20 @@ test("F42: LocalDocumentPathStreamRedactor matches whole-string redaction across
           ),
           { minLength: 1, maxLength: 8 },
         ),
-        fc.array(fc.integer({ min: 1, max: 17 }), { minLength: 1, maxLength: 20 }),
+        fc.array(fc.integer({ min: 1, max: 17 }), {
+          minLength: 1,
+          maxLength: 20,
+        }),
         (parts, chunkSizes) => {
           const full = parts.join("");
-          const whole = redactRememberedLocalDocumentPathsFromTerminalText(scope, full);
-          assert.ok(!whole.includes("SecretPaper_2026.pdf"), `secret leaked in whole redaction: ${whole}`);
+          const whole = redactRememberedLocalDocumentPathsFromTerminalText(
+            scope,
+            full,
+          );
+          assert.ok(
+            !whole.includes("SecretPaper_2026.pdf"),
+            `secret leaked in whole redaction: ${whole}`,
+          );
           const redactor = new LocalDocumentPathStreamRedactor(scope);
           let streamed = "";
           let offset = 0;
@@ -411,11 +525,17 @@ test("F42: LocalDocumentPathStreamRedactor matches whole-string redaction across
           while (offset < full.length) {
             const size = chunkSizes[ci % chunkSizes.length];
             ci += 1;
-            streamed += redactor.push("stdout", full.slice(offset, offset + size));
+            streamed += redactor.push(
+              "stdout",
+              full.slice(offset, offset + size),
+            );
             offset += size;
           }
           streamed += redactor.flush("stdout");
-          assert.ok(!streamed.includes("SecretPaper_2026.pdf"), `secret leaked in stream redaction: ${streamed}`);
+          assert.ok(
+            !streamed.includes("SecretPaper_2026.pdf"),
+            `secret leaked in stream redaction: ${streamed}`,
+          );
           assert.equal(streamed, whole);
         },
       ),
@@ -439,7 +559,10 @@ test("F48: modelCapabilities rejects __proto__/constructor/prototype keys and ne
     { key: "temperature", value: 0.2 },
   ]);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
-  assert.equal(Object.prototype.hasOwnProperty.call(expanded, "__proto__"), false);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(expanded, "__proto__"),
+    false,
+  );
   assert.equal(expanded.temperature, 0.2);
 
   const rawBody = JSON.parse(
@@ -453,13 +576,18 @@ test("F48: modelCapabilities rejects __proto__/constructor/prototype keys and ne
         (sanitized as Record<string, unknown>).model === undefined),
     "unsafe __proto__ or reserved model key leaked",
   );
-  const cleanSanitized = sanitizeUserRequestBody({ model: "x", temperature: 0.5 });
-  assert.equal((cleanSanitized as Record<string, unknown> | undefined)?.model, undefined);
-
-  const patched = applyControlPatch(
-    { temperature: 0.1 },
-    { body: { top_p: 0.9 } } as any,
+  const cleanSanitized = sanitizeUserRequestBody({
+    model: "x",
+    temperature: 0.5,
+  });
+  assert.equal(
+    (cleanSanitized as Record<string, unknown> | undefined)?.model,
+    undefined,
   );
+
+  const patched = applyControlPatch({ temperature: 0.1 }, {
+    body: { top_p: 0.9 },
+  } as any);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
   assert.ok(patched !== undefined);
 
@@ -480,8 +608,15 @@ test("F48: modelCapabilities rejects __proto__/constructor/prototype keys and ne
     ),
     null,
   );
-  assert.equal(typeof inferProviderFromModelName("claude-sonnet-4-5") !== "undefined", true);
-  assert.equal(typeof inferProviderFromApiBase("https://api.openai.com/v1") !== "undefined", true);
+  assert.equal(
+    typeof inferProviderFromModelName("claude-sonnet-4-5") !== "undefined",
+    true,
+  );
+  assert.equal(
+    typeof inferProviderFromApiBase("https://api.openai.com/v1") !==
+      "undefined",
+    true,
+  );
 });
 
 // F63: webchat URL routing & relayServer query/claim/ack/release state transitions.
@@ -500,10 +635,25 @@ test("F63: webchat target classification and relayServer claim/release transitio
   try {
     const cg = getWebChatTarget("chatgpt");
     assert.ok(cg);
-    assert.equal(getWebChatTargetByUrl("https://chatgpt.com/c/abc-123")?.id, "chatgpt");
-    assert.equal(isWebChatUrlForTarget("https://chatgpt.com/c/abc-123", "chatgpt"), true);
-    assert.equal(isWebChatUrlForTarget("https://evil.example/?u=https://chatgpt.com", "chatgpt"), false);
-    assert.equal(getWebChatConversationId("https://chatgpt.com/c/abc-123", "chatgpt"), "abc-123");
+    assert.equal(
+      getWebChatTargetByUrl("https://chatgpt.com/c/abc-123")?.id,
+      "chatgpt",
+    );
+    assert.equal(
+      isWebChatUrlForTarget("https://chatgpt.com/c/abc-123", "chatgpt"),
+      true,
+    );
+    assert.equal(
+      isWebChatUrlForTarget(
+        "https://evil.example/?u=https://chatgpt.com",
+        "chatgpt",
+      ),
+      false,
+    );
+    assert.equal(
+      getWebChatConversationId("https://chatgpt.com/c/abc-123", "chatgpt"),
+      "abc-123",
+    );
 
     const q = relaySubmitQuery({ prompt: "hello", target: "chatgpt" });
     assert.equal(q.ok, true);

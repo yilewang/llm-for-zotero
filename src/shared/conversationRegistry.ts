@@ -707,7 +707,11 @@ export async function getRegisteredConversationScope(
   )) as Array<Record<string, unknown>> | undefined;
   const row = rows?.[0];
   if (!row) return null;
-  return mapRegisteredScopeRow(row, normalizedKey, getCurrentProfileSignature());
+  return mapRegisteredScopeRow(
+    row,
+    normalizedKey,
+    getCurrentProfileSignature(),
+  );
 }
 
 /** Batch-load the latest registry scope for many conversation keys (chunks of 400). */

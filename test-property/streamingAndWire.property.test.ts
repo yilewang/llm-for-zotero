@@ -4,10 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
-import {
-  isJsonRpcRequest,
-  isJsonRpcResponse,
-} from "../src/shared/acpProtocol";
+import { isJsonRpcRequest, isJsonRpcResponse } from "../src/shared/acpProtocol";
 import {
   StdioJsonRpcConnection,
   type StdioJsonRpcChild,
@@ -69,8 +66,14 @@ function sliceBySizes(text: string, sizes: number[]): string[] {
 test("F07: StdioJsonRpcConnection reassembles responses across arbitrary newline chunk splits and ACP guards classify disjointly", async () => {
   await fc.assert(
     fc.asyncProperty(
-      fc.array(fc.integer({ min: 1, max: 11 }), { minLength: 1, maxLength: 16 }),
-      fc.string({ unit: fc.constantFrom("a", "b", " ", "1", "中"), maxLength: 24 }),
+      fc.array(fc.integer({ min: 1, max: 11 }), {
+        minLength: 1,
+        maxLength: 16,
+      }),
+      fc.string({
+        unit: fc.constantFrom("a", "b", " ", "1", "中"),
+        maxLength: 24,
+      }),
       async (chunkSizes, payloadText) => {
         const outQueue: string[] = [];
         let waitingResolve: ((val: string) => void) | null = null;
@@ -88,7 +91,12 @@ test("F07: StdioJsonRpcConnection reassembles responses across arbitrary newline
           stdin: {
             async write(data: string) {
               const parsed = JSON.parse(data.trim());
-              const reply = JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: { echo: payloadText } }) + "\n";
+              const reply =
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: parsed.id,
+                  result: { echo: payloadText },
+                }) + "\n";
               for (const part of sliceBySizes(reply, chunkSizes)) pushOut(part);
             },
             async close() {},
@@ -121,7 +129,11 @@ test("F07: StdioJsonRpcConnection reassembles responses across arbitrary newline
           onIncoming: () => undefined,
         } as any);
         conn.start();
-        const res = (await conn.sendRequest("ping", { ok: true }, { timeoutMs: 5_000 })) as { echo: string };
+        const res = (await conn.sendRequest(
+          "ping",
+          { ok: true },
+          { timeoutMs: 5_000 },
+        )) as { echo: string };
         assert.equal(res.echo, payloadText);
         closed = true;
         pushOut("");
@@ -133,17 +145,36 @@ test("F07: StdioJsonRpcConnection reassembles responses across arbitrary newline
 
   // ACP type guards are mutually exclusive between requests and responses.
   assert.equal(isJsonRpcRequest({ jsonrpc: "2.0", id: 1, method: "x" }), true);
-  assert.equal(isJsonRpcResponse({ jsonrpc: "2.0", id: 1, method: "x" }), false);
-  assert.equal(isJsonRpcResponse({ jsonrpc: "2.0", id: 1, result: null }), true);
-  assert.equal(isJsonRpcRequest({ jsonrpc: "2.0", id: 1, result: null }), false);
+  assert.equal(
+    isJsonRpcResponse({ jsonrpc: "2.0", id: 1, method: "x" }),
+    false,
+  );
+  assert.equal(
+    isJsonRpcResponse({ jsonrpc: "2.0", id: 1, result: null }),
+    true,
+  );
+  assert.equal(
+    isJsonRpcRequest({ jsonrpc: "2.0", id: 1, result: null }),
+    false,
+  );
 });
 
 // F08: Responses SSE stream chunk-split invariance & reasoning replay hygiene.
 test("F08: parseResponsesStepStream is invariant to arbitrary SSE chunk splits and strips trailing bare reasoning items", async () => {
   await fc.assert(
     fc.asyncProperty(
-      fc.array(fc.string({ unit: fc.constantFrom("a", "b", "c", " ", "."), minLength: 1, maxLength: 12 }), { minLength: 1, maxLength: 6 }),
-      fc.array(fc.integer({ min: 1, max: 19 }), { minLength: 1, maxLength: 16 }),
+      fc.array(
+        fc.string({
+          unit: fc.constantFrom("a", "b", "c", " ", "."),
+          minLength: 1,
+          maxLength: 12,
+        }),
+        { minLength: 1, maxLength: 6 },
+      ),
+      fc.array(fc.integer({ min: 1, max: 19 }), {
+        minLength: 1,
+        maxLength: 16,
+      }),
       async (deltas, chunkSizes) => {
         const sse =
           deltas
@@ -165,20 +196,36 @@ test("F08: parseResponsesStepStream is invariant to arbitrary SSE chunk splits a
 
   const items = [
     { type: "reasoning", id: "r1", summary: [] },
-    { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] },
+    {
+      type: "message",
+      role: "assistant",
+      content: [{ type: "output_text", text: "ok" }],
+    },
     { type: "reasoning", id: "r2", summary: [] },
   ] as any[];
-  const trimmed = withoutTrailingReasoningItems(items) as Array<{ type: string }>;
+  const trimmed = withoutTrailingReasoningItems(items) as Array<{
+    type: string;
+  }>;
   assert.equal(trimmed.length, 2);
   assert.equal(trimmed[trimmed.length - 1].type, "message");
   assert.ok(
     Array.isArray(
-      replayableResponsesOutputItems({ text: "ok", toolCalls: [], outputItems: items }),
+      replayableResponsesOutputItems({
+        text: "ok",
+        toolCalls: [],
+        outputItems: items,
+      }),
     ),
   );
   const norm = normalizeResponsesStepFromPayload({
     id: "r",
-    output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "hi" }] }],
+    output: [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "hi" }],
+      },
+    ],
   } as any);
   assert.equal(norm.text, "hi");
 });
@@ -187,15 +234,35 @@ test("F08: parseResponsesStepStream is invariant to arbitrary SSE chunk splits a
 test("F09: parseOllamaChatCompletionStream preserves concatenated content across arbitrary NDJSON chunk splits", async () => {
   await fc.assert(
     fc.asyncProperty(
-      fc.array(fc.string({ unit: fc.constantFrom("x", "y", " ", "1", "α"), minLength: 1, maxLength: 10 }), { minLength: 1, maxLength: 6 }),
-      fc.array(fc.integer({ min: 1, max: 13 }), { minLength: 1, maxLength: 16 }),
+      fc.array(
+        fc.string({
+          unit: fc.constantFrom("x", "y", " ", "1", "α"),
+          minLength: 1,
+          maxLength: 10,
+        }),
+        { minLength: 1, maxLength: 6 },
+      ),
+      fc.array(fc.integer({ min: 1, max: 13 }), {
+        minLength: 1,
+        maxLength: 16,
+      }),
       async (parts, chunkSizes) => {
         const ndjson =
           parts
-            .map((p) => JSON.stringify({ message: { role: "assistant", content: p }, done: false }))
+            .map((p) =>
+              JSON.stringify({
+                message: { role: "assistant", content: p },
+                done: false,
+              }),
+            )
             .join("\n") +
           "\n" +
-          JSON.stringify({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: 10, eval_count: 5 }) +
+          JSON.stringify({
+            message: { role: "assistant", content: "" },
+            done: true,
+            prompt_eval_count: 10,
+            eval_count: 5,
+          }) +
           "\n";
         const parsed = await parseOllamaChatCompletionStream(
           makeReadableStream(sliceBySizes(ndjson, chunkSizes)),
@@ -258,7 +325,12 @@ test("F11: parseToolCallArguments is total; encodeBytesBase64 round-trips; group
     runs(200),
   );
   const grouped = groupToolContinuationMessages([
-    { role: "tool", toolCallId: "c1", toolName: "search", content: "ok" } as any,
+    {
+      role: "tool",
+      toolCallId: "c1",
+      toolName: "search",
+      content: "ok",
+    } as any,
     { role: "user", content: "next" } as any,
   ]);
   assert.equal(grouped.toolMessages.length, 1);
@@ -267,7 +339,9 @@ test("F11: parseToolCallArguments is total; encodeBytesBase64 round-trips; group
     { role: "system", content: "sys" } as any,
     { role: "user", content: "hi" } as any,
   ]);
-  assert.ok(Array.isArray(part.systemTexts) && part.conversationMessages.length >= 1);
+  assert.ok(
+    Array.isArray(part.systemTexts) && part.conversationMessages.length >= 1,
+  );
 });
 
 // F12: Multipart header injection sanitization & boundary framing.
@@ -278,12 +352,14 @@ test("F12: toSafeMultipartToken strips CR/LF/quotes and buildManualMultipartBody
       fc.string({ maxLength: 60 }),
       (rawName, value) => {
         const token = toSafeMultipartToken(rawName, "field");
-        assert.ok(!/[\r\n"\\]/.test(token), `unsafe token: ${JSON.stringify(token)}`);
-        assert.ok(token.length > 0);
-        const built = buildManualMultipartBody(
-          [{ name: rawName, value }],
-          { boundaryPrefix: "lfzProp" },
+        assert.ok(
+          !/[\r\n"\\]/.test(token),
+          `unsafe token: ${JSON.stringify(token)}`,
         );
+        assert.ok(token.length > 0);
+        const built = buildManualMultipartBody([{ name: rawName, value }], {
+          boundaryPrefix: "lfzProp",
+        });
         const bodyText = new TextDecoder().decode(built.body);
         const match = built.contentType.match(/boundary=([^\s;]+)/);
         assert.ok(match && match[1]);
@@ -314,7 +390,8 @@ test("F13: parseRetryAfterMs handles delta-seconds, HTTP-dates, and garbage safe
     const failure = classifyConnectionFailure({
       host: "api.example.com",
       status,
-      securityErrorName: status === 0x805a1ff3 ? "SEC_ERROR_UNKNOWN_ISSUER" : null,
+      securityErrorName:
+        status === 0x805a1ff3 ? "SEC_ERROR_UNKNOWN_ISSUER" : null,
     });
     assert.ok(failure === null || typeof failure.kind === "string");
   }

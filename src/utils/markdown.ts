@@ -422,7 +422,10 @@ function restoreEscapedSafeRawHtmlTags(
   if (!text.includes("&lt;") || !text.includes("&gt;")) {
     return text;
   }
-  if (!/&lt;\s*\/?\s*[a-z][a-z0-9-]*[^&]*?&gt;/i.test(text) && !/&lt;\s*\/?\s*[a-z][a-z0-9-]*[\s\S]{0,2000}?&gt;/i.test(text)) {
+  if (
+    !/&lt;\s*\/?\s*[a-z][a-z0-9-]*[^&]*?&gt;/i.test(text) &&
+    !/&lt;\s*\/?\s*[a-z][a-z0-9-]*[\s\S]{0,2000}?&gt;/i.test(text)
+  ) {
     return text;
   }
 
@@ -659,7 +662,10 @@ function hasUnsafeSvgUrl(svg: string): boolean {
       attrName === "src" || attrName === "href" || attrName.endsWith(":href");
     if (isUrlAttr) {
       if (!rawValue.startsWith("#")) return true;
-    } else if (/(?:javascript|vbscript|data)\s*:/i.test(rawValue) || /&#(?:x0*6a|0*106)/i.test(rawValue)) {
+    } else if (
+      /(?:javascript|vbscript|data)\s*:/i.test(rawValue) ||
+      /&#(?:x0*6a|0*106)/i.test(rawValue)
+    ) {
       return true;
     }
   }
@@ -697,7 +703,8 @@ export function buildSafeSvgMarkup(
   const openTagEnd = findOpeningSvgTagEnd(svg);
   if (openTagEnd < 0) return null;
   const openingTag = svg.slice(0, openTagEnd);
-  const isSelfClosingRoot = openingTag.endsWith("/>") && openTagEnd === svg.length;
+  const isSelfClosingRoot =
+    openingTag.endsWith("/>") && openTagEnd === svg.length;
   if (!isSelfClosingRoot && !/<\/svg\s*>$/i.test(svg)) return null;
 
   const unsafePatterns = [
@@ -2406,8 +2413,7 @@ function matchLocalImageWithSpaces(src: string): {
     }
   }
   if (href.includes('"')) return null;
-  const isLocal =
-    href.startsWith("/") || /^[A-Za-z]:[\\/]/.test(href);
+  const isLocal = href.startsWith("/") || /^[A-Za-z]:[\\/]/.test(href);
   if (!isLocal || !/\s/.test(href)) return null;
   return {
     raw: src.slice(0, closeParen + 1),

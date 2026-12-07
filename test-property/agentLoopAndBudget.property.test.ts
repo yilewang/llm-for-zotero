@@ -100,7 +100,14 @@ test("F32 / F34: outcomes ledger tracks open vs marked targets and SteeringInbox
   } as any;
   const declared = declareOutcomes(
     baseCheckpoint,
-    [{ taskId: "p1", description: "Read paper 1", effect: "read", targets: ["item:1"] } as any],
+    [
+      {
+        taskId: "p1",
+        description: "Read paper 1",
+        effect: "read",
+        targets: ["item:1"],
+      } as any,
+    ],
     100,
   );
   assert.ok(Array.isArray(declared.tasks));
@@ -137,7 +144,9 @@ test("F36: toolArgumentDiagnostics detects malformed names/diagnostics and searc
   fc.assert(
     fc.property(fc.anything({ maxDepth: 2 }), (raw) => {
       const parsed = parseSearchCondition(raw as any);
-      assert.ok(parsed === null || parsed === undefined || typeof parsed === "object");
+      assert.ok(
+        parsed === null || parsed === undefined || typeof parsed === "object",
+      );
     }),
     runs(100),
   );
@@ -145,7 +154,9 @@ test("F36: toolArgumentDiagnostics detects malformed names/diagnostics and searc
 
 // F37 + Bug #41: promptBudget respects small maxTokens (< 30) & transcriptCompactor preserves durability.
 test("F37 / Bug #41: promptBudget enforces limits without spurious truncation and transcriptCompactor is total", () => {
-  const limits = resolveAgentPromptBudgetLimits({ contextWindow: 16_000 } as any);
+  const limits = resolveAgentPromptBudgetLimits({
+    contextWindow: 16_000,
+  } as any);
   assert.ok(limits.softLimitTokens > 0);
   const res = enforceAgentPromptBudget({
     systemPrompt: "You are a helpful assistant.",
@@ -175,7 +186,10 @@ test("F38 / F39: evidence refs expand cleanly; answerSegments/draftValidation/mo
   );
   assert.equal(hasRuntimeHistory(hist), false);
   assert.equal(isSubstantiveAnswerText(""), false);
-  assert.equal(withoutLeadingRepeat("Hello world next", "Hello world").trim(), "next");
+  assert.equal(
+    withoutLeadingRepeat("Hello world next", "Hello world").trim(),
+    "next",
+  );
 
   assert.equal(normalizeHeading("1. Methods "), normalizeHeading("1. methods"));
   const md = "# Intro\nText.\n\n## Methods\nDetails.\n\n## References\n[1] A.";
@@ -215,7 +229,10 @@ test("F49 / Bugs #24, #25: sliceTextToTokenBudget never creates lone surrogates 
   fc.assert(
     fc.property(
       emojiArb,
-      fc.oneof(fc.double({ min: -5, max: 60, noNaN: true }), fc.integer({ min: 0, max: 40 })),
+      fc.oneof(
+        fc.double({ min: -5, max: 60, noNaN: true }),
+        fc.integer({ min: 0, max: 40 }),
+      ),
       (text, maxTokens) => {
         const sliced = sliceTextToTokenBudget(text, maxTokens);
         assert.equal(
@@ -226,7 +243,10 @@ test("F49 / Bugs #24, #25: sliceTextToTokenBudget never creates lone surrogates 
         if (maxTokens <= 0) {
           assert.equal(sliced, "");
         } else if (sliced.length > 0) {
-          assert.ok(estimateTextTokens(sliced) <= Math.floor(maxTokens) || sliced.length === 0);
+          assert.ok(
+            estimateTextTokens(sliced) <= Math.floor(maxTokens) ||
+              sliced.length === 0,
+          );
         }
       },
     ),
@@ -280,12 +300,19 @@ test("F50 / Bugs #23, #47: positiveIntOrNull rejects bools/arrays/fractions/unsa
   }
   assert.equal(positiveIntOrNull(42), 42);
   assert.equal(positiveIntOrNull("42"), 42);
-  assert.equal(positiveIntOrNull(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+  assert.equal(
+    positiveIntOrNull(Number.MAX_SAFE_INTEGER),
+    Number.MAX_SAFE_INTEGER,
+  );
 
   // Bug #47: TTLMap with stored `undefined`, LRU refresh on `set`, and NaN bounds.
   const m = new TTLMap<string, number | undefined>(10_000, 2);
   m.set("u", undefined);
-  assert.equal(m.has("u"), true, "TTLMap.has must return true for stored undefined");
+  assert.equal(
+    m.has("u"),
+    true,
+    "TTLMap.has must return true for stored undefined",
+  );
   assert.equal(m.get("u"), undefined);
   m.set("a", 1);
   m.set("u", undefined); // refreshes insertion order so "a" is now oldest
@@ -300,7 +327,11 @@ test("F50 / Bugs #23, #47: positiveIntOrNull rejects bools/arrays/fractions/unsa
 
   // fnv1a32 determinism, safeJsonStringify escapes U+2028/U+2029 line separators, sanitizeText removes control chars.
   const lineSepJson = safeJsonStringify({ s: "a\u2028b\u2029c" });
-  assert.ok(lineSepJson && !lineSepJson.includes("\u2028") && !lineSepJson.includes("\u2029"));
+  assert.ok(
+    lineSepJson &&
+      !lineSepJson.includes("\u2028") &&
+      !lineSepJson.includes("\u2029"),
+  );
   assert.deepEqual(JSON.parse(lineSepJson), { s: "a\u2028b\u2029c" });
   fc.assert(
     fc.property(fc.string({ maxLength: 100 }), (s) => {
