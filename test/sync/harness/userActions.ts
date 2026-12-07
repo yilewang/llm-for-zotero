@@ -193,6 +193,50 @@ export async function forkAt(args: {
   return (await storedMessages(target)).map((message) => message.text);
 }
 
+/**
+ * Writes a skill folder here, each file with the change time given (ms),
+ * as an editor saving it then would. Returns nothing.
+ */
+export async function writeSkill(args: {
+  name: string;
+  files: Record<string, { text: string; at: number }>;
+}): Promise<void> {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const { getUserSkillsDir } =
+    await import("../../../src/agent/skills/userSkills");
+  const folder = nodePath.join(getUserSkillsDir(), args.name);
+  for (const [relative, file] of Object.entries(args.files)) {
+    const path = nodePath.join(folder, ...relative.split("/"));
+    fs.mkdirSync(nodePath.dirname(path), { recursive: true });
+    fs.writeFileSync(path, file.text);
+    fs.utimesSync(path, file.at / 1000, file.at / 1000);
+  }
+}
+
+/** The text of one file of a skill folder here, or null. */
+export async function readSkill(args: {
+  name: string;
+  file: string;
+}): Promise<string | null> {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const { getUserSkillsDir } =
+    await import("../../../src/agent/skills/userSkills");
+  const path = nodePath.join(getUserSkillsDir(), args.name, args.file);
+  return fs.existsSync(path) ? fs.readFileSync(path, "utf8") : null;
+}
+
+/** When sync dates each skill folder here (its readLocal change time). */
+export async function skillChangedAt(): Promise<Record<string, number>> {
+  const { skillsSyncSection } =
+    await import("../../../src/agent/skills/skillSync");
+  const snapshot = await skillsSyncSection.readLocal({} as never);
+  const out: Record<string, number> = {};
+  for (const [id, item] of snapshot.items) out[id] = item.changedAt ?? 0;
+  return out;
+}
+
 /** Bytes that do not compress, made from a seed text (the same every run). */
 export function pictureBytes(seed: string, size: number): Buffer {
   const out = Buffer.alloc(size);
