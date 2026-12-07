@@ -1,9 +1,10 @@
 /**
  * The Zotero side of multi-device sync: the plugin's one collection in My
- * Library and one stored-file attachment per computer.
+ * Library, one data file (a stored-file attachment) per computer, and the
+ * chat pictures, each its own attachment under a parent item per computer.
  *
  * This module only ever creates, rewrites, trashes-back (restores) or reads
- * the plugin's own sync attachments and creates its own collection. It never
+ * the plugin's own sync items and creates its own collection. It never
  * erases an item and never touches any other item or a group library.
  *
  * Writing follows the file-sync tests (tmp/sync-design, T2b): rewrite the
@@ -13,41 +14,52 @@
 import { ensureDir, getIOUtils } from "../../utils/geckoFs";
 
 export const SYNC_COLLECTION_NAME = "LLM for Zotero sync";
+
+const SYNC_ATTACHMENT_TITLE_PREFIX = "[LLM for Zotero] Sync data – ";
 /**
- * Each computer has up to two files: "data" (chats, skills, memory,
- * settings) and "files" (the pictures and files of chats), so a chat edit
- * does not upload every picture again.
+ * The pictures file of the first format 2 builds, one per computer. No
+ * longer read; this computer trashes its own once its pictures are items.
  */
-export type SyncFilePart = "data" | "files";
+const LEGACY_FILES_TITLE_PREFIX = "[LLM for Zotero] Sync files – ";
+const CHAT_PICTURE_TITLE_PREFIX = "[LLM for Zotero] Chat file ";
+const CHAT_PICTURES_PARENT_TITLE_PREFIX = "[LLM for Zotero] Chat files – ";
 
-export const SYNC_FILE_PARTS: readonly SyncFilePart[] = ["data", "files"];
-
-const SYNC_TITLE_COMMON_PREFIX = "[LLM for Zotero] Sync ";
-const SYNC_ATTACHMENT_TITLE_PREFIXES: Record<SyncFilePart, string> = {
-  data: "[LLM for Zotero] Sync data – ",
-  files: "[LLM for Zotero] Sync files – ",
-};
-
-export function syncAttachmentTitle(
-  computerName: string,
-  part: SyncFilePart = "data",
-): string {
-  return `${SYNC_ATTACHMENT_TITLE_PREFIXES[part]}${computerName}`;
+export function syncAttachmentTitle(computerName: string): string {
+  return `${SYNC_ATTACHMENT_TITLE_PREFIX}${computerName}`;
 }
 
 export function isSyncAttachmentTitle(title: string): boolean {
-  return SYNC_FILE_PARTS.some((part) =>
-    title.startsWith(SYNC_ATTACHMENT_TITLE_PREFIXES[part]),
-  );
+  return title.startsWith(SYNC_ATTACHMENT_TITLE_PREFIX);
 }
 
-/** The computer name in one of our titles. */
+export function isLegacyFilesTitle(title: string): boolean {
+  return title.startsWith(LEGACY_FILES_TITLE_PREFIX);
+}
+
+/** The computer name in a data file's title. */
 export function computerNameFromSyncTitle(title: string): string {
-  for (const part of SYNC_FILE_PARTS) {
-    const prefix = SYNC_ATTACHMENT_TITLE_PREFIXES[part];
-    if (title.startsWith(prefix)) return title.slice(prefix.length);
-  }
-  return title;
+  return title.startsWith(SYNC_ATTACHMENT_TITLE_PREFIX)
+    ? title.slice(SYNC_ATTACHMENT_TITLE_PREFIX.length)
+    : title;
+}
+
+/**
+ * A chat picture's title: the full content hash, which Zotero never
+ * changes (it may rename the file, never the title).
+ */
+export function chatPictureTitle(hash: string): string {
+  return `${CHAT_PICTURE_TITLE_PREFIX}${hash}`;
+}
+
+/** The content hash in a chat picture's title, or "". */
+export function hashFromChatPictureTitle(title: string): string {
+  if (!title.startsWith(CHAT_PICTURE_TITLE_PREFIX)) return "";
+  const hash = title.slice(CHAT_PICTURE_TITLE_PREFIX.length);
+  return /^[a-f0-9]{64}$/.test(hash) ? hash : "";
+}
+
+export function chatPicturesParentTitle(computerName: string): string {
+  return `${CHAT_PICTURES_PARENT_TITLE_PREFIX}${computerName}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +146,21 @@ export function getSyncItemByKey(key: string): Zotero.Item | null {
 }
 
 /**
+ * This computer's pictures parent by its saved key, trashed or not; null
+ * when it is gone or is not one of ours.
+ */
+export function getChatPicturesParent(key: string): Zotero.Item | null {
+  if (!key) return null;
+  const item = Zotero.Items.getByLibraryAndKey(userLibraryID(), key);
+  if (!item || !item.isRegularItem()) return null;
+  return String(item.getField("title") || "").startsWith(
+    CHAT_PICTURES_PARENT_TITLE_PREFIX,
+  )
+    ? (item as Zotero.Item)
+    : null;
+}
+
+/**
  * The plugin's collection: the one whose key it saved, else the one other
  * computers' sync files are in, else one with its name. Found by saved key
  * first, so a renamed or moved collection still counts. A new collection is
@@ -187,7 +214,6 @@ export async function createSyncItem(
   tempPath: string,
   title: string,
   collection: Zotero.Collection,
-  part: SyncFilePart = "data",
 ): Promise<Zotero.Item> {
   // `moveFile` and `saveOptions` are real options of Zotero's importFromFile
   // that its type definitions leave out.
@@ -198,8 +224,7 @@ export async function createSyncItem(
       libraryID: userLibraryID(),
       collections: [collection.id],
       title,
-      fileBaseName:
-        part === "data" ? "llm-for-zotero-sync" : "llm-for-zotero-sync-files",
+      fileBaseName: "llm-for-zotero-sync",
       contentType: "application/zip",
       // Zotero copies an imported file with a synchronous copy that holds
       // the main thread (about 0.65 s for a 190 MB file); moving the temp
@@ -274,11 +299,11 @@ export async function trashSyncItem(item: Zotero.Item): Promise<void> {
   await item.saveTx();
 }
 
-/** Every sync attachment in My Library that is not in the trash. */
+/** Every computer's data file in My Library that is not in the trash. */
 export async function listSyncItems(): Promise<Zotero.Item[]> {
   const search = new Zotero.Search({ libraryID: userLibraryID() });
   search.addCondition("itemType", "is", "attachment");
-  search.addCondition("title", "beginsWith", SYNC_TITLE_COMMON_PREFIX);
+  search.addCondition("title", "beginsWith", SYNC_ATTACHMENT_TITLE_PREFIX);
   const ids = (await search.search()) as number[];
   const items = (await Zotero.Items.getAsync(ids)) as Zotero.Item[];
   return items.filter(
@@ -315,5 +340,93 @@ export function syncItemWaitsForUpload(item: Zotero.Item): boolean {
   return (
     state === local.SYNC_STATE_TO_UPLOAD ||
     state === local.SYNC_STATE_FORCE_UPLOAD
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Chat pictures
+// ---------------------------------------------------------------------------
+
+/** Makes this computer's pictures parent in the collection. */
+export async function createChatPicturesParent(
+  title: string,
+  collection: Zotero.Collection,
+): Promise<Zotero.Item> {
+  const item = new Zotero.Item("document");
+  item.libraryID = userLibraryID();
+  item.setField("title", title);
+  item.setCollections([collection.id]);
+  // `skipSelect` is a real save option its type definitions leave out.
+  await item.saveTx({ skipSelect: true } as Parameters<
+    Zotero.Item["saveTx"]
+  >[0]);
+  return item;
+}
+
+/**
+ * Makes a picture a child of this computer's parent from the file at
+ * `tempPath`, named `<hash>.<ext>` (Zotero keeps the name and extension),
+ * which is moved into Zotero's storage.
+ */
+export async function importChatPicture(
+  tempPath: string,
+  hash: string,
+  mime: string,
+  parent: Zotero.Item,
+): Promise<Zotero.Item> {
+  type ImportOptions = Parameters<typeof Zotero.Attachments.importFromFile>[0];
+  try {
+    const item = await Zotero.Attachments.importFromFile({
+      file: tempPath,
+      libraryID: userLibraryID(),
+      parentItemID: parent.id,
+      title: chatPictureTitle(hash),
+      fileBaseName: hash,
+      contentType: mime,
+      // As createSyncItem: a rename, not a copy, and no selection change.
+      moveFile: true,
+      saveOptions: { skipSelect: true },
+    } as ImportOptions);
+    return item as Zotero.Item;
+  } finally {
+    await getIOUtils()
+      ?.remove?.(tempPath, { ignoreAbsent: true })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Every chat picture in My Library that is not in the trash, and this
+ * computer's own in the trash too (the children of its parent).
+ */
+export async function listChatPictureItems(
+  parent: Zotero.Item | null,
+): Promise<Zotero.Item[]> {
+  const search = new Zotero.Search({ libraryID: userLibraryID() });
+  search.addCondition("itemType", "is", "attachment");
+  search.addCondition("title", "beginsWith", CHAT_PICTURE_TITLE_PREFIX);
+  const ids = new Set((await search.search()) as number[]);
+  for (const id of parent?.getAttachments(true) || []) ids.add(id);
+  const items = (await Zotero.Items.getAsync([...ids])) as Zotero.Item[];
+  return items.filter(
+    (item) =>
+      item.isAttachment() &&
+      Boolean(hashFromChatPictureTitle(String(item.getField("title") || ""))),
+  );
+}
+
+/** Asks Zotero to fetch one chat picture's file ("as needed" mode). */
+export async function downloadChatPictureFile(
+  item: Zotero.Item,
+): Promise<void> {
+  if (!hashFromChatPictureTitle(String(item.getField("title") || ""))) return;
+  await Zotero.Sync.Runner.downloadFile(item);
+}
+
+/** The library's version: it changes whenever Zotero sync brings changes. */
+export function userLibraryVersion(): number {
+  return Number(
+    (Zotero.Libraries.userLibrary as { libraryVersion?: number })
+      .libraryVersion || 0,
   );
 }
