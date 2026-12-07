@@ -263,6 +263,39 @@ describe("sync answer figures", function () {
   );
 
   scenario(
+    "F4b2. without a crop hash, this computer's own crop of the figure stands in only for the same region",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { B } = world.computers;
+      await figureAnswerOnA(world, {
+        cropHash: "",
+        answers: ["left: [[figure:F_0fig3]]", "right: [[figure:F_0fig3]]"],
+        lefts: [40, 300],
+      });
+      await world.settle();
+      // B's own run cut the figure at the left region.
+      const same = await B.call<
+        { state: string; hash: string; cuts: number }[]
+      >("noteFigures", {
+        text: "left: [[figure:F_0fig3]]",
+        reset: true,
+        localLeft: 40,
+      });
+      assert.equal(same[0].state, "ready");
+      assert.equal(same[0].cuts, 0, "the same region uses B's own crop");
+      const other = await B.call<
+        { state: string; hash: string; cuts: number }[]
+      >("noteFigures", {
+        text: "right: [[figure:F_0fig3]]",
+        localLeft: 40,
+      });
+      assert.equal(other[0].state, "ready");
+      assert.equal(other[0].cuts, 1, "another region is cut from the PDF");
+      assert.notEqual(other[0].hash, same[0].hash);
+    },
+  );
+
+  scenario(
     "F4c. a new cut stays when every older cut is still shown and the cuts are over their limit",
     { computers: ["A"] },
     async (world) => {

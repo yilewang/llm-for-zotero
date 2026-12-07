@@ -457,6 +457,11 @@ export async function showFigures(args: {
 export async function noteFigures(args: {
   text: string;
   reset?: boolean;
+  /**
+   * This computer's own run cut the figure too, at this left edge of the
+   * answer's region (the conversation's figure, from its trace).
+   */
+  localLeft?: number;
 }): Promise<{ state: string; hash: string; cuts: number }[]> {
   const fs = await import("node:fs");
   const resolver =
@@ -477,9 +482,30 @@ export async function noteFigures(args: {
       if (stored.text === args.text && found?.length) message = stored as never;
     }
   }
+  const conversation = new Map();
+  const recipe = (
+    message?.figureRecipes as unknown as AnswerFigureRecipe[] | undefined
+  )?.[0];
+  if (args.localLeft !== undefined && recipe?.crop) {
+    const path = `${process.env.TMPDIR || "/tmp"}/local-crop-${process.pid}-${args.localLeft}.png`;
+    fs.writeFileSync(path, pictureBytes(`local crop ${args.localLeft}`, 1024));
+    conversation.set(recipe.figureId, {
+      figureId: recipe.figureId,
+      storedPath: path,
+      mimeType: "image/png",
+      title: recipe.label,
+      pageIndex: recipe.pageIndex,
+      paperContext: recipe.paper,
+      sourceHash: recipe.sourceHash,
+      crop: {
+        ...recipe.crop,
+        rect: { ...recipe.crop.rect, left: args.localLeft },
+      },
+    });
+  }
   const figures = await resolver.settledAnswerFiguresForMessage(
     message,
-    new Map(),
+    conversation,
   );
   return Promise.all(
     [...figures.values()].map(async (figure) => ({

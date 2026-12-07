@@ -1,5 +1,8 @@
 import { appLogger } from "../../core/logging";
-import type { AnswerFigureRecipe } from "../../shared/answerFigureRecipes";
+import type {
+  AnswerFigureRecipe,
+  FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
 import { joinLocalPath } from "../../utils/localPath";
 import {
   getAnswerFigureRenderDir,
@@ -469,6 +472,41 @@ export function resetAnswerFigureResolverForTests(
   recheckTimer = null;
 }
 
+function sameRegion(
+  a: FigureCropRegion | undefined,
+  b: FigureCropRegion,
+): boolean {
+  return Boolean(
+    a &&
+    a.rect.left === b.rect.left &&
+    a.rect.top === b.rect.top &&
+    a.rect.width === b.rect.width &&
+    a.rect.height === b.rect.height &&
+    a.pageSize.width === b.pageSize.width &&
+    a.pageSize.height === b.pageSize.height &&
+    a.dpi === b.dpi,
+  );
+}
+
+/**
+ * Whether a local figure shows what a recipe recorded: by the crop's
+ * content when the recipe has it; else by what it was cut from (the PDF's
+ * content and the page region), as far as the recipe recorded them. The
+ * figure ID names only the paper, label and page, so two answers can place
+ * one ID with different regions.
+ */
+function sameContent(local: AnswerFigure, recipe: AnswerFigureRecipe): boolean {
+  if (recipe.cropHash) return local.cropHash === recipe.cropHash;
+  if (recipe.sourceHash && local.sourceHash !== recipe.sourceHash) return false;
+  if (
+    recipe.pageIndex !== undefined &&
+    local.pageIndex !== undefined &&
+    local.pageIndex !== recipe.pageIndex
+  )
+    return false;
+  return !recipe.crop || sameRegion(local.crop, recipe.crop);
+}
+
 /**
  * The figures one message can place: the conversation's own (the runs this
  * computer has traces of), except where the message recorded a recipe. A
@@ -490,10 +528,7 @@ export function answerFiguresForMessage(
       Number(local?.paperContext?.contextItemId) ===
       Number(recipe.paper?.contextItemId);
     const sameCrop =
-      local &&
-      !local.unresolved &&
-      samePaper &&
-      (!recipe.cropHash || local.cropHash === recipe.cropHash);
+      local && !local.unresolved && samePaper && sameContent(local, recipe);
     if (!sameCrop) {
       figures.set(recipe.figureId, resolveAnswerFigureRecipe(recipe));
     }
