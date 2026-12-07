@@ -449,6 +449,49 @@ export async function showFigures(args: {
   throw new Error("figures never settled");
 }
 
+/**
+ * The figures the stored answer with this text places, asked for once and
+ * awaited, as saving the answer to a note or copying it does: on a computer
+ * that never showed the answer, nothing has looked for them yet.
+ */
+export async function noteFigures(args: {
+  text: string;
+  reset?: boolean;
+}): Promise<{ state: string; hash: string; cuts: number }[]> {
+  const fs = await import("node:fs");
+  const resolver =
+    await import("../../../src/agent/figures/answerFigureResolver");
+  if (args.reset) {
+    regionCuts = 0;
+    resolver.resetAnswerFigureResolverForTests(async (params) => {
+      regionCuts++;
+      return {
+        bytes: pictureBytes(JSON.stringify(params.crop), 1024),
+      } as never;
+    });
+  }
+  let message: { figureRecipes?: never[] } | null = null;
+  for (const chat of await listChats()) {
+    for (const stored of await storedMessages(chat.key)) {
+      const found = (stored as { figureRecipes?: never[] }).figureRecipes;
+      if (stored.text === args.text && found?.length) message = stored as never;
+    }
+  }
+  const figures = await resolver.settledAnswerFiguresForMessage(
+    message,
+    new Map(),
+  );
+  return Promise.all(
+    [...figures.values()].map(async (figure) => ({
+      state: figure.unresolved || "ready",
+      hash: figure.storedPath
+        ? await sha256Of(fs.readFileSync(figure.storedPath))
+        : "",
+      cuts: regionCuts,
+    })),
+  );
+}
+
 /** Bytes that do not compress, made from a seed text (the same every run). */
 export function pictureBytes(seed: string, size: number): Buffer {
   const out = Buffer.alloc(size);

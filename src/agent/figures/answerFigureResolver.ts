@@ -60,12 +60,23 @@ const STILL_SHOWN_MS = 5 * 60_000;
 const MAX_ENTRIES = 500;
 /** Cut figures kept on disk; the oldest go first. */
 const MAX_RENDERED_FILES = 300;
+/**
+ * How long saving or copying an answer waits for its figures: cutting a
+ * region is a few seconds at most; past this a figure leaves its caption.
+ */
+const SETTLE_WAIT_MS = 15_000;
 
 let cutRegion: typeof cropPdfFigureRegion = cropPdfFigureRegion;
 
 const entries = new Map<string, Entry>();
 const queue: string[] = [];
 let working = false;
+/** The figure being worked on now. */
+let workingKey: string | null = null;
+/** Who waits for a figure to be worked on (settleAnswerFigures). */
+const waiters = new Map<string, Array<() => void>>();
+/** The entry each figure handed out stands for. */
+const figureKeys = new WeakMap<AnswerFigure, string>();
 let recheckTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 
@@ -159,7 +170,74 @@ export function resolveAnswerFigureRecipe(
     entries.delete(oldest);
   }
   if (look) enqueue(key);
-  return figureFrom(recipe, entry.settled);
+  const figure = figureFrom(recipe, entry.settled);
+  figureKeys.set(figure, key);
+  return figure;
+}
+
+function wake(key: string): void {
+  const waiting = waiters.get(key);
+  if (!waiting) return;
+  waiters.delete(key);
+  for (const resolve of waiting) resolve();
+}
+
+function workedOn(key: string): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const waiting = waiters.get(key) || [];
+    waiting.push(resolve);
+    waiters.set(key, waiting);
+  });
+}
+
+/**
+ * The figures of `figures` as they stand once every one of them still
+ * waiting to be worked on has been (or after `timeoutMs`). Showing an
+ * answer can draw "finding" and redraw later; text saved to a note or
+ * copied cannot, so it waits. Nothing blocks while it waits.
+ */
+export async function settleAnswerFigures(
+  figures: AnswerFigureIndex,
+  timeoutMs: number = SETTLE_WAIT_MS,
+): Promise<AnswerFigureIndex> {
+  const pending = new Set<string>();
+  for (const figure of figures.values()) {
+    const key = figureKeys.get(figure);
+    if (key && (key === workingKey || queue.includes(key))) pending.add(key);
+  }
+  if (!pending.size) return figures;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([...pending].map(workedOn)),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  const settled = new Map<string, AnswerFigure>();
+  for (const [id, figure] of figures) {
+    const key = figureKeys.get(figure);
+    const entry = key ? entries.get(key) : undefined;
+    if (!key || !entry) {
+      settled.set(id, figure);
+      continue;
+    }
+    const now = figureFrom(entry.recipe, entry.settled);
+    figureKeys.set(now, key);
+    settled.set(id, now);
+  }
+  return settled;
+}
+
+/**
+ * answerFiguresForMessage, once the figures it starts working on are
+ * done: for text that leaves the chat (a saved note, a copy).
+ */
+export function settledAnswerFiguresForMessage(
+  message: { figureRecipes?: readonly AnswerFigureRecipe[] } | null | undefined,
+  conversation: AnswerFigureIndex,
+): Promise<AnswerFigureIndex> {
+  return settleAnswerFigures(answerFiguresForMessage(message, conversation));
 }
 
 function enqueue(key: string): void {
@@ -178,7 +256,11 @@ async function drain(): Promise<void> {
   try {
     for (let key = queue.shift(); key; key = queue.shift()) {
       const entry = entries.get(key);
-      if (!entry) continue;
+      if (!entry) {
+        wake(key);
+        continue;
+      }
+      workingKey = key;
       let settled: Settled;
       try {
         settled = await settle(entry.recipe);
@@ -188,11 +270,14 @@ async function drain(): Promise<void> {
       }
       const changed = !sameState(entry.settled, settled);
       entry.settled = settled;
+      workingKey = null;
+      wake(key);
       // Each change is shown as soon as it is known, not after the queue.
       if (changed) notify();
     }
   } finally {
     working = false;
+    workingKey = null;
   }
   scheduleRecheck();
 }
@@ -378,6 +463,7 @@ export function resetAnswerFigureResolverForTests(
   cutRegion = cutter || cropPdfFigureRegion;
   entries.clear();
   queue.length = 0;
+  for (const key of [...waiters.keys()]) wake(key);
   forgetFileContentHashesForTests();
   if (recheckTimer) clearTimeout(recheckTimer);
   recheckTimer = null;

@@ -217,6 +217,26 @@ describe("sync answer figures", function () {
   );
 
   scenario(
+    "F4a. an answer saved to a note before it was ever shown gets its figure's image",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { B } = world.computers;
+      await figureAnswerOnA(world, {
+        cropHash: CROP,
+        answers: ["saved: [[figure:F_0fig3]]"],
+      });
+      await world.settle();
+      const saved = await B.call<
+        { state: string; hash: string; cuts: number }[]
+      >("noteFigures", { text: "saved: [[figure:F_0fig3]]", reset: true });
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].state, "ready");
+      assert.ok(saved[0].hash);
+      assert.equal(saved[0].cuts, 1);
+    },
+  );
+
+  scenario(
     "F4b. two answers that place one figure with different regions get each its own cut",
     { computers: ["A", "B"] },
     async (world) => {

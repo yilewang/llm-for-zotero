@@ -161,6 +161,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   addPdf: (args) => actions.addPdf(args),
   addLocalCrop: (args) => actions.addLocalCrop(args),
   showFigures: (args) => actions.showFigures(args),
+  noteFigures: (args) => actions.noteFigures(args),
   removeFile: (args) => actions.removeFile(args),
   cleanUpFiles: () => actions.cleanUpFiles(),
   pictures: () => actions.pictures(),
