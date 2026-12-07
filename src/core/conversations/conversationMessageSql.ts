@@ -102,8 +102,13 @@ function selectedColumnNames(selectColumnsSql: string): string[] {
   });
 }
 
-/** Messages per result row of buildLatestStoredMessagesQuery. */
-const MESSAGES_PER_RESULT_ROW = 500;
+/**
+ * Characters of message JSON per result row of
+ * buildLatestStoredMessagesQuery: each row is parsed in one go, so its
+ * size, not its number of messages, bounds that step (a million
+ * characters parse in a few milliseconds; 500 long answers took 30).
+ */
+const CHARS_PER_RESULT_ROW = 1024 * 1024;
 
 /**
  * The newest `LIMIT ?` messages of a conversation, oldest first. With
@@ -111,7 +116,7 @@ const MESSAGES_PER_RESULT_ROW = 500;
  * bound after the selector's parameters (storedMessageCursorParams): this is
  * how an older page is read. With `fromStart`, the first messages instead.
  *
- * Each result row is a JSON array of up to MESSAGES_PER_RESULT_ROW messages
+ * Each result row is a JSON array of about CHARS_PER_RESULT_ROW characters
  * (`rowsJson`; read them with storedMessageRows). A few values per page, not
  * one per column of every message: Zotero hands each value over as its own
  * object, and freeing those for thousands of messages held the main thread
@@ -133,22 +138,28 @@ export function buildLatestStoredMessagesQuery(params: {
     : "";
   // The inner rows carry the order columns under their own names, for the
   // ORDER BY that numbers them (the select list may rename them).
+  // A message's part: the characters of the messages before it, in
+  // CHARS_PER_RESULT_ROW steps (a longer message has a part of its own).
   return `SELECT json_group_array(json(message)) AS rowsJson
     FROM (
-      SELECT json_object('_n', place, ${fields}) AS message,
-             (place - 1) / ${MESSAGES_PER_RESULT_ROW} AS part
+      SELECT message,
+             (SUM(LENGTH(message)) OVER (ORDER BY place) - LENGTH(message))
+               / ${CHARS_PER_RESULT_ROW} AS part
       FROM (
-        SELECT *, row_number() OVER (
-          ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}
-        ) AS place
+        SELECT json_object('_n', place, ${fields}) AS message, place
         FROM (
-          SELECT ${params.selectColumnsSql}, order_at, sync_id
-          FROM ${params.tableName}
-          WHERE ${params.whereSql}${beforeSql}
-          ORDER BY ${storedMessageDisplayOrderSql({
-            direction: params.fromStart ? "asc" : "desc",
-          })}
-          LIMIT ?
+          SELECT *, row_number() OVER (
+            ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}
+          ) AS place
+          FROM (
+            SELECT ${params.selectColumnsSql}, order_at, sync_id
+            FROM ${params.tableName}
+            WHERE ${params.whereSql}${beforeSql}
+            ORDER BY ${storedMessageDisplayOrderSql({
+              direction: params.fromStart ? "asc" : "desc",
+            })}
+            LIMIT ?
+          )
         )
       )
     )

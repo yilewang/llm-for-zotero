@@ -215,16 +215,18 @@ export async function parseSyncPackage(
 
 /**
  * Records longer than this (characters of JSON) reach the main thread in
- * pieces: one JSON.parse of a chat of thousands of messages held it for
- * about 45 ms.
+ * pieces of about this size: one JSON.parse of a chat of thousands of
+ * messages held it for about 45 ms, and a quarter of a million characters
+ * parse in about a millisecond.
  */
 const RECORD_IN_PIECES_FROM = 256 * 1024;
-const ITEMS_PER_PIECE = 200;
+const PIECE_CHARS = 256 * 1024;
 
 /**
  * A large record as pieces: the record with its long lists under `data`
- * left empty (`head`), and each such list as JSON texts of up to
- * ITEMS_PER_PIECE entries, in order.
+ * left empty (`head`), and each such list as JSON texts of entries, about
+ * PIECE_CHARS each (an entry longer than that is a piece of its own), in
+ * order.
  */
 export type RecordPieces = { head: string; lists: Array<[string, string[]]> };
 
@@ -236,11 +238,22 @@ export function recordInPieces(text: string): string | RecordPieces {
   if (!data || typeof data !== "object" || Array.isArray(data)) return text;
   const lists: Array<[string, string[]]> = [];
   for (const [key, value] of Object.entries(data)) {
-    if (!Array.isArray(value) || value.length <= ITEMS_PER_PIECE) continue;
+    if (!Array.isArray(value) || value.length < 2) continue;
     const pieces: string[] = [];
-    for (let at = 0; at < value.length; at += ITEMS_PER_PIECE) {
-      pieces.push(JSON.stringify(value.slice(at, at + ITEMS_PER_PIECE)));
+    let entries: string[] = [];
+    let chars = 0;
+    for (const entry of value) {
+      const text = JSON.stringify(entry) ?? "null";
+      if (entries.length && chars + text.length > PIECE_CHARS) {
+        pieces.push(`[${entries.join(",")}]`);
+        entries = [];
+        chars = 0;
+      }
+      entries.push(text);
+      chars += text.length + 1;
     }
+    pieces.push(`[${entries.join(",")}]`);
+    if (pieces.length < 2) continue;
     lists.push([key, pieces]);
     (data as Record<string, unknown>)[key] = [];
   }
