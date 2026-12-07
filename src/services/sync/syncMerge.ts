@@ -3,9 +3,9 @@
  * records up to date with its data, then decide for every record which
  * version stays, given the versions in other computers' files.
  */
-import { computeSHA256Hex } from "../attachmentStorage";
 import { yieldWhenBusy } from "../../utils/mainThreadTurns";
-import { hashTextInWorker } from "./syncWorkerClient";
+import { jsonTextPieces } from "../../utils/jsonWithTurns";
+import { hashTextInWorker, hashTextPiecesInWorker } from "./syncWorkerClient";
 import {
   compareVersions,
   differsAtSameVersion,
@@ -24,10 +24,6 @@ import type {
   SyncSectionContext,
 } from "./syncSection";
 
-type StringifyFrame =
-  | { list: unknown[]; next: number }
-  | { entries: Array<[string, unknown]>; next: number };
-
 /**
  * Texts at least this long (a picture inside a message, a large skill file)
  * stand in the hashed text as their own SHA-256, computed in the sync
@@ -36,65 +32,21 @@ type StringifyFrame =
 const WORKER_HASHED_TEXT_LENGTH = 1024 * 1024;
 
 /**
- * The text a record's hash is made from: JSON with object keys sorted, so
- * equal content gives equal text, built without recursion so a large value
- * (a chat of thousands of messages) gives Zotero turns on the way. A long
- * text appears as {"$sha256":"<hash of the text>"}.
+ * A record's hash: the SHA-256 of its JSON text with object keys sorted, so
+ * equal content gives equal text. The text is written in pieces with turns
+ * for Zotero (jsonWithTurns.ts), and the worker encodes and hashes the
+ * pieces as one text. A long text appears as {"$sha256":"<hash of the
+ * text>"}.
  */
-async function hashedText(value: unknown): Promise<string> {
-  const out: string[] = [];
-  const stack: StringifyFrame[] = [];
-  const open = async (entry: unknown) => {
-    if (
-      typeof entry === "string" &&
-      entry.length >= WORKER_HASHED_TEXT_LENGTH
-    ) {
-      out.push(`{"$sha256":"${await hashTextInWorker(entry)}"}`);
-    } else if (entry === null || typeof entry !== "object") {
-      out.push(JSON.stringify(entry) ?? "null");
-    } else if (Array.isArray(entry)) {
-      out.push("[");
-      stack.push({ list: entry, next: 0 });
-    } else {
-      out.push("{");
-      stack.push({
-        entries: Object.entries(entry as Record<string, unknown>)
-          .filter(([, field]) => field !== undefined)
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-        next: 0,
-      });
-    }
-  };
-  await open(value);
-  let steps = 0;
-  while (stack.length) {
-    const frame = stack[stack.length - 1];
-    if ("list" in frame) {
-      if (frame.next >= frame.list.length) {
-        out.push("]");
-        stack.pop();
-        continue;
-      }
-      if (frame.next > 0) out.push(",");
-      await open(frame.list[frame.next++]);
-    } else {
-      if (frame.next >= frame.entries.length) {
-        out.push("}");
-        stack.pop();
-        continue;
-      }
-      const [key, field] = frame.entries[frame.next];
-      out.push(`${frame.next > 0 ? "," : ""}${JSON.stringify(key)}:`);
-      frame.next++;
-      await open(field);
-    }
-    if ((++steps & 1023) === 0) await yieldWhenBusy();
-  }
-  return out.join("");
-}
-
 export async function hashSyncData(data: unknown): Promise<string> {
-  return computeSHA256Hex(new TextEncoder().encode(await hashedText(data)));
+  const pieces = await jsonTextPieces(data, {
+    sortKeys: true,
+    replaceString: async (text) =>
+      text.length >= WORKER_HASHED_TEXT_LENGTH
+        ? `{"$sha256":"${await hashTextInWorker(text)}"}`
+        : undefined,
+  });
+  return hashTextPiecesInWorker(pieces);
 }
 
 /** A version's counters and content, to tell identical versions apart. */

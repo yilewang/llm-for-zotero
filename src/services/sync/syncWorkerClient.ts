@@ -157,7 +157,17 @@ export function saveFileInWorker(
 
 /** The SHA-256 of a text's UTF-8 bytes, computed off the main thread. */
 export function hashTextInWorker(text: string): Promise<string> {
-  return request("hashText", { text });
+  return hashTextPiecesInWorker([text]);
+}
+
+/**
+ * The SHA-256 of the UTF-8 bytes of a text given as pieces (joined in
+ * order), computed off the main thread: the pieces are never joined here.
+ */
+export function hashTextPiecesInWorker(
+  pieces: ReadonlyArray<string>,
+): Promise<string> {
+  return request("hashText", { pieces });
 }
 
 /** Writes a text as UTF-8, whole or not at all, off the main thread. */
