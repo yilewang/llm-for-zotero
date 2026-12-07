@@ -243,6 +243,33 @@ describe("sync answer figures", function () {
   );
 
   scenario(
+    "F4c. a new cut stays when every older cut is still shown and the cuts are over their limit",
+    { computers: ["A"] },
+    async (world) => {
+      const { A } = world.computers;
+      // The resolver keeps 300 cut files; each answer here is its own cut.
+      const count = 301;
+      const answers = Array.from(
+        { length: count },
+        (_, index) => `cut ${index}: [[figure:F_0fig3]]`,
+      );
+      await figureAnswersOnA(world, await paperWithPdfOnA(world), {
+        cropHash: "",
+        answers,
+        lefts: answers.map((_, index) => index),
+      });
+      for (const [index, text] of answers.entries()) {
+        const [shown] = await A.call<
+          { state: string; hash: string; cuts: number }[]
+        >("showFigures", { text, reset: index === 0 });
+        assert.equal(shown.state, "ready", `cut ${index}`);
+        assert.ok(shown.hash, `cut ${index} has no file`);
+        assert.equal(shown.cuts, index + 1);
+      }
+    },
+  );
+
+  scenario(
     "F5. while the PDF is not on this computer, the figure waits for it",
     { computers: ["A", "B"], onDemand: ["B"] },
     async (world) => {
