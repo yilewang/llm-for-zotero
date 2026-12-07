@@ -44,6 +44,8 @@ export type GeckoIOUtils = {
     type?: string;
     lastModified?: number;
     creationTime?: number;
+    /** The Unix mode bits (Windows: the read-only flag only). */
+    permissions?: number;
   }>;
   setPermissions?: (path: string, permissions: number) => Promise<void>;
 };
