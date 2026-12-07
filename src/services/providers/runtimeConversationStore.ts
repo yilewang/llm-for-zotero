@@ -28,6 +28,8 @@ import {
   buildStoredMessageTextsQuery,
   readStoredMessageTexts,
   type StoredMessageText,
+  buildStoredMessageAttachmentsQuery,
+  type StoredMessagePage,
 } from "../../shared/conversationMessageSql";
 import {
   copyConversationMessagesThroughAssistantAnchor,
@@ -654,6 +656,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function loadConversation(
     conversationKey: number,
     limit = historyLimit,
+    page?: StoredMessagePage,
   ): Promise<StoredChatMessage[]> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
@@ -666,7 +669,28 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       whereSql: selector.whereSql,
       params: selector.params,
       limit: normalizedLimit,
+      page,
     });
+  }
+
+  /** The attachment-list JSON of every message that has attachments. */
+  async function loadConversationAttachmentsJson(
+    conversationKey: number,
+  ): Promise<string[]> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
+    const selector =
+      await resolveRepairingMessageConversationSelector(normalizedKey);
+    const rows = (await Zotero.DB.queryAsync(
+      buildStoredMessageAttachmentsQuery({
+        tableName: tables.messages,
+        whereSql: selector.whereSql,
+      }),
+      selector.params,
+    )) as Array<{ attachmentsJson?: unknown }> | undefined;
+    return (rows || []).flatMap((row) =>
+      typeof row.attachmentsJson === "string" ? [row.attachmentsJson] : [],
+    );
   }
 
   function toSummary(
@@ -1069,6 +1093,26 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     notifyConversationCatalogChanged("renamed", normalizedKey);
   }
 
+  /**
+   * Whether the conversation has a title of its own (a generated or typed
+   * one). Without one, the catalog shows the first user message instead.
+   */
+  async function hasStoredConversationTitle(
+    conversationKey: number,
+  ): Promise<boolean> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return false;
+    const rows = (await Zotero.DB.queryAsync(
+      `SELECT 1 AS found
+     FROM ${tables.catalog}
+     WHERE conversation_key = ?
+       AND TRIM(COALESCE(title, '')) <> ''
+     LIMIT 1`,
+      [normalizedKey],
+    )) as unknown[] | undefined;
+    return Boolean(rows?.length);
+  }
+
   async function clearConversationSessionMetadata(
     conversationKey: number,
     expectedProviderSessionId?: string,
@@ -1336,95 +1380,6 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     notifyConversationCatalogChanged("turns", normalizedKey);
   }
 
-  async function clearConversation(
-    conversationKey: number,
-    identity?: { instanceID?: string; conversationID?: string },
-    onBeforeCommit?: () => Promise<void>,
-  ): Promise<void> {
-    const normalizedKey = normalizeConversationKey(conversationKey);
-    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    const catalogIdentityClause = identity?.instanceID
-      ? `AND conversation_instance_id = ?`
-      : "";
-    const catalogIdentityParams = identity?.instanceID
-      ? [identity.instanceID]
-      : [];
-    const messageIdentityClause = identity?.instanceID
-      ? `AND EXISTS (
-         SELECT 1
-         FROM ${tables.catalog} c
-         WHERE c.conversation_key = ?
-           ${catalogIdentityClause.replaceAll(
-             "conversation_instance_id",
-             "c.conversation_instance_id",
-           )}
-       )`
-      : "";
-    const messageIdentityParams = identity?.instanceID
-      ? [normalizedKey, ...catalogIdentityParams]
-      : [];
-    const selector = await resolveRepairingMessageConversationSelector(
-      normalizedKey,
-      {
-        destructive: true,
-      },
-    );
-    // Remove the old indexed body in the same transaction as the clear.  The
-    // post-commit refresh is best-effort, but it must never leave cleared text
-    // searchable if that refresh is interrupted or the database is transiently
-    // unavailable.
-    const searchIndexReady = await initConversationSearchIndexStore();
-    await Zotero.DB.executeTransaction(async () => {
-      if (identity?.instanceID) {
-        const witnessRows = (await Zotero.DB.queryAsync(
-          `SELECT 1 AS present
-         FROM ${tables.catalog}
-         WHERE conversation_key = ?
-           ${catalogIdentityClause}
-         LIMIT 1`,
-          [normalizedKey, ...catalogIdentityParams],
-        )) as Array<{ present?: unknown }> | undefined;
-        if (!witnessRows?.length) {
-          throw new Error(
-            `Refused to clear ${storeLabel} conversation ${normalizedKey}: catalog identity changed`,
-          );
-        }
-      }
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${tables.messages}
-       WHERE ${selector.whereSql}
-         ${messageIdentityClause}`,
-        [...selector.params, ...messageIdentityParams],
-      );
-      await refreshCatalogSummary(normalizedKey);
-      if (searchIndexReady) {
-        await deleteConversationSearchIndexRowInTransaction({
-          system,
-          conversationKey: normalizedKey,
-        });
-      }
-      // Clear is content-authoritative.  Detach the exact native session in the
-      // same transaction so a provider-resume path cannot reintroduce the
-      // cleared turns if the adapter is unavailable after commit.
-      await Zotero.DB.queryAsync(
-        `UPDATE ${tables.catalog}
-       SET provider_session_id = NULL,${sessionResetSql("           ")}
-           scoped_conversation_key = NULL,
-           scope_type = NULL,
-           scope_id = NULL,
-           scope_label = NULL,
-           cwd = NULL,
-           updated_at = ?
-       WHERE conversation_key = ?
-         ${catalogIdentityClause}`,
-        [Date.now(), normalizedKey, ...catalogIdentityParams],
-      );
-      await onBeforeCommit?.();
-    });
-    await refreshSearchIndex(normalizedKey);
-    notifyConversationCatalogChanged("turns", normalizedKey);
-  }
-
   async function deleteTurnMessages(
     conversationKey: number,
     userTimestamp: number,
@@ -1443,43 +1398,6 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       onBeforeCommit,
     );
     notifyConversationCatalogChanged("turns", conversationKey);
-  }
-
-  async function pruneConversation(
-    conversationKey: number,
-    keep = historyLimit,
-  ): Promise<void> {
-    const normalizedKey = normalizeConversationKey(conversationKey);
-    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    const selector = await resolveRepairingMessageConversationSelector(
-      normalizedKey,
-      {
-        destructive: true,
-      },
-    );
-    const searchIndexReady = await initConversationSearchIndexStore();
-    await Zotero.DB.executeTransaction(async () => {
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${tables.messages}
-       WHERE id IN (
-         SELECT id
-         FROM ${tables.messages}
-         WHERE ${selector.whereSql}
-         ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
-         LIMIT -1 OFFSET ?
-      )`,
-        [...selector.params, normalizeLimit(keep, historyLimit)],
-      );
-      await refreshCatalogSummary(normalizedKey);
-      if (searchIndexReady) {
-        await deleteConversationSearchIndexRowInTransaction({
-          system,
-          conversationKey: normalizedKey,
-        });
-      }
-    });
-    await refreshSearchIndex(normalizedKey);
-    notifyConversationCatalogChanged("turns", normalizedKey);
   }
 
   /**
@@ -2945,6 +2863,16 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           }),
       );
       await Zotero.DB.queryAsync(
+        `CREATE INDEX IF NOT EXISTS ${tables.messages}_blank_inst_idx
+         ON ${tables.messages} (conversation_key)
+         WHERE conversation_instance_id IS NULL OR TRIM(conversation_instance_id) = ''`,
+      );
+      await Zotero.DB.queryAsync(
+        `CREATE INDEX IF NOT EXISTS ${tables.messages}_blank_cid_idx
+         ON ${tables.messages} (conversation_key)
+         WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''`,
+      );
+      await Zotero.DB.queryAsync(
         `UPDATE ${tables.messages}
        SET conversation_instance_id = (
          SELECT c.conversation_instance_id
@@ -3077,9 +3005,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     appendMessage,
     loadConversation,
     loadConversationTexts,
-    clearConversation,
+    loadConversationAttachmentsJson,
     deleteTurnMessages,
-    pruneConversation,
     updateLatestUserMessage,
     updateLatestAssistantMessage,
     updateAssistantMessageQuoteLocations,
@@ -3094,6 +3021,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     createGlobalConversation,
     createPaperConversation,
     touchConversationTitle,
+    hasStoredConversationTitle,
     clearConversationSessionMetadata,
     setConversationTitle,
     deleteConversation,

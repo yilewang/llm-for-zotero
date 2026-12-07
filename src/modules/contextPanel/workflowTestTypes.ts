@@ -271,13 +271,13 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
       /** Bottom of the 32px ⇤ sidebar toggle; null when it is hidden. */
       navToggleBottomPx: number | null;
       /** Top of Paper chat | Library chat; the tabs start on this line. */
-      mainSwitchTopPx: number;
+      mainSwitchTopPx: number | null;
       /** Middle lines (y of the box's centre) of the strip and its parts. */
       centres: {
         /** The main tab row, the →| toggle and Paper chat | Library chat. */
         tabRow: number;
         toggle: number;
-        mainSwitch: number;
+        mainSwitch: number | null;
         strip: number;
         /** The "+" button and the panel's close button. */
         newTabButton: number;
@@ -2945,6 +2945,43 @@ export type WorkflowTestApi = {
     userText: string;
     assistantText?: string;
   }) => Promise<WorkflowTestSeededHistoryConversation>;
+  /**
+   * Saves `count` more messages to a seeded chat through the save path a
+   * finished turn uses, so the upkeep that runs after every save runs too.
+   * Message `i` reads `<textPrefix> <i>`; `attachmentAt` gives that one a
+   * file attachment with `attachmentHash`.
+   */
+  saveSeededHistoryMessages: (input: {
+    seeded: WorkflowTestSeededHistoryConversation;
+    count: number;
+    textPrefix: string;
+    attachmentAt?: number;
+    attachmentHash?: string;
+  }) => Promise<void>;
+  /** The text the panel's "copy chat" export produces, and its message count. */
+  readPanelWholeChatExport: (
+    panelId: string,
+  ) => Promise<{ loadedMessages: number; messages: number; text: string }>;
+  /**
+   * Scrolls the panel's chat to the top, as a reader would, and waits for
+   * any read of older messages to end. `anchorShiftPx` is how far the message
+   * that was at the top moved on screen (0 when the reader's place held).
+   */
+  scrollPanelChatToTop: (panelId: string) => Promise<{
+    loadedBefore: number;
+    loadedAfter: number;
+    drawnMessages: number;
+    firstDrawnText: string;
+    sawLoadingLine: boolean;
+    lineState: string;
+    lineText: string;
+    lineIsFirst: boolean;
+    /** Size, colour and display of the line's left rule, or "". */
+    lineRule: string;
+    anchorShiftPx: number | null;
+    scrollTop: number;
+    viewportHeight: number;
+  }>;
   /** Removes a seeded chat's local rows (catalog, messages, index). */
   deleteSeededHistoryConversation: (
     seeded: WorkflowTestSeededHistoryConversation,

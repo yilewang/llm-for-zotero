@@ -148,18 +148,6 @@ export class LibraryIndexService {
     private readonly reconciliationDelayMs = 100,
   ) {}
 
-  getMetrics(): LibraryIndexMetrics {
-    return Object.freeze({ ...this.metrics });
-  }
-
-  resetMetricsForTests(): void {
-    for (const key of Object.keys(this.metrics) as Array<
-      keyof MutableMetrics
-    >) {
-      this.metrics[key] = 0;
-    }
-  }
-
   peekSnapshot(libraryID: number): LibraryIndexSnapshot | undefined {
     return this.states.get(Math.floor(libraryID))?.snapshot;
   }
@@ -536,15 +524,6 @@ export class LibraryIndexService {
       state.epoch += 1;
       state.snapshot = undefined;
     }
-  }
-
-  clearForTests(): void {
-    for (const state of this.states.values()) {
-      if (state.rebuildTimer) clearTimeout(state.rebuildTimer);
-      if (state.pendingChanges) this.completeChanges(state.pendingChanges);
-    }
-    this.states.clear();
-    this.resetMetricsForTests();
   }
 
   private async buildSnapshot(
@@ -929,15 +908,6 @@ export class LibraryIndexService {
         }
       }
     }
-  }
-
-  orderedItemIds(
-    snapshot: LibraryIndexSnapshot,
-    candidates?: ReadonlySet<number>,
-  ): number[] {
-    return candidates
-      ? snapshot.topLevelItemOrder.filter((id) => candidates.has(id))
-      : [...snapshot.topLevelItemOrder];
   }
 
   tagItemIds(

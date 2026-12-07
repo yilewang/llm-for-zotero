@@ -27,6 +27,7 @@ export function buildInlineAskContinueInput(
   snapshot: InlineAskPopupSnapshot,
   model: SeededConversationModel | null,
   turns: InlineAskContinueTurn[],
+  images?: readonly string[],
 ): SeedConversationInput {
   const selectedTextContext: SelectedTextContext = {
     text: snapshot.selectedText,
@@ -46,6 +47,7 @@ export function buildInlineAskContinueInput(
     selectedTextContext,
     turns: turns.map((turn) => ({ role: turn.role, text: turn.text })),
   };
+  if (images?.length) input.images = [...images];
   if (snapshot.paperContext) input.paperItemId = snapshot.paperContext.itemId;
   if (model) input.model = { ...model };
   return input;
@@ -75,10 +77,17 @@ export function createInlineAskContinueInSidebar(params: {
   /** The model that answered, read when the user continues. */
   getModel: () => SeededConversationModel | null;
   reachPanel: InlineAskPanelReach;
+  /** A screenshot card's picture, carried into the sidebar chat. */
+  images?: readonly string[];
 }): InlineAskContinueInSidebar {
   return async (turns) => {
     const result = await params.reachPanel(
-      buildInlineAskContinueInput(params.snapshot, params.getModel(), turns),
+      buildInlineAskContinueInput(
+        params.snapshot,
+        params.getModel(),
+        turns,
+        params.images,
+      ),
     );
     if (!result)
       return { ok: false, error: inlineAskContinueFailureText("unreachable") };

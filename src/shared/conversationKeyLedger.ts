@@ -3,6 +3,7 @@ import type { ConversationSystem } from "./types";
 import {
   capAllocationRangeEndBelowEphemeralBand,
   classifyConversationKey,
+  getConversationKeyRange,
 } from "./conversationKeySpace";
 import { CONVERSATION_MESSAGE_TABLES } from "./conversationStore/storeTables";
 import { isConversationSystem } from "../core/conversations/conversationSystems";
@@ -256,7 +257,12 @@ async function initializeConversationKeyLedgerStore(
   if (getZoteroDb() !== db) {
     throw new Error("Conversation key ledger DB changed during initialization");
   }
-  retiredConversationKeys.clear();
+  // Only discard the in-memory retirement set when switching DB handles; on a
+  // same-DB refresh merge the durable snapshot so a key retired while
+  // awaiting trigger installation above can never be erased from the fence.
+  if (retiredConversationKeysDbRef !== db) {
+    retiredConversationKeys.clear();
+  }
   for (const key of nextRetiredConversationKeys) {
     retiredConversationKeys.add(key);
   }
@@ -275,7 +281,9 @@ async function ensureConversationKeyLedgerStoreInitialized(
   const inFlight = ledgerInitializationByDb.get(db);
   if (inFlight) {
     await inFlight;
-    if (!forceRefresh) return;
+    if (!forceRefresh && keyLedgerStoreInitialized && initializedDbRef === db) {
+      return;
+    }
   }
   if (!forceRefresh && keyLedgerStoreInitialized && initializedDbRef === db) {
     return;
@@ -540,7 +548,8 @@ export async function allocateConversationKeyInTransaction(params: {
      VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(range_id) DO UPDATE SET
        next_key = MAX(${KEY_COUNTERS_TABLE}.next_key, excluded.next_key),
-       updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at
+     WHERE excluded.next_key > ${KEY_COUNTERS_TABLE}.next_key`,
     [
       id,
       range.system,
@@ -564,12 +573,16 @@ export async function initializeConversationKeyCounterInTransaction(
   if (!db?.queryAsync)
     throw new Error("Conversation key ledger DB is unavailable");
   const normalized = normalizeRange(range);
+  const cappedEnd = capAllocationRangeEndBelowEphemeralBand(
+    normalized.start,
+    normalized.endExclusive,
+  );
   const id = rangeID(normalized);
   const maxRows = (await db.queryAsync(
     `SELECT MAX(conversation_key) AS maxKey
      FROM ${KEY_LEDGER_TABLE}
      WHERE conversation_key >= ? AND conversation_key < ?`,
-    [normalized.start, normalized.endExclusive],
+    [normalized.start, cappedEnd],
   )) as Array<{ maxKey?: unknown }> | undefined;
   const existingRows = (await db.queryAsync(
     `SELECT next_key AS nextKey
@@ -588,7 +601,8 @@ export async function initializeConversationKeyCounterInTransaction(
      VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(range_id) DO UPDATE SET
        next_key = MAX(${KEY_COUNTERS_TABLE}.next_key, excluded.next_key),
-       updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at
+     WHERE excluded.next_key > ${KEY_COUNTERS_TABLE}.next_key`,
     [
       id,
       normalized.system,
@@ -1450,11 +1464,22 @@ export async function seedConversationKeyLedgerFromTombstones(): Promise<void> {
     throw new Error("Conversation key ledger DB is unavailable");
   let rows: Array<Record<string, unknown>> | undefined;
   try {
+    // Filter out tombstones that are already retired in the key ledger with the
+    // exact same owner instance_id so startup does O(unseeded) work instead of
+    // re-reading and re-updating every historical deletion on every launch.
     rows = (await db.queryAsync(
-      `SELECT conversation_key AS conversationKey,
-              instance_id AS instanceID,
-              deleted_at AS deletedAt
-       FROM llm_for_zotero_conversation_deletion_tombstones`,
+      `SELECT t.conversation_key AS conversationKey,
+              t.instance_id AS instanceID,
+              t.deleted_at AS deletedAt
+       FROM llm_for_zotero_conversation_deletion_tombstones t
+       LEFT JOIN ${KEY_LEDGER_TABLE} l
+         ON l.conversation_key = t.conversation_key
+       WHERE l.conversation_key IS NULL
+          OR l.retired_at IS NULL
+          OR l.instance_id <> COALESCE(
+               NULLIF(SUBSTR(TRIM(COALESCE(t.instance_id, '')), 1, 128), ''),
+               'legacy-retired-instance:' || CAST(t.conversation_key AS TEXT)
+             )`,
     )) as Array<Record<string, unknown>> | undefined;
   } catch (error) {
     if (/no such table|no table/i.test(String(error))) return;
@@ -1555,29 +1580,47 @@ export async function reserveOrphanConversationMessageKeys(params: {
     .filter(Boolean);
   const system = normalizeSystem(params.system);
   if (!sourceTables.length || !catalogTables.length || !system) return;
+  const globalRange = getConversationKeyRange(system, "global");
+  const paperRange = getConversationKeyRange(system, "paper");
+  const existingTablesRows = (await db.queryAsync(
+    `SELECT name FROM sqlite_master WHERE type = 'table'`,
+  )) as Array<{ name?: unknown }> | undefined;
+  const existingTables = new Set(
+    (existingTablesRows || []).map((row) => String(row.name || "")),
+  );
   const keys = new Set<number>();
   for (const source of sourceTables) {
+    if (!existingTables.has(source.table)) continue;
     // Source stores do not all use the canonical `conversation_key` column:
     // coverage uses `origin_conversation_key`, attachment refs use `owner_id`,
     // and registry/search/fork tables use legacy/source/target witnesses.
-    // Build the catalog anti-join against the normalized source column rather
-    // than a hard-coded alias, otherwise those rows silently evade quarantine
-    // (the query would fail with "no such column" and be treated as an absent
-    // optional table/column).
+    // Push the system's numeric key bands and retired-ledger anti-join into
+    // SQL so cross-system tables do not haul every other runtime's keys into JS.
     const catalogPredicate = catalogTables
       .map(
         (table) =>
           `NOT EXISTS (SELECT 1 FROM ${table} c${table} WHERE c${table}.conversation_key = s.${source.column})`,
       )
       .join(" AND ");
+    const colRef = `s.${source.column}`;
+    const rangePredicate = `((${colRef} >= ? AND ${colRef} < ?) OR (${colRef} >= ? AND ${colRef} < ?))`;
+    const retiredPredicate = `NOT EXISTS (SELECT 1 FROM ${KEY_LEDGER_TABLE} l WHERE l.conversation_key = ${colRef} AND l.retired_at IS NOT NULL)`;
     let rows: Array<{ conversationKey?: unknown }> | undefined;
     try {
       rows = (await db.queryAsync(
-        `SELECT DISTINCT s.${source.column} AS conversationKey
+        `SELECT DISTINCT ${colRef} AS conversationKey
          FROM ${source.table} s
-         WHERE s.${source.column} IS NOT NULL
+         WHERE ${colRef} IS NOT NULL
+           AND ${rangePredicate}
            ${source.whereSql ? `AND ${source.whereSql}` : ""}
+           AND ${retiredPredicate}
            AND ${catalogPredicate.replaceAll("m.", "s.")}`,
+        [
+          globalRange.start,
+          globalRange.endExclusive,
+          paperRange.start,
+          paperRange.endExclusive,
+        ],
       )) as Array<{ conversationKey?: unknown }> | undefined;
     } catch (error) {
       if (/no such table|no table/i.test(String(error))) continue;

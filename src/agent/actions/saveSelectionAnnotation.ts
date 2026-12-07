@@ -10,8 +10,13 @@ export type SaveSelectionAnnotationInput = {
   libraryID: number;
   /** The reader panel's conversation; the change journal files it there. */
   conversationKey: number;
-  /** Zotero's own selection draft, frozen when the popup appeared. */
+  /**
+   * Zotero's own selection draft, frozen when the popup appeared; for an
+   * image, the screenshot's box (one rect, empty text).
+   */
   selection: AnnotateSelection;
+  /** A highlight of the selected text (default), or an image of the box. */
+  annotationType?: "highlight" | "image";
   /** A Zotero palette hex, such as "#ffd400". */
   color: string;
   comment: string;
@@ -50,7 +55,8 @@ function failureText(result: AgentToolResult): string {
 }
 
 /**
- * Saves a reader selection as a highlight from Inline Ask's card.
+ * Saves a reader selection as a highlight, or a screenshot's box as an
+ * image annotation, from Inline Ask's card.
  *
  * The call takes the action route (host-built arguments, forced review,
  * write lock, central authorization, change journal). The card shows the
@@ -70,6 +76,7 @@ export async function saveSelectionAnnotation(
       "Saving an annotation needs the reader's conversation; none was given.",
     );
   const comment = input.comment.trim();
+  const annotationType = input.annotationType ?? "highlight";
   let confirmations = 0;
   const result = await callTool(
     "annotate_pdf",
@@ -78,7 +85,7 @@ export async function saveSelectionAnnotation(
       text: input.selection.text,
       color: input.color,
       comment,
-      annotationType: "highlight",
+      annotationType,
       selection: input.selection,
     },
     {
@@ -107,7 +114,9 @@ export async function saveSelectionAnnotation(
         activeItemId: input.attachmentId,
       },
     },
-    "Save the selected text as a highlight annotation",
+    annotationType === "image"
+      ? "Save the screenshot as an image annotation"
+      : "Save the selected text as a highlight annotation",
   );
   if (isVerifiedAnnotationSave(result)) {
     const status = result.actionReceipts![0].status as

@@ -214,7 +214,28 @@
     .llm-pref-advanced > summary { font-size: 11.5px; font-weight: 600; color:
     var(--fill-secondary, #888); cursor: pointer; } .llm-pref-panel
     .llm-pref-advanced-body { display: flex; flex-direction: column; gap: 9px;
-    padding-top: 10px; } /* ── Provider rows (AI Providers tab)
+    padding-top: 10px; } /* Customization tab row icons: stroke icons painted in
+    the text colour, like the Notes row. */ .llm-pref-panel
+    .llm-pref-row-icon--display { background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-display.svg") center / contain
+    no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-display.svg") center / contain
+    no-repeat; } .llm-pref-panel .llm-pref-row-icon--selection {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-selection.svg") center /
+    contain no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-selection.svg") center /
+    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--library-index {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-library-index.svg") center /
+    contain no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-library-index.svg") center /
+    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--keyboard {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-keyboard.svg") center /
+    contain no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-keyboard.svg") center /
+    contain no-repeat; } /* ── Provider rows (AI Providers tab)
     ────────────────────────────────── A provider is the same collapsible row as
     a runtime, so every rule above applies unchanged. Only the pieces a provider
     has and a runtime does not are defined here: a head with no on/off switch, a
@@ -405,8 +426,11 @@
     } @media (prefers-color-scheme: dark) { #__addonRef__-prefs {
     --llm-memory-data: #a8a8a8; --llm-memory-badge-ink: #1f1f1f; } }
     .llm-memory-card { border: 1px solid var(--llm-pref-stroke); border-radius:
-    10px; background: var(--llm-pref-head); overflow: hidden; } /* A section
-    opened from elsewhere (preferencesStartTab.ts) is ringed briefly. */
+    10px; background: var(--llm-pref-surface); overflow: hidden; } /* Like the
+    other cards: the head row on the head surface, the content below on the card
+    surface. */ .llm-memory-head { background: var(--llm-pref-head);
+    border-bottom: 1px solid var(--llm-pref-stroke); } /* A section opened from
+    elsewhere (preferencesStartTab.ts) is ringed briefly. */
     [data-pref-highlight] { border-radius: 10px; animation:
     llm-pref-section-ring 1.6s ease-out; } @keyframes llm-pref-section-ring {
     0%, 45% { box-shadow: 0 0 0 2px var(--color-accent, #2f6fdf); } 100% {
@@ -654,636 +678,476 @@
         ></html:div>
       </html:div>
 
-      <!-- ═══ Tab 2: Customization ═══ -->
+      <!-- ═══ Tab 2: Customization ═══
+           One card per subject, in the Agent tab's row style: Display, Memory,
+           Selection popup and notes, Library index, Keyboard shortcuts. A row
+           opens and closes from its head (the same wiring as the Agent tab);
+           Keyboard shortcuts starts folded, the others open. -->
       <html:div
         id="__addonRef__-pref-panel-customization"
-        class="llm-pref-fields"
+        class="llm-pref-fields llm-pref-panel"
         data-pref-panel="customization"
-        style="display: none; flex-direction: column; gap: 18px"
+        style="display: none; flex-direction: column"
       >
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            for="__addonRef__-sidebar-layout"
-            style="font-weight: 600; font-size: 12px"
-            >Sidebar layout</html:label
+        <!-- ── Display ── -->
+        <html:div class="llm-pref-row" data-open="true">
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
+            <html:span
+              class="llm-pref-row-icon llm-pref-row-icon--display"
+            ></html:span>
+            <html:button
+              class="llm-pref-row-toggle"
+              type="button"
+              aria-expanded="true"
+              aria-controls="__addonRef__-customization-row-display-body"
+            >
+              <html:span class="llm-pref-row-name">Display</html:span>
+              <html:span class="llm-pref-row-sub">
+                <html:span class="llm-pref-row-summary"
+                  >Language, where the chat sits, and how text looks</html:span
+                >
+              </html:span>
+            </html:button>
+            <html:span></html:span>
+            <html:span class="llm-pref-row-chevron">›</html:span>
+          </html:div>
+          <html:div
+            id="__addonRef__-customization-row-display-body"
+            class="llm-pref-row-body"
           >
-          <html:select
-            id="__addonRef__-sidebar-layout"
-            style="
-              width: 220px;
-              padding: 4px 8px;
-              font-size: 12px;
-              border-radius: 6px;
-            "
-          >
-            <html:option value="independent">Independent</html:option>
-            <html:option value="stacked">Stacked (default)</html:option>
-          </html:select>
-          <html:span
-            id="__addonRef__-sidebar-layout-hint"
-            style="font-size: 11px; color: var(--fill-secondary, #888)"
-            >Show chat in its own sidebar or alongside Zotero’s other item
-            sections. Changes apply immediately.</html:span
-          >
+            <html:div class="llm-pref-field">
+              <html:label for="__addonRef__-locale-select">Language</html:label>
+              <html:div class="llm-pref-control">
+                <html:select
+                  id="__addonRef__-locale-select"
+                  class="llm-pref-select"
+                  style="width: 220px"
+                >
+                  <html:option value="auto">Auto (follow Zotero)</html:option>
+                  <html:option value="en-US">English</html:option>
+                  <html:option value="zh-CN">中文 (简体)</html:option>
+                </html:select>
+                <html:span
+                  id="__addonRef__-locale-restart-hint"
+                  class="llm-pref-hint"
+                  style="color: #f59e0b; display: none"
+                >
+                  Restart Zotero to apply language change.
+                </html:span>
+              </html:div>
+            </html:div>
+
+            <html:div class="llm-pref-field">
+              <html:label for="__addonRef__-sidebar-layout"
+                >Sidebar layout</html:label
+              >
+              <html:div class="llm-pref-control">
+                <html:select
+                  id="__addonRef__-sidebar-layout"
+                  class="llm-pref-select"
+                  style="width: 220px"
+                >
+                  <html:option value="independent">Independent</html:option>
+                  <html:option value="stacked">Stacked (default)</html:option>
+                </html:select>
+                <html:span
+                  id="__addonRef__-sidebar-layout-hint"
+                  class="llm-pref-hint"
+                  >Show chat in its own sidebar or alongside Zotero’s other item
+                  sections. Changes apply immediately.</html:span
+                >
+              </html:div>
+            </html:div>
+
+            <html:div class="llm-pref-field">
+              <html:label for="__addonRef__-panel-font-scale"
+                >Plugin font size</html:label
+              >
+              <html:div class="llm-pref-control">
+                <html:div class="llm-pref-line">
+                  <html:input
+                    id="__addonRef__-panel-font-scale"
+                    type="range"
+                    min="80"
+                    max="180"
+                    step="10"
+                    value="130"
+                    style="width: 180px; cursor: pointer; flex-shrink: 0"
+                  ></html:input>
+                  <html:span
+                    id="__addonRef__-panel-font-scale-readout"
+                    class="llm-pref-hint"
+                    style="min-width: 38px"
+                    >130%</html:span
+                  >
+                  <html:button
+                    id="__addonRef__-panel-font-scale-reset"
+                    class="llm-pref-button"
+                    type="button"
+                    >Reset</html:button
+                  >
+                </html:div>
+                <html:span class="llm-pref-hint"
+                  >Text size in the chat panel and standalone window. The zoom
+                  shortcuts change it too.</html:span
+                >
+              </html:div>
+            </html:div>
+
+            <html:details class="llm-pref-advanced llm-pref-fold">
+              <html:summary>
+                <html:span class="llm-pref-fold-chevron">›</html:span>
+                <html:span>Message typography</html:span>
+              </html:summary>
+              <html:div class="llm-pref-advanced-body">
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-paragraph-spacing"
+                    >Paragraph spacing</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-paragraph-spacing"
+                        type="range"
+                        min="0"
+                        max="32"
+                        step="1"
+                        value="8"
+                        style="width: 180px; cursor: pointer; flex-shrink: 0"
+                      ></html:input>
+                      <html:span
+                        id="__addonRef__-message-paragraph-spacing-readout"
+                        class="llm-pref-hint"
+                        style="min-width: 38px"
+                        >8px</html:span
+                      >
+                      <html:button
+                        id="__addonRef__-message-paragraph-spacing-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Between normal message paragraphs. Tables and code blocks
+                      keep their spacing.</html:span
+                    >
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-line-spacing"
+                    >Line spacing</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-line-spacing"
+                        type="range"
+                        min="150"
+                        max="250"
+                        step="5"
+                        value="150"
+                        style="width: 180px; cursor: pointer; flex-shrink: 0"
+                      ></html:input>
+                      <html:span
+                        id="__addonRef__-message-line-spacing-readout"
+                        class="llm-pref-hint"
+                        style="min-width: 38px"
+                        >150%</html:span
+                      >
+                      <html:button
+                        id="__addonRef__-message-line-spacing-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Line height inside normal message paragraphs.</html:span
+                    >
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-word-spacing"
+                    >Word spacing</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-word-spacing"
+                        type="range"
+                        min="0"
+                        max="8"
+                        step="0.5"
+                        value="0"
+                        style="width: 180px; cursor: pointer; flex-shrink: 0"
+                      ></html:input>
+                      <html:span
+                        id="__addonRef__-message-word-spacing-readout"
+                        class="llm-pref-hint"
+                        style="min-width: 38px"
+                        >0px</html:span
+                      >
+                      <html:button
+                        id="__addonRef__-message-word-spacing-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Between words in normal message text.</html:span
+                    >
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-font-family"
+                    >Font family</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-font-family"
+                        class="llm-pref-input"
+                        type="text"
+                        placeholder='System default, or e.g. "Atkinson Hyperlegible", system-ui, sans-serif'
+                      />
+                      <html:button
+                        id="__addonRef__-message-font-family-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Comma-separated fallback stack. Leave empty for the
+                      plugin default.</html:span
+                    >
+                  </html:div>
+                </html:div>
+              </html:div>
+            </html:details>
+          </html:div>
         </html:div>
 
         <!-- Memory card: User, AGENTS.md and Library (memoryPanel.ts). -->
         <html:div id="__addonRef__-memory-root"></html:div>
 
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-popup-add-text-enabled"
-              type="checkbox"
-            ></html:input>
-            Show "Add Text" in reader selection popup
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Disable this if you prefer not to show the Add Text option in
-            Zotero's text selection popup menu.
-          </html:span>
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-popup-inline-ask-enabled"
-              type="checkbox"
-            ></html:input>
-            Show "Inline Ask" in reader selection popup
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Disable this if you prefer not to show the Inline Ask option in
-            Zotero's text selection popup menu.
-          </html:span>
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-note-include-user-prompt"
-              type="checkbox"
-            ></html:input>
-            Include your prompt when saving a response as a note
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Turn this off to save only the AI response, without the question you
-            asked.
-          </html:span>
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 10px;
-              flex-wrap: wrap;
-            "
-          >
-            <html:label
-              for="__addonRef__-panel-font-scale"
-              style="
-                font-weight: 600;
-                font-size: 12px;
-                color: var(--fill-primary, inherit);
-              "
-            >
-              Plugin Font Size
-            </html:label>
-            <html:input
-              id="__addonRef__-panel-font-scale"
-              type="range"
-              min="80"
-              max="180"
-              step="10"
-              value="120"
-              style="width: 180px; cursor: pointer; flex-shrink: 0"
-            ></html:input>
+        <!-- ── Selection popup and notes ── -->
+        <html:div class="llm-pref-row" data-open="true">
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
             <html:span
-              id="__addonRef__-panel-font-scale-readout"
-              style="
-                font-size: 11px;
-                color: var(--fill-secondary, #888);
-                min-width: 38px;
-              "
-              >120%</html:span
-            >
+              class="llm-pref-row-icon llm-pref-row-icon--selection"
+            ></html:span>
             <html:button
-              id="__addonRef__-panel-font-scale-reset"
+              class="llm-pref-row-toggle"
               type="button"
-              style="
-                font-size: 11px;
-                padding: 2px 8px;
-                border-radius: 4px;
-                border: 1px solid var(--stroke-secondary, #c8c8c8);
-                background: transparent;
-                color: inherit;
-                cursor: pointer;
-              "
-              >Reset</html:button
+              aria-expanded="true"
+              aria-controls="__addonRef__-customization-row-selection-body"
             >
+              <html:span class="llm-pref-row-name"
+                >Selection popup and notes</html:span
+              >
+              <html:span class="llm-pref-row-sub">
+                <html:span class="llm-pref-row-summary"
+                  >What you see when you select text in a PDF, and what a saved
+                  note keeps</html:span
+                >
+              </html:span>
+            </html:button>
+            <html:span></html:span>
+            <html:span class="llm-pref-row-chevron">›</html:span>
           </html:div>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
+          <html:div
+            id="__addonRef__-customization-row-selection-body"
+            class="llm-pref-row-body"
           >
-            Adjusts text size in the chat panel and standalone window. You can
-            also use Cmd/Ctrl + and Cmd/Ctrl − while a panel is focused
-            (Cmd/Ctrl 0 to reset).
-          </html:span>
+            <html:div class="llm-pref-section">
+              <html:span class="llm-pref-section-title"
+                >When you select text in a PDF</html:span
+              >
+              <html:label class="llm-pref-toggle">
+                <html:span>Show “Add Text”</html:span>
+                <html:input
+                  id="__addonRef__-popup-add-text-enabled"
+                  class="llm-pref-switch"
+                  type="checkbox"
+                ></html:input>
+                <html:span class="llm-pref-hint"
+                  >Adds the Add Text option to Zotero’s selection
+                  popup.</html:span
+                >
+              </html:label>
+              <html:label class="llm-pref-toggle">
+                <html:span>Show “Inline Ask”</html:span>
+                <html:input
+                  id="__addonRef__-popup-inline-ask-enabled"
+                  class="llm-pref-switch"
+                  type="checkbox"
+                ></html:input>
+                <html:span class="llm-pref-hint"
+                  >Adds Ask and the screenshot button to the same
+                  popup.</html:span
+                >
+              </html:label>
+            </html:div>
+            <html:div class="llm-pref-section">
+              <html:span class="llm-pref-section-title"
+                >When you save a response as a note</html:span
+              >
+              <html:label class="llm-pref-toggle">
+                <html:span>Include your prompt</html:span>
+                <html:input
+                  id="__addonRef__-note-include-user-prompt"
+                  class="llm-pref-switch"
+                  type="checkbox"
+                ></html:input>
+                <html:span class="llm-pref-hint"
+                  >Turn this off to save only the AI response, without the
+                  question you asked.</html:span
+                >
+              </html:label>
+            </html:div>
+          </html:div>
         </html:div>
 
-        <html:details style="display: block">
-          <html:summary
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              cursor: pointer;
-              user-select: none;
-            "
-          >
-            Message typography
-          </html:summary>
-          <html:div
-            style="
-              display: flex;
-              flex-direction: column;
-              gap: 10px;
-              margin-top: 8px;
-              padding-left: 14px;
-            "
-          >
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:label
-                  for="__addonRef__-message-paragraph-spacing"
-                  style="
-                    font-weight: 600;
-                    font-size: 12px;
-                    color: var(--fill-primary, inherit);
-                  "
-                  >Message Paragraph Spacing</html:label
-                >
-                <html:input
-                  id="__addonRef__-message-paragraph-spacing"
-                  type="range"
-                  min="0"
-                  max="32"
-                  step="1"
-                  value="8"
-                  style="width: 180px; cursor: pointer; flex-shrink: 0"
-                ></html:input>
-                <html:span
-                  id="__addonRef__-message-paragraph-spacing-readout"
-                  style="
-                    font-size: 11px;
-                    color: var(--fill-secondary, #888);
-                    min-width: 38px;
-                  "
-                  >8px</html:span
-                >
-                <html:button
-                  id="__addonRef__-message-paragraph-spacing-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
-                >
-              </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Adjusts spacing between normal rendered message paragraphs only.
-                Tables and code blocks keep their current spacing.
-              </html:span>
-            </html:div>
-
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:label
-                  for="__addonRef__-message-line-spacing"
-                  style="
-                    font-weight: 600;
-                    font-size: 12px;
-                    color: var(--fill-primary, inherit);
-                  "
-                  >Message Line Spacing</html:label
-                >
-                <html:input
-                  id="__addonRef__-message-line-spacing"
-                  type="range"
-                  min="150"
-                  max="250"
-                  step="5"
-                  value="150"
-                  style="width: 180px; cursor: pointer; flex-shrink: 0"
-                ></html:input>
-                <html:span
-                  id="__addonRef__-message-line-spacing-readout"
-                  style="
-                    font-size: 11px;
-                    color: var(--fill-secondary, #888);
-                    min-width: 38px;
-                  "
-                  >150%</html:span
-                >
-                <html:button
-                  id="__addonRef__-message-line-spacing-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
-                >
-              </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Adjusts line height inside normal rendered message paragraphs.
-                Tables and code blocks keep their current spacing.
-              </html:span>
-            </html:div>
-
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:label
-                  for="__addonRef__-message-word-spacing"
-                  style="
-                    font-weight: 600;
-                    font-size: 12px;
-                    color: var(--fill-primary, inherit);
-                  "
-                  >Message Word Spacing</html:label
-                >
-                <html:input
-                  id="__addonRef__-message-word-spacing"
-                  type="range"
-                  min="0"
-                  max="8"
-                  step="0.5"
-                  value="0"
-                  style="width: 180px; cursor: pointer; flex-shrink: 0"
-                ></html:input>
-                <html:span
-                  id="__addonRef__-message-word-spacing-readout"
-                  style="
-                    font-size: 11px;
-                    color: var(--fill-secondary, #888);
-                    min-width: 38px;
-                  "
-                  >0px</html:span
-                >
-                <html:button
-                  id="__addonRef__-message-word-spacing-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
-                >
-              </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Adjusts spacing between words in normal rendered message text
-                only.
-              </html:span>
-            </html:div>
-
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:label
-                for="__addonRef__-message-font-family"
-                style="
-                  font-weight: 600;
-                  font-size: 12px;
-                  color: var(--fill-primary, inherit);
-                "
-                >Message Font Family</html:label
-              >
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:input
-                  id="__addonRef__-message-font-family"
-                  type="text"
-                  placeholder='System default, or e.g. "Atkinson Hyperlegible", system-ui, sans-serif'
-                  style="
-                    flex: 1 1 320px;
-                    min-width: 220px;
-                    max-width: 520px;
-                    padding: 5px 8px;
-                    font-size: 12px;
-                    border-radius: 6px;
-                  "
-                />
-                <html:button
-                  id="__addonRef__-message-font-family-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
-                >
-              </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Comma-separated font family fallback stack. Leave empty to use
-                the plugin default.
-              </html:span>
-            </html:div>
-          </html:div>
-        </html:details>
-
+        <!-- ── Library index ── -->
         <html:div
           id="__addonRef__-library-text-index-section"
-          style="display: flex; flex-direction: column; gap: 4px"
+          class="llm-pref-row"
+          data-open="true"
         >
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
+            <html:span
+              class="llm-pref-row-icon llm-pref-row-icon--library-index"
+            ></html:span>
+            <html:button
+              class="llm-pref-row-toggle"
+              type="button"
+              aria-expanded="true"
+              aria-controls="__addonRef__-customization-row-library-index-body"
+            >
+              <html:span
+                id="__addonRef__-library-text-index-label"
+                class="llm-pref-row-name"
+                >Library index</html:span
+              >
+              <html:span class="llm-pref-row-sub">
+                <html:span class="llm-pref-row-summary"
+                  >A local full-text index, so library-wide questions skip
+                  re-reading PDFs</html:span
+                >
+              </html:span>
+            </html:button>
             <html:input
               id="__addonRef__-library-text-index-enabled"
+              class="llm-pref-switch"
               type="checkbox"
+              aria-label="Library index"
             ></html:input>
-            <html:span id="__addonRef__-library-text-index-label"
-              >Library index</html:span
-            >
-          </html:label>
-          <html:span
-            id="__addonRef__-library-text-index-hint"
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Keep a local full-text index of your library so library-wide
-            questions answer from the index instead of re-reading PDFs. Fills
-            from the questions you ask and, while Zotero is idle, in the
-            background.
-          </html:span>
-          <html:div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 10px;
-              flex-wrap: wrap;
-              margin-top: 6px;
-            "
-          >
-            <html:label
-              id="__addonRef__-library-text-index-budget-label"
-              for="__addonRef__-library-text-index-budget"
-              style="
-                font-weight: 600;
-                font-size: 12px;
-                color: var(--fill-primary, inherit);
-              "
-              >Index size limit</html:label
-            >
-            <html:span class="llm-num-field">
-              <html:input
-                id="__addonRef__-library-text-index-budget"
-                class="llm-num-input"
-                type="number"
-                min="50"
-                step="50"
-                style="width: 5ch; text-align: right"
-              ></html:input>
-              <html:span class="llm-num-unit">MB</html:span>
-            </html:span>
+            <html:span class="llm-pref-row-chevron">›</html:span>
           </html:div>
-          <html:span
-            id="__addonRef__-library-text-index-budget-hint"
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Least-recently-searched papers are dropped from the index above this
-            size.
-          </html:span>
-          <html:span
-            id="__addonRef__-library-text-index-status"
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 6px;
-              display: block;
-            "
-          ></html:span>
           <html:div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 8px;
-              flex-wrap: wrap;
-              margin-top: 2px;
-            "
+            id="__addonRef__-customization-row-library-index-body"
+            class="llm-pref-row-body"
           >
-            <html:button
-              id="__addonRef__-library-text-index-rebuild"
-              type="button"
-              style="
-                font-size: 11px;
-                padding: 2px 8px;
-                border-radius: 4px;
-                border: 1px solid var(--stroke-secondary, #c8c8c8);
-                background: transparent;
-                color: inherit;
-                cursor: pointer;
-              "
-              >Rebuild index</html:button
+            <html:span
+              id="__addonRef__-library-text-index-hint"
+              class="llm-pref-hint"
             >
-            <html:button
-              id="__addonRef__-library-text-index-clear"
-              type="button"
-              style="
-                font-size: 11px;
-                padding: 2px 8px;
-                border-radius: 4px;
-                border: 1px solid var(--stroke-secondary, #c8c8c8);
-                background: transparent;
-                color: inherit;
-                cursor: pointer;
-              "
-              >Clear index</html:button
-            >
+              Fills from the questions you ask and, while Zotero is idle, in the
+              background.
+            </html:span>
+            <html:div class="llm-pref-field">
+              <html:label
+                id="__addonRef__-library-text-index-budget-label"
+                for="__addonRef__-library-text-index-budget"
+                >Size limit</html:label
+              >
+              <html:div class="llm-pref-control">
+                <html:span class="llm-num-field" style="width: fit-content">
+                  <html:input
+                    id="__addonRef__-library-text-index-budget"
+                    class="llm-num-input"
+                    type="number"
+                    min="50"
+                    step="50"
+                    style="width: 5ch; text-align: right"
+                  ></html:input>
+                  <html:span class="llm-num-unit">MB</html:span>
+                </html:span>
+                <html:span
+                  id="__addonRef__-library-text-index-budget-hint"
+                  class="llm-pref-hint"
+                >
+                  Least-recently-searched papers are dropped above this size.
+                </html:span>
+              </html:div>
+            </html:div>
+            <html:div class="llm-pref-field">
+              <html:label>Status</html:label>
+              <html:div class="llm-pref-control">
+                <html:span
+                  id="__addonRef__-library-text-index-status"
+                  style="font-size: 12px; padding-top: 5px"
+                ></html:span>
+                <html:div class="llm-pref-line">
+                  <html:button
+                    id="__addonRef__-library-text-index-rebuild"
+                    class="llm-pref-button"
+                    type="button"
+                    >Rebuild index</html:button
+                  >
+                  <html:button
+                    id="__addonRef__-library-text-index-clear"
+                    class="llm-pref-button"
+                    type="button"
+                    >Clear index</html:button
+                  >
+                </html:div>
+              </html:div>
+            </html:div>
           </html:div>
         </html:div>
 
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            for="__addonRef__-locale-select"
-            style="
-              display: block;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-              margin-bottom: 2px;
-            "
-          >
-            Language
-          </html:label>
-          <html:select
-            id="__addonRef__-locale-select"
-            style="
-              width: 220px;
-              padding: 4px 8px;
-              font-size: 12px;
-              border-radius: 6px;
-            "
-          >
-            <html:option value="auto">Auto (follow Zotero)</html:option>
-            <html:option value="en-US">English</html:option>
-            <html:option value="zh-CN">中文 (简体)</html:option>
-          </html:select>
-          <html:span
-            id="__addonRef__-locale-restart-hint"
-            style="
-              font-size: 11px;
-              color: #f59e0b;
-              margin-top: 2px;
-              display: none;
-            "
-          >
-            Restart Zotero to apply language change.
-          </html:span>
+        <!-- ── Keyboard shortcuts (rows: keyboardShortcutsPanel.ts) ── -->
+        <html:div class="llm-pref-row" data-open="false">
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
+            <html:span
+              class="llm-pref-row-icon llm-pref-row-icon--keyboard"
+            ></html:span>
+            <html:button
+              class="llm-pref-row-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="__addonRef__-keyboard-shortcuts-root"
+            >
+              <html:span class="llm-pref-row-name"
+                >Keyboard shortcuts</html:span
+              >
+              <html:span class="llm-pref-row-sub">
+                <html:span
+                  id="__addonRef__-keyboard-shortcuts-summary"
+                  class="llm-pref-row-summary"
+                ></html:span>
+              </html:span>
+            </html:button>
+            <html:button
+              id="__addonRef__-keyboard-shortcuts-reset-all"
+              class="llm-pref-button"
+              type="button"
+              >Reset all</html:button
+            >
+            <html:span class="llm-pref-row-chevron">›</html:span>
+          </html:div>
+          <html:div
+            id="__addonRef__-keyboard-shortcuts-root"
+            class="llm-pref-row-body"
+            hidden="hidden"
+          ></html:div>
         </html:div>
       </html:div>
 

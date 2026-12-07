@@ -28,7 +28,6 @@ import {
 } from "../../utils/i18n";
 import {
   appendMessage as appendStoredMessage,
-  pruneConversation,
   updateLatestUserMessage as updateStoredLatestUserMessage,
   updateLatestAssistantMessage as updateStoredLatestAssistantMessage,
   updateAssistantMessageQuoteLocations as updateStoredAssistantMessageQuoteLocations,
@@ -36,15 +35,23 @@ import {
   type UpdateLatestAssistantMessageOptions,
   type UpdateLatestUserMessageOptions,
 } from "../../utils/chatStore";
-import { conversationRepository } from "../../core/conversations/repository";
+import {
+  conversationRepository,
+  RECENT_MESSAGE_WINDOW,
+} from "../../core/conversations/repository";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
+import { storedMessageCursorOf } from "../../shared/conversationMessageSql";
+import {
+  getEarlierMessagesState,
+  noteWindowLoaded,
+  setEarlierMessagesLoading,
+} from "./earlierMessages";
 import { isConversationKeyRetiredInMemory } from "../../shared/conversationKeyLedger";
 import { filterMessagesInPendingTurns } from "./turnMessageUtils";
 import { deleteTrailingTurnPairs } from "./editTruncation";
 import {
   appendCodexMessage,
   clearCodexConversationSessionMetadata,
-  pruneCodexConversation,
   updateCodexAssistantMessageQuoteLocations,
   updateLatestCodexAssistantMessage,
   updateLatestCodexUserMessage,
@@ -151,7 +158,6 @@ import type { ProviderProtocol } from "../../utils/providerProtocol";
 import { inferLegacyProviderProtocol } from "../../utils/providerProtocol";
 import { isLocalModelApiBase } from "../../utils/providerPresets";
 import {
-  PERSISTED_HISTORY_LIMIT,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatPaperCountLabel,
@@ -461,7 +467,7 @@ import { getWebSourceAnchorsFromTrace } from "../../webAccess/attribution";
 import type { WebSourceAnchor } from "../../webAccess/types";
 import { decorateWebSourceIndicators } from "./webSourceIndicators";
 import { toFileUrl } from "../../utils/pathFileUrl";
-import { replaceOwnerAttachmentRefs } from "../../utils/attachmentRefStore";
+import { reconcileConversationAttachmentRefs } from "./conversationAttachmentRefs";
 import { getNotesDirectoryConfig } from "../../utils/notesDirectoryConfig";
 import { getWebChatTargetByModelName } from "../../webchat/types";
 import {
@@ -1127,26 +1133,6 @@ function collectRecentPaperContexts(history: Message[]): PaperContextRef[] {
     }
   }
   return out;
-}
-
-function collectAttachmentHashesFromStoredMessages(
-  messages: StoredChatMessage[],
-): string[] {
-  const hashes = new Set<string>();
-  for (const message of messages) {
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments
-      : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const contentHash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!contentHash) continue;
-      hashes.add(contentHash);
-    }
-  }
-  return Array.from(hashes);
 }
 
 function getMessageSelectedTexts(message: Message): string[] {
@@ -1935,6 +1921,7 @@ function estimateHistoryContextUsageSnapshot(
   conversationKey?: number,
 ): ContextUsageSnapshot | undefined {
   if (!history.length) return undefined;
+  history = modelWindowOf(history);
   const effectiveRequestConfig = resolveEffectiveRequestConfig({
     item,
     surface,
@@ -2098,6 +2085,25 @@ async function loadStoredConversationByKey(
     conversationKey,
     limit,
   });
+}
+
+/** Attachment refs of a stored conversation whose runtime is looked up. */
+async function reconcileStoredConversationAttachmentRefs(
+  conversationKey: number,
+  conversationSystem: ConversationSystem | null | undefined,
+  expectedGeneration?: number,
+): Promise<void> {
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem,
+  });
+  // A conversation whose runtime is unknown has no readable rows; leaving
+  // its refs alone keeps its files.
+  if (!system) return;
+  await reconcileConversationAttachmentRefs(
+    { system, conversationKey },
+    expectedGeneration,
+  );
 }
 
 async function loadConversationForkLinkCache(
@@ -2557,10 +2563,6 @@ async function persistConversationMessage(
           break;
         case "codex":
           await appendCodexMessage(conversationKey, message, undefined);
-          await pruneCodexConversation(
-            conversationKey,
-            PERSISTED_HISTORY_LIMIT,
-          );
           break;
         case "antigravity":
           await appendAntigravityConversationMessageWithinWriteLock(
@@ -2571,7 +2573,6 @@ async function persistConversationMessage(
           break;
         case "upstream":
           await appendStoredMessage(conversationKey, message, undefined);
-          await pruneConversation(conversationKey, PERSISTED_HISTORY_LIMIT);
           break;
         default:
           assertNeverConversationSystem(storageSystem);
@@ -2586,17 +2587,8 @@ async function persistConversationMessage(
           planDocumentId: message.planDocumentId,
         });
       }
-      const storedMessages = await loadStoredConversationByKey(
-        conversationKey,
-        PERSISTED_HISTORY_LIMIT,
-        storageSystem,
-      );
-      const attachmentHashes =
-        collectAttachmentHashesFromStoredMessages(storedMessages);
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        conversationKey,
-        attachmentHashes,
+      await reconcileConversationAttachmentRefs(
+        { system: storageSystem, conversationKey },
         expectedGeneration,
       );
     });
@@ -2778,12 +2770,228 @@ export async function loadConversationMessagesForReadOnlyView(
 ): Promise<Message[]> {
   const stored = await loadStoredConversationByKey(
     conversationKey,
-    PERSISTED_HISTORY_LIMIT,
+    RECENT_MESSAGE_WINDOW,
     conversationSystem,
   );
   const messages = stored.map((message) => toPanelMessage(message));
   await refreshAttachedConversationChecks(messages);
   return messages;
+}
+
+/**
+ * Every message of a conversation the panel has open, for an export of the
+ * whole chat. The panel holds only the newest window in memory, so a longer
+ * chat's older messages are read from the store and put in front of it. The
+ * loaded messages are returned as they are, so an answer still being written
+ * is exported exactly as an export of a short chat would.
+ */
+export async function loadWholeConversationHistory(
+  conversationKey: number,
+  conversationSystem?: ConversationSystem | null,
+): Promise<Message[]> {
+  const loaded = chatHistory.get(conversationKey) || [];
+  const earlier = getEarlierMessagesState(loaded);
+  if (earlier === "none" || earlier === "start") return loaded;
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem,
+  });
+  if (!system) return loaded;
+  const stored = await conversationRepository.loadAllMessages({
+    system,
+    conversationKey,
+  });
+  const oldest = loaded[0];
+  const sameMessage = (message: StoredChatMessage) =>
+    oldest.id && message.id
+      ? message.id === oldest.id
+      : message.role === oldest.role && message.timestamp === oldest.timestamp;
+  const boundary = stored.findIndex(sameMessage);
+  // The loaded list no longer lines up with the store (a turn was just
+  // removed): what is loaded is still a correct export of what is shown.
+  if (boundary <= 0) return loaded;
+  return [
+    ...stored.slice(0, boundary).map((message) => toPanelMessage(message)),
+    ...loaded,
+  ];
+}
+
+/**
+ * Fills in what a window of stored messages needs before the panel shows it:
+ * the documents its answers own, and quote locations that still hold.
+ */
+async function completeStoredMessagesForPanel(
+  conversationKey: number,
+  storedMessages: StoredChatMessage[],
+): Promise<void> {
+  const ownerlessAssistantMessages = storedMessages.filter(
+    (storedMessage) =>
+      storedMessage.role === "assistant" &&
+      !storedMessage.documentId &&
+      Number.isFinite(storedMessage.timestamp),
+  );
+  if (ownerlessAssistantMessages.length) {
+    // One query for the conversation instead of one per message.
+    const documentIdsByTimestamp = await loadDocumentIdsForMessageOwners({
+      conversationKey,
+      sourceMessageTimestamps: ownerlessAssistantMessages.map((storedMessage) =>
+        Math.floor(storedMessage.timestamp),
+      ),
+    });
+    for (const storedMessage of ownerlessAssistantMessages) {
+      storedMessage.documentId =
+        documentIdsByTimestamp.get(Math.floor(storedMessage.timestamp)) ||
+        undefined;
+    }
+  }
+  // A saved quote location holds only while its PDF is the file it was
+  // found in; drop the others in memory so the gate checks them again.
+  await reconcilePersistedQuoteLocations(storedMessages);
+}
+
+/**
+ * Reads the window of messages before the oldest loaded one and puts it in
+ * front of the loaded list, for a reader who scrolled up to the top of a
+ * long conversation. Does nothing when there is nothing older, when a read
+ * is already running, or while a turn is running (a running turn holds
+ * positions in the list).
+ */
+export async function loadEarlierConversationMessages(
+  body: Element,
+  item: Zotero.Item,
+): Promise<void> {
+  const conversationKey = getConversationKey(item);
+  const history = chatHistory.get(conversationKey);
+  if (!history || getEarlierMessagesState(history) !== "more") return;
+  if (getPendingRequestId(conversationKey)) return;
+  const oldest = history[0];
+  const before = storedMessageCursorOf(oldest);
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem: resolveConversationSystemForItem(item),
+  });
+  if (!before || !system) return;
+  setEarlierMessagesLoading(history, true);
+  syncEarlierMessagesLines(conversationKey);
+  try {
+    const stored = await conversationRepository.loadMessages({
+      system,
+      conversationKey,
+      limit: RECENT_MESSAGE_WINDOW,
+      before,
+    });
+    await completeStoredMessagesForPanel(conversationKey, stored);
+    await refreshAttachedConversationChecks(stored);
+    // The list was replaced, its start changed, or a turn began meanwhile:
+    // the read no longer lines up with it.
+    if (
+      chatHistory.get(conversationKey) !== history ||
+      history[0] !== oldest ||
+      getPendingRequestId(conversationKey)
+    ) {
+      return;
+    }
+    const earlier = stored.map((message) => toPanelMessage(message));
+    history.unshift(...earlier);
+    noteWindowLoaded(history, stored.length, RECENT_MESSAGE_WINDOW);
+    validateLoadedConversationQuoteMessages(earlier, conversationKey);
+  } catch (err) {
+    appLogger.warn("LLM: Failed to load earlier messages", err);
+  } finally {
+    setEarlierMessagesLoading(history, false);
+    if (chatHistory.get(conversationKey) === history) {
+      refreshConversationPanels(body, item);
+    }
+  }
+}
+
+/**
+ * The line above the first message of a long conversation: shown while an
+ * older window is being read, and at the first message once the reader has
+ * scrolled all the way back. While older messages are still in the store it
+ * keeps its place unseen, so showing it moves nothing on screen. A
+ * conversation that fits in one window has no line.
+ */
+function syncEarlierMessagesLine(
+  chatBox: HTMLDivElement,
+  conversationKey: number,
+): void {
+  const history = chatHistory.get(conversationKey);
+  const state = getEarlierMessagesState(history);
+  const existing = chatBox.querySelector(
+    ":scope > .llm-earlier-messages",
+  ) as HTMLElement | null;
+  if (state === "none") {
+    if (existing) {
+      withScrollGuard(chatBox, conversationKey, () => existing.remove());
+    }
+    return;
+  }
+  // "more" and "loading" are one line, unseen or seen.
+  const content = state === "start" ? "start" : "loading";
+  if (existing?.dataset.content === content) {
+    existing.dataset.state = state;
+    if (existing !== chatBox.firstElementChild) {
+      chatBox.insertBefore(existing, chatBox.firstChild);
+    }
+    return;
+  }
+  const doc = chatBox.ownerDocument!;
+  const line = doc.createElement("div") as HTMLDivElement;
+  line.className = "llm-earlier-messages";
+  line.dataset.state = state;
+  line.dataset.content = content;
+  line.setAttribute("role", "status");
+  const leftRule = doc.createElement("span") as HTMLSpanElement;
+  leftRule.className = "llm-earlier-messages-rule";
+  const rightRule = doc.createElement("span") as HTMLSpanElement;
+  rightRule.className = "llm-earlier-messages-rule";
+  const middle = doc.createElement("span") as HTMLSpanElement;
+  middle.className = "llm-earlier-messages-text";
+  const label = doc.createElement("span") as HTMLSpanElement;
+  middle.appendChild(label);
+  if (content === "loading") {
+    label.textContent = t("Loading earlier messages");
+    const dots = doc.createElement("span") as HTMLSpanElement;
+    dots.className = "llm-earlier-messages-dots";
+    dots.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 3; index += 1) {
+      dots.appendChild(doc.createElement("span"));
+    }
+    middle.appendChild(dots);
+  } else {
+    label.textContent = t("Start of chat");
+    const firstTimestamp = Number(history?.[0]?.timestamp);
+    if (Number.isFinite(firstTimestamp) && firstTimestamp > 0) {
+      const date = doc.createElement("span") as HTMLSpanElement;
+      date.className = "llm-earlier-messages-date";
+      date.textContent = new Date(firstTimestamp).toLocaleDateString(
+        undefined,
+        { day: "numeric", month: "long", year: "numeric" },
+      );
+      middle.appendChild(date);
+    }
+  }
+  line.append(leftRule, middle, rightRule);
+  withScrollGuard(chatBox, conversationKey, () => {
+    existing?.remove();
+    chatBox.insertBefore(line, chatBox.firstChild);
+  });
+}
+
+/** Brings the line up to date in every panel showing the conversation. */
+function syncEarlierMessagesLines(conversationKey: number): void {
+  for (const [body, getItem] of activeContextPanels) {
+    const activeItem = getItem();
+    if (!activeItem || getConversationKey(activeItem) !== conversationKey) {
+      continue;
+    }
+    if (!isLiveDocument(body.ownerDocument)) continue;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    if (chatBox) syncEarlierMessagesLine(chatBox, conversationKey);
+  }
 }
 
 function toPanelMessage(message: StoredChatMessage): Message {
@@ -3055,32 +3263,10 @@ export async function ensureConversationLoaded(
       }
       const storedMessages = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         conversationSystem,
       );
-      const ownerlessAssistantMessages = storedMessages.filter(
-        (storedMessage) =>
-          storedMessage.role === "assistant" &&
-          !storedMessage.documentId &&
-          Number.isFinite(storedMessage.timestamp),
-      );
-      if (ownerlessAssistantMessages.length) {
-        // One query for the conversation instead of one per message.
-        const documentIdsByTimestamp = await loadDocumentIdsForMessageOwners({
-          conversationKey,
-          sourceMessageTimestamps: ownerlessAssistantMessages.map(
-            (storedMessage) => Math.floor(storedMessage.timestamp),
-          ),
-        });
-        for (const storedMessage of ownerlessAssistantMessages) {
-          storedMessage.documentId =
-            documentIdsByTimestamp.get(Math.floor(storedMessage.timestamp)) ||
-            undefined;
-        }
-      }
-      // A saved quote location holds only while its PDF is the file it was
-      // found in; drop the others in memory so the gate checks them again.
-      await reconcilePersistedQuoteLocations(storedMessages);
+      await completeStoredMessagesForPanel(conversationKey, storedMessages);
       // Recover the application-level document outbox after a crash between
       // durable message insertion and publication evidence/event delivery.
       // Only a pending outbox entry needs recovery. Delivering an already
@@ -3153,6 +3339,11 @@ export async function ensureConversationLoaded(
       }
       blockedConversationLoadKeys.delete(conversationKey);
       chatHistory.set(conversationKey, panelMessages);
+      noteWindowLoaded(
+        panelMessages,
+        storedMessages.length,
+        RECENT_MESSAGE_WINDOW,
+      );
       validateLoadedConversationQuoteMessages(panelMessages, conversationKey);
       await loadConversationForkLinkCache(conversationKey, loadGeneration);
       if (isFrozen()) {
@@ -5624,6 +5815,17 @@ function buildHistoryMessageForLLM(message: Message): ChatMessage {
   };
 }
 
+/**
+ * The part of a conversation the model is given: at most the newest window.
+ * The loaded list can be longer, once the reader has scrolled up to older
+ * messages or the conversation grew past the window while open.
+ */
+function modelWindowOf<T>(history: T[]): T[] {
+  return history.length > RECENT_MESSAGE_WINDOW
+    ? history.slice(-RECENT_MESSAGE_WINDOW)
+    : history;
+}
+
 function buildLLMHistoryMessages(history: Message[]): ChatMessage[] {
   return history.map((message) => buildHistoryMessageForLLM(message));
 }
@@ -6477,17 +6679,9 @@ export async function editLatestUserMessageAndRetry(
       editedUserRowTarget,
     );
 
-    const storedMessages = await loadStoredConversationByKey(
+    await reconcileStoredConversationAttachmentRefs(
       conversationKey,
-      PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
-    );
-    const attachmentHashes =
-      collectAttachmentHashesFromStoredMessages(storedMessages);
-    await replaceOwnerAttachmentRefs(
-      "conversation",
-      conversationKey,
-      attachmentHashes,
       conversationGeneration,
     );
   } catch (err) {
@@ -6761,9 +6955,11 @@ export async function retryLatestAssistantResponse(
     return;
   }
 
-  const historyForLLM = history.slice(
-    0,
-    continueIncomplete ? retryPair.userIndex + 2 : retryPair.userIndex,
+  const historyForLLM = modelWindowOf(
+    history.slice(
+      0,
+      continueIncomplete ? retryPair.userIndex + 2 : retryPair.userIndex,
+    ),
   );
   const retrySelectedTextContexts = synthesizeSelectedTextContexts({
     selectedTextContexts: retryPair.userMessage.selectedTextContexts,
@@ -7756,12 +7952,17 @@ export async function editUserTurnAndRetry(opts: {
     try {
       const restored = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
-      chatHistory.set(
-        conversationKey,
-        restored.map((message) => toPanelMessage(message)),
+      const restoredMessages = restored.map((message) =>
+        toPanelMessage(message),
+      );
+      chatHistory.set(conversationKey, restoredMessages);
+      noteWindowLoaded(
+        restoredMessages,
+        restored.length,
+        RECENT_MESSAGE_WINDOW,
       );
     } catch (err) {
       appLogger.warn(
@@ -7955,12 +8156,17 @@ export async function editUserTurnAndRetry(opts: {
     try {
       const restored = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
-      chatHistory.set(
-        conversationKey,
-        restored.map((message) => toPanelMessage(message)),
+      const restoredMessages = restored.map((message) =>
+        toPanelMessage(message),
+      );
+      chatHistory.set(conversationKey, restoredMessages);
+      noteWindowLoaded(
+        restoredMessages,
+        restored.length,
+        RECENT_MESSAGE_WINDOW,
       );
     } catch (restoreError) {
       appLogger.warn(
@@ -7972,15 +8178,9 @@ export async function editUserTurnAndRetry(opts: {
   }
 
   try {
-    const storedAfterEdit = await loadStoredConversationByKey(
+    await reconcileStoredConversationAttachmentRefs(
       conversationKey,
-      PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
-    );
-    await replaceOwnerAttachmentRefs(
-      "conversation",
-      conversationKey,
-      collectAttachmentHashesFromStoredMessages(storedAfterEdit),
       conversationGeneration,
     );
   } catch (err) {
@@ -9284,9 +9484,11 @@ export async function sendQuestion(
     history[history.length - 1] === optimisticAssistantMessage;
   // finalizeTurnsForConversation above is best-effort; when a finalizer fails
   // the turn is still queued (and hidden), so the prompt must exclude it here.
-  const historyForLLM = filterMessagesInPendingTurns(
-    conversationKey,
-    reuseOptimisticPair ? history.slice(0, -2) : history.slice(),
+  const historyForLLM = modelWindowOf(
+    filterMessagesInPendingTurns(
+      conversationKey,
+      reuseOptimisticPair ? history.slice(0, -2) : history.slice(),
+    ),
   );
   const effectiveRequestConfig = resolveEffectiveRequestConfig({
     item,
@@ -9334,9 +9536,6 @@ export async function sendQuestion(
     compactMessage.reasoningOpen = false;
     compactMessage.quoteCitations = undefined;
     history.push(compactMessage);
-    if (history.length > PERSISTED_HISTORY_LIMIT) {
-      history.splice(0, history.length - PERSISTED_HISTORY_LIMIT);
-    }
 
     const { refreshChatSafely, setStatusSafely } = createPanelUpdateHelpers(
       body,
@@ -9676,9 +9875,6 @@ export async function sendQuestion(
     history[history.length - 1] = assistantMessage;
   } else {
     history.push(assistantMessage);
-  }
-  if (history.length > PERSISTED_HISTORY_LIMIT) {
-    history.splice(0, history.length - PERSISTED_HISTORY_LIMIT);
   }
   const {
     refreshChatSafely,
@@ -10976,7 +11172,8 @@ function renderChatForPanel(
   // to it or starts an edit; display toggles, copy, note, and expand stay.
   const readOnly = panelExtensions?.readOnly === true;
   // A side chat's turns are in memory only: no inline edit, retry, or fork.
-  const turnRewriteDisabled = readOnly || panelExtensions?.sideChat === true;
+  const sideChat = panelExtensions?.sideChat === true;
+  const turnRewriteDisabled = readOnly || sideChat;
   const extraAssistantActions = panelExtensions?.extraAssistantActions || [];
   setPromptMenuTarget(body, null);
   const paperContextDisplayCache: PaperContextDisplayCache = new Map();
@@ -12644,6 +12841,9 @@ function renderChatForPanel(
       const actions = doc.createElement("div") as HTMLDivElement;
       actions.className = "llm-message-actions";
 
+      const overflow = doc.createElement("span") as HTMLSpanElement;
+      overflow.className = "llm-message-actions-overflow";
+
       if (
         !turnRewriteDisabled &&
         index === latestAssistantIndex &&
@@ -12676,7 +12876,7 @@ function renderChatForPanel(
         appendMessageMetaActionButton({
           body,
           doc,
-          actions,
+          actions: sideChat ? overflow : actions,
           className: "llm-message-action-note",
           title: "Save as note",
           responseAction: "note",
@@ -12687,9 +12887,6 @@ function renderChatForPanel(
         });
       }
 
-      // Fork, delete, extras, and expand sit behind a "more" button.
-      const overflow = doc.createElement("span") as HTMLSpanElement;
-      overflow.className = "llm-message-actions-overflow";
       const canShowForkAction =
         !readOnly &&
         actionUserTimestamp > 0 &&
@@ -12736,11 +12933,11 @@ function renderChatForPanel(
               timestamp: actionAssistantTimestamp,
             }
           : null;
-      // Extra actions go before the expand button.
+      // The side chat's handoff takes the note button's place on the footer.
       if (extraAssistantActions.length && extraActionInfo) {
         appendExtraAssistantActionButtons({
           doc,
-          actions: overflow,
+          actions: sideChat ? actions : overflow,
           extraActions: extraAssistantActions,
           info: extraActionInfo,
         });
@@ -13221,6 +13418,9 @@ function renderChatForPanel(
     }
   } else {
     renderMessagesProgressively();
+    // A full render emptied the box; the staged render adds older messages
+    // after the line, before the first drawn one.
+    syncEarlierMessagesLine(chatBox, conversationKey);
   }
 
   syncTaskProgressPanel(body);

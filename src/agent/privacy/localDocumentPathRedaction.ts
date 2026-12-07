@@ -789,11 +789,6 @@ export class LocalDocumentPathStreamRedactor {
     this.variants.sort((left, right) => right.sortLength - left.sortLength);
   }
 
-  /** Captures newly registered variants into this turn-lifetime snapshot. */
-  captureCurrentVariants(): void {
-    this.refreshVariants();
-  }
-
   private getVariants(): Array<SensitivePathVariant & { replacement: string }> {
     // Learn paths added after process construction, but never discard a path
     // while this stream is alive. Cleanup can clear the global registry while

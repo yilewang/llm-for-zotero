@@ -11,6 +11,7 @@ export const CONVERSATION_DELETION_TOMBSTONES_TABLE =
 const tombstones = new Map<number, number>();
 const instanceTombstones = new Map<string, number>();
 let tombstoneStoreInitialized = false;
+let tombstoneStoreDbRef: unknown = null;
 
 export function conversationInstanceIdentityDigest(params: {
   conversationKey: number;
@@ -52,6 +53,7 @@ export function markConversationInstanceRecentlyDeleted(
           conversationKey: key,
           instanceID: normalizedInstanceID,
         });
+  tombstones.set(key, now);
   instanceTombstones.set(`${key}:${normalizedInstanceID}`, now);
   instanceTombstones.set(tombstoneKey, now);
 
@@ -171,9 +173,14 @@ export async function hasConversationDeletionTombstoneForKey(
 
 /** Load durable identity tombstones during startup/restart. */
 export async function initRecentlyDeletedConversationTombstones(): Promise<void> {
-  if (tombstoneStoreInitialized) return;
   const db = getZoteroDb();
   if (typeof db?.queryAsync !== "function") return;
+  if (tombstoneStoreInitialized && tombstoneStoreDbRef === db) return;
+  if (tombstoneStoreDbRef !== null && tombstoneStoreDbRef !== db) {
+    tombstones.clear();
+    instanceTombstones.clear();
+    tombstoneStoreInitialized = false;
+  }
   try {
     await db.queryAsync(
       `CREATE TABLE IF NOT EXISTS ${CONVERSATION_DELETION_TOMBSTONES_TABLE} (
@@ -211,6 +218,7 @@ export async function initRecentlyDeletedConversationTombstones(): Promise<void>
       }
     }
     tombstoneStoreInitialized = true;
+    tombstoneStoreDbRef = db;
   } catch {
     // The pending-deletion write-ahead row remains authoritative if this
     // optional mirror is unavailable during startup.

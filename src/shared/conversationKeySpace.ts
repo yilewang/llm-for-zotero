@@ -250,6 +250,7 @@ export function capAllocationRangeEndBelowEphemeralBand(
 ): number {
   let end = endExclusive;
   for (const band of EPHEMERAL_KEY_BANDS) {
+    if (start >= band.start && start < band.endExclusive) return start;
     if (start < band.start && end > band.start) end = band.start;
   }
   return end;

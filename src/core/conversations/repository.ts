@@ -9,7 +9,9 @@ import {
   ensureClaudeGlobalConversation,
   ensureClaudePaperConversation,
   getClaudeConversationSummary,
+  hasClaudeStoredConversationTitle,
   loadClaudeConversation,
+  loadClaudeConversationAttachmentsJson,
   loadClaudeConversationTexts,
   listAllClaudePaperConversationsByLibrary,
   countClaudeConversations,
@@ -31,7 +33,9 @@ import {
   forkCodexConversationMessages,
   getLatestCodexForkableAssistantTimestamp,
   getCodexConversationSummary,
+  hasCodexStoredConversationTitle,
   loadCodexConversation,
+  loadCodexConversationAttachmentsJson,
   loadCodexConversationTexts,
   listAllCodexPaperConversationsByLibrary,
   countCodexConversations,
@@ -72,7 +76,9 @@ import {
   forkUpstreamConversationMessages,
   getGlobalConversation,
   getPaperConversation,
+  hasStoredConversationTitle,
   loadConversation as loadUpstreamConversation,
+  loadConversationAttachmentsJson as loadUpstreamConversationAttachmentsJson,
   loadConversationTexts as loadUpstreamConversationTexts,
   listAllPaperConversationsByLibrary,
   listGlobalConversations,
@@ -89,6 +95,12 @@ import {
   touchPaperConversationTitle,
   type StoredChatMessage,
 } from "../../utils/chatStore";
+import {
+  RECENT_MESSAGE_WINDOW,
+  storedMessageCursorOf,
+  type StoredMessageCursor,
+  type StoredMessagePage,
+} from "./conversationMessageSql";
 import { codexAppServerForkService } from "../../codexAppServer/forkService";
 import { getCodexProfileSignature } from "../../codexAppServer/constants";
 import { getConversationKeyLedgerEntry } from "../../shared/conversationKeyLedger";
@@ -267,6 +279,15 @@ export type ForkConversationResult = {
   copiedMessageCount: number;
   targetAnchorAssistantTimestamp: number;
   forkLink: ConversationForkLink;
+};
+
+export { RECENT_MESSAGE_WINDOW };
+
+/** What attachment bookkeeping needs to know about a stored attachment. */
+export type StoredMessageAttachment = {
+  category?: string;
+  contentHash?: string;
+  storedPath?: string;
 };
 
 function normalizeLimit(value: unknown, fallback = 50): number {
@@ -563,10 +584,14 @@ type ConversationStoreAdapter = {
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
   ): Promise<ConversationCatalogEntry | null>;
+  /** The newest `limit` messages, or the page that `page` names. */
   loadMessages(
     conversationKey: number,
     limit: number,
+    page?: StoredMessagePage,
   ): Promise<StoredChatMessage[]>;
+  /** The attachment-list JSON of every message that has attachments. */
+  loadAttachmentsJson(conversationKey: number): Promise<string[]>;
   /** Every message as text, oldest first, before `beforeTimestamp`. */
   loadMessageTexts(
     conversationKey: number,
@@ -633,11 +658,15 @@ type ConversationStoreAdapter = {
     conversationKey: number,
     identity: CatalogTitleIdentity,
   ): Promise<void>;
+  /** Writes the title only while the row has no title of its own. */
   touchCatalogTitle(
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
     title: string,
+    expectedGeneration?: number,
   ): Promise<void>;
+  /** Whether the row has a title of its own, not the first-message one. */
+  hasStoredCatalogTitle(conversationKey: number): Promise<boolean>;
   touchEmptyCatalogActivity(
     target: ConversationCatalogMutationTarget,
     conversationKey: number,
@@ -681,8 +710,12 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
     return null;
   },
 
-  loadMessages(conversationKey, limit) {
-    return loadUpstreamConversation(conversationKey, limit);
+  loadMessages(conversationKey, limit, page) {
+    return loadUpstreamConversation(conversationKey, limit, page);
+  },
+
+  loadAttachmentsJson(conversationKey) {
+    return loadUpstreamConversationAttachmentsJson(conversationKey);
   },
 
   loadMessageTexts(conversationKey, beforeTimestamp) {
@@ -836,12 +869,24 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
     await clearConversationTitle(conversationKey, identity);
   },
 
-  async touchCatalogTitle(conversationKey, kind, title) {
+  async touchCatalogTitle(conversationKey, kind, title, expectedGeneration) {
     if (kind === "paper" || isUpstreamPaperConversationKey(conversationKey)) {
-      await touchPaperConversationTitle(conversationKey, title);
+      await touchPaperConversationTitle(
+        conversationKey,
+        title,
+        expectedGeneration,
+      );
       return;
     }
-    await touchGlobalConversationTitle(conversationKey, title);
+    await touchGlobalConversationTitle(
+      conversationKey,
+      title,
+      expectedGeneration,
+    );
+  },
+
+  hasStoredCatalogTitle(conversationKey) {
+    return hasStoredConversationTitle(conversationKey);
   },
 
   async touchEmptyCatalogActivity(
@@ -907,6 +952,7 @@ type RuntimeStoreFunctions = {
   ): ConversationCatalogEntry | null;
   getSummary: typeof getClaudeConversationSummary;
   loadConversation: typeof loadClaudeConversation;
+  loadConversationAttachmentsJson: typeof loadClaudeConversationAttachmentsJson;
   loadConversationTexts: typeof loadClaudeConversationTexts;
   deleteTurnMessages: typeof deleteClaudeTurnMessages;
   ensureGlobalConversation: typeof ensureClaudeGlobalConversation;
@@ -919,6 +965,7 @@ type RuntimeStoreFunctions = {
   countConversations: typeof countClaudeConversations;
   setConversationTitle: typeof setClaudeConversationTitle;
   touchConversationTitle: typeof touchClaudeConversationTitle;
+  hasStoredConversationTitle: typeof hasClaudeStoredConversationTitle;
   upsertSummary: typeof upsertClaudeConversationSummary;
   deleteConversation: typeof deleteClaudeConversation;
   deleteConversationLocalRows: typeof deleteClaudeConversationLocalRows;
@@ -942,8 +989,12 @@ function createRuntimeStoreAdapter(
       return store.fromSummary(await store.getSummary(conversationKey));
     },
 
-    loadMessages(conversationKey, limit) {
-      return store.loadConversation(conversationKey, limit);
+    loadMessages(conversationKey, limit, page) {
+      return store.loadConversation(conversationKey, limit, page);
+    },
+
+    loadAttachmentsJson(conversationKey) {
+      return store.loadConversationAttachmentsJson(conversationKey);
     },
 
     loadMessageTexts(conversationKey, beforeTimestamp) {
@@ -1072,11 +1123,16 @@ function createRuntimeStoreAdapter(
       await store.setConversationTitle(conversationKey, "", identity);
     },
 
-    async touchCatalogTitle(conversationKey, _kind, title) {
-      const existing = await store.getSummary(conversationKey);
-      if (!existing?.title?.trim()) {
-        await store.touchConversationTitle(conversationKey, title);
-      }
+    async touchCatalogTitle(conversationKey, _kind, title, expectedGeneration) {
+      await store.touchConversationTitle(
+        conversationKey,
+        title,
+        expectedGeneration,
+      );
+    },
+
+    hasStoredCatalogTitle(conversationKey) {
+      return store.hasStoredConversationTitle(conversationKey);
     },
 
     async touchEmptyCatalogActivity(
@@ -1129,6 +1185,7 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     fromSummary: (summary) => fromRuntimeSummary("claude_code", summary),
     getSummary: getClaudeConversationSummary,
     loadConversation: loadClaudeConversation,
+    loadConversationAttachmentsJson: loadClaudeConversationAttachmentsJson,
     loadConversationTexts: loadClaudeConversationTexts,
     deleteTurnMessages: deleteClaudeTurnMessages,
     ensureGlobalConversation: ensureClaudeGlobalConversation,
@@ -1142,6 +1199,7 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
     countConversations: countClaudeConversations,
     setConversationTitle: setClaudeConversationTitle,
     touchConversationTitle: touchClaudeConversationTitle,
+    hasStoredConversationTitle: hasClaudeStoredConversationTitle,
     upsertSummary: upsertClaudeConversationSummary,
     deleteConversation: deleteClaudeConversation,
     deleteConversationLocalRows: deleteClaudeConversationLocalRows,
@@ -1163,6 +1221,7 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     fromSummary: (summary) => fromRuntimeSummary("codex", summary),
     getSummary: getCodexConversationSummary,
     loadConversation: loadCodexConversation,
+    loadConversationAttachmentsJson: loadCodexConversationAttachmentsJson,
     loadConversationTexts: loadCodexConversationTexts,
     deleteTurnMessages: deleteCodexTurnMessages,
     ensureGlobalConversation: ensureCodexGlobalConversation,
@@ -1175,6 +1234,7 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     countConversations: countCodexConversations,
     setConversationTitle: setCodexConversationTitle,
     touchConversationTitle: touchCodexConversationTitle,
+    hasStoredConversationTitle: hasCodexStoredConversationTitle,
     upsertSummary: upsertCodexConversationSummary,
     deleteConversation: deleteCodexConversation,
     deleteConversationLocalRows: deleteCodexConversationLocalRows,
@@ -1212,6 +1272,8 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
     fromSummary: (summary) => fromRuntimeSummary("antigravity", summary),
     getSummary: antigravityConversationStore.getSummary,
     loadConversation: antigravityConversationStore.loadConversation,
+    loadConversationAttachmentsJson:
+      antigravityConversationStore.loadConversationAttachmentsJson,
     loadConversationTexts: antigravityConversationStore.loadConversationTexts,
     deleteTurnMessages: antigravityConversationStore.deleteTurnMessages,
     ensureGlobalConversation:
@@ -1230,6 +1292,8 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
     countConversations: antigravityConversationStore.countConversations,
     setConversationTitle: antigravityConversationStore.setConversationTitle,
     touchConversationTitle: antigravityConversationStore.touchConversationTitle,
+    hasStoredConversationTitle:
+      antigravityConversationStore.hasStoredConversationTitle,
     upsertSummary: antigravityConversationStore.upsertSummary,
     deleteConversation: antigravityConversationStore.deleteConversation,
     deleteConversationLocalRows:
@@ -1331,13 +1395,86 @@ export const conversationRepository = {
     }
   },
 
+  /**
+   * One page of a conversation, oldest first: its newest `limit` messages
+   * (RECENT_MESSAGE_WINDOW when not given), with `before` the `limit`
+   * messages just before that one, or with `fromStart` its first ones.
+   * This is the bounded read for the screen and for what a model is sent; a
+   * reader that needs the whole conversation uses loadAllMessages or
+   * loadMessageTexts.
+   */
   async loadMessages(
-    target: ConversationMessageTarget & { limit?: number },
+    target: ConversationMessageTarget & {
+      limit?: number;
+      before?: StoredMessageCursor;
+      fromStart?: boolean;
+    },
   ): Promise<StoredChatMessage[]> {
     const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return [];
-    const limit = normalizeLimit(target.limit, 200);
-    return storeFor(target.system).loadMessages(conversationKey, limit);
+    const limit = normalizeLimit(target.limit, RECENT_MESSAGE_WINDOW);
+    return storeFor(target.system).loadMessages(
+      conversationKey,
+      limit,
+      target.before
+        ? { before: target.before }
+        : target.fromStart
+          ? { fromStart: true }
+          : undefined,
+    );
+  },
+
+  /**
+   * Every message of a conversation, oldest first, read a page at a time so
+   * no single query grows with the conversation. For readers that need whole
+   * messages; text-only readers use loadMessageTexts, which is cheaper.
+   */
+  async loadAllMessages(
+    target: ConversationMessageTarget,
+  ): Promise<StoredChatMessage[]> {
+    const pages: StoredChatMessage[][] = [];
+    let before: StoredMessageCursor | undefined;
+    for (;;) {
+      const page = await this.loadMessages({
+        ...target,
+        limit: RECENT_MESSAGE_WINDOW,
+        before,
+      });
+      if (page.length) pages.unshift(page);
+      const cursor = page.length ? storedMessageCursorOf(page[0]) : null;
+      if (page.length < RECENT_MESSAGE_WINDOW || !cursor) break;
+      before = cursor;
+    }
+    return pages.flat();
+  },
+
+  /**
+   * Every attachment recorded on any message of a conversation. Attachment
+   * bookkeeping reads this: a file is in use while any message, however old,
+   * still lists it.
+   */
+  async loadMessageAttachments(
+    target: ConversationMessageTarget,
+  ): Promise<StoredMessageAttachment[]> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return [];
+    const lists = await storeFor(target.system).loadAttachmentsJson(
+      conversationKey,
+    );
+    return lists.flatMap((json) => {
+      try {
+        const parsed = JSON.parse(json) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter(
+              (entry): entry is StoredMessageAttachment =>
+                Boolean(entry) && typeof entry === "object",
+            )
+          : [];
+      } catch {
+        // An unreadable list names no file; the message loader drops it too.
+        return [];
+      }
+    });
   },
 
   /**
@@ -1552,16 +1689,16 @@ export const conversationRepository = {
         await cleanupForkEntry();
         return null;
       }
+      // Every answer of both conversations, as text rows: only the role
+      // and the timestamp are used.
       const [sourceMessages, targetMessages] = await Promise.all([
-        conversationRepository.loadMessages({
+        conversationRepository.loadMessageTexts({
           system: params.system,
           conversationKey: sourceConversationKey,
-          limit: 10_000,
         }),
-        conversationRepository.loadMessages({
+        conversationRepository.loadMessageTexts({
           system: params.system,
           conversationKey: entry.conversationKey,
-          limit: 10_000,
         }),
       ]);
       const sourceAssistantTimestamps = sourceMessages
@@ -1733,7 +1870,20 @@ export const conversationRepository = {
       conversationKey,
       target.kind,
       target.title,
+      target.expectedGeneration,
     );
+  },
+
+  /**
+   * Whether the conversation has a title of its own (generated, seeded or
+   * typed). Without one, its catalog title is the first user message.
+   */
+  async hasStoredCatalogTitle(
+    target: ConversationMessageTarget,
+  ): Promise<boolean> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return false;
+    return storeFor(target.system).hasStoredCatalogTitle(conversationKey);
   },
 
   async touchEmptyCatalogActivity(

@@ -114,12 +114,6 @@ export class ZoteroChangeDispatcher {
   async flush(): Promise<void> {
     await this.tail;
   }
-
-  clearForTests(): void {
-    this.unregisterNativeObserver();
-    this.listeners.clear();
-    this.tail = Promise.resolve();
-  }
 }
 
 export const zoteroChangeDispatcher = new ZoteroChangeDispatcher();

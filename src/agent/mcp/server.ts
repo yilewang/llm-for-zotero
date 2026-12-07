@@ -800,13 +800,12 @@ function getZoteroPrefs(): {
 function generateToken(): string {
   const bytes = new Uint8Array(32);
   const cryptoApi = (globalThis as { crypto?: Crypto }).crypto;
-  if (cryptoApi?.getRandomValues) {
-    cryptoApi.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
+  if (!cryptoApi?.getRandomValues) {
+    throw new Error(
+      "Cryptographically secure random generator unavailable for MCP bearer token",
+    );
   }
+  cryptoApi.getRandomValues(bytes);
   return Array.from(bytes)
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
@@ -1828,10 +1827,21 @@ function clearMcpReadDedupeCacheAfterToolResult(
   mcpReadDedupeCache.clear();
 }
 
+function constantTimeEqualStrings(left: string, right: string): boolean {
+  const maxLen = Math.max(left.length, right.length);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    diff |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
 function authorizeCaller(headers: Record<string, string> | undefined): boolean {
   const expected = getOrCreateZoteroMcpBearerToken();
   const authorization = getHeader(headers, ZOTERO_MCP_AUTH_HEADER).trim();
-  return authorization === `Bearer ${expected}`;
+  const match = authorization.match(/^bearer\s+(\S+)$/i);
+  if (!match) return false;
+  return constantTimeEqualStrings(match[1], expected);
 }
 
 /** What a request without the bearer token gets. */

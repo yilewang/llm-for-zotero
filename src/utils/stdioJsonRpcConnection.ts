@@ -128,10 +128,6 @@ export class StdioJsonRpcConnection {
     return this.closed;
   }
 
-  getCloseReason(): string | undefined {
-    return this.closeReason;
-  }
-
   sendRequest(
     method: string,
     params?: unknown,

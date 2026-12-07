@@ -481,6 +481,12 @@ export async function getLatestCodexForkableAssistantTimestamp(
   return store.getLatestForkableAssistantTimestamp(...args);
 }
 
+export async function loadCodexConversationAttachmentsJson(
+  ...args: Parameters<typeof store.loadConversationAttachmentsJson>
+) {
+  return store.loadConversationAttachmentsJson(...args);
+}
+
 export async function loadCodexConversation(
   ...args: Parameters<typeof store.loadConversation>
 ) {
@@ -497,12 +503,6 @@ export async function deleteCodexTurnMessages(
   ...args: Parameters<typeof store.deleteTurnMessages>
 ) {
   return store.deleteTurnMessages(...args);
-}
-
-export async function pruneCodexConversation(
-  ...args: Parameters<typeof store.pruneConversation>
-) {
-  return store.pruneConversation(...args);
 }
 
 export async function updateLatestCodexUserMessage(
@@ -587,6 +587,12 @@ export async function touchCodexConversationTitle(
   ...args: Parameters<typeof store.touchConversationTitle>
 ) {
   return store.touchConversationTitle(...args);
+}
+
+export async function hasCodexStoredConversationTitle(
+  ...args: Parameters<typeof store.hasStoredConversationTitle>
+) {
+  return store.hasStoredConversationTitle(...args);
 }
 
 export async function clearCodexConversationSessionMetadata(

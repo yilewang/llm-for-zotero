@@ -550,7 +550,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       try {
         (
           doc.querySelector(
-            ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+            "#llm-standalone-mode-switch > button[data-tab='paper']",
           ) as HTMLElement
         ).click();
         const deadline = Date.now() + 5000;

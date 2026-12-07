@@ -398,7 +398,7 @@ export class LibraryTextIndexScheduler {
 
   private async hasIndexedDocuments(libraryID: number): Promise<boolean> {
     const store = await this.env.getStore();
-    return Boolean(store && (await store.listDocuments(libraryID)).length);
+    return Boolean(store && (await store.hasDocuments(libraryID)));
   }
 
   async reconcile(libraryID: number): Promise<ReconcileResult> {
@@ -549,8 +549,9 @@ export class LibraryTextIndexScheduler {
     const queuedByLibrary = new Map<number, Set<number>>();
     const changed: number[] = [];
     const unseen: number[] = [];
+    const docsById = await store.getDocuments(attachmentIds);
     for (const attachmentId of attachmentIds) {
-      const row = await store.getDocument(attachmentId);
+      const row = docsById.get(attachmentId);
       if (row) {
         if (await this.staleReason(row)) changed.push(attachmentId);
         continue;

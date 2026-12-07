@@ -58,7 +58,10 @@ export function findMathSpans(text: string): MathSpan[] {
         continue;
       }
       const closer = text[i + 1] === "(" ? "\\)" : "\\]";
-      const close = text.indexOf(closer, i + 2);
+      let close = text.indexOf(closer, i + 2);
+      while (close >= 0 && isEscaped(text, close)) {
+        close = text.indexOf(closer, close + 2);
+      }
       if (close <= i + 2) return [];
       spans.push({ start: i, end: close + 2 });
       i = close + 2;
@@ -131,7 +134,7 @@ export function splitSentences(input: string): SentenceSpan[] {
     if (
       ch === "." &&
       NUMBER_ABBREVIATION_TAIL.test(candidate) &&
-      /^\s*\d/.test(text.slice(end))
+      /^\s*\d/.test(text.slice(end, end + 16))
     ) {
       continue;
     }
@@ -204,26 +207,33 @@ export function windowBodyRanges(
   window: TextRange,
 ): TextRange[] {
   const flat = flattenText(source);
+  const clampedStart = Math.max(0, Math.min(flat.length, window.start));
+  const clampedEnd = Math.max(0, Math.min(flat.length, window.end));
+  if (clampedEnd <= clampedStart) return [];
+  const clampedWindow: TextRange = { start: clampedStart, end: clampedEnd };
   const runs = hasHeadingLine(source)
     ? bodyRuns(source, flat)
         .map((run) => ({
-          start: Math.max(run.start, window.start),
-          end: Math.min(run.end, window.end),
+          start: Math.max(run.start, clampedWindow.start),
+          end: Math.min(run.end, clampedWindow.end),
         }))
         .filter((run) => run.end > run.start)
-    : [window];
+    : [clampedWindow];
+  if (!runs.length) return [];
   const spans = findMathSpans(flat);
   if (!spans.length) return runs;
-  const sentences = splitSentences(flat);
   const inside = (at: number) =>
     spans.find((span) => span.start < at && at < span.end);
+  // Lazily run splitSentences only when a range edge actually cuts a math span.
+  let sentences: SentenceSpan[] | null = null;
+  const getSentences = () => (sentences ??= splitSentences(flat));
   const out: TextRange[] = [];
   for (const run of runs) {
     let { start, end } = run;
     const cutEnd = inside(end);
     if (cutEnd) {
       end = start;
-      for (const sentence of sentences) {
+      for (const sentence of getSentences()) {
         if (sentence.end > start && sentence.end <= cutEnd.start) {
           end = sentence.end;
         }
@@ -231,7 +241,7 @@ export function windowBodyRanges(
     }
     const cutStart = inside(start);
     if (cutStart) {
-      const next = sentences.find(
+      const next = getSentences().find(
         (sentence) => sentence.start >= cutStart.end && sentence.start < end,
       );
       start = next ? next.start : end;
@@ -246,20 +256,42 @@ export function hasHeadingLine(text: string): boolean {
   return text.split("\n").some((line) => HEADING_LINE.test(line));
 }
 
-/** The source's body blocks as ranges of its flattened text, with blocks
- * that only a blank line separates joined into one run. */
+/**
+ * The source's body blocks as ranges of its flattened text, advancing past
+ * heading lines explicitly so identical text in a heading (e.g. `# Summary\nSummary`)
+ * is never mistaken for the body.
+ */
 function bodyRuns(source: string, flat: string): TextRange[] {
   const runs: TextRange[] = [];
   let cursor = 0;
-  for (const block of splitBodyBlocks(source)) {
-    const start = flat.indexOf(block, cursor);
-    if (start < 0) continue;
-    const end = start + block.length;
+  let pendingBody: string[] = [];
+  const flushBody = () => {
+    const body = flattenText(pendingBody.join(" "));
+    pendingBody = [];
+    if (!body) return;
+    const start = flat.indexOf(body, cursor);
+    if (start < 0) return;
+    const end = start + body.length;
     const last = runs[runs.length - 1];
     if (last && start <= last.end + 1) last.end = end;
     else runs.push({ start, end });
     cursor = end;
+  };
+  for (const line of source.split("\n")) {
+    if (HEADING_LINE.test(line)) {
+      flushBody();
+      const heading = flattenText(line);
+      if (heading) {
+        const headingStart = flat.indexOf(heading, cursor);
+        if (headingStart >= 0) cursor = headingStart + heading.length;
+      }
+    } else if (!line.trim()) {
+      flushBody();
+    } else {
+      pendingBody.push(line.trim());
+    }
   }
+  flushBody();
   return runs;
 }
 

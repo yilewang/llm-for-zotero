@@ -2171,7 +2171,7 @@ async function persistProviderSessionId(params: {
     }
     const expected = trimmedString(params.expectedProviderSessionId);
     if (expected !== trimmedString(current.providerSessionId)) return;
-    // The send flow seeds the catalog title. Session writes preserve it.
+    // Session writes pass no title, which keeps the stored one.
     await upsertCodexConversationSummary({
       conversationKey: params.scope.conversationKey,
       libraryID: params.scope.libraryID,

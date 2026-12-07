@@ -11,6 +11,9 @@
 
 declare const Zotero: any;
 
+/** The title this provider gives a chat when the plugin asks for one. */
+export const HELD_PROVIDER_CHAT_TITLE = "Held provider chat title";
+
 /** One streamed chat completion that the test controls chunk by chunk. */
 export type HeldStream = {
   url: string;
@@ -212,10 +215,15 @@ export function installHeldChatProvider(apiBase: string): HeldChatProvider {
         };
       }
       if (target === `${apiBase}/chat/completions`) {
+        // The chat-title request (conversationAutoTitle.ts) gets a title;
+        // every other plain completion gets an empty variants list.
+        const content = bodyText.includes("You name chats")
+          ? HELD_PROVIDER_CHAT_TITLE
+          : '{"variants":[]}';
         return jsonResponse(true, 200, {
           choices: [
             {
-              message: { role: "assistant", content: '{"variants":[]}' },
+              message: { role: "assistant", content },
               finish_reason: "stop",
             },
           ],

@@ -11,12 +11,8 @@ import {
   joinLocalPath,
   toFileUrl,
 } from "../utils/localPath";
-import { isConversationKeyRetiredInMemory } from "../shared/conversationKeyLedger";
 import { CONVERSATION_CATALOG_TABLES } from "../shared/conversationStore/storeTables";
-import {
-  areConversationWritesFrozen,
-  withConversationWriteLock,
-} from "../shared/conversationWriteFence";
+import { withConversationWriteLock } from "../shared/conversationWriteFence";
 
 export const CHAT_ATTACHMENTS_DIR_NAME = "chat-attachments";
 
@@ -31,18 +27,6 @@ function sanitizeFileName(name: string): string {
   }).join("");
   const sanitized = withoutControlChars.replace(/\s+/g, " ").trim();
   return sanitized || "attachment";
-}
-
-function splitFileName(name: string): { stem: string; ext: string } {
-  const safe = sanitizeFileName(name);
-  const index = safe.lastIndexOf(".");
-  if (index <= 0 || index === safe.length - 1) {
-    return { stem: safe, ext: "" };
-  }
-  return {
-    stem: safe.slice(0, index),
-    ext: safe.slice(index),
-  };
 }
 
 function getBaseWritableDir(): string {
@@ -165,7 +149,7 @@ function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
-function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+export function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(
     bytes.byteOffset,
     bytes.byteOffset + bytes.byteLength,
@@ -229,26 +213,6 @@ async function removePath(path: string, recursive: boolean): Promise<void> {
   }
 }
 
-async function reserveUniquePath(
-  dirPath: string,
-  fileName: string,
-): Promise<string> {
-  const { stem, ext } = splitFileName(fileName);
-  const safeStem = stem.slice(0, 120) || "attachment";
-  let attempt = 0;
-  while (attempt < 500) {
-    const suffix = attempt === 0 ? "" : `-${attempt + 1}`;
-    const candidate = `${safeStem}${suffix}${ext}`;
-    const candidatePath = joinLocalPath(dirPath, candidate);
-    if (!(await pathExists(candidatePath))) {
-      return candidatePath;
-    }
-    attempt += 1;
-  }
-  const fallback = `${safeStem}-${Date.now()}${ext}`;
-  return joinLocalPath(dirPath, fallback);
-}
-
 let blobTableInitTask: Promise<void> | null = null;
 async function ensureBlobTable(): Promise<void> {
   if (!blobTableInitTask) {
@@ -275,20 +239,6 @@ function normalizeHash(value: unknown): string | null {
 function getConversationDir(conversationKey: number): string {
   const root = getChatAttachmentsRootDir();
   return joinLocalPath(root, "chats", String(conversationKey));
-}
-
-function getConversationAttachmentPath(
-  conversationKey: number,
-  fileName: string,
-): string {
-  const dirPath = getConversationDir(conversationKey);
-  const safeName = sanitizeFileName(fileName);
-  return joinLocalPath(dirPath, safeName);
-}
-
-function getNoteDir(noteId: number): string {
-  const root = getChatAttachmentsRootDir();
-  return joinLocalPath(root, "notes", String(noteId));
 }
 
 function getBlobDir(contentHash: string): string {
@@ -395,46 +345,6 @@ export async function ensureAttachmentBlobFromPath(
     storedPath: persisted.storedPath,
     contentHash: persisted.contentHash,
   };
-}
-
-export async function persistConversationAttachmentFile(
-  conversationKey: number,
-  fileName: string,
-  bytes: Uint8Array,
-): Promise<string> {
-  return withConversationWriteLock(conversationKey, async () => {
-    if (
-      isConversationKeyRetiredInMemory(conversationKey) ||
-      areConversationWritesFrozen(conversationKey)
-    ) {
-      throw new Error("Conversation key is permanently retired");
-    }
-    const dirPath = getConversationDir(conversationKey);
-    await ensureDir(dirPath);
-    // Conversation uploads use stable path by filename so re-uploading the same
-    // file name in the same chat overwrites instead of creating duplicates.
-    const targetPath = getConversationAttachmentPath(conversationKey, fileName);
-    if (
-      isConversationKeyRetiredInMemory(conversationKey) ||
-      areConversationWritesFrozen(conversationKey)
-    ) {
-      throw new Error("Conversation key is permanently retired");
-    }
-    await writeBytes(targetPath, bytes);
-    return targetPath;
-  });
-}
-
-export async function copyAttachmentFileToNoteDir(
-  noteId: number,
-  sourcePath: string,
-  fileName: string,
-): Promise<string> {
-  const dirPath = getNoteDir(noteId);
-  await ensureDir(dirPath);
-  const targetPath = await reserveUniquePath(dirPath, fileName);
-  await copyFile(sourcePath, targetPath);
-  return targetPath;
 }
 
 async function removeConversationAttachmentFilesUnlocked(

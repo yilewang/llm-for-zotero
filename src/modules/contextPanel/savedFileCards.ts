@@ -91,6 +91,8 @@ const PREVIEW_BY_EXTENSION: Record<string, SavedFilePreview> = {
   webp: "image",
 };
 
+export const SAVED_FILE_PREVIEW_EXTENSIONS = Object.keys(PREVIEW_BY_EXTENSION);
+
 /** Files a person opens; other writes (caches, logs, lock files) get no card. */
 const USER_FILE_EXTENSIONS = new Set([
   ...Object.keys(PREVIEW_BY_EXTENSION),
@@ -152,7 +154,10 @@ export function fileBaseName(path: string): string {
 }
 
 export function savedFilePreviewKind(path: string): SavedFilePreview {
-  return PREVIEW_BY_EXTENSION[fileExtension(path)] || "none";
+  const ext = fileExtension(path);
+  return Object.prototype.hasOwnProperty.call(PREVIEW_BY_EXTENSION, ext)
+    ? PREVIEW_BY_EXTENSION[ext]
+    : "none";
 }
 
 function isInside(path: string, directory: string): boolean {

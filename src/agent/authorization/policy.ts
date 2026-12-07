@@ -21,7 +21,8 @@ export function authorizeOriginalAction(
   const chatLibraryID = context.executionContext?.chatLibraryID;
   const isLibraryWrite =
     proposal.domains.includes("zotero_library") &&
-    proposal.effects.some((effect) => effect !== "read");
+    (proposal.invocationPlan.impact === "state_change" ||
+      proposal.effects.some((effect) => effect !== "read"));
   if (context.executionContext && isLibraryWrite && !chatLibraryID) {
     return {
       kind: "block",
@@ -60,12 +61,20 @@ export function authorizeOriginalAction(
     return { kind: "execute", authority: "auto_policy" };
   }
   const known = plan.impact === "state_change" && plan.assurance !== "unknown";
-  const localEffects = proposal.effects.every((effect) =>
-    ["read", "create", "modify", "delete"].includes(effect),
-  );
-  const reversible = known && localEffects && proposal.reversibility === "full";
+  const hasEffects = proposal.effects.length > 0;
+  const localEffects =
+    hasEffects &&
+    proposal.effects.every((effect) =>
+      ["read", "create", "modify", "delete"].includes(effect),
+    );
+  const reversible =
+    known &&
+    !proposal.riskSignals.length &&
+    localEffects &&
+    proposal.reversibility === "full";
   const routineWrite =
     known &&
+    hasEffects &&
     !proposal.riskSignals.length &&
     proposal.effects.every((effect) =>
       ["read", "create", "modify"].includes(effect),

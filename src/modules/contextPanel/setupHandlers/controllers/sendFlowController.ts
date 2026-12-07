@@ -199,26 +199,7 @@ type SendFlowControllerDeps = {
     conversationKey: number,
     system: RuntimeConversationSystem,
   ) => Promise<boolean>;
-  normalizeConversationTitleSeed: (raw: unknown) => string;
   getConversationKey: (item: Zotero.Item) => number;
-  getConversationWriteGeneration?: (conversationKey: number) => number;
-  /** Stamps a runtime conversation's title in that runtime's store. */
-  touchRuntimeConversationTitle: (
-    system: RuntimeConversationSystem,
-    conversationKey: number,
-    title: string,
-    generation?: number,
-  ) => Promise<void>;
-  touchGlobalConversationTitle: (
-    conversationKey: number,
-    title: string,
-    generation?: number,
-  ) => Promise<void>;
-  touchPaperConversationTitle: (
-    conversationKey: number,
-    title: string,
-    generation?: number,
-  ) => Promise<void>;
   getSelectedProfile: () => SelectedProfile | null;
   getCurrentModelName: () => string;
   isScreenshotUnsupportedModel: (
@@ -709,37 +690,6 @@ export function createSendFlowController(deps: SendFlowControllerDeps): {
         : primarySelectedText
           ? resolvedPromptText
           : rawSubmittedText || resolvedPromptText;
-
-      const titleSeed =
-        deps.normalizeConversationTitleSeed(rawSubmittedText) ||
-        deps.normalizeConversationTitleSeed(resolvedPromptText);
-      // [webchat] Webchat sessions are ephemeral and hidden from history;
-      // stamping their first message onto the local catalog row would leak
-      // webchat content into the normal history list.
-      if (titleSeed && !isWebChat) {
-        const titleGeneration = deps.getConversationWriteGeneration?.(
-          deps.getConversationKey(item),
-        );
-        const runtimeSystem = panel.runtimeSystem;
-        const touchTitle = runtimeSystem
-          ? (key: number, title: string, generation?: number) =>
-              deps.touchRuntimeConversationTitle(
-                runtimeSystem,
-                key,
-                title,
-                generation,
-              )
-          : panel.isGlobalMode
-            ? deps.touchGlobalConversationTitle
-            : deps.touchPaperConversationTitle;
-        void touchTitle(
-          deps.getConversationKey(item),
-          titleSeed,
-          titleGeneration,
-        ).catch((err) => {
-          appLogger.warn("LLM: Failed to touch conversation title", err);
-        });
-      }
 
       const selectedProfile = panel.selectedProfile;
       const shouldRetainClaudeRuntime =

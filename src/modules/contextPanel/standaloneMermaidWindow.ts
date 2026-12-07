@@ -52,6 +52,8 @@ export type StandaloneViewerPayload =
       kind: "markdown";
       markdown: string;
       title?: string;
+      /** Names the content in the toolbar and Close button. */
+      contentLabel?: string;
       themeKey?: MermaidThemeKey;
       /** Draws into the target; it must use the target's own document. */
       renderMarkdown: (target: HTMLElement, markdown: string) => void;
@@ -259,7 +261,10 @@ function buildViewerContent(
   markStandaloneFlatScope(article);
   scroller.appendChild(article);
   payload.renderMarkdown(article, payload.markdown);
-  return { content: { buttons: [], body: scroller }, label: "note" };
+  return {
+    content: { buttons: [], body: scroller },
+    label: payload.contentLabel || "note",
+  };
 }
 
 function initializeStandaloneViewerWindow(
@@ -293,6 +298,12 @@ function initializeStandaloneViewerWindow(
   css.type = "text/css";
   css.href = pluginStylesheetHref("zoteroPane.css");
   doc.documentElement?.appendChild(css);
+  if (payload.kind === "markdown") {
+    const katex = doc.createElementNS(HTML_NS, "link") as HTMLLinkElement;
+    katex.rel = "stylesheet";
+    katex.href = pluginStylesheetHref("vendor/katex/katex.min.css");
+    doc.documentElement?.appendChild(katex);
+  }
 
   root.className = [
     "llm-mermaid-window-root",

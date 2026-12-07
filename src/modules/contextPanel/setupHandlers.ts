@@ -1,3 +1,4 @@
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
 import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
 import {
@@ -103,7 +104,10 @@ import {
   isChatViewportVisible,
   navigateChatToMessage,
 } from "./chatScrollSnapshots";
-import { flushPendingChatRender } from "./progressiveChatRender";
+import {
+  flushPendingChatRender,
+  getPendingChatRender,
+} from "./progressiveChatRender";
 import { bindChatLatestButton } from "./chatLatestButton";
 import { bindFloatingComposer } from "./chatFloatingComposer";
 import {
@@ -165,7 +169,6 @@ import {
   addAutoLockedGlobalConversationKey,
   removeAutoLockedGlobalConversationKey,
   isAutoLockedGlobalConversation,
-  getConversationWriteGeneration,
 } from "./state";
 import { paperTextStore } from "../../services/paperContent/paperTextStore";
 import {
@@ -226,6 +229,8 @@ import {
   findLatestRetryPair,
   registerContextPanelModelSync,
   type EditLatestTurnMarker,
+  loadEarlierConversationMessages,
+  loadWholeConversationHistory,
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
@@ -263,7 +268,6 @@ import {
 import {
   buildSeededConversationHandover,
   buildSeededConversationMessages,
-  buildSeededConversationTitleSeed,
   normalizeSeededTurns,
   seededConversationNeedsHandover,
   seedConversationRefusal,
@@ -360,10 +364,6 @@ import {
 } from "../../services/attachmentStorage";
 import { conversationRepository } from "../../core/conversations/repository";
 import {
-  touchPaperConversationTitle,
-  touchGlobalConversationTitle,
-} from "../../utils/chatStore";
-import {
   ATTACHMENT_GC_MIN_AGE_MS,
   collectAndDeleteUnreferencedBlobs,
 } from "../../utils/attachmentRefStore";
@@ -402,12 +402,8 @@ import {
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import { resolveSidebarChatModeToggleState } from "./sidebarChatModeToggle";
 import {
-  resolveSidebarChatModeToggleState,
-  type SidebarChatModeTab,
-} from "./sidebarChatModeToggle";
-import {
-  playSidebarModeChangeFade,
   removeSidebarModeSwitchDot,
   showSidebarModeSwitchDot,
   syncSidebarModeSwitch,
@@ -455,7 +451,6 @@ import {
   isScreenshotUnsupportedModel,
   getModelPdfSupport,
 } from "./setupHandlers/controllers/modelReasoningController";
-import { normalizeConversationTitleSeed } from "./setupHandlers/controllers/conversationHistoryController";
 import { createHistorySearchDocument } from "./setupHandlers/controllers/historySearchController";
 import {
   createWebChatModeController,
@@ -597,30 +592,12 @@ import {
   retainClaudeRuntimeForBody,
   releaseClaudeRuntimeForBody,
 } from "../../claudeCode/runtimeRetention";
-import { touchClaudeConversationTitle } from "../../claudeCode/store";
-import { antigravityConversationStore } from "../../antigravity/store";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
-import { touchCodexConversationTitle } from "../../codexAppServer/store";
 import { installChatShellResizeBehavior } from "./chatShellResize";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
 } from "./setupHandlers/controllers/codexDirectModelReasoningController";
-
-/** Where each runtime's conversation title is stamped on its first send. */
-const RUNTIME_CONVERSATION_TITLE_TOUCHERS: Record<
-  RuntimeConversationSystem,
-  (conversationKey: number, title: string, generation?: number) => Promise<void>
-> = {
-  claude_code: touchClaudeConversationTitle,
-  codex: touchCodexConversationTitle,
-  antigravity: (conversationKey, title, generation) =>
-    antigravityConversationStore.touchConversationTitle(
-      conversationKey,
-      title,
-      generation,
-    ),
-};
 
 type ActionMenuTrigger = "/" | "$";
 type ActiveActionToken = PaperSearchSlashToken & {
@@ -2063,7 +2040,6 @@ export function setupHandlers(
   // chip shows its site there.
   let webChatModeTabTitle = "";
   let webChatModeChipLabel = "";
-  let lastSyncedModeTab: SidebarChatModeTab | null = null;
   // One sync for both mode controls, the Independent tabs and the Stacked
   // chip, so whichever the layout shows always matches the panel's mode.
   const syncChatModeTabs = () => {
@@ -2074,18 +2050,15 @@ export function setupHandlers(
     const paperLabel = t(state.paperTabLabel);
     if (chatModeTabs && paperChatTabBtn && libraryChatTabBtn) {
       chatModeTabs.dataset.mode = state.activeTab;
-      const paperLabelEl = paperChatTabBtn.querySelector(
-        ".llm-header-mode-tab-label",
+      syncSegmentedChatModeTabs(
+        paperChatTabBtn,
+        libraryChatTabBtn,
+        state.activeTab === "paper",
+        state.showWebChatDot,
       );
-      if (paperLabelEl) paperLabelEl.textContent = paperLabel;
-      paperChatTabBtn.title =
-        state.showWebChatDot && webChatModeTabTitle
-          ? webChatModeTabTitle
-          : paperLabel;
+      if (state.showWebChatDot && webChatModeTabTitle)
+        paperChatTabBtn.title = webChatModeTabTitle;
       for (const tab of [paperChatTabBtn, libraryChatTabBtn]) {
-        const active = tab.dataset.tab === state.activeTab;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-pressed", active ? "true" : "false");
         tab.disabled = state.disabled;
         if (state.disabled) tab.setAttribute("aria-disabled", "true");
         else tab.removeAttribute("aria-disabled");
@@ -2101,11 +2074,6 @@ export function setupHandlers(
         paperTitle: webChatSite ? webChatModeTabTitle : "",
       });
     }
-    // The chat settles in on a mode change (CSS plays it in Stacked only).
-    if (chatBox && lastSyncedModeTab && lastSyncedModeTab !== state.activeTab) {
-      playSidebarModeChangeFade(chatBox);
-    }
-    lastSyncedModeTab = state.activeTab;
     // The Task progress row follows the conversation and mode shown.
     syncTaskProgressPanel(body);
   };
@@ -2480,6 +2448,21 @@ export function setupHandlers(
       )
     : () => {};
 
+  // A reader within one viewport of the top of a long conversation gets the
+  // window of messages before it. Messages still waiting to be drawn come
+  // first: the top of the box is not yet the top of the loaded list.
+  if (chatBox) {
+    const loadEarlierNearTop = () => {
+      if (!item || chatBox.scrollTop > chatBox.clientHeight) return;
+      if (getPendingChatRender(chatBox)) return;
+      void loadEarlierConversationMessages(body, item);
+    };
+    chatBox.addEventListener("scroll", loadEarlierNearTop, { passive: true });
+    panelLifecycle.add(() =>
+      chatBox.removeEventListener("scroll", loadEarlierNearTop),
+    );
+  }
+
   const latestButton =
     body.querySelector<HTMLButtonElement>("#llm-chat-latest");
   if (chatBox && latestButton) {
@@ -2693,6 +2676,8 @@ export function setupHandlers(
       ensureConversationLoaded(targetItem, { body }),
     getConversationKey,
     getHistory: (conversationKey) => chatHistory.get(conversationKey) || [],
+    getWholeHistory: (conversationKey) =>
+      loadWholeConversationHistory(conversationKey, getConversationSystem()),
     captureOwnership: (operation, targetConversationKey) => {
       const ownedItem = item;
       if (
@@ -7878,7 +7863,6 @@ export function setupHandlers(
             { ...input, turns },
             Date.now(),
           ),
-          titleSeed: buildSeededConversationTitleSeed(turns),
           forkSourceConversationKey: input.forkSourceConversationKey,
         },
       );
@@ -7898,6 +7882,21 @@ export function setupHandlers(
         });
       } else if (shown) {
         inputBox.focus({ preventScroll: true });
+      }
+      if (shown && item && input.images?.length) {
+        // The next message sends the picture again: no runtime replays an
+        // earlier message's images.
+        const itemId = item.id;
+        const nextImages = [
+          ...composeContextStore.images.list(itemId),
+          ...input.images,
+        ].slice(0, MAX_SELECTED_IMAGES);
+        composeContextStore.images.set(itemId, nextImages);
+        composeContextStore.imagePreviewActiveIndex.set(
+          itemId,
+          nextImages.length - 1,
+        );
+        updateImagePreviewPreservingScroll();
       }
       return { ok: true, conversationKey: created.conversationKey, handover };
     },
@@ -8807,13 +8806,7 @@ export function setupHandlers(
         conversationKey,
         storageSystem: system,
       }),
-    normalizeConversationTitleSeed,
     getConversationKey,
-    getConversationWriteGeneration,
-    touchRuntimeConversationTitle: (system, key, title, generation) =>
-      RUNTIME_CONVERSATION_TITLE_TOUCHERS[system](key, title, generation),
-    touchGlobalConversationTitle,
-    touchPaperConversationTitle,
     getSelectedProfile,
     getCurrentModelName: () => getSelectedModelInfo().currentModel,
     isScreenshotUnsupportedModel,

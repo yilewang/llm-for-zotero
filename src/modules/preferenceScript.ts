@@ -1,5 +1,6 @@
 import { bindMineruLocalPreferences } from "./mineruLocalPreferences";
 import { registerMemoryPreferencePanel } from "./preferences/memoryPanel";
+import { registerKeyboardShortcutsPreferencePanel } from "./preferences/keyboardShortcutsPanel";
 import { appLogger } from "../core/logging";
 import { createProviderRequestScope } from "../utils/providerTransport";
 import {
@@ -1460,12 +1461,12 @@ export function bindLibraryTextIndexSettings(
   setText("-label", "Library index");
   setText(
     "-hint",
-    "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.",
+    "Fills from the questions you ask and, while Zotero is idle, in the background.",
   );
-  setText("-budget-label", "Index size limit");
+  setText("-budget-label", "Size limit");
   setText(
     "-budget-hint",
-    "Least-recently-searched papers are dropped from the index above this size.",
+    "Least-recently-searched papers are dropped above this size.",
   );
   setText("-rebuild", "Rebuild index");
   setText("-clear", "Clear index");
@@ -4291,9 +4292,11 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     ]);
   };
 
+  // Collapsible rows on the Agent and Customization tabs: the head's toggle
+  // opens and closes the body it controls.
   for (const row of Array.from(
     doc.querySelectorAll(
-      `#${config.addonRef}-pref-panel-agent [data-llm-agent-row]`,
+      `#${config.addonRef}-pref-panel-agent [data-llm-agent-row], #${config.addonRef}-pref-panel-customization .llm-pref-row`,
     ),
   ) as HTMLElement[]) {
     const toggle = row.querySelector(
@@ -6457,5 +6460,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   // ── Memory card (Customization tab) ─────────────────────────────
   if (_window) {
     registerMemoryPreferencePanel(_window);
+  }
+
+  // ── Keyboard shortcuts (Customization tab) ──────────────────────
+  if (_window) {
+    registerKeyboardShortcutsPreferencePanel(_window);
   }
 }

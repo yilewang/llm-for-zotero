@@ -21,7 +21,6 @@ import type {
   SelectedTextContext,
 } from "../../shared/types";
 import { assertNeverConversationSystem } from "../../core/conversations/conversationSystems";
-import { normalizeConversationTitleSeed } from "./setupHandlers/controllers/conversationHistoryController";
 import { SIDECHAT_SELECTED_TEXT_MAX_LENGTH } from "./constants";
 import {
   buildSideChatTranscriptContext,
@@ -54,6 +53,12 @@ export type SeedConversationInput = {
   paperItemId?: number;
   /** The selection the first question was about (Inline Ask). */
   selectedTextContext?: SelectedTextContext;
+  /**
+   * The pictures the first question was about (an Inline Ask screenshot):
+   * stored on that question, and pinned in the composer so the next message
+   * sends them again (no runtime replays an earlier message's images).
+   */
+  images?: string[];
   turns: SeededConversationTurn[];
   model?: SeededConversationModel;
   /**
@@ -169,7 +174,10 @@ export function seededTurnsFromChatMessages(
  * millisecond apart, so the next sidebar message sorts after them.
  */
 export function buildSeededConversationMessages(
-  input: Pick<SeedConversationInput, "selectedTextContext" | "turns" | "model">,
+  input: Pick<
+    SeedConversationInput,
+    "selectedTextContext" | "images" | "turns" | "model"
+  >,
   now: number,
 ): StoredChatMessage[] {
   const turns = normalizeSeededTurns(input.turns);
@@ -181,8 +189,12 @@ export function buildSeededConversationMessages(
       timestamp: Math.floor(now) - (turns.length - 1 - index),
       runMode: "chat",
     };
-    if (index === 0 && input.selectedTextContext) {
+    // A screenshot's context has no passage: only its picture is shown.
+    if (index === 0 && input.selectedTextContext?.text?.trim()) {
       message.selectedTextContexts = [{ ...input.selectedTextContext }];
+    }
+    if (index === 0 && input.images?.length) {
+      message.screenshotImages = [...input.images];
     }
     const model = turn.model || inputModel;
     if (turn.role === "assistant" && model) {
@@ -192,14 +204,6 @@ export function buildSeededConversationMessages(
     }
     return message;
   });
-}
-
-/** The catalog title: the first question, as a typed first message gives. */
-export function buildSeededConversationTitleSeed(
-  turns: readonly SeededConversationTurn[],
-): string {
-  const first = normalizeSeededTurns(turns)[0];
-  return first ? normalizeConversationTitleSeed(first.text) : "";
 }
 
 /**
@@ -301,23 +305,20 @@ export type SeededConversationStore = {
   countMessages(limit: number): Promise<number>;
   /** Deletes the user and assistant rows at these timestamps, if present. */
   deleteTurn(userTimestamp: number, assistantTimestamp: number): Promise<void>;
-  setTitle(title: string): Promise<void>;
 };
 
 /**
- * Writes the seeded messages into an empty draft and titles it.
+ * Writes the seeded messages into an empty draft.
  *
- * All or nothing for the messages: when a write fails, or the stored count
- * is not the count written (a frozen conversation drops writes silently),
- * the pairs this call wrote are deleted again, so the draft stays empty and
- * a retry cannot leave two copies. The title is not part of that: once the
- * messages are stored, a failed title write is logged and the seed counts
- * as stored (the chat then has the default title).
+ * All or nothing: when a write fails, or the stored count is not the count
+ * written (a frozen conversation drops writes silently), the pairs this call
+ * wrote are deleted again, so the draft stays empty and a retry cannot leave
+ * two copies. The chat is titled like a typed one: its row shows the first
+ * question until the generated title arrives (`conversationAutoTitle.ts`).
  */
 export async function storeSeededConversation(
   store: SeededConversationStore,
   messages: readonly StoredChatMessage[],
-  titleSeed: string,
   log: (message: string, detail?: unknown) => void = () => undefined,
 ): Promise<{ ok: boolean }> {
   let attempted = 0;
@@ -346,13 +347,6 @@ export async function storeSeededConversation(
       }
     }
     return { ok: false };
-  }
-  if (titleSeed) {
-    try {
-      await store.setTitle(titleSeed);
-    } catch (error) {
-      log("LLM: Failed to title the seeded chat", error);
-    }
   }
   return { ok: true };
 }

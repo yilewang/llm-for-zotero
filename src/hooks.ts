@@ -21,16 +21,25 @@ import {
   unregisterReaderSelectionTracking,
   openStandaloneChat,
   getStandaloneActivePaperItemID,
+  startReaderScreenshotAsk,
 } from "./modules/contextPanel";
 import { composeHostSurfaces } from "./modules/contextPanel/hostSurfaces";
 import { composePanelSurfaces } from "./modules/contextPanel/panelSurfaces";
 import { installDedicatedChatPane } from "./modules/contextPanel/dedicatedChatPane";
 import { resolveActiveLibraryID } from "./utils/zoteroLibraryScope";
+import {
+  installWindowShortcuts,
+  removeWindowShortcuts,
+  watchShortcutPrefs,
+  type WindowShortcutHandlers,
+} from "./modules/keyboardShortcuts";
 import { zoteroChangeDispatcher } from "./services/zoteroChangeDispatcher";
 import { startLibraryBriefingWatcher } from "./services/memory/libraryBriefingUpdater";
+import { startConversationAutoTitle } from "./modules/contextPanel/conversationAutoTitle";
 
 /** Stops the library briefing watcher (see libraryBriefingUpdater.ts). */
 let stopLibraryBriefingWatcher: (() => void) | null = null;
+let stopConversationAutoTitle: (() => void) | null = null;
 import { registerZoteroItemContextMenu } from "./modules/contextPanel/zoteroItemContextMenu";
 import { initChatStore } from "./utils/chatStore";
 import { initUsageStore } from "./utils/usageStore";
@@ -95,7 +104,6 @@ const RUNTIME_STORE_STARTUP: Readonly<
 /** Passed by addon/bootstrap.js; isUpgrade is true for an in-place update. */
 type PluginLifecycleReason = { isUpgrade?: boolean };
 
-const STANDALONE_SHORTCUT_KEY_ID = "llmforzotero-key-standalone";
 // Zotero waits for shutdown before it loads an update, so a Codex child that
 // never exits must not hold the update back. Matches the bridge's stop bound.
 const CODEX_SHUTDOWN_TIMEOUT_MS = 4_000;
@@ -391,10 +399,32 @@ function scheduleAttachmentMaintenance(): void {
   });
 }
 
+let unsubscribeWebChatRelayProviders: (() => void) | null = null;
+
 function scheduleWebChatRelayRegistration(): void {
   runDeferredStartupTask("webchat relay registration", async () => {
-    const { registerWebChatRelay } = await import("./webchat/relayServer");
-    registerWebChatRelay();
+    const [
+      { registerWebChatRelay, unregisterWebChatRelay },
+      { getModelProviderGroups, subscribeModelProviderGroups },
+    ] = await Promise.all([
+      import("./webchat/relayServer"),
+      import("./utils/modelProviders"),
+    ]);
+    const syncRelayRegistration = () => {
+      const hasWebChatProvider = getModelProviderGroups().some(
+        (group) => group.authMode === "webchat",
+      );
+      if (hasWebChatProvider) {
+        registerWebChatRelay();
+      } else {
+        unregisterWebChatRelay();
+      }
+    };
+    syncRelayRegistration();
+    unsubscribeWebChatRelayProviders?.();
+    unsubscribeWebChatRelayProviders = subscribeModelProviderGroups(
+      syncRelayRegistration,
+    );
   });
 }
 
@@ -464,9 +494,7 @@ function removePluginWindowDom(win: Window): void {
   removeMainWindowFtlLinks(doc);
   // Old versions added this element; nothing creates it any more.
   doc.getElementById("llmforzotero-open-standalone")?.remove();
-  doc
-    .querySelectorAll(`[id="${STANDALONE_SHORTCUT_KEY_ID}"]`)
-    .forEach((el: Element) => el.remove());
+  removeWindowShortcuts(doc);
 }
 
 function removeMainWindowFtlLinks(doc: Document): void {
@@ -562,6 +590,7 @@ async function runStartupSequence(): Promise<void> {
 
   zoteroChangeDispatcher.registerNativeObserver();
   stopLibraryBriefingWatcher = startLibraryBriefingWatcher();
+  stopConversationAutoTitle = startConversationAutoTitle();
 
   try {
     await measureStartupPhase("startup preference migrations", () => {
@@ -648,6 +677,41 @@ async function runStartupSequence(): Promise<void> {
 
 const dedicatedChatPaneDisposers = new Map<Window, () => void>();
 
+/** Opens on the selected paper, or on library chat when none is selected. */
+function openStandaloneFromShortcut(): void {
+  let initialItem: Zotero.Item | null = null;
+  try {
+    const pane = Zotero.getActiveZoteroPane?.() as
+      | { getSelectedItems?: () => Zotero.Item[] }
+      | undefined;
+    initialItem = pane?.getSelectedItems?.()?.[0] || null;
+  } catch {
+    void 0;
+  }
+  if (!initialItem && resolveActiveLibraryID()) {
+    openStandaloneChat();
+    return;
+  }
+  openStandaloneChat({ initialItem });
+}
+
+const WINDOW_SHORTCUT_HANDLERS: WindowShortcutHandlers = {
+  openStandalone: () => openStandaloneFromShortcut(),
+  screenshotAsk: (win) => void startReaderScreenshotAsk(win),
+};
+
+let stopWatchingShortcutPrefs: (() => void) | null = null;
+
+/** A shortcut changed in Settings applies at once in every main window. */
+function ensureShortcutPrefWatcher(): void {
+  if (stopWatchingShortcutPrefs) return;
+  stopWatchingShortcutPrefs = watchShortcutPrefs(() => {
+    for (const win of Zotero.getMainWindows?.() || []) {
+      installWindowShortcuts(win.document, WINDOW_SHORTCUT_HANDLERS);
+    }
+  });
+}
+
 // Zotero awaits this hook before it calls the next plugin's, so it must not
 // wait for the startup sequence.
 async function onMainWindowLoad(win: _ZoteroTypes.MainWindow): Promise<void> {
@@ -700,37 +764,9 @@ function registerMainWindow(win: _ZoteroTypes.MainWindow): void {
     },
   });
 
-  // Keyboard shortcut: Ctrl/Cmd+Shift+L
-  const doc = win.document;
-  const keyset = doc.getElementById("mainKeyset");
-  if (keyset) {
-    // A key left by the previous version would still run its old listener.
-    doc
-      .querySelectorAll(`[id="${STANDALONE_SHORTCUT_KEY_ID}"]`)
-      .forEach((el: Element) => el.remove());
-    const key = doc.createXULElement("key");
-    key.id = STANDALONE_SHORTCUT_KEY_ID;
-    key.setAttribute("modifiers", "accel,shift");
-    key.setAttribute("key", "L");
-    key.setAttribute("oncommand", "void(0)");
-    key.addEventListener("command", () => {
-      let initialItem: Zotero.Item | null = null;
-      try {
-        const pane = Zotero.getActiveZoteroPane?.() as
-          | { getSelectedItems?: () => Zotero.Item[] }
-          | undefined;
-        initialItem = pane?.getSelectedItems?.()?.[0] || null;
-      } catch {
-        void 0;
-      }
-      if (!initialItem && resolveActiveLibraryID()) {
-        openStandaloneChat();
-        return;
-      }
-      openStandaloneChat({ initialItem });
-    });
-    keyset.appendChild(key);
-  }
+  // The plugin's window shortcuts; Settings can change or turn them off.
+  installWindowShortcuts(win.document, WINDOW_SHORTCUT_HANDLERS);
+  ensureShortcutPrefWatcher();
 }
 
 function registerPrefsPane() {
@@ -813,6 +849,10 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("panel handlers", () => {
     for (const [body] of activeContextPanels) disposeSetupHandlers(body);
   });
+  await runShutdownStep("shortcut pref watcher", () => {
+    stopWatchingShortcutPrefs?.();
+    stopWatchingShortcutPrefs = null;
+  });
   await runShutdownStep("dedicated chat panes", () => {
     for (const dispose of dedicatedChatPaneDisposers.values()) dispose();
     dedicatedChatPaneDisposers.clear();
@@ -820,6 +860,8 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("Zotero change dispatcher", async () => {
     stopLibraryBriefingWatcher?.();
     stopLibraryBriefingWatcher = null;
+    stopConversationAutoTitle?.();
+    stopConversationAutoTitle = null;
     zoteroChangeDispatcher.unregisterNativeObserver();
     await zoteroChangeDispatcher.flush();
   });
@@ -868,6 +910,8 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("main window DOM", () => {
     for (const win of Zotero.getMainWindows()) removePluginWindowDom(win);
   });
+  unsubscribeWebChatRelayProviders?.();
+  unsubscribeWebChatRelayProviders = null;
   try {
     const { unregisterWebChatRelay } = require("./webchat/relayServer");
     unregisterWebChatRelay();

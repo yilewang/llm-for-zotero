@@ -143,6 +143,8 @@ export type InlineAskOverlayLabels = {
   resetTextSize: string;
   /** Shown when no model can answer. */
   modelUnavailable: string;
+  /** The screenshot's alt text (screenshot cards). */
+  screenshotAlt?: string;
 };
 
 export type InlineAskSavePayload = { color: string; comment: string };
@@ -184,7 +186,14 @@ export type InlineAskOverlayInput = {
   doc: Document;
   /** Popup row rect in viewport coordinates, measured at pointerdown. */
   anchor: ReaderOverlayAnchor;
+  /** The selected passage; empty for a screenshot card. */
   selectedText: string;
+  /**
+   * A screenshot card's picture (a data: URL). It takes the passage's place
+   * in the header: up to SCREENSHOT_HEIGHT tall, SCREENSHOT_ANSWERED_HEIGHT
+   * once a question exists, and its full size after a click.
+   */
+  image?: string;
   /** "Ratzon et al., 2024": the passage's source; empty shows no label. */
   sourceLabel?: string;
   prompts: QuickPrompt[];
@@ -287,6 +296,9 @@ const PAPER_FONT = '"STIX Two Text","Times New Roman",Times,serif';
  * reading measure.
  */
 const DEFAULT_CARD_WIDTH = 460;
+/** A screenshot's height in the header before and after the first question. */
+const SCREENSHOT_HEIGHT = 140;
+const SCREENSHOT_ANSWERED_HEIGHT = 70;
 /** Below this the composer's model line and send arrow crowd each other. */
 const MIN_CARD_WIDTH = 240;
 /** The floating prompt editor; narrower when the card is. */
@@ -465,7 +477,31 @@ export function openInlineAskOverlay(
   );
   quote.setAttribute("data-llm-inline-ask-quote", "true");
   quote.textContent = input.selectedText;
-  quoteBody.append(quote);
+  // A screenshot card shows its picture on a line of its own under the
+  // label, framed so a white page does not melt into the card.
+  const screenshot = input.image
+    ? (el("img", [
+        "display:block",
+        "box-sizing:border-box",
+        "max-width:100%",
+        "width:auto",
+        "height:auto",
+        "margin-top:5px",
+        "object-fit:contain",
+        `border:1px solid ${border}`,
+        "border-radius:8px",
+        "background:#ffffff",
+        "cursor:zoom-in",
+      ]) as HTMLImageElement)
+    : null;
+  if (screenshot) {
+    screenshot.setAttribute("data-llm-inline-ask-screenshot", "true");
+    screenshot.setAttribute("alt", labels.screenshotAlt || "");
+    screenshot.setAttribute("src", input.image as string);
+    quoteBody.append(screenshot);
+  } else {
+    quoteBody.append(quote);
+  }
   let quoteExpanded = false;
   let quoteHover = false;
   const syncQuoteColor = () => {
@@ -473,6 +509,17 @@ export function openInlineAskOverlay(
       quoteHover || quoteExpanded ? quoteFg : palette.quoteRestFg;
   };
   const syncQuote = () => {
+    if (screenshot) {
+      screenshot.style.maxHeight = quoteExpanded
+        ? "min(60vh, 560px)"
+        : `${session.getState().turns.length > 0 ? SCREENSHOT_ANSWERED_HEIGHT : SCREENSHOT_HEIGHT}px`;
+      screenshot.style.cursor = quoteExpanded ? "zoom-out" : "zoom-in";
+      quoteSection.setAttribute(
+        "data-expanded",
+        quoteExpanded ? "true" : "false",
+      );
+      return;
+    }
     const lines = session.getState().turns.length > 0 ? 2 : 3;
     const css = quoteExpanded
       ? {
@@ -1420,7 +1467,28 @@ export function openInlineAskOverlay(
   ]);
   mark.setAttribute("data-llm-inline-ask-mark", "true");
   mark.textContent = input.selectedText;
-  markClamp.append(mark);
+  // An image annotation: the captured picture stands for the passage, framed
+  // in the chosen color as Zotero frames an image annotation.
+  const saveImage = input.image
+    ? (el("img", [
+        "display:block",
+        "box-sizing:border-box",
+        "max-width:100%",
+        `max-height:${SCREENSHOT_ANSWERED_HEIGHT}px`,
+        "object-fit:contain",
+        `border:2px solid ${colors[0].hex}`,
+        "border-radius:4px",
+        "background:#ffffff",
+      ]) as HTMLImageElement)
+    : null;
+  if (saveImage) {
+    saveImage.setAttribute("data-llm-inline-ask-save-image", "true");
+    saveImage.setAttribute("alt", labels.screenshotAlt || "");
+    saveImage.setAttribute("src", input.image as string);
+    markClamp.append(saveImage);
+  } else {
+    markClamp.append(mark);
+  }
 
   const commentBox = createReaderOverlayEditor({
     doc,
@@ -1742,6 +1810,7 @@ export function openInlineAskOverlay(
     color = hex;
     colorSquare.style.background = hex;
     mark.style.background = markBackground(hex);
+    if (saveImage) saveImage.style.borderColor = hex;
     for (const dot of colorDots) {
       const selected =
         dot.getAttribute("data-llm-inline-ask-color-dot") === hex;

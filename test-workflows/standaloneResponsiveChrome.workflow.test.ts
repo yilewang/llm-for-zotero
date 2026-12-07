@@ -1,4 +1,8 @@
 import { assert } from "chai";
+import {
+  checkChatPagePush,
+  checkSelectedTabInsets,
+} from "./helpers/chatModePagePush";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
 describe("workflow: standalone responsive chrome", function () {
@@ -203,73 +207,498 @@ describe("workflow: standalone responsive chrome", function () {
     await sampling;
     assert.equal(sidebar.getAttribute("data-sidebar-state"), "collapsed");
     assert.equal(sidebar.getBoundingClientRect().width, 0);
+    // The mode switch lives in the chat's top row, so it stays in view.
+    const modeSwitch = win.document.querySelector<HTMLElement>(
+      ".llm-standalone-tab-row > #llm-standalone-mode-switch",
+    )!;
+    assert.equal(win.getComputedStyle(modeSwitch)?.visibility, "visible");
     assert.isTrue(
       widths.some((width) => width > 1 && width < before - 10),
       `Expected intermediate collapse frames: ${JSON.stringify(widths)}`,
     );
     await api.resizeStandaloneWindow(900, 650);
-    assert.closeTo(sidebar.getBoundingClientRect().width, before, 1);
+    const deadline = Date.now() + 2500;
+    while (
+      Math.abs(sidebar.getBoundingClientRect().width - before) > 1 &&
+      Date.now() < deadline
+    ) {
+      await Zotero.Promise.delay(40);
+    }
+    assert.closeTo(
+      sidebar.getBoundingClientRect().width,
+      before,
+      1,
+      `Sidebar state ${sidebar.getAttribute("data-sidebar-state")} at window width ${win.innerWidth}`,
+    );
     await api.toggleStandaloneSidebar();
     const hover = await api.hoverStandaloneSidebarToggle();
     assert.equal(hover.sidebarWidthPx, 0);
     assert.isAbove(hover.sidebarPanelWidthPx ?? 0, 100);
   });
 
-  it("keeps the tab row clear of the tabs and compacts title actions in sync", async function () {
-    const doc = win.document;
-    const root = doc.querySelector(
+  it("pushes the loaded history with the conversation in both directions", async function () {
+    await api.resizeStandaloneWindow(1100, 650);
+    if (
+      win.document.querySelector<HTMLElement>(".llm-standalone-sidebar")
+        ?.dataset.sidebarState === "collapsed"
+    )
+      await api.toggleStandaloneSidebar();
+    await api.clickStandaloneTab("paper");
+    const paperTitle = "Read the paper methods";
+    const libraryTitle = "Compare library studies";
+    await api.seedStandaloneConversation([{ role: "user", text: paperTitle }]);
+    const root = win.document.querySelector<HTMLElement>(
       "#llmforzotero-standalone-chat-root",
-    ) as HTMLElement;
-    const rect = (selector: string) =>
-      doc.querySelector(selector)!.getBoundingClientRect();
-    const actionWidth = () => rect(".llm-standalone-icon-export").width;
-    await api.resizeStandaloneWindow(1000, 650);
-    const wideAction = actionWidth();
-    for (const scale of [1, 1.8]) {
-      root.style.setProperty("--llm-font-scale", String(scale));
-      for (const width of [700, 550, 500]) {
-        await api.resizeStandaloneWindow(width, 650);
-        const leading = rect(".llm-standalone-tab-row-leading");
-        const tabs = rect(".llm-standalone-tab-row .llm-standalone-tab-group");
-        assert.isAtMost(
-          leading.right,
-          tabs.left + 0.5,
-          `Controls overlap tabs at ${width}px / scale ${scale}`,
+    )!;
+    const list = root.querySelector<HTMLElement>(
+      ".llm-standalone-sidebar-list",
+    )!;
+    const library = await api.seedHistoryConversation({
+      system: "upstream",
+      kind: "global",
+      userText: libraryTitle,
+      assistantText: "Library summary",
+    });
+    try {
+      await checkChatPagePush(
+        root,
+        "left",
+        () => api.clickStandaloneTab("open"),
+        list,
+        libraryTitle,
+      );
+      assert.notInclude(list.textContent, paperTitle);
+      await checkChatPagePush(
+        root,
+        "right",
+        () => api.clickStandaloneTab("paper"),
+        list,
+        paperTitle,
+      );
+      assert.notInclude(list.textContent, libraryTitle);
+    } finally {
+      await api.deleteSeededHistoryConversation(library);
+    }
+  });
+
+  it("opens the current paper chat in a separate window and exports from its More menu", async function () {
+    await api.clickStandaloneTab("paper");
+    const current = await api.seedStandaloneConversation([
+      { role: "user", text: "Which paper is open?" },
+      { role: "assistant", text: "Responsive chrome." },
+    ]);
+    const doc = win.document;
+    doc.querySelector<HTMLButtonElement>(".llm-standalone-more")!.click();
+    const menu = doc.querySelector<HTMLElement>(".llm-standalone-more-menu")!;
+    const openItem = menu.querySelector<HTMLButtonElement>(
+      '[data-action="open-in-new-window"]',
+    )!;
+    const deleteItem = menu.querySelector<HTMLButtonElement>(
+      '[data-action="delete"]',
+    )!;
+    const menuRect = menu.getBoundingClientRect(),
+      itemRect = openItem.getBoundingClientRect();
+    assert.isAbove(
+      itemRect.left - menuRect.left,
+      2,
+      "focus fits inside the popup",
+    );
+    assert.closeTo(
+      itemRect.left - menuRect.left,
+      menuRect.right - itemRect.right,
+      0.5,
+    );
+    assert.notEqual(
+      win.getComputedStyle(openItem, "::before")!.maskImage,
+      "none",
+    );
+    openItem.focus();
+    const press = (key: string) =>
+      doc.activeElement!.dispatchEvent(
+        new (win as any).KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    press("ArrowDown");
+    assert.equal(doc.activeElement, deleteItem);
+    press("ArrowUp");
+    assert.equal(doc.activeElement, openItem);
+    openItem.click();
+    try {
+      const deadline = Date.now() + 6000;
+      let follower: Document | undefined;
+      while (Date.now() < deadline) {
+        const candidate = api.getTornChatWindowsForTest()[0]?.document;
+        const panel = candidate?.querySelector<HTMLElement>(
+          ".llm-standalone-content #llm-main",
         );
-        assert.isAtMost(tabs.right, win.innerWidth);
-        for (const tab of Array.from(
-          doc.querySelectorAll(".llm-standalone-tab-row .llm-standalone-tab"),
-        ) as HTMLElement[]) {
-          assert.isAtMost(
-            tab.scrollWidth,
-            tab.clientWidth + 1,
-            "Tab label must remain fully visible",
-          );
+        if (Number(panel?.dataset.itemId) === current.conversationKey) {
+          follower = candidate;
+          break;
         }
-        assert.closeTo(
-          actionWidth(),
-          rect(".llm-standalone-icon-clear").width,
-          0.01,
-          "Action widths must match within subpixel DOMRect rounding",
+        await Zotero.Promise.delay(40);
+      }
+      assert.isOk(follower, "the detached window opened the same conversation");
+      follower!.querySelector<HTMLButtonElement>(".llm-follower-more")!.click();
+      follower!
+        .querySelector<HTMLButtonElement>(
+          '.llm-standalone-more-menu [data-action="export"]',
+        )!
+        .click();
+      assert.isAbove(
+        follower!
+          .querySelector(".llm-standalone-export-popup")!
+          .getBoundingClientRect().width,
+        0,
+      );
+    } finally {
+      await api.closeTornChatWindowsForTest();
+    }
+  });
+
+  it("scales the history toggle with the font shortcuts in both toolbar positions", async function () {
+    const doc = win.document;
+    const root = doc.getElementById("llmforzotero-standalone-chat-root")!;
+    const toggle = root.querySelector<HTMLButtonElement>(
+      ".llm-standalone-nav-toggle",
+    )!;
+    const currentSize = () =>
+      Math.round(
+        100 *
+          parseFloat(
+            win.getComputedStyle(root)!.getPropertyValue("--llm-font-scale"),
+          ),
+      );
+    const originalSize = currentSize();
+    const setSize = (percent: number) => {
+      const steps = Math.round((percent - currentSize()) / 10);
+      for (let i = 0; i < Math.abs(steps); i++) {
+        doc.dispatchEvent(
+          new (win as any).KeyboardEvent("keydown", {
+            key: steps > 0 ? "=" : "-",
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
         );
       }
+      assert.equal(currentSize(), percent);
+    };
+    try {
+      for (const width of [1100, 500]) {
+        await api.resizeStandaloneWindow(width, 650);
+        assert.equal(
+          toggle.getAttribute("aria-expanded"),
+          String(width === 1100),
+        );
+        for (const percent of [80, 120, 180]) {
+          setSize(percent);
+          const glyph = win.getComputedStyle(toggle, "::before")!;
+          const bounds = toggle.getBoundingClientRect();
+          assert.closeTo(parseFloat(glyph.width), (15 * percent) / 100, 0.1);
+          assert.closeTo(
+            parseFloat(glyph.height),
+            parseFloat(glyph.width),
+            0.1,
+          );
+          assert.isAtLeast(bounds.width, parseFloat(glyph.width));
+          assert.isAtLeast(bounds.height, parseFloat(glyph.height));
+        }
+      }
+    } finally {
+      setSize(originalSize);
     }
-    await api.hoverStandaloneSidebarToggle();
-    for (const tab of Array.from(
-      doc.querySelectorAll(".llm-standalone-tab-row .llm-standalone-tab"),
-    ) as HTMLElement[]) {
-      const bounds = tab.getBoundingClientRect();
-      assert.isTrue(
-        tab.contains(
-          doc.elementFromPoint(bounds.left + 2, bounds.top + bounds.height / 2),
-        ),
-        "Hover sidebar must not cover the tab's leading edge",
+  });
+
+  it("keeps the mode switch centred in the top row and restores the sidebar after dragging it closed", async function () {
+    const doc = win.document;
+    const root = doc.querySelector<HTMLElement>(
+      "#llmforzotero-standalone-chat-root",
+    )!;
+    // Top row: the mode switch at the centre, the chat's actions and the
+    // side panel toggle at the right. Second row: the chat's title.
+    const bar = root.querySelector<HTMLElement>(".llm-standalone-tab-row")!;
+    const titleRow = root.querySelector<HTMLElement>(
+      ".llm-standalone-content-wrapper > .llm-standalone-content-title",
+    )!;
+    assert.equal(bar.nextElementSibling, titleRow);
+    const title = titleRow.querySelector<HTMLElement>(
+      ".llm-standalone-content-title-text",
+    )!;
+    const more = bar.querySelector<HTMLButtonElement>(".llm-standalone-more")!;
+    assert.isEmpty(
+      Array.from(titleRow.querySelectorAll("button")),
+      "the title row holds only the title",
+    );
+    const menu = root.querySelector<HTMLElement>(".llm-standalone-more-menu")!;
+    await api.clickStandaloneTab("paper");
+    assert.equal(title.textContent, "Responsive chrome");
+    const icon = title.previousElementSibling as HTMLElement;
+    assert.isTrue(icon.classList.contains("llm-standalone-title-icon"));
+    assert.equal(icon.dataset.kind, "paper");
+    const group = root.querySelector<HTMLElement>(
+      "#llm-standalone-mode-switch",
+    )!;
+    const checkTabLabels = (selected: "paper" | "open") => {
+      for (const [mode, label] of [
+        ["paper", "Paper"],
+        ["open", "Library"],
+      ]) {
+        const tab = group.querySelector(`[data-tab="${mode}"]`)!;
+        assert.equal(
+          tab.textContent,
+          mode === selected ? label + " chat" : label,
+        );
+        assert.equal(tab.getAttribute("aria-label"), label + " chat");
+        assert.equal(
+          tab.getAttribute("aria-pressed"),
+          String(mode === selected),
+        );
+        assert.isNull(tab.querySelector("svg, img"));
+      }
+    };
+    checkTabLabels("paper");
+    await api.resizeStandaloneWindow(1100, 650);
+    assert.isAbove(title.getBoundingClientRect().width, 0);
+    assert.equal(group.parentElement, bar);
+    const wrapper = root
+      .querySelector(".llm-standalone-content-wrapper")!
+      .getBoundingClientRect();
+    const centred = group.getBoundingClientRect();
+    assert.closeTo(
+      (centred.left + centred.right) / 2,
+      (wrapper.left + wrapper.right) / 2,
+      1,
+      "the switch sits at the centre of the chat's top row",
+    );
+    const checkSidebarLabelsFit = () => {
+      const bounds = group.getBoundingClientRect();
+      const row = bar.getBoundingClientRect();
+      const split = divider.getBoundingClientRect();
+      assert.closeTo(
+        row.top + row.height / 2,
+        bounds.top + bounds.height / 2,
+        0.5,
+      );
+      assert.isAtLeast(bounds.left, split.right - 0.5);
+      assert.isAtMost(
+        bounds.right,
+        root
+          .querySelector(".llm-standalone-tab-row-trailing")!
+          .getBoundingClientRect().left + 0.5,
+      );
+      assert.isAtLeast(
+        titleRow.getBoundingClientRect().top,
+        row.bottom - 0.5,
+        "the title row sits under the top row",
+      );
+      if (title.hidden) {
+        assert.isEmpty(
+          title.textContent,
+          "only an unnamed chat hides its heading",
+        );
+      } else {
+        assert.isAtLeast(title.getBoundingClientRect().left, split.right - 0.5);
+      }
+
+      for (const button of Array.from(
+        group.querySelectorAll("button"),
+      ) as HTMLButtonElement[]) {
+        const range = doc.createRange();
+        range.selectNodeContents(
+          button.querySelector(".llm-header-mode-tab-label")!,
+        );
+        const label = button.textContent || "";
+        const text = range.getBoundingClientRect();
+        const cell = button.getBoundingClientRect();
+        assert.equal(range.getClientRects()?.length, 1, label);
+        // Keep the segmented control's horizontal padding.
+        assert.isAtLeast(text.left - cell.left, 9.5, label);
+        assert.isAtLeast(cell.right - text.right, 9.5, label);
+        assert.isAtMost(cell.right, group.getBoundingClientRect().right, label);
+      }
+    };
+    const divider = root.querySelector<HTMLElement>(
+      ".llm-standalone-sidebar-resizer",
+    )!;
+    try {
+      divider.dispatchEvent(
+        new (win as any).KeyboardEvent("keydown", {
+          key: "Home",
+          bubbles: true,
+        }),
+      );
+      assert.equal(
+        divider.getAttribute("aria-valuenow"),
+        divider.getAttribute("aria-valuemin"),
+      );
+      for (const scale of [0.8, 1, 1.8]) {
+        root.style.setProperty("--llm-font-scale", String(scale));
+        for (const mode of ["paper", "open"] as const) {
+          await api.clickStandaloneTab(mode);
+          checkTabLabels(mode);
+          await checkSelectedTabInsets(group);
+          checkSidebarLabelsFit();
+        }
+      }
+    } finally {
+      divider.dispatchEvent(
+        new (win as any).MouseEvent("dblclick", { bubbles: true }),
       );
     }
-    assert.isBelow(
-      actionWidth(),
-      wideAction,
-      "Export and trash spacing must compact with the toolbar",
+    const sidebar = root.querySelector<HTMLElement>(".llm-standalone-sidebar")!;
+    const panel = sidebar.querySelector<HTMLElement>(
+      ".llm-standalone-sidebar-panel",
+    )!;
+    const toggle = sidebar.querySelector<HTMLButtonElement>(
+      ".llm-standalone-nav-toggle",
+    )!;
+    const checkClosed = () => {
+      assert.equal(sidebar.dataset.sidebarState, "collapsed");
+      assert.isTrue(panel.inert);
+      assert.isTrue(bar.contains(group));
+      assert.isTrue(bar.contains(toggle));
+      const nav = toggle.getBoundingClientRect();
+      assert.isAtMost(nav.right, group.getBoundingClientRect().left);
+      assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    };
+
+    await api.toggleStandaloneSidebar();
+    checkClosed();
+    assert.equal(win.getComputedStyle(group)?.visibility, "visible");
+    checkTabLabels("open");
+    await api.hoverStandaloneSidebarToggle();
+    assert.isFalse(panel.contains(group));
+    assert.isFalse(panel.inert);
+    for (const tab of Array.from(
+      group.querySelectorAll(".llm-standalone-tab"),
+    ) as HTMLElement[]) {
+      const r = tab.getBoundingClientRect();
+      assert.isTrue(
+        tab.contains(doc.elementFromPoint(r.left + 2, r.top + r.height / 2)),
+      );
+    }
+    await api.toggleStandaloneSidebar();
+
+    const sendMouse = (type: string, x: number, y: number) =>
+      (win as any).windowUtils.sendMouseEvent(
+        type,
+        x,
+        y,
+        0,
+        type === "mousemove" ? 0 : 1,
+        0,
+      );
+    const nextFrame = () =>
+      new Promise<void>((resolve) =>
+        win.requestAnimationFrame(() => resolve()),
+      );
+    const startDrag = () => {
+      const rect = divider.getBoundingClientRect();
+      const x = Math.floor(rect.left + rect.width / 2);
+      const y = Math.floor(rect.top + rect.height / 2);
+      const hit = doc.elementFromPoint(x, y);
+      assert.isTrue(
+        divider.contains(hit),
+        "Expected divider at " + x + ", hit " + hit?.className,
+      );
+      sendMouse("mousedown", x, y);
+      return { x, y };
+    };
+    const start = startDrag();
+    const minimum = Number(divider.getAttribute("aria-valuemin"));
+    const newWidth = minimum + 42;
+    const endX = start.x + newWidth - panel.getBoundingClientRect().width;
+    sendMouse("mousemove", endX, start.y);
+    await nextFrame();
+    sendMouse("mouseup", endX, start.y);
+    assert.closeTo(panel.getBoundingClientRect().width, newWidth, 1);
+    const closing = startDrag();
+    sendMouse("mousemove", closing.x - (newWidth - minimum) - 5, closing.y);
+    await nextFrame();
+    assert.equal(sidebar.dataset.sidebarState, "expanded");
+    sendMouse("mousemove", 25, closing.y);
+    await nextFrame();
+    checkClosed();
+    sendMouse("mouseup", 25, closing.y);
+    await api.toggleStandaloneSidebar();
+    assert.closeTo(panel.getBoundingClientRect().width, newWidth, 1);
+    assert.isFalse(panel.inert);
+    checkTabLabels("open");
+
+    divider.focus();
+    divider.dispatchEvent(
+      new (win as any).KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+      }),
+    );
+    checkClosed();
+    assert.equal(doc.activeElement, toggle);
+    await api.toggleStandaloneSidebar();
+    divider.dispatchEvent(
+      new (win as any).MouseEvent("dblclick", { bubbles: true }),
+    );
+    assert.equal(group.parentElement, bar);
+    await api.clickStandaloneTab("paper");
+    checkTabLabels("paper");
+    const checkRow = (row: HTMLElement, width: number, scale: number) => {
+      const bounds = row.getBoundingClientRect();
+      const controls = (
+        Array.from(row.querySelectorAll("button")) as HTMLElement[]
+      )
+        .map((b) => b.getBoundingClientRect())
+        .filter((r) => r.width > 0);
+      let previous = bounds.left;
+      for (const r of controls) {
+        assert.isAtLeast(
+          r.left,
+          previous - 0.5,
+          `Toolbar controls must fit at width ${width}, scale ${scale}: ${JSON.stringify(controls.map((r) => [r.left, r.right]))}`,
+        );
+        assert.isAtMost(r.right, bounds.right + 0.5);
+        assert.closeTo(r.top + r.height / 2, bounds.top + bounds.height / 2, 1);
+        previous = r.right;
+      }
+    };
+    for (const scale of [1, 1.8]) {
+      root.style.setProperty("--llm-font-scale", String(scale));
+      for (const width of [1000, 700, 550, 500]) {
+        await api.resizeStandaloneWindow(width, 650);
+        checkRow(bar, width, scale);
+        checkRow(titleRow, width, scale);
+        assert.equal(
+          titleRow.nextElementSibling?.className,
+          "llm-standalone-content",
+        );
+        more.click();
+        const exportButton = bar.querySelector(".llm-standalone-icon-export")!;
+        assert.equal(
+          Boolean(menu.querySelector('[data-action="export"]')),
+          !exportButton.getBoundingClientRect().width,
+        );
+        assert.isOk(menu.querySelector('[data-action="delete"]'));
+        assert.isNull(bar.querySelector(".llm-standalone-icon-clear"));
+        doc.dispatchEvent(
+          new (win as any).KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+          }),
+        );
+        assert.equal(more.getAttribute("aria-expanded"), "false");
+      }
+    }
+    await api.resizeStandaloneWindow(1100, 650);
+    if (sidebar.dataset.sidebarState === "collapsed")
+      await api.toggleStandaloneSidebar();
+    await checkChatPagePush(root, "left", () => api.clickStandaloneTab("open"));
+    checkTabLabels("open");
+    await api.startNewStandaloneConversation();
+    assert.isTrue(
+      title.hidden,
+      "an unnamed library chat has no duplicate heading",
     );
   });
 });

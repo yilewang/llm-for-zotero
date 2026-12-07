@@ -34,7 +34,6 @@ export type SidebarModeSwitchState = {
 };
 
 const TABS = ["paper", "library"] as const;
-const FADE_CLASS = "llm-mode-switch-fade";
 
 function findOption(
   capsule: Element,
@@ -171,13 +170,17 @@ export function removeSidebarModeSwitchDot(capsule: HTMLElement | null): void {
  */
 export function installSidebarModeSwitch(
   capsule: HTMLElement,
-  onPick: (tab: SidebarChatModeTab) => void,
+  onPick: (tab: SidebarChatModeTab, option: HTMLButtonElement) => void,
 ): () => void {
   const doc = capsule.ownerDocument;
   const win = doc.defaultView;
   let closeTimer: number | undefined;
   const activeTab = (): SidebarChatModeTab =>
     capsule.dataset.mode === "library" ? "library" : "paper";
+  const pickTab = (tab: SidebarChatModeTab) => {
+    const option = findOption(capsule, tab);
+    if (option) onPick(tab, option);
+  };
   const isOpen = () => capsule.dataset.expanded === "true";
   const isStatic = () => capsule.dataset.static === "true";
   const rows = (): [SidebarChatModeTab, SidebarChatModeTab] =>
@@ -245,7 +248,7 @@ export function installSidebarModeSwitch(
       clicked: option.dataset.tab === "library" ? "library" : "paper",
       active: activeTab(),
     });
-    if (pick) onPick(pick);
+    if (pick) pickTab(pick);
   };
   const onKeyDown = (event: Event) => {
     const keyEvent = event as KeyboardEvent;
@@ -260,7 +263,7 @@ export function installSidebarModeSwitch(
       });
       if (step.open) open();
       // A held key repeats; one press is one pick.
-      if (step.pick && !keyEvent.repeat) onPick(step.pick);
+      if (step.pick && !keyEvent.repeat) pickTab(step.pick);
       if (step.focus) findOption(capsule, step.focus)?.focus();
       return;
     }
@@ -293,15 +296,4 @@ export function installSidebarModeSwitch(
       capsule.removeEventListener(type, listener);
     }
   };
-}
-
-/**
- * The chat settles in (a short fade and rise) when the mode changes. CSS
- * plays it only in the Stacked sidebar and never under reduced motion.
- */
-export function playSidebarModeChangeFade(chatBox: HTMLElement): void {
-  chatBox.classList.remove(FADE_CLASS);
-  // Restart the animation: the class stays on after the last change.
-  void chatBox.offsetWidth;
-  chatBox.classList.add(FADE_CLASS);
 }
