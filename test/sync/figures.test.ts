@@ -237,6 +237,24 @@ describe("sync answer figures", function () {
   );
 
   scenario(
+    "F4a2. an answer copied or saved from figures taken while still being found gets them once found",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { B } = world.computers;
+      await figureAnswerOnA(world, {
+        cropHash: CROP,
+        answers: ["taken early: [[figure:F_0fig3]]"],
+      });
+      await world.settle();
+      const states = await B.call<{ before: string[]; after: string[] }>(
+        "saveFromEarlierFigures",
+        { text: "taken early: [[figure:F_0fig3]]" },
+      );
+      assert.deepEqual(states, { before: ["finding"], after: ["ready"] });
+    },
+  );
+
+  scenario(
     "F4b. two answers that place one figure with different regions get each its own cut",
     { computers: ["A", "B"] },
     async (world) => {

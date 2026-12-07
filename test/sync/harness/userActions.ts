@@ -518,6 +518,41 @@ export async function noteFigures(args: {
   );
 }
 
+/**
+ * As the answer's footer actions do: the figures are taken while still
+ * being found, the figures are found meanwhile (the chat redraws), and
+ * only then is the answer copied or saved from what was taken.
+ */
+export async function saveFromEarlierFigures(args: {
+  text: string;
+}): Promise<{ before: string[]; after: string[] }> {
+  const resolver =
+    await import("../../../src/agent/figures/answerFigureResolver");
+  regionCuts = 0;
+  resolver.resetAnswerFigureResolverForTests(async (params) => {
+    regionCuts++;
+    return {
+      bytes: pictureBytes(JSON.stringify(params.crop), 1024),
+    } as never;
+  });
+  let message: { figureRecipes?: never[] } | null = null;
+  for (const chat of await listChats()) {
+    for (const stored of await storedMessages(chat.key)) {
+      const found = (stored as { figureRecipes?: never[] }).figureRecipes;
+      if (stored.text === args.text && found?.length) message = stored as never;
+    }
+  }
+  const taken = resolver.answerFiguresForMessage(message, new Map());
+  const before = [...taken.values()].map((f) => f.unresolved || "ready");
+  // Found meanwhile, as the chat shows them.
+  await resolver.settledAnswerFiguresForMessage(message, new Map());
+  const saved = await resolver.settleAnswerFigures(taken);
+  return {
+    before,
+    after: [...saved.values()].map((f) => f.unresolved || "ready"),
+  };
+}
+
 /** Bytes that do not compress, made from a seed text (the same every run). */
 export function pictureBytes(seed: string, size: number): Buffer {
   const out = Buffer.alloc(size);
