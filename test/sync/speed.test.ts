@@ -8,11 +8,22 @@
 import assert from "node:assert/strict";
 import { World } from "./harness/world";
 
-type Timed = { ms: number; longestStallMs: number; largestGcMs: number };
+type Timed = {
+  ms: number;
+  longestStallMs: number;
+  /** The thread's CPU time during that stall. */
+  longestStallCpuMs: number;
+  largestGcMs: number;
+  /** minor, major, incremental or weak callbacks. */
+  largestGcKind: string;
+};
 
-/** "longest stall 31 ms (largest GC pause 12 ms)". */
+/**
+ * "longest stall 31 ms (28 ms on the CPU, largest GC pause 12 ms)": CPU
+ * time well under the stall means the thread waited for the machine.
+ */
 function stallText(timed: Timed): string {
-  return `longest stall ${Math.round(timed.longestStallMs)} ms (largest GC pause ${Math.round(timed.largestGcMs)} ms)`;
+  return `longest stall ${Math.round(timed.longestStallMs)} ms (${Math.round(timed.longestStallCpuMs)} ms on the CPU, largest GC pause ${Math.round(timed.largestGcMs)} ms${timed.largestGcKind ? `, ${timed.largestGcKind}` : ""})`;
 }
 
 describe("sync speed", function () {

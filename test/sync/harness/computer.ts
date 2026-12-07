@@ -173,23 +173,47 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     // thread, so a long stall shows whether it was the sync code or GC.
     const { PerformanceObserver } = await import("node:perf_hooks");
     let largestGcMs = 0;
+    let largestGcKind = "";
+    // node:perf_hooks constants.NODE_PERFORMANCE_GC_*
+    const gcKinds: Record<number, string> = {
+      1: "minor",
+      4: "major",
+      8: "incremental",
+      16: "weak callbacks",
+    };
     const gcWatch = new PerformanceObserver((list) => {
       for (const entry of list.getEntries())
-        largestGcMs = Math.max(largestGcMs, entry.duration);
+        if (entry.duration > largestGcMs) {
+          largestGcMs = entry.duration;
+          const kind = (entry as { detail?: { kind?: number } }).detail?.kind;
+          largestGcKind = gcKinds[kind ?? 0] || `kind ${kind}`;
+        }
     });
     gcWatch.observe({ entryTypes: ["gc"] });
     let last = performance.now();
     let lastWorker = workerMs();
     let longest = 0;
+    // The thread's own CPU time over the longest stall: near the stall,
+    // the thread ran code all along; far below it, the thread was waiting
+    // (the machine ran something else), not held by the sync code.
+    const cpuMs = () => process.threadCpuUsage().user / 1000;
+    let lastCpu = cpuMs();
+    let longestCpu = 0;
     let watching = true;
     // The time between two turns, less the time the sync worker took (a
     // thread of its own in Zotero).
     const watch = () => {
       const at = performance.now();
       const worker = workerMs();
-      longest = Math.max(longest, at - last - (worker - lastWorker));
+      const cpu = cpuMs();
+      const stall = at - last - (worker - lastWorker);
+      if (stall > longest) {
+        longest = stall;
+        longestCpu = Math.max(0, cpu - lastCpu - (worker - lastWorker));
+      }
       last = at;
       lastWorker = worker;
+      lastCpu = cpu;
       if (watching) setTimeout(watch, 1);
     };
     setTimeout(watch, 1);
@@ -199,10 +223,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     timeWorker(false);
     const ms = performance.now() - start;
     watching = false;
-    longest = Math.max(
-      longest,
-      performance.now() - last - (workerMs() - lastWorker),
-    );
+    watch();
     if (session) {
       const { profile } = (await session.post("Profiler.stop")) as never as {
         profile: unknown;
@@ -219,7 +240,9 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     return {
       ms,
       longestStallMs: longest,
+      longestStallCpuMs: longestCpu,
       largestGcMs,
+      largestGcKind,
       status: engine.getSyncStatus(),
     };
   },

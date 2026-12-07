@@ -510,12 +510,74 @@ async function inlineToBlobRef(value: string): Promise<string | null> {
   return `blob:${info.hash}:${info.mime}`;
 }
 
-async function blobRefToInline(value: string): Promise<string | undefined> {
-  const match = BLOB_REF.exec(value);
-  if (!match) return value;
-  const path = await findAttachmentBlobPath(match[1]);
-  if (!path) return undefined;
-  return (await encodeFileInWorker(path, match[2])) ?? undefined;
+/**
+ * The files an incoming value names: its file references in text
+ * ("blob:<hash>:<type>") and its contentHash fields. Found without a
+ * promise per field: a long chat has millions of fields and few files.
+ */
+function fileNamesIn(
+  value: unknown,
+  found: { refs: Set<string>; hashes: Set<string> } = {
+    refs: new Set(),
+    hashes: new Set(),
+  },
+): { refs: Set<string>; hashes: Set<string> } {
+  if (typeof value === "string") {
+    if (BLOB_REF.test(value)) found.refs.add(value);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) fileNamesIn(entry, found);
+  } else if (value && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    for (const key in source) {
+      const entry = source[key];
+      if (key === "contentHash" && typeof entry === "string") {
+        found.hashes.add(entry);
+      } else {
+        fileNamesIn(entry, found);
+      }
+    }
+  }
+  return found;
+}
+
+/** Where the files a value names are kept here, and their inline text. */
+type FilesHere = {
+  /** By hash: the kept file's path, or "" when it is not here. */
+  paths: Map<string, string>;
+  /** By file reference: the file as inline data, or undefined. */
+  inline: Map<string, string | undefined>;
+};
+
+/**
+ * Looks up the files a value names (fileNamesIn); with `encode`, reads
+ * each referenced file as inline data, in the worker.
+ */
+async function filesHere(value: unknown, encode: boolean): Promise<FilesHere> {
+  const { refs, hashes } = fileNamesIn(value);
+  const paths = new Map<string, string>();
+  const pathOf = async (hash: string) => {
+    let path = paths.get(hash);
+    if (path === undefined) {
+      path = (await findAttachmentBlobPath(hash)) || "";
+      paths.set(hash, path);
+    }
+    return path;
+  };
+  for (const hash of hashes) await pathOf(hash);
+  const inline = new Map<string, string | undefined>();
+  for (const ref of refs) {
+    const match = BLOB_REF.exec(ref)!;
+    const path = await pathOf(match[1]);
+    if (encode) {
+      inline.set(
+        ref,
+        path
+          ? ((await encodeFileInWorker(path, match[2])) ?? undefined)
+          : undefined,
+      );
+    }
+  }
+  return { paths, inline };
 }
 
 export type ChatBlobReference = { name?: string; mime?: string };
@@ -694,11 +756,23 @@ async function importValue(
   value: unknown,
   lookup: ChatIdLookup,
 ): Promise<unknown> {
-  if (typeof value === "string") return blobRefToInline(value);
+  // The files are looked up (and read) first; the rest is plain work, done
+  // in one synchronous pass with no promise per field.
+  return importValueWith(value, lookup, await filesHere(value, true));
+}
+
+function importValueWith(
+  value: unknown,
+  lookup: ChatIdLookup,
+  files: FilesHere,
+): unknown {
+  if (typeof value === "string") {
+    return files.inline.has(value) ? files.inline.get(value) : value;
+  }
   if (Array.isArray(value)) {
     const out: unknown[] = [];
     for (const entry of value) {
-      const imported = await importValue(entry, lookup);
+      const imported = importValueWith(entry, lookup, files);
       if (imported !== undefined) out.push(imported);
     }
     return out;
@@ -724,10 +798,10 @@ async function importValue(
       if (localKey) out[key] = localKey;
     } else if (key === "contentHash" && typeof entry === "string") {
       out[key] = entry;
-      const path = await findAttachmentBlobPath(entry);
+      const path = files.paths.get(entry);
       if (path) out.storedPath = path;
     } else {
-      const imported = await importValue(entry, lookup);
+      const imported = importValueWith(entry, lookup, files);
       if (imported !== undefined) out[key] = imported;
     }
   }
@@ -740,21 +814,22 @@ async function importValue(
  * a picture), `chat:<syncId>`, `item:<ref>`, `collection:<ref>` and
  * `library:<ref>` (a group not here).
  */
-async function collectWaitingPointers(
+function collectWaitingPointers(
   value: unknown,
   lookup: ChatIdLookup,
+  files: FilesHere,
   into: Set<string>,
-): Promise<void> {
+): void {
   if (typeof value === "string") {
     const match = BLOB_REF.exec(value);
-    if (match && !(await findAttachmentBlobPath(match[1]))) {
+    if (match && !files.paths.get(match[1])) {
       into.add(`file:${match[1]}`);
     }
     return;
   }
   if (Array.isArray(value)) {
     for (const entry of value) {
-      await collectWaitingPointers(entry, lookup, into);
+      collectWaitingPointers(entry, lookup, files, into);
     }
     return;
   }
@@ -777,9 +852,9 @@ async function collectWaitingPointers(
     } else if (key === "conversationKey" && typeof entry === "string") {
       if (!lookup.localKeyFor(entry)) into.add(`chat:${entry}`);
     } else if (key === "contentHash" && typeof entry === "string") {
-      if (!(await findAttachmentBlobPath(entry))) into.add(`file:${entry}`);
+      if (!files.paths.get(entry)) into.add(`file:${entry}`);
     } else {
-      await collectWaitingPointers(entry, lookup, into);
+      collectWaitingPointers(entry, lookup, files, into);
     }
   }
 }
@@ -789,7 +864,12 @@ async function waitingPointers(
   lookup: ChatIdLookup,
 ): Promise<string[]> {
   const found = new Set<string>();
-  await collectWaitingPointers(message, lookup, found);
+  collectWaitingPointers(
+    message,
+    lookup,
+    await filesHere(message, false),
+    found,
+  );
   return [...found].sort();
 }
 
