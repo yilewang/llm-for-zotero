@@ -16,6 +16,7 @@ import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as v8 from "node:v8";
 
 export const SYNC_STATE = {
   TO_UPLOAD: 0,
@@ -121,6 +122,14 @@ export function recordStatements(on: boolean): string[] {
 
 /** Time of database statements, which Zotero runs on a thread of its own. */
 let offThreadTime = 0;
+/** Their CPU time: a statement's file reads and writes take time, not CPU. */
+let offThreadCpu = 0;
+
+/** This thread's CPU time so far, in the program and in the system. */
+export function threadCpuMs(): number {
+  const used = process.threadCpuUsage();
+  return (used.user + used.system) / 1000;
+}
 
 function makeDb(file: string) {
   const db = new DatabaseSync(file);
@@ -128,6 +137,23 @@ function makeDb(file: string) {
   const inside = new AsyncLocalStorage<boolean>();
   // Zotero runs one transaction at a time; a second waits for the first.
   let queue: Promise<unknown> = Promise.resolve();
+  // Each statement is prepared once, as Zotero's database keeps them: a
+  // prepared statement is a native object the engine tracks at every
+  // garbage collection, and one per query made those pauses the stand-in's
+  // own, not the code's under test.
+  const statements = new Map<
+    string,
+    { stmt: ReturnType<DatabaseSync["prepare"]>; rows: boolean }
+  >();
+  const prepared = (sql: string) => {
+    let known = statements.get(sql);
+    if (!known) {
+      const stmt = db.prepare(sql);
+      known = { stmt, rows: stmt.columns().length > 0 };
+      statements.set(sql, known);
+    }
+    return known;
+  };
   const run = (sql: string, params?: unknown) => {
     if (crashRule && crashRule.pattern.test(sql) && --crashRule.after < 0) {
       // The computer stops dead here: an open transaction is never committed.
@@ -142,13 +168,15 @@ function makeDb(file: string) {
     // Zotero runs each statement on its database thread: its time is left
     // out of the main thread's, as the sync worker's is.
     const start = performance.now();
+    const startCpu = threadCpuMs();
     try {
-      const stmt = db.prepare(sql);
-      if (stmt.columns().length) return stmt.all(...args);
+      const { stmt, rows } = prepared(sql);
+      if (rows) return stmt.all(...args);
       stmt.run(...args);
       return true;
     } finally {
       offThreadTime += performance.now() - start;
+      offThreadCpu += threadCpuMs() - startCpu;
     }
   };
   /**
@@ -696,17 +724,22 @@ const PathUtils = {
 
 type WorkerHandler = (event: { data: unknown }) => Promise<void> | void;
 let workerTime = 0;
+let workerCpu = 0;
 /** Marks the sync worker's work, across its awaits. */
 const inWorker = new AsyncLocalStorage<boolean>();
 let sliceStart: number | null = null;
+let sliceStartCpu = 0;
 /** Times every piece of the worker's work that runs (timeWorker). */
 const workerSlices = createHook({
   before() {
-    if (inWorker.getStore()) sliceStart = performance.now();
+    if (!inWorker.getStore()) return;
+    sliceStart = performance.now();
+    sliceStartCpu = threadCpuMs();
   },
   after() {
     if (sliceStart === null) return;
     workerTime += performance.now() - sliceStart;
+    workerCpu += threadCpuMs() - sliceStartCpu;
     sliceStart = null;
   },
 });
@@ -724,6 +757,14 @@ export function timeWorker(on: boolean): void {
 export function workerMs(): number {
   return workerTime + offThreadTime;
 }
+
+/**
+ * The CPU part of workerMs: subtracted from this thread's CPU time, as
+ * workerMs is from its time, so a stall's CPU time is the sync code's.
+ */
+export function workerCpuMs(): number {
+  return workerCpu + offThreadCpu;
+}
 let workerHandler: WorkerHandler | null = null;
 let activeWorker: FakeWorker | null = null;
 /** Answers from the worker go to the client that sent the request. */
@@ -740,16 +781,23 @@ class FakeWorker {
     makeActive(this);
   }
   postMessage(message: unknown): void {
-    // A real worker gets a copy, never the caller's objects.
-    const copy = structuredClone(message);
+    // A real worker gets a copy, never the caller's objects. As in Gecko,
+    // the sender writes the copy and the worker's thread reads it.
+    const written = v8.serialize(message);
     setImmediate(() => {
       if (this.stopped || !workerHandler) return;
       makeActive(this);
-      // Time a real worker would spend on its own thread (its synchronous
-      // part: packing, hashing), so the speed test can leave it out.
+      // Time a real worker would spend on its own thread (reading the
+      // message, and its synchronous part: packing, hashing), so the speed
+      // test can leave it out.
       const start = performance.now();
-      inWorker.run(true, () => void workerHandler!({ data: copy }));
+      const startCpu = threadCpuMs();
+      inWorker.run(
+        true,
+        () => void workerHandler!({ data: v8.deserialize(written) }),
+      );
       workerTime += performance.now() - start;
+      workerCpu += threadCpuMs() - startCpu;
     });
   }
   terminate(): void {
@@ -757,8 +805,9 @@ class FakeWorker {
   }
   deliver(message: unknown): void {
     if (this.stopped) return;
-    const copy = structuredClone(message);
-    setImmediate(() => this.onmessage?.({ data: copy }));
+    // Written on the worker's thread, read on the main thread.
+    const written = v8.serialize(message);
+    setImmediate(() => this.onmessage?.({ data: v8.deserialize(written) }));
   }
 }
 

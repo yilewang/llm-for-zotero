@@ -22,6 +22,7 @@ import {
   writeFileBytes,
   readFileBytes,
 } from "../../utils/geckoFs";
+import { stringifyWithTurns } from "../../utils/jsonWithTurns";
 import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 import {
   findAttachmentBlobPath,
@@ -1587,6 +1588,34 @@ function fileFingerprint(
   });
 }
 
+/**
+ * The JSON text of each record's data in this computer's file as last
+ * written, by section and record id, with the hash it was written from.
+ * A chat is one record and can be tens of megabytes: a file rewritten for
+ * a small change elsewhere reuses the text of every record whose content
+ * did not change, instead of writing it again. Holds only what the last
+ * file held.
+ */
+let writtenDataText = new Map<string, { hash: string; text: string }>();
+
+async function recordDataText(
+  sectionId: string,
+  record: LocalSyncRecord,
+  data: unknown,
+  next: Map<string, { hash: string; text: string }>,
+): Promise<string> {
+  const key = `${sectionId}\u0000${record.id}`;
+  const known = writtenDataText.get(key);
+  // The text is written with turns: JSON.stringify of a long chat holds
+  // the window for as long as it runs.
+  const text =
+    known && record.hash && known.hash === record.hash
+      ? known.text
+      : await stringifyWithTurns(data);
+  if (record.hash) next.set(key, { hash: record.hash, text });
+  return text;
+}
+
 async function writeOwnFile(
   work: SectionWork[],
   context: SyncSectionContext,
@@ -1613,6 +1642,7 @@ async function writeOwnFile(
   // Each record as text, one at a time so Zotero keeps its turns; the
   // worker packs, adds the files and writes.
   const sections: PackSection[] = [];
+  const dataTexts = new Map<string, { hash: string; text: string }>();
   for (const { entry, records } of exported) {
     const packed: PackSection["records"] = [];
     for (const record of records) {
@@ -1630,15 +1660,22 @@ async function writeOwnFile(
         });
         continue;
       }
-      const text = JSON.stringify({
-        ...base,
-        h: record.hash,
-        data: entry.localData.get(record.id),
+      // As JSON.stringify writes {...base, h, data}: data comes last.
+      const head = JSON.stringify({ ...base, h: record.hash });
+      const dataText = await recordDataText(
+        entry.section.id,
+        record,
+        entry.localData.get(record.id),
+        dataTexts,
+      );
+      packed.push({
+        id: record.id,
+        text: `${head.slice(0, -1)},"data":${dataText}}`,
       });
-      packed.push({ id: record.id, text });
     }
     sections.push({ id: entry.section.id, records: packed });
   }
+  writtenDataText = dataTexts;
 
   const revision = (own?.revision || 0) + 1;
   const header: SyncPackageHeader = {
@@ -1797,6 +1834,7 @@ export async function turnSyncOn(choices: SyncChoices): Promise<void> {
 /** The choices stay stored, so turning sync on again offers them as they were. */
 export function turnSyncOff(): void {
   writePref("syncEnabled", false);
+  writtenDataText = new Map();
   cancelScheduledSync();
   notifyStatus();
 }

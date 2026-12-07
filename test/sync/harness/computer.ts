@@ -10,7 +10,9 @@ import {
   addPaper,
   crashAtStatement,
   recordStatements,
+  threadCpuMs,
   timeWorker,
+  workerCpuMs,
   workerMs,
   paperIdOf,
   paperKeyOf,
@@ -198,8 +200,9 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     let longest = 0;
     // The thread's own CPU time over the longest stall: near the stall,
     // the thread ran code all along; far below it, the thread was waiting
-    // (the machine ran something else), not held by the sync code.
-    const cpuMs = () => process.threadCpuUsage().user / 1000;
+    // (the machine ran something else), not held by the sync code. The
+    // worker's and the database's CPU time is left out, as their time is.
+    const cpuMs = () => threadCpuMs() - workerCpuMs();
     let lastCpu = cpuMs();
     let longestCpu = 0;
     let watching = true;
@@ -212,7 +215,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       const stall = at - last - (worker - lastWorker);
       if (stall > longest) {
         longest = stall;
-        longestCpu = Math.max(0, cpu - lastCpu - (worker - lastWorker));
+        longestCpu = Math.max(0, cpu - lastCpu);
       }
       last = at;
       lastWorker = worker;
