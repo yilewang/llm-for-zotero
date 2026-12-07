@@ -288,8 +288,11 @@ async function renderedCropPath(recipe: AnswerFigureRecipe): Promise<string> {
   );
 }
 
-/** Keeps the newest cut figures only. */
-async function pruneRenderedCrops(): Promise<void> {
+/**
+ * Keeps the newest cut figures only. `justCut` is the file just written for
+ * a figure being shown: its entry is not ready yet, so it is kept by name.
+ */
+async function pruneRenderedCrops(justCut: string): Promise<void> {
   const dir = getAnswerFigureRenderDir();
   let children: string[];
   try {
@@ -313,7 +316,7 @@ async function pruneRenderedCrops(): Promise<void> {
   // A figure an answer still shows keeps its file; a figure whose file
   // goes is looked for again when an answer next asks for it.
   const now = Date.now();
-  const shown = new Set<string>();
+  const shown = new Set<string>([justCut]);
   for (const entry of entries.values())
     if (entry.settled?.state === "ready" && now - entry.seenAt < STILL_SHOWN_MS)
       shown.add(entry.settled.path);
@@ -361,7 +364,7 @@ async function settle(recipe: AnswerFigureRecipe): Promise<Settled> {
     createAncestors: true,
   });
   await IOUtils.write(rendered, crop.bytes, { tmpPath: `${rendered}.tmp` });
-  await pruneRenderedCrops();
+  await pruneRenderedCrops(rendered);
   return { state: "ready", path: rendered };
 }
 
