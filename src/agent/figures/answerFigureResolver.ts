@@ -208,15 +208,19 @@ export async function settleAnswerFigures(
     const key = figureKeys.get(figure);
     if (key && (key === workingKey || queue.includes(key))) pending.add(key);
   }
-  if (!pending.size) return figures;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.all([...pending].map(workedOn)),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
-    }),
-  ]);
-  if (timer) clearTimeout(timer);
+  if (pending.size) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all([...pending].map(workedOn)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+  // Rebuilt from the figures as they stand now, waited for or not: the
+  // index may have been taken earlier (an answer's footer actions), while
+  // they were still being found.
   const settled = new Map<string, AnswerFigure>();
   for (const [id, figure] of figures) {
     const key = figureKeys.get(figure);
