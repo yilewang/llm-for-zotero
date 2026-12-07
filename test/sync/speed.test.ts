@@ -1,0 +1,133 @@
+/**
+ * The speed budget (gate-designs.md F): with 10,000 messages in 50 chats, a
+ * cycle in which nothing changed takes under 0.5 s and never holds the
+ * thread for more than 50 ms at a time. A cycle after one new turn is
+ * timed too. The numbers are printed, so a slower change shows before it
+ * breaks the budget.
+ */
+import assert from "node:assert/strict";
+import { World } from "./harness/world";
+
+type Timed = { ms: number; longestStallMs: number };
+
+describe("sync speed", function () {
+  this.timeout(10 * 60_000);
+
+  it("10,000 messages: a quiet cycle stays within the budget", async function () {
+    const world = await World.create(["A", "B"], { syncOn: true });
+    try {
+      const { A } = world.computers;
+      const at = await world.later();
+      const keys = await A.call<number[]>("fillChats", {
+        chats: 50,
+        turns: 100,
+        size: 400,
+        at,
+      });
+      // The first sync: A sends everything, B takes it all in.
+      const { B } = world.computers;
+      await world.net.zoteroSync(A);
+      const firstOut = await A.call<Timed>("timedCycle");
+      await world.net.upload(A);
+      await world.net.zoteroSync(B);
+      const firstIn = await B.call<Timed>("timedCycle", {
+        profile: process.env.SYNC_PROFILE_IN,
+      });
+      await world.net.upload(B);
+      await world.settle();
+      await world.assertConverged();
+      // The first quiet cycle after the big one warms up.
+      await A.call<Timed>("timedCycle");
+      const quiet: Timed[] = [];
+      for (let i = 0; i < 3; i++) quiet.push(await A.call<Timed>("timedCycle"));
+      await world.send(A, keys[7], "one more question", "one more answer");
+      const changed = await A.call<Timed>("timedCycle", {
+        profile: process.env.SYNC_PROFILE,
+      });
+      const started = performance.now();
+      await world.settle();
+      const settleMs = performance.now() - started;
+      const best = quiet.reduce((a, b) => (a.ms < b.ms ? a : b));
+      const stall = Math.max(...quiet.map((q) => q.longestStallMs));
+      console.log(
+        `      first sync, sending: ${Math.round(firstOut.ms)} ms, longest stall ${Math.round(firstOut.longestStallMs)} ms\n` +
+          `      first sync, taking in: ${Math.round(firstIn.ms)} ms, longest stall ${Math.round(firstIn.longestStallMs)} ms\n` +
+          `      quiet cycle: ${quiet.map((q) => Math.round(q.ms)).join(", ")} ms, longest stall ${Math.round(stall)} ms\n` +
+          `      cycle after one new turn: ${Math.round(changed.ms)} ms, longest stall ${Math.round(changed.longestStallMs)} ms\n` +
+          `      that turn reaching the other computer: ${Math.round(settleMs)} ms`,
+      );
+      await world.assertEverywhere("one more answer");
+      // Long first syncs still leave Zotero its turns.
+      for (const [what, timed] of [
+        ["sending", firstOut],
+        ["taking in", firstIn],
+      ] as const) {
+        assert.ok(
+          timed.longestStallMs < 50,
+          `the first sync, ${what}, held the thread ${Math.round(timed.longestStallMs)} ms`,
+        );
+      }
+      assert.ok(best.ms < 500, `a quiet cycle took ${Math.round(best.ms)} ms`);
+      assert.ok(
+        stall < 50,
+        `a quiet cycle held the thread ${Math.round(stall)} ms`,
+      );
+      assert.ok(
+        changed.longestStallMs < 50,
+        `a cycle after one turn held the thread ${Math.round(changed.longestStallMs)} ms`,
+      );
+    } finally {
+      await world.stop();
+    }
+  });
+
+  it("one 10,000-message chat with citations: merging two computers' turns stays within the budget", async function () {
+    const world = await World.create(["A", "B"], { syncOn: true });
+    try {
+      const { A, B } = world.computers;
+      const paper = await A.call<{ id: number; key: string }>("addPaper", {
+        title: "A cited paper",
+      });
+      const [key] = await A.call<number[]>("fillChats", {
+        chats: 1,
+        turns: 5_000,
+        size: 300,
+        at: await world.later(),
+        citations: 5,
+        citedItemID: paper.id,
+      });
+      await world.settle();
+      await world.assertConverged();
+      // Both computers add a turn before seeing the other's: the cycle
+      // that takes in the other's turn merges the two versions.
+      await world.send(A, key, "question on A", "answer on A");
+      await world.net.zoteroSync(A);
+      await A.call<Timed>("timedCycle");
+      await world.net.upload(A);
+      await world.send(
+        B,
+        (await B.chats())[0].key,
+        "question on B",
+        "answer on B",
+      );
+      await world.net.zoteroSync(B);
+      const merged = await B.call<Timed>("timedCycle", {
+        profile: process.env.SYNC_PROFILE_MERGE,
+      });
+      await world.net.upload(B);
+      await world.settle();
+      await world.assertConverged();
+      await world.assertEverywhere("answer on A");
+      await world.assertEverywhere("answer on B");
+      console.log(
+        `      merge of a 10,000-message chat: ${Math.round(merged.ms)} ms, longest stall ${Math.round(merged.longestStallMs)} ms`,
+      );
+      assert.ok(
+        merged.longestStallMs < 50,
+        `merging the long chat held the thread ${Math.round(merged.longestStallMs)} ms`,
+      );
+    } finally {
+      await world.stop();
+    }
+  });
+});

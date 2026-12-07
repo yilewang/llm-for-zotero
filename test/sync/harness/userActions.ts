@@ -1,0 +1,577 @@
+/**
+ * What a user does to built-in chats, through the same store and deletion
+ * calls the plugin makes. Loaded by computer.ts after the Zotero stand-in.
+ *
+ * Each action names the plugin code it follows. The harness acts at the
+ * store layer; whether every panel button reaches these calls is checked by
+ * the in-Zotero workflow tests.
+ */
+import * as chatStore from "../../../src/utils/chatStore";
+import { conversationRepository } from "../../../src/core/conversations/repository";
+import {
+  finalizeConversationDeletion,
+  finalizeQueuedTurnDeletion,
+} from "../../../src/modules/contextPanel/conversationDeletion";
+import { withConversationWriteLock } from "../../../src/shared/conversationWriteFence";
+import { PERSISTED_HISTORY_LIMIT } from "../../../src/modules/contextPanel/constants";
+import {
+  getChatDeletedOn,
+  keepDeletedChat,
+} from "../../../src/services/sync/sections/chatSection";
+import { messageFileHashes } from "../../../src/services/attachmentStorage";
+import { keepGeneratedImageFiles } from "../../../src/services/images/generatedImageAssets";
+import { normalizeGeneratedChatImages } from "../../../src/shared/generatedImages";
+import {
+  collectAndDeleteUnreferencedBlobs,
+  replaceOwnerAttachmentRefs,
+} from "../../../src/utils/attachmentRefStore";
+
+/**
+ * The agent runtime's in-memory caches and trace files are not loaded in
+ * the harness, so clearing them is a no-op here. The agent rows in the
+ * database are still purged by the real deletion, in its transaction.
+ */
+const AGENT_CACHE_STAND_INS = {
+  clearAgentTurnState: async () => undefined,
+  clearAgentConversationState: async () => undefined,
+  clearAgentToolCaches: () => undefined,
+};
+
+type Stored = Awaited<ReturnType<typeof storedMessages>>[number];
+
+export async function storedMessages(key: number) {
+  return conversationRepository.loadMessages({
+    system: "upstream",
+    conversationKey: key,
+    limit: Number.MAX_SAFE_INTEGER,
+  });
+}
+
+/** The turns of a chat: each question with the answer after it. */
+export async function turns(key: number) {
+  const pairs: { user: Stored; answer?: Stored }[] = [];
+  for (const message of await storedMessages(key)) {
+    if (message.role === "user") pairs.push({ user: message });
+    else if (pairs.length && !pairs[pairs.length - 1].answer) {
+      pairs[pairs.length - 1].answer = message;
+    }
+  }
+  return pairs;
+}
+
+export async function createGlobalChat(): Promise<number> {
+  return chatStore.createGlobalConversation(1);
+}
+
+/**
+ * Many chats with many turns at once, for the speed test: each message's
+ * text is `size` characters long. With `citations`, each answer cites that
+ * many papers (as the chat stores the papers an answer cites), all the
+ * paper of `citedItemID`.
+ */
+export async function fillChats(args: {
+  chats: number;
+  turns: number;
+  size: number;
+  at: number;
+  citations?: number;
+  citedItemID?: number;
+}): Promise<number[]> {
+  const cited = Array.from({ length: args.citations || 0 }, (_, index) => ({
+    itemId: args.citedItemID || 0,
+    contextItemId: args.citedItemID || 0,
+    title: `Cited paper ${index}`,
+    citationKey: `cited${index}`,
+    firstCreator: "Author",
+    year: "2024",
+  }));
+  const keys: number[] = [];
+  const filler = "lorem ipsum dolor sit amet ".repeat(
+    Math.ceil(args.size / 27),
+  );
+  let at = args.at;
+  for (let chat = 0; chat < args.chats; chat++) {
+    const key = await chatStore.createGlobalConversation(1);
+    keys.push(key);
+    for (let turn = 0; turn < args.turns; turn++) {
+      for (const role of ["user", "assistant"] as const) {
+        await chatStore.appendMessage(key, {
+          role,
+          text: `${role} ${chat}.${turn} ${filler}`.slice(0, args.size),
+          timestamp: at++,
+          ...(role === "assistant" && cited.length
+            ? { citationPaperContexts: cited }
+            : {}),
+        } as never);
+      }
+    }
+  }
+  return keys;
+}
+
+/** A new chat about a paper of the library; returns its local key. */
+export async function createPaperChat(args: {
+  paperItemID: number;
+}): Promise<number> {
+  const summary = await chatStore.createPaperConversation(1, args.paperItemID);
+  if (!summary)
+    throw new Error(`could not make a chat for item ${args.paperItemID}`);
+  return summary.conversationKey;
+}
+
+/**
+ * A turn as the built-in chat stores it (chat.ts persistConversationMessage):
+ * each message appended, then the chat trimmed to the stored limit.
+ */
+export async function sendTurn(args: {
+  key: number;
+  question: string;
+  answer: string;
+  at: number;
+}): Promise<void> {
+  const { key } = args;
+  await withConversationWriteLock(key, async () => {
+    await chatStore.appendMessage(key, {
+      role: "user",
+      text: args.question,
+      timestamp: args.at,
+    } as never);
+    await chatStore.pruneConversation(key, PERSISTED_HISTORY_LIMIT);
+    await chatStore.appendMessage(key, {
+      role: "assistant",
+      text: args.answer,
+      timestamp: args.at + 1,
+    } as never);
+    await chatStore.pruneConversation(key, PERSISTED_HISTORY_LIMIT);
+  });
+}
+
+/**
+ * Retry of the last answer, as the agent engine does it: the answer is
+ * rewritten in place and stamped with the current time
+ * (agentEngine.ts refreshAssistantMessageTimestampForPersistence).
+ */
+export async function retryLastAnswer(args: {
+  key: number;
+  answer: string;
+}): Promise<void> {
+  const pairs = await turns(args.key);
+  const last = pairs[pairs.length - 1];
+  if (!last?.answer) throw new Error("no answer to retry");
+  const timestamp = Math.max(
+    Math.floor(Number(last.answer.timestamp)),
+    Math.floor(Number(last.user.timestamp)) + 1,
+    Date.now(),
+  );
+  await chatStore.updateLatestAssistantMessage(args.key, {
+    text: args.answer,
+    timestamp,
+  } as never);
+}
+
+/**
+ * The user's "fork from here" at an answer: a new chat with the messages up
+ * to that answer. Returns the new chat's message texts, in order.
+ */
+export async function forkAt(args: {
+  key: number;
+  answer: string;
+}): Promise<string[]> {
+  const anchor = (await storedMessages(args.key)).find(
+    (message) => message.role === "assistant" && message.text === args.answer,
+  );
+  if (!anchor) throw new Error(`no answer "${args.answer}"`);
+  const target = await chatStore.createGlobalConversation(1);
+  await chatStore.forkUpstreamConversationMessages({
+    sourceConversationKey: args.key,
+    targetConversationKey: target,
+    throughAssistantTimestamp: Number(anchor.timestamp),
+  });
+  return (await storedMessages(target)).map((message) => message.text);
+}
+
+/** Bytes that do not compress, made from a seed text (the same every run). */
+export function pictureBytes(seed: string, size: number): Buffer {
+  const out = Buffer.alloc(size);
+  let state = 2166136261;
+  for (const char of seed)
+    state = Math.imul(state ^ char.charCodeAt(0), 16777619);
+  for (let i = 0; i < size; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    out[i] = state & 0xff;
+  }
+  return out;
+}
+
+/**
+ * A turn whose question carries a screenshot stored inside the message (a
+ * data URL), as the built-in chat stores pasted pictures.
+ */
+export async function sendPicture(args: {
+  key: number;
+  question: string;
+  answer: string;
+  at: number;
+  /** Size in bytes; with it the picture does not compress, like a real one. */
+  bytes?: number;
+}): Promise<void> {
+  const pixels = (
+    args.bytes
+      ? pictureBytes(args.question, args.bytes)
+      : Buffer.alloc(4096, args.question)
+  ).toString("base64");
+  await chatStore.appendMessage(args.key, {
+    role: "user",
+    text: args.question,
+    timestamp: args.at,
+    screenshotImages: [`data:image/png;base64,${pixels}`],
+  } as never);
+  await chatStore.appendMessage(args.key, {
+    role: "assistant",
+    text: args.answer,
+    timestamp: args.at + 1,
+  } as never);
+}
+
+/**
+ * A turn whose answer has an image an agent generated and saved to disk,
+ * as Codex does (nativeActivityStages getCodexNativeGeneratedImage): the
+ * message names the image by its path only.
+ */
+export async function sendGeneratedImage(args: {
+  key: number;
+  question: string;
+  answer: string;
+  at: number;
+  bytes?: number;
+  kept?: boolean;
+}): Promise<string> {
+  const fs = await import("node:fs");
+  const folder = `${Zotero.DataDirectory.dir}/codex-generated`;
+  fs.mkdirSync(folder, { recursive: true });
+  const path = `${folder}/ig_${args.at}.png`;
+  fs.writeFileSync(path, pictureBytes(args.answer, args.bytes || 8192));
+  await chatStore.appendMessage(args.key, {
+    role: "user",
+    text: args.question,
+    timestamp: args.at,
+  } as never);
+  const generatedImages = [{ id: `ig_${args.at}`, label: "image.png", path }];
+  // As persistConversationMessage writes an answer today: the image is
+  // kept in the file store first, and the chat's references are renewed.
+  // Without `kept`, the row is one an older version wrote: a path only.
+  await chatStore.appendMessage(args.key, {
+    role: "assistant",
+    text: args.answer,
+    timestamp: args.at + 1,
+    generatedImages: args.kept
+      ? await keepGeneratedImageFiles(generatedImages)
+      : generatedImages,
+  } as never);
+  if (args.kept) await renewFileRefs(args.key);
+  return path;
+}
+
+async function renewFileRefs(key: number): Promise<void> {
+  await replaceOwnerAttachmentRefs(
+    "conversation",
+    key,
+    messageFileHashes(await storedMessages(key)),
+  );
+}
+
+/**
+ * A question with a file uploaded by an older version, which named the
+ * file by its path only, and its answer.
+ */
+export async function sendOldUpload(args: {
+  key: number;
+  question: string;
+  answer: string;
+  at: number;
+  bytes?: number;
+}): Promise<void> {
+  const fs = await import("node:fs");
+  const folder = `${Zotero.DataDirectory.dir}/old-uploads/${args.at}`;
+  fs.mkdirSync(folder, { recursive: true });
+  const path = `${folder}/notes.pdf`;
+  const bytes = pictureBytes(args.question, args.bytes || 8192);
+  fs.writeFileSync(path, bytes);
+  await chatStore.appendMessage(args.key, {
+    role: "user",
+    text: args.question,
+    timestamp: args.at,
+    attachments: [
+      {
+        id: `upload-${args.at}`,
+        name: "notes.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: bytes.length,
+        category: "pdf",
+        storedPath: path,
+      },
+    ],
+  } as never);
+  await chatStore.appendMessage(args.key, {
+    role: "assistant",
+    text: args.answer,
+    timestamp: args.at + 1,
+  } as never);
+}
+
+/** Deletes a file, as the user or another program may. */
+export async function removeFile(args: { path: string }): Promise<void> {
+  const fs = await import("node:fs");
+  fs.rmSync(args.path, { force: true });
+}
+
+/**
+ * The plugin's clean-up of files no chat or note names (run at start-up
+ * for files older than a day; here for all of them).
+ */
+export async function cleanUpFiles(): Promise<void> {
+  await collectAndDeleteUnreferencedBlobs(0);
+}
+
+/**
+ * The pictures of every built-in chat here: for each message that has any,
+ * its text and the SHA-256 of each picture's bytes ("missing" for one whose
+ * bytes are not here). Pasted pictures, generated images and uploaded
+ * files all count.
+ */
+export async function pictures(): Promise<Record<string, string[]>> {
+  const { createHash } = await import("node:crypto");
+  const fs = await import("node:fs");
+  const out: Record<string, string[]> = {};
+  for (const chat of await listChats()) {
+    for (const message of await storedMessages(chat.key)) {
+      const images = (message as { screenshotImages?: unknown })
+        .screenshotImages;
+      const generated = (message as { generatedImages?: unknown })
+        .generatedImages;
+      const found: string[] = [];
+      for (const image of Array.isArray(images) ? images : []) {
+        const match = /^data:[^;]+;base64,(.*)$/s.exec(String(image));
+        found.push(
+          match
+            ? createHash("sha256")
+                .update(Buffer.from(match[1], "base64"))
+                .digest("hex")
+            : "missing",
+        );
+      }
+      for (const image of Array.isArray(generated) ? generated : []) {
+        const path = (image as { path?: unknown }).path;
+        // The computers of the harness share one disk: a path into another
+        // computer's folder would not exist on a real second computer.
+        const here =
+          typeof path === "string" &&
+          path.startsWith(`${Zotero.DataDirectory.dir}/`);
+        found.push(
+          here && fs.existsSync(path)
+            ? createHash("sha256").update(fs.readFileSync(path)).digest("hex")
+            : "missing",
+        );
+      }
+      const files = (message as { attachments?: unknown }).attachments;
+      for (const file of Array.isArray(files) ? files : []) {
+        const { category, storedPath } = file as {
+          category?: unknown;
+          storedPath?: unknown;
+        };
+        if (category === "image") continue;
+        const here =
+          typeof storedPath === "string" &&
+          storedPath.startsWith(`${Zotero.DataDirectory.dir}/`);
+        found.push(
+          here && fs.existsSync(storedPath)
+            ? createHash("sha256")
+                .update(fs.readFileSync(storedPath))
+                .digest("hex")
+            : "missing",
+        );
+      }
+      if (found.length) out[message.text] = found;
+    }
+  }
+  return out;
+}
+
+/**
+ * The caption line each generated image shows under it here, by the text of
+ * its message.
+ */
+export async function pictureCaptions(): Promise<Record<string, string[]>> {
+  const { buildFlatFigureCaption } =
+    await import("../../../src/modules/contextPanel/generatedImageRender");
+  const out: Record<string, string[]> = {};
+  for (const chat of await listChats()) {
+    for (const message of await storedMessages(chat.key)) {
+      const generated = normalizeGeneratedChatImages(
+        (message as { generatedImages?: unknown }).generatedImages,
+      );
+      if (generated.length) {
+        out[message.text] = generated.map(
+          (image) => buildFlatFigureCaption(image).text,
+        );
+      }
+    }
+  }
+  return out;
+}
+
+/** Edit of the last question and a new answer. */
+export async function editLastQuestion(args: {
+  key: number;
+  question: string;
+  answer: string;
+}): Promise<void> {
+  const pairs = await turns(args.key);
+  const last = pairs[pairs.length - 1];
+  if (!last) throw new Error("no question to edit");
+  await chatStore.updateLatestUserMessage(args.key, {
+    text: args.question,
+    timestamp: last.user.timestamp,
+  } as never);
+  await retryLastAnswer({ key: args.key, answer: args.answer });
+}
+
+/** The user deletes one turn (the panel's delete, once its undo time ends). */
+export async function deleteTurn(args: {
+  key: number;
+  index: number;
+}): Promise<void> {
+  const pair = (await turns(args.key))[args.index];
+  if (!pair?.answer) throw new Error(`no whole turn ${args.index}`);
+  const entry = await conversationRepository.getCatalogEntry({
+    system: "upstream",
+    conversationKey: args.key,
+  });
+  const outcome = await finalizeQueuedTurnDeletion(
+    {
+      id: `turn-${args.key}-${args.index}-${Date.now()}`,
+      kind: "turn",
+      conversationKey: args.key,
+      system: "upstream",
+      conversationKind: entry?.kind || "global",
+      libraryID: 1,
+      paperItemID: entry?.paperItemID,
+      userTimestamp: pair.user.timestamp,
+      assistantTimestamp: pair.answer.timestamp,
+      userMessageID: (pair.user as { id?: number }).id,
+      assistantMessageID: (pair.answer as { id?: number }).id,
+      queuedAt: Date.now(),
+      expiresAt: Date.now(),
+      attempts: 0,
+    },
+    AGENT_CACHE_STAND_INS,
+  );
+  if (outcome !== true) {
+    throw new Error(`turn deletion did not finish: ${JSON.stringify(outcome)}`);
+  }
+}
+
+/**
+ * Edit of an earlier question: the turns after it are removed first, last
+ * one first, as editTruncation.ts does.
+ */
+export async function truncateAfter(args: {
+  key: number;
+  index: number;
+}): Promise<void> {
+  for (;;) {
+    const pairs = await turns(args.key);
+    if (pairs.length <= args.index + 1) return;
+    await deleteTurn({ key: args.key, index: pairs.length - 1 });
+  }
+}
+
+/** The user deletes the whole chat (after its undo time ends). */
+export async function deleteChat(args: { key: number }): Promise<void> {
+  const entry = await conversationRepository.getCatalogEntry({
+    system: "upstream",
+    conversationKey: args.key,
+  });
+  if (!entry) throw new Error(`no chat ${args.key}`);
+  const result = await finalizeConversationDeletion(
+    {
+      instanceID: entry.instanceID,
+      conversationID: entry.conversationID,
+      conversationKey: args.key,
+      kind: entry.kind,
+      conversationSystem: "upstream",
+      libraryID: entry.libraryID,
+      paperItemID: entry.paperItemID,
+    },
+    AGENT_CACHE_STAND_INS,
+  );
+  const errors = (result as { errors?: unknown[] }).errors || [];
+  if (errors.length)
+    throw new Error(`chat deletion: ${JSON.stringify(errors)}`);
+}
+
+export async function clearChat(args: { key: number }): Promise<void> {
+  await chatStore.clearConversation(args.key);
+}
+
+/** The "deleted on another computer" question shown for a chat, if any. */
+export async function chatDeletedOn(args: {
+  key: number;
+}): Promise<{ by: string; at: number } | null> {
+  return getChatDeletedOn("upstream", args.key);
+}
+
+/** The user answers that question with Keep. */
+export async function keepChat(args: { key: number }): Promise<void> {
+  await keepDeletedChat("upstream", args.key);
+}
+
+export async function renameChat(args: {
+  key: number;
+  title: string;
+}): Promise<void> {
+  await chatStore.setGlobalConversationTitle(args.key, args.title);
+}
+
+/**
+ * An automatic title (the generated title after the first answer, or the
+ * first question): written only while the chat has none.
+ */
+export async function autoTitleChat(args: {
+  key: number;
+  title: string;
+}): Promise<void> {
+  await chatStore.touchGlobalConversationTitle(args.key, args.title);
+}
+
+export type ChatView = {
+  key: number;
+  title: string;
+  messages: { role: string; text: string; timestamp: number }[];
+};
+
+/** Every built-in chat here, with all its messages. */
+export async function listChats(): Promise<ChatView[]> {
+  const entries = await conversationRepository.listAllCatalogEntries({
+    system: "upstream",
+    libraryID: 1,
+    limit: null,
+    includeEmpty: true,
+  });
+  const chats: ChatView[] = [];
+  for (const entry of entries) {
+    const messages = await storedMessages(entry.conversationKey);
+    chats.push({
+      key: entry.conversationKey,
+      title: entry.title || "",
+      messages: messages.map((message) => ({
+        role: message.role,
+        text: message.text,
+        timestamp: message.timestamp,
+      })),
+    });
+  }
+  return chats;
+}
