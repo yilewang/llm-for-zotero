@@ -3,8 +3,12 @@ declare const Zotero: any;
 import type { GeneratedChatImage, QuoteCitation } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
-import { buildLatestStoredMessagesQuery } from "../../shared/conversationMessageSql";
+import {
+  buildLatestStoredMessagesQuery,
+  storedMessageRows,
+} from "../../shared/conversationMessageSql";
 import { parseForcedSkillIdsJson } from "../../shared/skillIds";
+import { readMessageSyncFields } from "../../shared/conversationStore/messageSyncFields";
 import {
   normalizeCollectionContextRefs,
   normalizePaperContextRefs,
@@ -48,12 +52,12 @@ export async function loadStoredConversationMessages(config: {
       whereSql: config.whereSql,
     }),
     [...config.params, config.limit],
-  )) as Array<Record<string, unknown>> | undefined;
+  )) as Array<{ rowsJson?: unknown }> | undefined;
 
   if (!rows?.length) return [];
 
   const messages: StoredChatMessage[] = [];
-  for (const row of rows) {
+  for (const row of storedMessageRows(rows)) {
     // A long chat with pictures takes hundreds of milliseconds to convert.
     await yieldWhenBusy();
     const role =
@@ -415,6 +419,7 @@ export async function loadStoredConversationMessages(config: {
         Number(row.contextWindow) > 0
           ? Math.floor(Number(row.contextWindow))
           : undefined,
+      ...readMessageSyncFields(row as Record<string, unknown>),
     });
   }
   return messages;

@@ -1,7 +1,7 @@
 /**
  * The sync worker: everything bulky the sync does, off Zotero's main thread
  * so the window never freezes. It reads and writes the sync files and the
- * files they carry (IOUtils works in chrome workers), packs and unpacks the
+ * chat pictures (IOUtils works in chrome workers), packs and unpacks the
  * zips, hashes, and turns pictures into and out of base64.
  *
  * Bundled as its own script (zotero-plugin.config.ts) and driven by
@@ -10,8 +10,10 @@
 import {
   buildSyncPackage,
   parseSyncPackage,
+  recordInPieces,
   sha256Hex,
   type ParsedSyncPackage,
+  type RecordPieces,
   type SyncPackageHeader,
 } from "./syncPackage";
 
@@ -33,11 +35,6 @@ const scope = globalThis as unknown as {
   onmessageerror: (event: MessageEvent) => void;
   postMessage: (message: unknown, transfer?: Transferable[]) => void;
 };
-
-/** Files of the incoming packages read this cycle, by package path. */
-const openFiles = new Map<string, Map<string, Uint8Array>>();
-/** Pictures sent ahead of a pack, by job. */
-const staged = new Map<string, Map<string, Uint8Array>>();
 
 function decodeDataUrl(
   value: string,
@@ -68,12 +65,9 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export type PackFileSource = { path: string } | { staged: true };
-
-export type PackRecord = { id: string; text: string; file?: PackFileSource };
+export type PackRecord = { id: string; text: string };
 
 export type PackRequest = {
-  job: string;
   /** Where the zip goes; written atomically through `${out}.part`. */
   out: string;
   header: SyncPackageHeader;
@@ -95,9 +89,7 @@ export type ReadResult =
         | {
             ok: true;
             header: SyncPackageHeader;
-            sections: Array<[string, string[]]>;
-            /** The files whose bytes match their name, with their sizes. */
-            files: Array<[string, number]>;
+            sections: Array<[string, Array<string | RecordPieces>]>;
           }
         | Extract<ParsedSyncPackage, { ok: false }>;
     };
@@ -108,7 +100,6 @@ const actions: Record<
 > = {
   /**
    * Reads a sync file: its checksum, and unless it is `known`, its content.
-   * The files of a fully read package stay here for `file` until `release`.
    */
   async read(data: { path: string; known?: string; headerOnly?: boolean }) {
     const bytes = await IOUtils.read(data.path);
@@ -122,7 +113,6 @@ const actions: Record<
     if (!parsed.ok) {
       return { result: { checksum, same: false, parsed } satisfies ReadResult };
     }
-    if (!data.headerOnly) openFiles.set(data.path, parsed.files);
     return {
       result: {
         checksum,
@@ -130,24 +120,58 @@ const actions: Record<
         parsed: {
           ok: true,
           header: parsed.header,
-          sections: [...parsed.sections.entries()],
-          files: [...parsed.files].map(([id, bytes]) => [id, bytes.byteLength]),
+          sections: [...parsed.sections].map(([id, texts]) => [
+            id,
+            texts.map(recordInPieces),
+          ]),
         },
       } satisfies ReadResult,
     };
   },
 
-  /** One file of a package read with `read`, checked against its name. */
-  async file(data: { path: string; id: string }) {
-    const bytes = openFiles.get(data.path)?.get(data.id);
-    if (!bytes) return { result: null };
-    const copy = bytes.slice();
-    return { result: copy, transfer: [copy.buffer] };
+  /**
+   * Which of `hashes` the records of a sync file name anywhere in their
+   * text (a picture reference holds its hash); null when the file cannot
+   * be read or is of a newer format. A file too old to be applied names
+   * none: nothing in it is ever used.
+   */
+  async findNames(data: { path: string; hashes: string[] }) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await IOUtils.read(data.path);
+    } catch {
+      return { result: null };
+    }
+    const parsed = await parseSyncPackage(bytes);
+    if (!parsed.ok) {
+      return {
+        result: parsed.problem.kind === "older-format" ? [] : null,
+      };
+    }
+    const found = new Set<string>();
+    for (const texts of parsed.sections.values()) {
+      for (const text of texts) {
+        for (const hash of data.hashes) {
+          if (!found.has(hash) && text.includes(hash)) found.add(hash);
+        }
+      }
+    }
+    return { result: [...found] };
   },
 
-  async release() {
-    openFiles.clear();
-    return { result: true };
+  /**
+   * A file's bytes when they match `hash` (a chat picture named by its
+   * content), else null: a damaged or wrong file is never used.
+   */
+  async readChecked(data: { path: string; hash: string }) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await IOUtils.read(data.path);
+    } catch {
+      return { result: null };
+    }
+    if ((await sha256Hex(bytes)) !== data.hash) return { result: null };
+    return { result: bytes, transfer: [bytes.buffer] };
   },
 
   /** The SHA-256 and type of a picture stored as a data URL. */
@@ -237,52 +261,13 @@ const actions: Record<
     return { result: true };
   },
 
-  /** Holds the bytes of a picture stored as a data URL for a later pack. */
-  async stage(data: { job: string; id: string; dataUrl: string }) {
-    const decoded = decodeDataUrl(data.dataUrl);
-    if (!decoded) return { result: false };
-    const job = staged.get(data.job) || new Map<string, Uint8Array>();
-    job.set(data.id, decoded.bytes);
-    staged.set(data.job, job);
-    return { result: true };
-  },
-
-  /**
-   * Builds and writes a sync file. A record whose file cannot be read, or
-   * whose bytes do not match its name (a record with a file is named by
-   * the SHA-256 of its bytes), is left out; its id is returned.
-   */
+  /** Builds and writes a sync file. */
   async pack(data: PackRequest) {
-    const jobFiles = staged.get(data.job) || new Map<string, Uint8Array>();
-    staged.delete(data.job);
-    const files = new Map<string, Uint8Array>();
-    const dropped: string[] = [];
-    const sections: Array<{ id: string; records: string[] }> = [];
-    for (const section of data.sections) {
-      const records: string[] = [];
-      for (const record of section.records) {
-        if (record.file) {
-          let bytes: Uint8Array | undefined;
-          if ("path" in record.file) {
-            try {
-              bytes = await IOUtils.read(record.file.path);
-            } catch {
-              bytes = undefined;
-            }
-          } else {
-            bytes = jobFiles.get(record.id);
-          }
-          if (!bytes || (await sha256Hex(bytes)) !== record.id) {
-            dropped.push(record.id);
-            continue;
-          }
-          files.set(record.id, bytes);
-        }
-        records.push(record.text);
-      }
-      sections.push({ id: section.id, records });
-    }
-    const zip = buildSyncPackage(data.header, sections, files);
+    const sections = data.sections.map((section) => ({
+      id: section.id,
+      records: section.records.map((record) => record.text),
+    }));
+    const zip = buildSyncPackage(data.header, sections);
     const checksum = await sha256Hex(zip);
     const part = `${data.out}.part`;
     await IOUtils.write(part, zip);
@@ -295,13 +280,13 @@ const actions: Record<
         : null;
       if (now !== data.expectStamp) {
         await IOUtils.remove(part, { ignoreAbsent: true });
-        return { result: { checksum, size: 0, dropped, changed: true } };
+        return { result: { checksum, size: 0, changed: true } };
       }
     }
     await IOUtils.move(part, data.out);
     // Right after the move: what this computer wrote, not a later download.
     const stamp = await stampOf(data.out).catch(() => "");
-    return { result: { checksum, size: zip.byteLength, dropped, stamp } };
+    return { result: { checksum, size: zip.byteLength, stamp } };
   },
 };
 

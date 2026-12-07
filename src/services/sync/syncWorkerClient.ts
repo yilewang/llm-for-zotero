@@ -5,7 +5,6 @@
  * between the worker and the disk, never through Zotero's main thread.
  */
 import { config } from "../../../package.json";
-import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 import type { SyncPackageHeader } from "./syncPackage";
 import type { PackRecord, ReadResult } from "./syncWorker";
 
@@ -20,22 +19,6 @@ let worker: Worker | null = null;
 let nextId = 0;
 const pending = new Map<number, Pending>();
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
-/**
- * The worker holds the files of the packages read this cycle until
- * `releaseSyncFilesInWorker`: it is not stopped for being idle meanwhile
- * (a long merge between the read and the apply).
- */
-let holdingFiles = false;
-/**
- * The worker stopped (it failed) while holding files of packages read this
- * cycle: they are gone until the cycle reads its packages again.
- */
-let heldFilesLost = false;
-
-/** Whether files of packages read this cycle were lost with the worker. */
-export function syncFilesLostInWorker(): boolean {
-  return heldFilesLost;
-}
 
 function failAll(error: Error): void {
   for (const request of pending.values()) request.reject(error);
@@ -82,7 +65,7 @@ function getWorker(): Worker {
 function armIdleStop(): void {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    if (!pending.size && !holdingFiles) stopSyncWorker();
+    if (!pending.size) stopSyncWorker();
   }, IDLE_STOP_MS);
 }
 
@@ -109,8 +92,6 @@ export function stopSyncWorker(): void {
   idleTimer = null;
   worker?.terminate();
   worker = null;
-  if (holdingFiles) heldFilesLost = true;
-  holdingFiles = false;
   failAll(new Error("Sync worker stopped"));
 }
 
@@ -122,25 +103,26 @@ export function readSyncFileInWorker(
   path: string,
   options: { known?: string; headerOnly?: boolean } = {},
 ): Promise<ReadResult> {
-  if (!options.headerOnly) holdingFiles = true;
   return request("read", { path, ...options });
 }
 
-/** A checked file of a package read this cycle, or null. */
-export function readIncomingFileInWorker(
+/**
+ * Which of `hashes` the records of a sync file name; null when the file
+ * cannot be read or is of a newer format (then it may name any of them).
+ */
+export function findNamesInSyncFileInWorker(
   path: string,
-  id: string,
-): Promise<Uint8Array | null> {
-  return request("file", { path, id });
+  hashes: string[],
+): Promise<string[] | null> {
+  return request("findNames", { path, hashes });
 }
 
-/** Lets the worker drop the packages read this cycle. */
-export async function releaseSyncFilesInWorker(): Promise<void> {
-  heldFilesLost = false;
-  if (!worker) return;
-  await request("release", {});
-  holdingFiles = false;
-  if (!pending.size) armIdleStop();
+/** A file's bytes when they match `hash`, else null (read in the worker). */
+export function readCheckedFileInWorker(
+  path: string,
+  hash: string,
+): Promise<Uint8Array | null> {
+  return request("readChecked", { path, hash });
 }
 
 export function hashDataUrlInWorker(
@@ -201,17 +183,10 @@ export function writeFileBase64InWorker(
 
 export type SyncFileSource = { path: string } | { dataUrl: string };
 
-export type PackSection = {
-  id: string;
-  records: Array<{ id: string; text: string; file?: SyncFileSource }>;
-};
+export type PackSection = { id: string; records: PackRecord[] };
 
-/**
- * Builds and writes a sync file at `out` in the worker. Pictures stored as
- * data URLs are sent one by one ahead of the pack, giving Zotero a turn
- * between them.
- */
-export async function packSyncFileInWorker(
+/** Builds and writes a sync file at `out` in the worker. */
+export function packSyncFileInWorker(
   out: string,
   header: SyncPackageHeader,
   sections: PackSection[],
@@ -219,29 +194,8 @@ export async function packSyncFileInWorker(
 ): Promise<{
   checksum: string;
   size: number;
-  dropped: string[];
   changed?: true;
   stamp?: string;
 }> {
-  const job = `${Date.now()}-${++nextId}`;
-  const packed: Array<{ id: string; records: PackRecord[] }> = [];
-  for (const section of sections) {
-    const records: PackRecord[] = [];
-    for (const record of section.records) {
-      const file = record.file;
-      if (file && "dataUrl" in file) {
-        await yieldWhenBusy();
-        await request("stage", { job, id: record.id, dataUrl: file.dataUrl });
-        records.push({
-          id: record.id,
-          text: record.text,
-          file: { staged: true },
-        });
-      } else {
-        records.push({ id: record.id, text: record.text, file });
-      }
-    }
-    packed.push({ id: section.id, records });
-  }
-  return request("pack", { job, out, header, sections: packed, expectStamp });
+  return request("pack", { out, header, sections, expectStamp });
 }

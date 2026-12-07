@@ -1,16 +1,14 @@
 /**
- * The sync file: one zip per computer part, holding that computer's complete
- * view of every synced section.
+ * The sync file: one zip per computer, holding that computer's complete
+ * view of every synced section. Chat pictures are not in it: each travels
+ * once as its own attachment (chatPictures.ts).
  *
  *   header.json              who wrote it, which revision, which account
  *   sections/<section>.json  { section, records: SyncRecord[] }
- *   files/<sha256>           the bytes of one file a record names (stored,
- *                            not compressed: pictures are compressed already)
  *
  * A file is read in full and checked before anything in it is used: a file
  * that fails a check of its structure is ignored as a whole, never applied
- * in part. A file entry whose bytes do not match its name is left out, so
- * the record naming it is not applied.
+ * in part.
  *
  * Pure functions only: they run in the sync worker (syncWorker.ts), off
  * Zotero's main thread, and in tests.
@@ -20,17 +18,22 @@ import { isValidSyncRecord } from "./syncRecords";
 
 export const SYNC_PACKAGE_KIND = "llm-for-zotero/sync";
 /** Raise when the file changes in a way an older plugin must not apply. */
-export const SYNC_PACKAGE_FORMAT = 1;
+export const SYNC_PACKAGE_FORMAT = 2;
+/**
+ * The oldest format this plugin applies. Format 1 chats have no message IDs,
+ * order keys or edit times, so nothing in a format 1 file is used: an older
+ * plugin on another computer is shown as needing an update, and its file
+ * never changes anything here.
+ */
+export const OLDEST_APPLIED_SYNC_PACKAGE_FORMAT = 2;
 
 const HEADER_ENTRY = "header.json";
 const SECTION_ENTRY = /^sections\/([a-z][a-z0-9-]*)\.json$/;
-const FILE_ENTRY = /^files\/([a-f0-9]{64})$/;
 
 /**
- * Bound on what the compressed entries may unpack to, so a damaged or
- * hostile file cannot exhaust memory. Far above any real history; a file
- * over it is reported, not cut. File entries are stored uncompressed, so
- * they unpack to exactly their size in the zip and need no bound.
+ * Bound on what the entries may unpack to, so a damaged or hostile file
+ * cannot exhaust memory. Far above any real history; a file over it is
+ * reported, not cut.
  */
 const MAX_UNPACKED_BYTES = 1024 * 1024 * 1024;
 
@@ -57,7 +60,6 @@ export function sectionEntryText(section: SyncPackageSection): string {
 export function buildSyncPackage(
   header: SyncPackageHeader,
   sections: ReadonlyArray<SyncPackageSection>,
-  files: ReadonlyMap<string, Uint8Array>,
 ): Uint8Array {
   const entries: Zippable = {
     [HEADER_ENTRY]: strToU8(JSON.stringify(header)),
@@ -65,15 +67,19 @@ export function buildSyncPackage(
   for (const section of sections) {
     entries[`sections/${section.id}.json`] = strToU8(sectionEntryText(section));
   }
-  for (const [id, bytes] of files) {
-    entries[`files/${id}`] = [bytes, { level: 0 }];
-  }
   return zipSync(entries, { level: 6 });
 }
 
 export type SyncPackageProblem =
   | { kind: "damaged"; detail: string }
-  | { kind: "newer-format"; format: number };
+  | { kind: "newer-format"; format: number }
+  | {
+      kind: "older-format";
+      format: number;
+      /** Who wrote it, so the computer is listed under its own name. */
+      computerId: string;
+      computerName: string;
+    };
 
 export type ParsedSyncPackage =
   | {
@@ -81,8 +87,6 @@ export type ParsedSyncPackage =
       header: SyncPackageHeader;
       /** Per section, each record as JSON text (its shape checked). */
       sections: Map<string, string[]>;
-      /** The files whose bytes match their name, by name. */
-      files: Map<string, Uint8Array>;
     }
   | { ok: false; problem: SyncPackageProblem };
 
@@ -125,18 +129,11 @@ export async function parseSyncPackage(
 ): Promise<ParsedSyncPackage> {
   let unpackedTotal = 0;
   let tooLarge = false;
-  let badFileEntry = "";
   let entries: Record<string, Uint8Array>;
   try {
     entries = unzipSync(bytes, {
       filter: (file) => {
         if (options.headerOnly) return file.name === HEADER_ENTRY;
-        if (FILE_ENTRY.test(file.name)) {
-          if (file.compression !== 0 || file.originalSize !== file.size) {
-            badFileEntry = file.name;
-          }
-          return !badFileEntry;
-        }
         unpackedTotal += file.originalSize;
         if (unpackedTotal > MAX_UNPACKED_BYTES) tooLarge = true;
         return !tooLarge;
@@ -146,7 +143,6 @@ export async function parseSyncPackage(
     return damaged(`not a readable zip (${String(err)})`);
   }
   if (tooLarge) return damaged("unpacks to more than 1 GB");
-  if (badFileEntry) return damaged(`${badFileEntry} is compressed`);
 
   const headerBytes = entries[HEADER_ENTRY];
   if (!headerBytes) return damaged("no header");
@@ -172,17 +168,22 @@ export async function parseSyncPackage(
     };
   }
   if (!isValidHeader(header)) return damaged("header has the wrong shape");
+  if (header.format < OLDEST_APPLIED_SYNC_PACKAGE_FORMAT) {
+    return {
+      ok: false,
+      problem: {
+        kind: "older-format",
+        format: header.format,
+        computerId: header.computerId,
+        computerName: header.computerName,
+      },
+    };
+  }
 
   const sections = new Map<string, string[]>();
-  const files = new Map<string, Uint8Array>();
-  if (options.headerOnly) return { ok: true, header, sections, files };
+  if (options.headerOnly) return { ok: true, header, sections };
   for (const [name, content] of Object.entries(entries)) {
     if (name === HEADER_ENTRY) continue;
-    const file = FILE_ENTRY.exec(name);
-    if (file) {
-      if ((await sha256Hex(content)) === file[1]) files.set(file[1], content);
-      continue;
-    }
     const match = SECTION_ENTRY.exec(name);
     if (!match) return damaged(`unexpected entry ${name}`);
     let parsed: unknown;
@@ -209,5 +210,60 @@ export async function parseSyncPackage(
     }
     sections.set(match[1], texts);
   }
-  return { ok: true, header, sections, files };
+  return { ok: true, header, sections };
+}
+
+/**
+ * Records longer than this (characters of JSON) reach the main thread in
+ * pieces: one JSON.parse of a chat of thousands of messages held it for
+ * about 45 ms.
+ */
+const RECORD_IN_PIECES_FROM = 256 * 1024;
+const ITEMS_PER_PIECE = 200;
+
+/**
+ * A large record as pieces: the record with its long lists under `data`
+ * left empty (`head`), and each such list as JSON texts of up to
+ * ITEMS_PER_PIECE entries, in order.
+ */
+export type RecordPieces = { head: string; lists: Array<[string, string[]]> };
+
+/** A record's text, or its pieces when it is large (joinRecordPieces). */
+export function recordInPieces(text: string): string | RecordPieces {
+  if (text.length < RECORD_IN_PIECES_FROM) return text;
+  const record = JSON.parse(text) as { data?: unknown };
+  const data = record.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return text;
+  const lists: Array<[string, string[]]> = [];
+  for (const [key, value] of Object.entries(data)) {
+    if (!Array.isArray(value) || value.length <= ITEMS_PER_PIECE) continue;
+    const pieces: string[] = [];
+    for (let at = 0; at < value.length; at += ITEMS_PER_PIECE) {
+      pieces.push(JSON.stringify(value.slice(at, at + ITEMS_PER_PIECE)));
+    }
+    lists.push([key, pieces]);
+    (data as Record<string, unknown>)[key] = [];
+  }
+  return lists.length ? { head: JSON.stringify(record), lists } : text;
+}
+
+/**
+ * The record recordInPieces cut up, whole again; `turn` runs between
+ * pieces, so the caller can give its thread's other work a turn.
+ */
+export async function joinRecordPieces(
+  entry: string | RecordPieces,
+  turn: () => Promise<void>,
+): Promise<unknown> {
+  if (typeof entry === "string") return JSON.parse(entry);
+  const record = JSON.parse(entry.head) as { data: Record<string, unknown> };
+  for (const [key, pieces] of entry.lists) {
+    const list: unknown[] = [];
+    for (const piece of pieces) {
+      await turn();
+      for (const item of JSON.parse(piece) as unknown[]) list.push(item);
+    }
+    record.data[key] = list;
+  }
+  return record;
 }

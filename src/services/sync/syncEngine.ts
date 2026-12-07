@@ -13,6 +13,7 @@
  * - Local data that a merge overwrites or removes is backed up first.
  * - Nothing new means no write and no upload.
  */
+import { backupsToRemove, type BackupSize } from "./backupRetention";
 import { version as pluginVersion } from "../../../package.json";
 import { appLogger } from "../../core/logging";
 import {
@@ -34,6 +35,7 @@ import {
   prefKey,
 } from "../../utils/pluginPrefs";
 import {
+  joinRecordPieces,
   SYNC_PACKAGE_FORMAT,
   SYNC_PACKAGE_KIND,
   type SyncPackageHeader,
@@ -41,20 +43,26 @@ import {
 import {
   hashTextInWorker,
   packSyncFileInWorker,
-  readIncomingFileInWorker,
+  findNamesInSyncFileInWorker,
   readSyncFileInWorker,
-  releaseSyncFilesInWorker,
   saveFileInWorker,
-  syncFilesLostInWorker,
   writeTextInWorker,
   type PackSection,
-  type SyncFileSource,
 } from "./syncWorkerClient";
+import {
+  chatPictureSource,
+  chatPicturesWaitForUpload,
+  fetchChatPictures,
+  forgetChatPictures,
+  namedChatPictures,
+  settleChatPictures,
+} from "./chatPictures";
 import type { ReadResult } from "./syncWorker";
 import {
   compareVersions,
   differsAtSameVersion,
   forgetLocalSyncRecords,
+  knownSyncRecordIds,
   loadLocalSyncRecords,
   loadQueuedUserDeletions,
   queueUserDeletions,
@@ -76,6 +84,7 @@ import {
   getSyncSections,
   SyncSectionBusyError,
   type LocalSyncSnapshot,
+  type NamedSyncFile,
   type SyncChange,
   type SyncSection,
   type SyncSectionContext,
@@ -99,8 +108,6 @@ import {
   syncItemNeedsDownload,
   syncItemWaitsForUpload,
   trashSyncItem,
-  SYNC_FILE_PARTS,
-  type SyncFilePart,
 } from "./zoteroSyncFiles";
 
 // ---------------------------------------------------------------------------
@@ -126,6 +133,12 @@ type OwnFileState = {
    * they are the same, the file still holds those bytes and is not read.
    */
   stamp?: string;
+  /**
+   * The file format of that write. A file written in another format (by a
+   * newer plugin, before this one was installed again) is read, never
+   * taken on its stamp: this version must not write over it.
+   */
+  format?: number;
   /**
    * Checksums of this computer's last writes of the file, newest first: a
    * file under this computer's ID with none of them was written by a copy
@@ -193,35 +206,47 @@ export function isSyncDataEnabled(): boolean {
   return getZoteroPrefs()?.get?.(prefKey("syncData"), true) !== false;
 }
 
+/** API keys travel only when the user chose so (off unless saved on). */
 export function isSyncApiKeysEnabled(): boolean {
-  return getZoteroPrefs()?.get?.(prefKey("syncIncludeApiKeys"), true) !== false;
+  return getZoteroPrefs()?.get?.(prefKey("syncIncludeApiKeys"), true) === true;
 }
 
-const OWN_FILE_PREFS: Record<SyncFilePart, string> = {
-  data: "syncOwnFile",
-  files: "syncOwnFilesFile",
-};
-
-function getOwnFileState(part: SyncFilePart = "data"): OwnFileState | null {
-  return readJsonPref<OwnFileState>(OWN_FILE_PREFS[part]);
+function getOwnFileState(): OwnFileState | null {
+  return readJsonPref<OwnFileState>("syncOwnFile");
 }
 
-function setOwnFileState(part: SyncFilePart, state: OwnFileState | null): void {
-  writePref(OWN_FILE_PREFS[part], state ? JSON.stringify(state) : "");
+function setOwnFileState(state: OwnFileState | null): void {
+  writePref("syncOwnFile", state ? JSON.stringify(state) : "");
 }
 
+/**
+ * The pictures file of the first format 2 builds ("Sync files"), kept only
+ * until its pictures are published as items (retireLegacyFilesItem).
+ */
+const LEGACY_FILES_PREF = "syncOwnFilesFile";
+
+/**
+ * Forgets which sync items are this computer's (a copied profile, another
+ * account): they belong to the other copy, or to the other library.
+ */
 function forgetOwnFiles(): void {
-  for (const part of SYNC_FILE_PARTS) setOwnFileState(part, null);
+  setOwnFileState(null);
+  writePref(LEGACY_FILES_PREF, "");
+  forgetChatPictures();
 }
 
-function ownSyncItems(): Zotero.Item[] {
-  const items: Zotero.Item[] = [];
-  for (const part of SYNC_FILE_PARTS) {
-    const own = getOwnFileState(part);
-    const item = own ? getSyncItemByKey(own.itemKey) : null;
-    if (item) items.push(item);
-  }
-  return items;
+function ownSyncItem(): Zotero.Item | null {
+  const own = getOwnFileState();
+  return own ? getSyncItemByKey(own.itemKey) : null;
+}
+
+/** Moves this computer's old pictures file to the trash, once. */
+async function retireLegacyFilesItem(): Promise<void> {
+  const legacy = readJsonPref<{ itemKey?: string }>(LEGACY_FILES_PREF);
+  if (!legacy) return;
+  const item = getSyncItemByKey(legacy.itemKey || "");
+  if (item && !item.deleted) await trashSyncItem(item);
+  writePref(LEGACY_FILES_PREF, "");
 }
 
 function getPeerStates(): Record<string, PeerState> {
@@ -414,9 +439,11 @@ export function getSyncStatus(): SyncStatus {
   const own = getOwnFileState();
   if (!own && !hasZoteroSyncedLibrary()) return { state: "first-sync" };
   const at = last?.at || own?.writtenAt || 0;
+  const ownItem = ownSyncItem();
   if (
     !readiness.autoSync ||
-    ownSyncItems().some((item) => syncItemWaitsForUpload(item))
+    (ownItem && syncItemWaitsForUpload(ownItem)) ||
+    chatPicturesWaitForUpload()
   ) {
     return { state: "waiting", at };
   }
@@ -424,22 +451,19 @@ export function getSyncStatus(): SyncStatus {
 }
 
 export function getSyncComputers(): SyncComputer[] {
-  const owns = SYNC_FILE_PARTS.map((part) => getOwnFileState(part)).filter(
-    (state): state is OwnFileState => Boolean(state),
-  );
+  const own = getOwnFileState();
   const computers: SyncComputer[] = [
     {
       id: getComputerId(),
       name: getComputerName(),
       self: true,
-      writtenAt: Math.max(0, ...owns.map((own) => own.writtenAt)),
-      sizeBytes: owns.length
-        ? owns.reduce((sum, own) => sum + own.sizeBytes, 0)
-        : undefined,
+      writtenAt: own?.writtenAt || 0,
+      sizeBytes: own?.sizeBytes,
     },
   ];
-  // A computer's two files are one computer. Files in the trash (removed
-  // here or elsewhere) no longer count.
+  // A computer listed under several files (older builds wrote two) is one
+  // computer. Files in the trash (removed here or elsewhere) no longer
+  // count.
   const byComputer = new Map<string, SyncComputer>();
   for (const peer of Object.values(getPeerStates())) {
     const item = getSyncItemByKey(peer.itemKey);
@@ -470,7 +494,7 @@ function peerComputerId(peer: PeerState): string {
  */
 export async function removeSyncComputer(id: string): Promise<string[]> {
   if (!id || id === getComputerId()) return [];
-  const own = new Set(ownSyncItems().map((item) => item.key));
+  const own = new Set([ownSyncItem()?.key || ""]);
   const keys: string[] = [];
   for (const peer of Object.values(getPeerStates())) {
     if (peerComputerId(peer) !== id || own.has(peer.itemKey)) continue;
@@ -509,11 +533,6 @@ type SectionBackup = {
   /** The content before the change; null where there was none. */
   items: Record<string, unknown>;
 };
-
-/** Backups older than this are removed, except the newest few. */
-const BACKUP_KEEP_DAYS = 30;
-/** The newest backups are always kept, however old. */
-const BACKUP_KEEP_NEWEST = 20;
 
 /**
  * Saves the current local content of every record a merge will change. A
@@ -572,7 +591,7 @@ async function writeBackup(
       }),
     ),
   );
-  await removeOldBackups(backups, files);
+  await removeOldBackups(backups, folder, files);
 }
 
 function backupFilesFolder(): string {
@@ -593,8 +612,6 @@ async function keepBackupFiles(
   }>,
 ): Promise<Array<[string, string]>> {
   const sections = getSyncSections();
-  const carrier = sections.find((section) => section.fileSource);
-  if (!carrier?.fileSource) return [];
   const hashes = new Set<string>();
   for (const entry of entries) {
     const section = sections.find((each) => each.id === entry.section);
@@ -612,7 +629,7 @@ async function keepBackupFiles(
   const io = getIOUtils();
   const kept: Array<[string, string]> = [];
   for (const hash of hashes) {
-    const source = await carrier.fileSource(hash);
+    const source = await chatPictureSource(hash);
     const name =
       source && "path" in source
         ? PathUtils.filename(source.path)
@@ -633,25 +650,64 @@ async function keepBackupFiles(
   return kept;
 }
 
+/** Bytes of the files directly in a folder; 0 where it cannot be read. */
+async function folderBytes(folder: string): Promise<number> {
+  const io = getIOUtils();
+  let bytes = 0;
+  try {
+    for (const path of (await io?.getChildren?.(folder)) || []) {
+      bytes += (await io?.stat?.(path))?.size || 0;
+    }
+  } catch {
+    // An unreadable folder counts as empty: the age rule still applies.
+  }
+  return bytes;
+}
+
 /**
- * `backups` newest first, before the one just written (which keeps
- * `newFiles`). A kept file no remaining backup names is removed too.
+ * `backups` newest first, before the one just written (`newFolder`, which
+ * keeps `newFiles`). Removes what backupsToRemove picks, then each kept
+ * file no remaining backup names.
  */
 async function removeOldBackups(
   backups: ReadonlyArray<SyncBackupInfo>,
+  newFolder: string,
   newFiles: ReadonlyArray<[string, string]>,
 ): Promise<void> {
-  const cutoff = Date.now() - BACKUP_KEEP_DAYS * 24 * 60 * 60 * 1000;
+  const io = getIOUtils();
+  const filesFolder = backupFilesFolder();
+  // Each kept file counts once, for the newest backup naming it.
+  const counted = new Set<string>();
+  const sizeOf = async (
+    folder: string,
+    files: ReadonlyArray<[string, string]>,
+  ): Promise<number> => {
+    let bytes = await folderBytes(folder);
+    for (const [hash] of files) {
+      if (counted.has(hash)) continue;
+      counted.add(hash);
+      bytes += (await io?.stat?.(PathUtils.join(filesFolder, hash)))?.size || 0;
+    }
+    return bytes;
+  };
+  const newBytes = await sizeOf(newFolder, newFiles);
+  const sizes: BackupSize[] = [];
+  for (const backup of backups) {
+    await yieldWhenBusy();
+    sizes.push({
+      at: backup.at,
+      bytes: await sizeOf(backup.folder, backup.files || []),
+    });
+  }
+  const remove = backupsToRemove(sizes, newBytes, Date.now());
   const named = new Set(newFiles.map(([hash]) => hash));
-  // The one just written is the newest, so the older ones keep one place
-  // fewer among the newest.
   for (const [index, backup] of backups.entries()) {
-    if (index < BACKUP_KEEP_NEWEST - 1 || backup.at >= cutoff) {
+    if (!remove.has(index)) {
       for (const [hash] of backup.files || []) named.add(hash);
       continue;
     }
     try {
-      await getIOUtils()?.remove?.(backup.folder, {
+      await io?.remove?.(backup.folder, {
         recursive: true,
         ignoreAbsent: true,
       });
@@ -663,11 +719,9 @@ async function removeOldBackups(
       for (const [hash] of backup.files || []) named.add(hash);
     }
   }
-  const io = getIOUtils();
-  const folder = backupFilesFolder();
   try {
-    if (!(await io?.exists?.(folder))) return;
-    for (const path of (await io?.getChildren?.(folder)) || []) {
+    if (!(await io?.exists?.(filesFolder))) return;
+    for (const path of (await io?.getChildren?.(filesFolder)) || []) {
       if (named.has(PathUtils.filename(path))) continue;
       await io?.remove?.(path, { ignoreAbsent: true });
     }
@@ -772,6 +826,14 @@ export async function restoreSyncBackup(folder: string): Promise<void> {
       }
       for (const { section, changes } of plans) {
         await section.apply(changes, [], context);
+        // What the restore removed is the user's deletion, made here: it
+        // travels like one, or the other computers keep it for good.
+        await recordUserDeletion(
+          section.id,
+          changes
+            .filter((change) => change.kind === "delete")
+            .map((change) => change.id),
+        );
       }
     } finally {
       for (const section of getSyncSections()) section.afterCycle?.();
@@ -811,8 +873,6 @@ type IncomingFile = {
   header: SyncPackageHeader;
   checksum: string;
   sections: Map<string, SyncRecord[]>;
-  /** The files it carries whose bytes match their name, with their sizes. */
-  files: Map<string, number>;
 };
 
 /**
@@ -878,7 +938,9 @@ async function readChangedPeerFiles(
       const problem =
         parsed.problem.kind === "newer-format"
           ? "made by a newer version of the plugin; update the plugin here"
-          : `damaged (${parsed.problem.detail})`;
+          : parsed.problem.kind === "older-format"
+            ? "made by an older version of the plugin; update the plugin on that computer"
+            : `damaged (${parsed.problem.detail})`;
       peers[item.key] = {
         ...(known || {
           itemKey: item.key,
@@ -887,6 +949,12 @@ async function readChangedPeerFiles(
           revision: 0,
           writtenAt: 0,
         }),
+        ...(parsed.problem.kind === "older-format"
+          ? {
+              computerId: parsed.problem.computerId,
+              name: parsed.problem.computerName,
+            }
+          : {}),
         checksum,
         problem,
         stamp,
@@ -904,13 +972,16 @@ async function readChangedPeerFiles(
       continue;
     }
     if (header.computerId === getComputerId()) continue;
-    // Each record as an object, giving Zotero turns between large ones.
+    // Each record as an object, giving Zotero turns between records and
+    // between the pieces of a large one.
     const sections = new Map<string, SyncRecord[]>();
     for (const [sectionId, texts] of parsed.sections) {
       const records: SyncRecord[] = [];
       for (const text of texts) {
         await yieldWhenBusy();
-        records.push(JSON.parse(text) as SyncRecord);
+        records.push(
+          (await joinRecordPieces(text, yieldWhenBusy)) as SyncRecord,
+        );
       }
       sections.set(sectionId, records);
     }
@@ -921,7 +992,6 @@ async function readChangedPeerFiles(
       header,
       checksum,
       sections,
-      files: new Map(parsed.files),
     });
   }
   return { files: incoming, othersListed: items.length > 0 };
@@ -992,41 +1062,29 @@ async function runCycle(reason: string): Promise<void> {
     notifyStatus();
     return;
   }
-  const own: Record<SyncFilePart, OwnFileState | null> = {
-    data: getOwnFileState("data"),
-    files: getOwnFileState("files"),
-  };
+  let own = getOwnFileState();
   // Before Zotero's first sync of this library nothing is known about the
   // other computers: this computer's data would be recorded as if it were
   // the only one, and win over theirs.
-  if (!own.data && !hasZoteroSyncedLibrary()) {
+  if (!own && !hasZoteroSyncedLibrary()) {
     notifyStatus();
     return;
   }
-  if (
-    SYNC_FILE_PARTS.some((part) => {
-      const userId = own[part]?.zoteroUserId;
-      return Boolean(userId) && userId !== readiness.userId;
-    })
-  ) {
+  if (own?.zoteroUserId && own.zoteroUserId !== readiness.userId) {
     setPauseReason("account");
     notifyStatus();
     return;
   }
 
-  // This computer's own files: in the trash means pause. Holding a newer
+  // This computer's own file: in the trash means pause. Holding a newer
   // file under this computer's ID that it did not write means a copied
-  // profile writes as this computer: those files then belong to the other
-  // copy and are read like any other. Any other bytes it did not write
+  // profile writes as this computer: that file then belongs to the other
+  // copy and is read like any other. Any other bytes it did not write
   // (damage, an older copy) are replaced by a fresh write.
-  const ownItems: Record<SyncFilePart, Zotero.Item | null> = {
-    data: null,
-    files: null,
-  };
-  for (const part of SYNC_FILE_PARTS) {
-    const state = own[part];
-    const item = state ? getSyncItemByKey(state.itemKey) : null;
-    if (!state || !item) continue;
+  let ownItem: Zotero.Item | null = own ? getSyncItemByKey(own.itemKey) : null;
+  if (own && ownItem) {
+    const state = own;
+    const item = ownItem;
     if (item.deleted) {
       setPauseReason("trashed");
       notifyStatus();
@@ -1045,44 +1103,47 @@ async function runCycle(reason: string): Promise<void> {
         return;
       }
       // Gone from the storage folder: write it again this cycle.
-      own[part] = { ...state, contentHash: "" };
-      ownItems[part] = item;
-      continue;
+      own = { ...state, contentHash: "" };
+    } else if (
+      // The same size and time as when written or last checked, by this
+      // format: the same file.
+      stamp !== state.stamp ||
+      state.format !== SYNC_PACKAGE_FORMAT
+    ) {
+      // Written in another format: its header says by whom, whatever bytes
+      // were remembered with it.
+      const sameFormat = state.format === SYNC_PACKAGE_FORMAT;
+      const read = await readSyncFileInWorker(path, {
+        ...(sameFormat ? { known: state.checksum } : {}),
+        headerOnly: true,
+      });
+      if (
+        read.same ||
+        (read.parsed.ok &&
+          read.parsed.header.format === SYNC_PACKAGE_FORMAT &&
+          read.checksum === state.checksum)
+      ) {
+        own = { ...state, stamp, format: SYNC_PACKAGE_FORMAT };
+        setOwnFileState(own);
+      } else if (!writtenByCopy(read, state)) {
+        appLogger.warn(
+          "LLM sync: this computer's file does not hold what it wrote; writing it again",
+        );
+        own = { ...state, contentHash: "", stamp };
+      } else {
+        appLogger.warn(
+          "LLM sync: this computer's file holds data it did not write; taking a new computer ID",
+        );
+        writePref("syncComputerId", newComputerId());
+        writePref(
+          "syncCloneNotice",
+          JSON.stringify({ at: Date.now(), previousItemKey: item.key }),
+        );
+        forgetOwnFiles();
+        own = null;
+        ownItem = null;
+      }
     }
-    // The same size and time as when written or last checked: the same file.
-    if (stamp === state.stamp) {
-      ownItems[part] = item;
-      continue;
-    }
-    const read = await readSyncFileInWorker(path, {
-      known: state.checksum,
-      headerOnly: true,
-    });
-    if (read.same) {
-      own[part] = { ...state, stamp };
-      setOwnFileState(part, own[part]);
-    } else if (!writtenByCopy(read, state)) {
-      appLogger.warn(
-        "LLM sync: this computer's file does not hold what it wrote; writing it again",
-      );
-      own[part] = { ...state, contentHash: "", stamp };
-    } else {
-      appLogger.warn(
-        "LLM sync: this computer's file holds data it did not write; taking a new computer ID",
-      );
-      writePref("syncComputerId", newComputerId());
-      writePref(
-        "syncCloneNotice",
-        JSON.stringify({ at: Date.now(), previousItemKey: item.key }),
-      );
-      forgetOwnFiles();
-      own.data = null;
-      own.files = null;
-      ownItems.data = null;
-      ownItems.files = null;
-      break;
-    }
-    ownItems[part] = item;
   }
 
   // This computer's data first: a section whose data moved needs every
@@ -1105,9 +1166,7 @@ async function runCycle(reason: string): Promise<void> {
 
   const peers = getPeerStates();
   const { files: incoming, othersListed } = await readChangedPeerFiles(
-    new Set(
-      SYNC_FILE_PARTS.map((part) => own[part]?.itemKey || "").filter(Boolean),
-    ),
+    new Set(own?.itemKey ? [own.itemKey] : []),
     readiness.userId,
     readiness.downloadOnDemand,
     peers,
@@ -1121,8 +1180,7 @@ async function runCycle(reason: string): Promise<void> {
   // version does not know (a setting a newer version added) is left out and
   // the rest of the file applies; an updated plugin reads the file again
   // and takes the record then. Any other record that cannot be used (bad
-  // content, a picture whose bytes are missing or damaged) means the file
-  // is damaged: nothing in it is applied.
+  // content) means the file is damaged: nothing in it is applied.
   const skipped = new Map<string, string>();
   const accepted: IncomingFile[] = [];
   const storedBySection = new Map<string, Map<string, LocalSyncRecord>>();
@@ -1158,10 +1216,17 @@ async function runCycle(reason: string): Promise<void> {
           records.push(record);
           continue;
         }
-        if (
-          section.isKnownRecord &&
-          !section.isKnownRecord(record.id, record.data)
-        ) {
+        // A check that throws on what another computer sent counts the
+        // record as unusable (the file is damaged); it never stops the cycle.
+        let known: boolean;
+        try {
+          known =
+            !section.isKnownRecord ||
+            section.isKnownRecord(record.id, record.data);
+        } catch {
+          known = true;
+        }
+        if (!known) {
           if (!skipped.has(file.itemKey)) {
             skipped.set(
               file.itemKey,
@@ -1170,13 +1235,31 @@ async function runCycle(reason: string): Promise<void> {
           }
           continue;
         }
-        const usable =
-          section.isValidData(record.id, record.data) &&
-          (!section.fileSource ||
-            file.files.get(record.id) === section.fileSize?.(record.data)) &&
-          (!section.checkData ||
-            !(await isNewerHere(section, record)) ||
-            (await section.checkData(record.id, record.data)));
+        let usable: boolean;
+        try {
+          usable = section.isValidData(record.id, record.data);
+        } catch (err) {
+          appLogger.warn(
+            `LLM sync: checking ${section.id}/${record.id} failed`,
+            err,
+          );
+          usable = false;
+        }
+        if (
+          usable &&
+          section.checkData &&
+          (await isNewerHere(section, record))
+        ) {
+          try {
+            usable = await section.checkData(record.id, record.data);
+          } catch (err) {
+            appLogger.warn(
+              `LLM sync: checking ${section.id}/${record.id} failed`,
+              err,
+            );
+            usable = false;
+          }
+        }
         if (!usable) {
           damage = `${section.id}: ${record.id}`;
           break;
@@ -1205,13 +1288,31 @@ async function runCycle(reason: string): Promise<void> {
     }
     accepted.push({ ...file, sections: sectionsOk });
   }
-  const context: SyncSectionContext = {
-    ...buildContext(names),
-    readIncomingFile: async (id) => {
-      const file = accepted.find((entry) => entry.files.has(id));
-      return file ? readIncomingFileInWorker(file.path, id) : null;
-    },
-  };
+  const context: SyncSectionContext = buildContext(names);
+
+  // The pictures the chats name, here and arriving, come into this
+  // computer's store before the chats are applied, so arriving chats are
+  // written whole. A picture not found yet stays waiting in its chat.
+  const localPictures = namedChatPictures();
+  const incomingPictures = new Map<string, NamedSyncFile>();
+  for (const file of accepted) {
+    for (const section of sections) {
+      if (!section.fileReferences) continue;
+      for (const record of file.sections.get(section.id) || []) {
+        if (record.deleted) continue;
+        await yieldWhenBusy();
+        for (const hash of section.fileReferences(record.data)) {
+          incomingPictures.set(hash, localPictures.get(hash) || {});
+        }
+      }
+    }
+  }
+  const fetched = await fetchChatPictures(
+    localPictures,
+    incomingPictures,
+    readiness.downloadOnDemand,
+  );
+  const pictures = new Map([...incomingPictures, ...localPictures]);
 
   const now = Date.now();
   const work: SectionWork[] = [];
@@ -1270,12 +1371,6 @@ async function runCycle(reason: string): Promise<void> {
 
   // The user may have turned data sync off since the cycle began.
   if (!choicesStillHold(context)) return;
-  // The worker failed since it read the other computers' files, and their
-  // pictures went with it: read everything again.
-  if (syncFilesLostInWorker()) {
-    scheduleSync("the sync worker restarted", BUSY_RETRY_MS);
-    return;
-  }
   // Back up whatever the merge overwrites or removes, then apply.
   const overwritten = work
     .map((entry) => ({
@@ -1328,8 +1423,11 @@ async function runCycle(reason: string): Promise<void> {
         return;
       }
     }
+    // A "merge" change has no record yet: the next read sends it.
     const changes = new Map(
-      entry.plan.changes.map((change) => [change.id, change]),
+      entry.plan.changes
+        .filter((change) => change.kind !== "merge")
+        .map((change) => [change.id, change]),
     );
     for (const record of entry.plan.records) {
       entry.records.set(record.id, record);
@@ -1376,37 +1474,86 @@ async function runCycle(reason: string): Promise<void> {
   // Nothing goes out under choices the user changed during the cycle (API
   // keys turned off while the backup was written, for example).
   if (!choicesStillHold(context)) return;
-  for (const part of SYNC_FILE_PARTS) {
-    try {
-      await writeOwnFile(
-        part,
-        work.filter((entry) => (entry.section.part || "data") === part),
-        context,
-        readiness.userId,
-        own[part],
-        ownItems[part],
-      );
-    } catch (err) {
-      if (!(err instanceof SyncSectionBusyError)) throw err;
-      appLogger.info(`LLM sync: ${err.message}; trying again soon`);
-      scheduleSync("retry after own file changed", BUSY_RETRY_MS);
-      notifyStatus();
-      return;
-    }
+  try {
+    await writeOwnFile(work, context, readiness.userId, own, ownItem);
+  } catch (err) {
+    if (!(err instanceof SyncSectionBusyError)) throw err;
+    appLogger.info(`LLM sync: ${err.message}; trying again soon`);
+    scheduleSync("retry after own file changed", BUSY_RETRY_MS);
+    notifyStatus();
+    return;
+  }
+
+  // Pictures: publish the ones no computer has published yet, and clean up.
+  // A problem here (a picture that cannot be read) leaves the chats synced.
+  let morePictures = fetched.more;
+  try {
+    const settled = await settleChatPictures({
+      named: pictures,
+      allRead: work.every(
+        (entry) =>
+          !entry.section.fileReferences ||
+          (entry.snapshot.complete && !entry.snapshot.present?.size),
+      ),
+      namedElsewhere: (hashes) =>
+        picturesNamedElsewhere(
+          hashes,
+          getOwnFileState()?.itemKey || "",
+          readiness.downloadOnDemand,
+        ),
+      collectionKey: getOwnFileState()?.collectionKey || "",
+      computerName: getComputerName(),
+      downloadOnDemand: readiness.downloadOnDemand,
+    });
+    morePictures ||= settled.more;
+    if (settled.published) await retireLegacyFilesItem();
+  } catch (err) {
+    appLogger.warn("LLM sync: chat pictures could not be published", err);
   }
   setLastResult({ at: Date.now(), ok: true });
   notifyStatus();
   // What one section received can let another use more of its data (a
   // picture arrives for a chat that already arrived): look again soon. A
   // cycle with nothing new writes nothing.
-  if (work.some((entry) => entry.plan.changes.length)) {
+  if (
+    work.some((entry) => entry.plan.changes.length) ||
+    fetched.arrived ||
+    morePictures
+  ) {
     scheduleSync("after applying changes", FOLLOW_UP_DELAY_MS);
   }
 }
 
 /**
- * Bump to make every computer write its files again once, after a change
- * to how records are laid out in them.
+ * Which of these pictures another computer still syncing (its data file in
+ * the library, not in the trash) names in its latest file. A file that
+ * cannot be read here (not downloaded, damaged, a newer format) counts as
+ * naming them all; one too old to be applied here names none.
+ */
+async function picturesNamedElsewhere(
+  hashes: string[],
+  ownItemKey: string,
+  downloadOnDemand: boolean,
+): Promise<Set<string>> {
+  const named = new Set<string>();
+  for (const item of await listSyncItems()) {
+    if (item.key === ownItemKey) continue;
+    if (downloadOnDemand && syncItemNeedsDownload(item)) {
+      await downloadSyncItemFile(item).catch(() => undefined);
+    }
+    const path = await syncItemFilePath(item);
+    const found = path
+      ? await findNamesInSyncFileInWorker(path, hashes).catch(() => null)
+      : null;
+    if (!found) return new Set(hashes);
+    for (const hash of found) named.add(hash);
+  }
+  return named;
+}
+
+/**
+ * Bump to make every computer write its file again once, after a change
+ * to how records are laid out in it.
  */
 const FILE_LAYOUT = 3;
 
@@ -1422,6 +1569,10 @@ function fileFingerprint(
 ): Promise<string> {
   return hashSyncData({
     layout: FILE_LAYOUT,
+    // A new file format is written at once, even where nothing in the file
+    // changed (an unchanged file would stay in the old format, which the
+    // other computers no longer apply).
+    format: SYNC_PACKAGE_FORMAT,
     name: computerName,
     sections: exported.map(({ entry, records }) => [
       entry.section.id,
@@ -1437,41 +1588,23 @@ function fileFingerprint(
 }
 
 async function writeOwnFile(
-  part: SyncFilePart,
   work: SectionWork[],
   context: SyncSectionContext,
   userId: number,
   own: OwnFileState | null,
   ownItem: Zotero.Item | null,
 ): Promise<void> {
-  // A record that carries a file goes in only with its file, and the
-  // fingerprint covers exactly what goes in: a file left out is offered
-  // again (and the file rewritten) once it can be read.
   const exported: ExportedSection[] = [];
-  const files = new Map<string, SyncFileSource>();
   for (const entry of work) {
     const records: LocalSyncRecord[] = [];
+    const section = entry.section;
     for (const record of entry.records.values()) {
-      if (entry.section.isWithheld?.(record.id, context)) continue;
+      if (section.isWithheld?.(record.id, context)) continue;
       if (!record.deleted && !entry.localData.has(record.id)) continue;
-      if (!record.deleted && entry.section.fileSource) {
-        await yieldWhenBusy();
-        const file = await entry.section.fileSource(record.id);
-        if (!file) continue;
-        files.set(record.id, file);
-      }
       records.push(record);
     }
     records.sort((a, b) => (a.id < b.id ? -1 : 1));
     exported.push({ entry, records });
-  }
-  // The files file is made only once there is something to put in it.
-  if (
-    part !== "data" &&
-    !ownItem &&
-    exported.every(({ records }) => !records.length)
-  ) {
-    return;
   }
   const computerName = getComputerName();
   const contentHash = await fileFingerprint(computerName, exported);
@@ -1502,7 +1635,7 @@ async function writeOwnFile(
         h: record.hash,
         data: entry.localData.get(record.id),
       });
-      packed.push({ id: record.id, text, file: files.get(record.id) });
+      packed.push({ id: record.id, text });
     }
     sections.push({ id: entry.section.id, records: packed });
   }
@@ -1521,12 +1654,11 @@ async function writeOwnFile(
   if (!choicesStillHold(context)) {
     throw new SyncSectionBusyError("the sync choices changed meanwhile");
   }
-  const title = syncAttachmentTitle(computerName, part);
+  const title = syncAttachmentTitle(computerName);
   let collectionKey = own?.collectionKey || "";
   let written: {
     checksum: string;
     size: number;
-    dropped: string[];
     changed?: true;
     stamp?: string;
   };
@@ -1568,33 +1700,19 @@ async function writeOwnFile(
     collectionKey = collection.key;
     const tempPath = newSyncFileTempPath();
     written = await packSyncFileInWorker(tempPath, header, sections);
-    ownItem = await createSyncItem(tempPath, title, collection, part);
+    ownItem = await createSyncItem(tempPath, title, collection);
     path = (await syncItemFilePath(ownItem)) || "";
   }
-  let writtenHash = contentHash;
-  if (written.dropped.length) {
-    appLogger.warn(
-      `LLM sync: ${written.dropped.length} file(s) could not be read and were left out`,
-    );
-    // What the file really holds, so the next cycle offers them again.
-    const dropped = new Set(written.dropped);
-    writtenHash = await fileFingerprint(
-      computerName,
-      exported.map(({ entry, records }) => ({
-        entry,
-        records: records.filter((record) => !dropped.has(record.id)),
-      })),
-    );
-  }
-  setOwnFileState(part, {
+  setOwnFileState({
     itemKey: ownItem.key,
     collectionKey,
     revision,
     checksum: written.checksum,
-    contentHash: writtenHash,
+    contentHash,
     zoteroUserId: userId,
     sizeBytes: written.size,
     writtenAt: header.writtenAt,
+    format: SYNC_PACKAGE_FORMAT,
     stamp:
       written.stamp ?? (path ? await syncFileStamp(path).catch(() => "") : ""),
     recent: [
@@ -1650,7 +1768,6 @@ export function syncNow(reason: string): Promise<void> {
       notifyStatus();
     } finally {
       for (const section of getSyncSections()) section.afterCycle?.();
-      await releaseSyncFilesInWorker().catch(() => undefined);
     }
   });
 }
@@ -1699,16 +1816,21 @@ export function setSyncChoice(choice: keyof SyncChoices, value: boolean): void {
  * The deletion is kept on disk at once, without waiting for a cycle that is
  * running; the next cycle records it before it reads anything (see
  * recordQueuedDeletions). The change that removed the data schedules that
- * cycle. While sync or data sync is off nothing is recorded, and the other
- * computers keep their copies. Resolves false if the deletion could not be kept.
+ * cycle. A deletion made while sync is off is kept the same way and sent
+ * once sync is on again. Resolves false if the deletion could not be kept.
  */
 export async function recordUserDeletion(
   sectionId: string,
   ids: string[],
 ): Promise<boolean> {
-  if (!isSyncEnabled() || !isSyncDataEnabled() || !ids.length) return true;
+  if (!ids.length) return true;
   try {
-    await queueUserDeletions(sectionId, ids, Date.now());
+    // Recorded whether sync is on or off, so a deletion made while it was
+    // off still reaches the other computers; only items that took part in
+    // sync have anything to delete there.
+    const known = await knownSyncRecordIds(sectionId, ids);
+    if (!known.length) return true;
+    await queueUserDeletions(sectionId, known, Date.now());
     return true;
   } catch (err) {
     appLogger.error("LLM sync: could not record a deletion", err);
@@ -1750,9 +1872,8 @@ async function recordQueuedDeletions(): Promise<void> {
 
 /** Takes this computer's sync file out of the trash and resumes. */
 export async function restoreOwnSyncFile(): Promise<void> {
-  for (const item of ownSyncItems()) {
-    if (item.deleted) await restoreSyncItem(item);
-  }
+  const item = ownSyncItem();
+  if (item?.deleted) await restoreSyncItem(item);
   setPauseReason(null);
   notifyStatus();
   await syncNow("restored own file");

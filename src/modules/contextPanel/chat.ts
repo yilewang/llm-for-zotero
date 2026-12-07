@@ -20,6 +20,10 @@ import { renderMarkdownForNote } from "../../utils/markdown";
 import { HTML_NS } from "../../utils/domHelpers";
 import { wireStartPageTipActions } from "./startPageTipActions";
 import { mountSyncJoinNotice } from "./syncJoinNotice";
+import {
+  forgetChatDeletedElsewhere,
+  mountDeletedElsewhereNote,
+} from "./syncDeletedElsewhereNote";
 import { appendSelectedTextSections } from "./selectedTextPreviewSections";
 import {
   t,
@@ -220,7 +224,10 @@ import {
   type ConversationForkLink,
 } from "../../shared/conversationForkLinks";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
-import { isEmbeddableGeneratedImage } from "../../services/images/generatedImageAssets";
+import {
+  isEmbeddableGeneratedImage,
+  keepGeneratedImageFiles,
+} from "../../services/images/generatedImageAssets";
 import { copyTextToClipboard } from "./clipboard";
 import {
   capturePanelOperationLease,
@@ -364,7 +371,6 @@ import {
   normalizeCollectionContextRefs,
   normalizeTagContextRefs,
   normalizeAttachedConversationRefs,
-  normalizeAttachmentContentHash,
 } from "../../services/context/normalizers";
 import {
   collectConversationAttachedRefs,
@@ -417,7 +423,7 @@ import { shouldShowForkActionForAssistantTurn } from "./forkActionVisibility";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import { resolveNoteEditingScope } from "../../services/notes/scope";
 import { getAttachedOpenNote } from "./noteEditing/openNoteContext";
-import { extractManagedBlobHash } from "../../services/attachmentStorage";
+import { messageFileHashes } from "../../services/attachmentStorage";
 import { buildContextPlanSystemMessages } from "./requestSystemMessages";
 import { getWorkflowTestFinalRequestInterceptor } from "./workflowTestHooks";
 import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
@@ -1129,26 +1135,6 @@ function collectRecentPaperContexts(history: Message[]): PaperContextRef[] {
     }
   }
   return out;
-}
-
-function collectAttachmentHashesFromStoredMessages(
-  messages: StoredChatMessage[],
-): string[] {
-  const hashes = new Set<string>();
-  for (const message of messages) {
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments
-      : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const contentHash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!contentHash) continue;
-      hashes.add(contentHash);
-    }
-  }
-  return Array.from(hashes);
 }
 
 function getMessageSelectedTexts(message: Message): string[] {
@@ -2525,6 +2511,12 @@ async function persistConversationMessage(
   // A temporary side chat's key (reserved band) is never persisted.
   if (isEphemeralConversationKey(conversationKey)) return;
   try {
+    if (message.generatedImages?.length) {
+      message = {
+        ...message,
+        generatedImages: await keepGeneratedImageFiles(message.generatedImages),
+      };
+    }
     const expectedGeneration = Number(message.conversationGeneration);
     if (
       Number.isFinite(expectedGeneration) &&
@@ -2593,8 +2585,7 @@ async function persistConversationMessage(
         PERSISTED_HISTORY_LIMIT,
         storageSystem,
       );
-      const attachmentHashes =
-        collectAttachmentHashesFromStoredMessages(storedMessages);
+      const attachmentHashes = messageFileHashes(storedMessages);
       await replaceOwnerAttachmentRefs(
         "conversation",
         conversationKey,
@@ -2923,6 +2914,7 @@ function toPanelMessage(message: StoredChatMessage): Message {
 export async function reloadConversationFromStore(
   conversationKey: number,
 ): Promise<void> {
+  forgetChatDeletedElsewhere(conversationKey);
   if (isRequestPending(conversationKey)) return;
   if (webChatIsolatedConversationKeys.has(conversationKey)) return;
   chatHistory.delete(conversationKey);
@@ -6506,8 +6498,7 @@ export async function editLatestUserMessageAndRetry(
       PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
     );
-    const attachmentHashes =
-      collectAttachmentHashesFromStoredMessages(storedMessages);
+    const attachmentHashes = messageFileHashes(storedMessages);
     await replaceOwnerAttachmentRefs(
       "conversation",
       conversationKey,
@@ -6958,6 +6949,12 @@ export async function retryLatestAssistantResponse(
   const writeRetryAssistantRow = async (
     row: Parameters<typeof updateStoredLatestAssistantMessageByConversation>[1],
   ) => {
+    if (row.generatedImages?.length) {
+      row = {
+        ...row,
+        generatedImages: await keepGeneratedImageFiles(row.generatedImages),
+      };
+    }
     let written = await updateStoredLatestAssistantMessageByConversation(
       conversationKey,
       row,
@@ -6976,7 +6973,24 @@ export async function retryLatestAssistantResponse(
         { expectedTimestamp: row.timestamp },
       );
     }
-    if (written) retryAssistantRowTimestamp = row.timestamp;
+    if (written) {
+      retryAssistantRowTimestamp = row.timestamp;
+      // The answer's files are the chat's now: its references keep them.
+      if (row.generatedImages?.length) {
+        await replaceOwnerAttachmentRefs(
+          "conversation",
+          conversationKey,
+          messageFileHashes(
+            await loadStoredConversationByKey(
+              conversationKey,
+              PERSISTED_HISTORY_LIMIT,
+              effectiveStorageSystem,
+            ),
+          ),
+          conversationGeneration,
+        );
+      }
+    }
     return written;
   };
   let retryUserRowWritten = false;
@@ -8004,7 +8018,7 @@ export async function editUserTurnAndRetry(opts: {
     await replaceOwnerAttachmentRefs(
       "conversation",
       conversationKey,
-      collectAttachmentHashesFromStoredMessages(storedAfterEdit),
+      messageFileHashes(storedAfterEdit),
       conversationGeneration,
     );
   } catch (err) {
@@ -10941,6 +10955,9 @@ export function refreshChat(
   options: RefreshChatOptions = {},
 ) {
   renderChatForPanel(body, item, options);
+  if (isLiveDocument(body.ownerDocument)) {
+    mountDeletedElsewhereNote(body, syncedChatShown(body, item));
+  }
   const afterRender = getChatPanelExtensions(body)?.afterRender;
   if (!afterRender || !isLiveDocument(body.ownerDocument)) return;
   const chatBox = body.querySelector("#llm-chat-box") as HTMLDivElement | null;
@@ -10950,6 +10967,24 @@ export function refreshChat(
   } catch (err) {
     appLogger.warn("LLM: chat panel afterRender failed", err);
   }
+}
+
+/**
+ * The stored chat a panel shows, for the "deleted on another computer"
+ * note: none for a read-only or side chat, a WebChat, or no chat.
+ */
+function syncedChatShown(
+  body: Element,
+  item: Zotero.Item | null | undefined,
+): { system: ConversationSystem; conversationKey: number } | null {
+  if (!item) return null;
+  const extensions = getChatPanelExtensions(body);
+  if (extensions?.readOnly || extensions?.sideChat) return null;
+  const conversationKey = getConversationKey(item);
+  if (isEphemeralConversationKey(conversationKey)) return null;
+  if (webChatIsolatedConversationKeys.has(conversationKey)) return null;
+  const system = resolveConversationStorageSystemForItem({ item });
+  return system ? { system, conversationKey } : null;
 }
 
 function renderChatForPanel(
