@@ -231,9 +231,19 @@ const actions: Record<
     return { result: true };
   },
 
-  /** The SHA-256 of a text's UTF-8 bytes. */
-  async hashText(data: { text: string }) {
-    return { result: await sha256Hex(new TextEncoder().encode(data.text)) };
+  /** The SHA-256 of the UTF-8 bytes of a text given as pieces, in order. */
+  async hashText(data: { pieces: string[] }) {
+    const encoder = new TextEncoder();
+    const parts = data.pieces.map((piece) => encoder.encode(piece));
+    const bytes = new Uint8Array(
+      parts.reduce((total, part) => total + part.length, 0),
+    );
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(part, at);
+      at += part.length;
+    }
+    return { result: await sha256Hex(bytes) };
   },
 
   /** Writes a text as UTF-8, whole or not at all. */

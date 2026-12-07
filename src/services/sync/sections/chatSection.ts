@@ -72,7 +72,12 @@ import {
 } from "../../attachmentStorage";
 import { resolveGeneratedImageLocalPath } from "../../images/generatedImageAssets";
 import type { GeneratedChatImage } from "../../../shared/types";
-import { yieldWhenBusy } from "../../../utils/mainThreadTurns";
+import {
+  filterWithTurns,
+  sortWithTurns,
+  yieldWhenBusy,
+} from "../../../utils/mainThreadTurns";
+import { stringifyWithTurns } from "../../../utils/jsonWithTurns";
 import { hashSyncData } from "../syncMerge";
 import { encodeFileInWorker, hashDataUrlInWorker } from "../syncWorkerClient";
 import { recordUserDeletion, scheduleSync } from "../syncEngine";
@@ -326,8 +331,9 @@ async function saveRow(row: ChatRow): Promise<void> {
       row.syncId,
       row.system,
       row.conversationKey,
-      row.held ? JSON.stringify(row.held) : null,
-      JSON.stringify(row.kept),
+      // A held chat is a whole chat: written with turns for Zotero.
+      row.held ? await stringifyWithTurns(row.held) : null,
+      await stringifyWithTurns(row.kept),
       JSON.stringify(row.note),
       Date.now(),
     ],
@@ -1150,12 +1156,6 @@ function compareMessages(a: PortableMessage, b: PortableMessage): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-function sortMessages(
-  messages: ReadonlyArray<PortableMessage>,
-): PortableMessage[] {
-  return [...messages].sort(compareMessages);
-}
-
 /**
  * Of two versions of one message, the one every computer keeps: the larger
  * edit stamp, and for equal stamps the larger content, so the pick never
@@ -1201,20 +1201,27 @@ function mergeDeletes(
  * whole turn of that deletion stays, so no answer is left without its
  * question (Wayne's rule, 2026-12-06).
  */
-function deletedIds(
+async function deletedIds(
   messages: Iterable<PortableMessage>,
   deletes: ReadonlyArray<ChatDelete>,
-): Set<string> {
+): Promise<Set<string>> {
   const stamps = new Map<string, number>();
-  for (const message of messages) stamps.set(message.id, message.e);
+  for (const message of messages) {
+    await yieldWhenBusy();
+    stamps.set(message.id, message.e);
+  }
   const keptTurns = new Set<string>();
   for (const entry of deletes) {
+    await yieldWhenBusy();
     const stamp = stamps.get(entry.id);
     if (stamp !== undefined && stamp > entry.e) keptTurns.add(entry.t);
   }
-  return new Set(
-    deletes.filter((entry) => !keptTurns.has(entry.t)).map((entry) => entry.id),
-  );
+  const gone = new Set<string>();
+  for (const entry of deletes) {
+    await yieldWhenBusy();
+    if (!keptTurns.has(entry.t)) gone.add(entry.id);
+  }
+  return gone;
 }
 
 /** Of two notes that a chat was deleted elsewhere, the later one. */
@@ -1287,28 +1294,38 @@ async function mergeChatData(
   b: ChatData,
   newer: ChatData,
 ): Promise<ChatMerge> {
-  // Comparing two long histories message by message gives Zotero its turns.
+  // Two long histories: every pass over them gives Zotero its turns.
   const byId = new Map<string, PortableMessage>();
-  for (const message of [...a.messages, ...b.messages]) {
+  const aIds = new Set<string>();
+  const bIds = new Set<string>();
+  for (const [message, ids] of [
+    ...a.messages.map((m) => [m, aIds] as const),
+    ...b.messages.map((m) => [m, bIds] as const),
+  ]) {
     await yieldWhenBusy();
+    ids.add(message.id);
     const known = byId.get(message.id);
     byId.set(message.id, known ? laterVersion(known, message) : message);
   }
   const deletes = mergeDeletes(a.deletes, b.deletes);
-  const gone = deletedIds(byId.values(), deletes);
-  const aIds = new Set(a.messages.map((m) => m.id));
-  const bIds = new Set(b.messages.map((m) => m.id));
-  const all = sortMessages(
-    [...byId.values()].filter((message) => !gone.has(message.id)),
+  const gone = await deletedIds(byId.values(), deletes);
+  const all = await sortWithTurns(
+    await filterWithTurns(byId.values(), (message) => !gone.has(message.id)),
+    compareMessages,
   );
-  let lastShared: PortableMessage | undefined;
+  // The messages only one side has after the last message both share.
+  const aNew: PortableMessage[] = [];
+  const bNew: PortableMessage[] = [];
   for (const message of all) {
-    if (aIds.has(message.id) && bIds.has(message.id)) lastShared = message;
+    await yieldWhenBusy();
+    const inA = aIds.has(message.id);
+    const inB = bIds.has(message.id);
+    if (inA && inB) {
+      aNew.length = 0;
+      bNew.length = 0;
+    } else if (inA) aNew.push(message);
+    else if (inB) bNew.push(message);
   }
-  const after = (message: PortableMessage) =>
-    !lastShared || compareMessages(message, lastShared) > 0;
-  const aNew = all.filter((m) => !bIds.has(m.id) && after(m));
-  const bNew = all.filter((m) => !aIds.has(m.id) && after(m));
   const rootId = a.forkOf || b.forkOf || id;
   const fields = {
     system: newer.system,
@@ -1324,15 +1341,19 @@ async function mergeChatData(
       compareMessages(aNew[0], bNew[0]) < 0 ? [aNew, bNew] : [bNew, aNew];
     const staying = new Set(stays.map((m) => m.id));
     const moving = new Set(moves.map((m) => m.id));
-    kept = all.filter((m) => !moving.has(m.id));
-    const forkDeletes = deletes.filter((entry) => !staying.has(entry.id));
+    kept = await filterWithTurns(all, (m) => !moving.has(m.id));
+    const forkDeletes = await filterWithTurns(
+      deletes,
+      (entry) => !staying.has(entry.id),
+    );
+    const forkMessages = await filterWithTurns(all, (m) => !staying.has(m.id));
     spawned.push({
       id: forkId(rootId, moves[0].id),
       data: {
         ...fields,
         // Title time 0: any rename of the fork is later.
         title: forkTitle(titled.title),
-        messages: all.filter((m) => !staying.has(m.id)),
+        messages: forkMessages,
         ...(forkDeletes.length ? { deletes: forkDeletes } : {}),
         forkOf: rootId,
       },
@@ -1601,8 +1622,11 @@ async function readChat(
       t: entry.turnId,
     })),
   );
-  const gone = deletedIds(unsorted, deletes);
-  const messages = sortMessages(unsorted.filter((m) => !gone.has(m.id)));
+  const gone = await deletedIds(unsorted, deletes);
+  const messages = await sortWithTurns(
+    await filterWithTurns(unsorted, (m) => !gone.has(m.id)),
+    compareMessages,
+  );
   const title = entry.title?.trim();
   const ta = await conversationRepository.loadCatalogTitleAt({
     system: entry.system,
@@ -1662,12 +1686,16 @@ async function finishPlacement(
   if (!now) return;
   const byId = new Map<string, PortableMessage>();
   for (const message of [...held.messages, ...now.data.messages]) {
+    await yieldWhenBusy();
     const known = byId.get(message.id);
     byId.set(message.id, known ? laterVersion(known, message) : message);
   }
   await writeChat(
     row.syncId,
-    { ...held, messages: sortMessages([...byId.values()]) },
+    {
+      ...held,
+      messages: await sortWithTurns([...byId.values()], compareMessages),
+    },
     rows,
     { baseline: now.hash },
   );
@@ -2013,7 +2041,7 @@ async function writeMessagesAndTitle(
   // the incoming chat no longer has go (deleted, or moved to a fork).
   // Everything else stays untouched, with its local links. Deletions not
   // recorded here yet are recorded with the write.
-  const target = sortMessages(data.messages);
+  const target = await sortWithTurns(data.messages, compareMessages);
   const knownDeletes = new Map(
     (current?.data.deletes || []).map((entry) => [entry.id, entry.e]),
   );
