@@ -16,6 +16,7 @@ import {
   PDF_FIGURE_CROP_CACHE_VERSION,
   PDF_FIGURE_CROP_METADATA_FILE,
   buildPdfFigureCropManifestHash,
+  figureCropPathInFolder,
 } from "../pdf/pdfFigureCropCache";
 import {
   buildMineruFigureBlocks,
@@ -639,20 +640,14 @@ function readManifestFigureCoverageTargets(
   return figures;
 }
 
-function resolveCropProbePath(itemDir: string, cropPath: string): string {
-  const parts = parseSafeArchivePath(cropPath);
-  if (!parts || parts[0] !== PDF_FIGURE_CROP_DIR || parts.length < 2) {
-    return "";
-  }
-  return joinLocalPath(itemDir, ...parts);
-}
-
 async function cropFileExists(
   itemDir: string,
   cropPath: unknown,
 ): Promise<boolean> {
   if (typeof cropPath !== "string" || !cropPath.trim()) return false;
-  const probePath = resolveCropProbePath(itemDir, cropPath);
+  // Only a crop inside this paper's own folder counts: the index may have
+  // come from another computer.
+  const probePath = figureCropPathInFolder(itemDir, cropPath);
   if (!probePath) return false;
   if (await pathExists(probePath)) return true;
   return Boolean(await readFileBytes(probePath));

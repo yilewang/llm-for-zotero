@@ -1,4 +1,5 @@
 import type { ContextCachePlan } from "../contextCache/manager";
+import type { FigureCropRegion } from "../shared/answerFigureRecipes";
 import type { ZoteroTurnMetadataContext } from "../services/zoteroMetadata/types";
 import type {
   ChatMessage,
@@ -1231,6 +1232,10 @@ export type AgentToolArtifact =
       pageIndex?: number;
       pageLabel?: string;
       paperContext?: PaperContextRef;
+      /** A figure crop's region of its PDF page (see ExtractedPdfFigure). */
+      crop?: FigureCropRegion;
+      /** A figure crop's source PDF, by content ("sha256:…"). */
+      sourceHash?: string;
     }
   | {
       kind: "file_ref";

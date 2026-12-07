@@ -1,5 +1,9 @@
 import { appLogger } from "../../core/logging";
 import {
+  normalizeFigureCropRegion,
+  type FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
+import {
   ensureAttachmentBlobFromPath,
   persistAttachmentBlob,
 } from "../../services/attachmentStorage";
@@ -33,6 +37,7 @@ import { findAttachment } from "../tools/shared";
 import { fileUrlToPath, joinLocalPath } from "../../utils/localPath";
 import {
   resolvePdfFigureExtractionRuntime,
+  resolveSystemPdfFigurePdftoppmPath as resolvePdftoppmPath,
   type PdfFigureExtractionRuntime,
 } from "./pdfFigureRuntimeService";
 import { collapseWhitespace, positiveIntOrUndefined } from "../../core/values";
@@ -44,6 +49,20 @@ import {
   type WindowConstructors,
   unwrapWrappedJsObject,
 } from "../../services/pdf/pdfPageCapture";
+
+export type PdfFigureHeadlessCropResult = {
+  bytes: Uint8Array;
+  rect: PdfFigureRect;
+  dpi: number;
+  warnings: string[];
+};
+
+type PdfFigurePageSize = {
+  width: number;
+  height: number;
+};
+
+const HEADLESS_FIGURE_CROP_DPI = 216;
 
 export type PdfVisualMode = "general" | "figure" | "equation";
 
@@ -824,6 +843,11 @@ function normalizeRawFigureExtractionResult(
     const source = isPdfFigureCandidateSource(figure.source)
       ? figure.source
       : "rendered-ink";
+    const crop = normalizeFigureCropRegion({
+      rect: figure.cropRect,
+      pageSize: figure.pageSize,
+      dpi: figure.renderDpi,
+    });
     figures.push({
       id,
       label,
@@ -835,6 +859,7 @@ function normalizeRawFigureExtractionResult(
       captionText: collapseWhitespace(figure.captionText) || undefined,
       panelHint: collapseWhitespace(figure.panelHint) || undefined,
       rect: rectFromRawFigure(figure.rect),
+      ...(crop ? { crop } : {}),
       confidence: Number.isFinite(confidence) ? confidence : 0,
       source,
       warnings: Array.isArray(figure.warnings)
@@ -1633,5 +1658,249 @@ export async function renderAllPdfPages(
     return results;
   } finally {
     restoreNonReaderTab(savedTabId);
+  }
+}
+
+function normalizeCropRectForPdf(rect: PdfFigureRect): PdfFigureRect | null {
+  const left = Number(rect.left);
+  const top = Number(rect.top);
+  const width = Number(rect.width);
+  const height = Number(rect.height);
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return {
+    left: Math.max(0, left),
+    top: Math.max(0, top),
+    width,
+    height,
+  };
+}
+
+export function buildPdftoppmCropArguments(params: {
+  pdfPath: string;
+  outputPrefix: string;
+  pageIndex: number;
+  rect: PdfFigureRect;
+  dpi?: number;
+  sourcePageSize?: PdfFigurePageSize;
+  renderedPageSize?: PdfFigurePageSize;
+}): { dpi: number; args: string[]; rect: PdfFigureRect } {
+  const rect = normalizeCropRectForPdf(params.rect);
+  if (!rect) throw new Error("Invalid PDF figure crop rectangle");
+  const dpi = Number.isFinite(params.dpi)
+    ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
+    : HEADLESS_FIGURE_CROP_DPI;
+  const sourceWidth = Number(params.sourcePageSize?.width);
+  const sourceHeight = Number(params.sourcePageSize?.height);
+  const renderedWidth = Number(params.renderedPageSize?.width);
+  const renderedHeight = Number(params.renderedPageSize?.height);
+  const scaleX =
+    Number.isFinite(sourceWidth) &&
+    sourceWidth > 0 &&
+    Number.isFinite(renderedWidth) &&
+    renderedWidth > 0
+      ? renderedWidth / sourceWidth
+      : dpi / 72;
+  const scaleY =
+    Number.isFinite(sourceHeight) &&
+    sourceHeight > 0 &&
+    Number.isFinite(renderedHeight) &&
+    renderedHeight > 0
+      ? renderedHeight / sourceHeight
+      : dpi / 72;
+  const x = Math.max(0, Math.floor(rect.left * scaleX));
+  const y = Math.max(0, Math.floor(rect.top * scaleY));
+  const width = Math.max(1, Math.ceil(rect.width * scaleX));
+  const height = Math.max(1, Math.ceil(rect.height * scaleY));
+  const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
+  return {
+    dpi,
+    rect,
+    args: [
+      "-png",
+      "-r",
+      `${dpi}`,
+      "-f",
+      `${pageNumber}`,
+      "-l",
+      `${pageNumber}`,
+      "-x",
+      `${x}`,
+      "-y",
+      `${y}`,
+      "-W",
+      `${width}`,
+      "-H",
+      `${height}`,
+      params.pdfPath,
+      params.outputPrefix,
+    ],
+  };
+}
+
+async function readHeadlessCropOutput(
+  tempDir: string,
+  outputPrefix: string,
+): Promise<Uint8Array> {
+  const io = (globalThis as any).IOUtils;
+  if (!io?.getChildren || !io?.read) {
+    throw new Error("IOUtils file reading is not available");
+  }
+  const children = await io.getChildren(tempDir);
+  const pngPath = (children as string[])
+    .filter(
+      (path) =>
+        collapseWhitespace(path).startsWith(outputPrefix) &&
+        /\.png$/i.test(path),
+    )
+    .sort()[0];
+  if (!pngPath) {
+    throw new Error("pdftoppm did not produce a PNG crop");
+  }
+  const data = await io.read(pngPath);
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+function readPngDimensions(bytes: Uint8Array): PdfFigurePageSize | null {
+  if (bytes.length < 24) return null;
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let index = 0; index < signature.length; index += 1) {
+    if (bytes[index] !== signature[index]) return null;
+  }
+  const width =
+    bytes[16] * 0x1000000 + bytes[17] * 0x10000 + bytes[18] * 0x100 + bytes[19];
+  const height =
+    bytes[20] * 0x1000000 + bytes[21] * 0x10000 + bytes[22] * 0x100 + bytes[23];
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { width, height };
+}
+
+/**
+ * Cuts a figure's recorded region (ExtractedPdfFigure.crop) from its PDF:
+ * the same box of the same page, scaled from the geometry's page size.
+ */
+export async function cropPdfFigureRegion(params: {
+  pdfPath: string;
+  pageIndex: number;
+  crop: FigureCropRegion;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  return cropPdfRegionWithPdftoppm({
+    pdfPath: params.pdfPath,
+    pageIndex: params.pageIndex,
+    rect: params.crop.rect,
+    dpi: params.crop.dpi,
+    sourcePageSize: params.crop.pageSize,
+  });
+}
+
+async function cropPdfRegionWithPdftoppm(params: {
+  pdfPath: string;
+  pageIndex: number;
+  rect: PdfFigureRect;
+  dpi?: number;
+  sourcePageSize?: PdfFigurePageSize;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  const command = await resolvePdftoppmPath();
+  if (!command) return null;
+  const Subprocess = await loadSubprocessModule();
+  if (!Subprocess?.call) return null;
+  const tempDir = await makeTempDirectory("llm-for-zotero-figure-crop");
+  try {
+    const dpi = Number.isFinite(params.dpi)
+      ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
+      : HEADLESS_FIGURE_CROP_DPI;
+    let renderedPageSize: PdfFigurePageSize | undefined;
+    if (params.sourcePageSize) {
+      const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
+      const pagePrefix = joinLocalPath(tempDir, "page-size");
+      const pageProc = await Subprocess.call({
+        command,
+        arguments: [
+          "-png",
+          "-r",
+          `${dpi}`,
+          "-f",
+          `${pageNumber}`,
+          "-l",
+          `${pageNumber}`,
+          params.pdfPath,
+          pagePrefix,
+        ],
+        stdout: "pipe",
+        stderr: "pipe",
+        environment: {
+          XDG_CACHE_HOME: tempDir,
+        },
+        environmentAppend: true,
+      });
+      const [pageStdout, pageStderr] = await Promise.all([
+        drainSubprocessPipe(pageProc.stdout),
+        drainSubprocessPipe(pageProc.stderr),
+      ]);
+      const { exitCode: pageExitCode } = await pageProc.wait();
+      if (pageExitCode !== 0) {
+        const message =
+          collapseWhitespace(pageStderr || pageStdout) ||
+          `exit code ${pageExitCode}`;
+        throw new Error(`pdftoppm page-size render failed: ${message}`);
+      }
+      renderedPageSize =
+        readPngDimensions(await readHeadlessCropOutput(tempDir, pagePrefix)) ||
+        undefined;
+    }
+    const outputPrefix = joinLocalPath(tempDir, "figure");
+    const built = buildPdftoppmCropArguments({
+      pdfPath: params.pdfPath,
+      outputPrefix,
+      pageIndex: params.pageIndex,
+      rect: params.rect,
+      dpi,
+      sourcePageSize: params.sourcePageSize,
+      renderedPageSize,
+    });
+    const proc = await Subprocess.call({
+      command,
+      arguments: built.args,
+      stdout: "pipe",
+      stderr: "pipe",
+      environment: {
+        XDG_CACHE_HOME: tempDir,
+      },
+      environmentAppend: true,
+    });
+    const [stdout, stderr] = await Promise.all([
+      drainSubprocessPipe(proc.stdout),
+      drainSubprocessPipe(proc.stderr),
+    ]);
+    const { exitCode } = await proc.wait();
+    if (exitCode !== 0) {
+      const message =
+        collapseWhitespace(stderr || stdout) || `exit code ${exitCode}`;
+      throw new Error(`pdftoppm crop failed: ${message}`);
+    }
+    const bytes = await readHeadlessCropOutput(tempDir, outputPrefix);
+    return {
+      bytes,
+      rect: built.rect,
+      dpi: built.dpi,
+      warnings: [],
+    };
+  } finally {
+    await removeTempDirectory(tempDir);
   }
 }

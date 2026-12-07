@@ -13,6 +13,11 @@ export const PDF_FIGURE_RUNTIME_VERSION = "1";
 
 const PDF_FIGURE_RUNTIME_KIND = "llm-for-zotero/pdf-figure-runtime";
 const PDF_FIGURE_RUNTIME_DIR_NAME = "llm-for-zotero-runtimes";
+const PDFTOPPM_CANDIDATE_PATHS = [
+  "/opt/homebrew/bin/pdftoppm",
+  "/usr/local/bin/pdftoppm",
+  "/usr/bin/pdftoppm",
+];
 
 type RuntimeManifest = {
   kind?: unknown;
@@ -246,6 +251,45 @@ async function resolveInstalledManagedRuntime(
     joinLocalPath(rootDir, "runtime.json"),
   );
   return validateManagedRuntime({ rootDir, platformKey, manifest });
+}
+
+function readPreference(key: string): unknown {
+  try {
+    return (globalThis as any).Zotero?.Prefs?.get?.(key, true);
+  } catch {
+    return undefined;
+  }
+}
+
+function readPopplerPreference(): string {
+  const preferenceKeys = [
+    "extensions.zotero.llmforzotero.pdftoppmPath",
+    "extensions.zotero.llmforzotero.popplerPdftoppmPath",
+    "llmforzotero.pdftoppmPath",
+  ];
+  for (const key of preferenceKeys) {
+    const value = collapseWhitespace(readPreference(key));
+    if (value) return value;
+  }
+  return "";
+}
+
+/**
+ * A pdftoppm on this computer (a preference, or a usual install place):
+ * used to cut a figure's recorded region from a PDF (cropPdfFigureRegion).
+ */
+export async function resolveSystemPdfFigurePdftoppmPath(): Promise<
+  string | null
+> {
+  const preferencePath = readPopplerPreference();
+  const candidates = [
+    ...(preferencePath ? [preferencePath] : []),
+    ...PDFTOPPM_CANDIDATE_PATHS,
+  ];
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return candidate;
+  }
+  return null;
 }
 
 export function buildDefaultPdfFigureRuntimePackageUrl(
