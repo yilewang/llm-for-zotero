@@ -9,6 +9,7 @@ import {
   buildPdfFigureCropManifestHash,
   buildPdfFigureCropPdfFingerprint,
   getPdfFigureCropCacheFreshness,
+  pdfFigureCropCacheIsForAttachment,
   getStandalonePdfFigureCropCacheDirForAttachmentId,
   pdfFigureCropFileExists,
   readPdfFigureCropCacheFromDir,
@@ -179,6 +180,7 @@ function artifactForFigure(
     pageIndex: figure.pageNumber - 1,
     pageLabel: `${figure.pageNumber}`,
     paperContext,
+    ...(figure.crop ? { crop: figure.crop } : {}),
   };
 }
 
@@ -467,6 +469,7 @@ function selectCachedFiguresForRequest(params: {
 async function readVerifiedCachedFigures(params: {
   cacheDir: string;
   attachmentId: number;
+  attachmentKey: string;
   manifest: MineruManifest | null;
   manifestHash: string;
   pdfFingerprint: string;
@@ -485,6 +488,7 @@ async function readVerifiedCachedFigures(params: {
   const freshness = getPdfFigureCropCacheFreshness(cache, {
     manifest: params.manifest,
     paperContext: params.paperContext,
+    attachmentKey: params.attachmentKey,
   });
   if (!freshness.ok) {
     if (freshness.reason === "version" || freshness.reason === "algorithm") {
@@ -494,10 +498,13 @@ async function readVerifiedCachedFigures(params: {
   }
 
   if (!cache.entries.length) return null;
-
-  const attachmentMatches =
-    positiveIntOrZero(cache.attachmentId) === params.attachmentId;
-  if (!attachmentMatches) return null;
+  if (
+    !pdfFigureCropCacheIsForAttachment(cache, {
+      id: params.attachmentId,
+      key: params.attachmentKey,
+    })
+  )
+    return null;
 
   const figures: ExtractedPdfFigure[] = [];
   for (const figure of cache.entries) {
@@ -527,6 +534,7 @@ async function readVerifiedCachedFigures(params: {
       ...cache,
       version: PDF_FIGURE_CROP_CACHE_VERSION,
       attachmentId: params.attachmentId,
+      ...(params.attachmentKey ? { attachmentKey: params.attachmentKey } : {}),
       manifestHash: params.manifestHash,
       pdfFingerprint: params.pdfFingerprint,
       renderScale: FIGURE_EXTRACTION_RENDER_SCALE,
@@ -627,6 +635,7 @@ export class PdfFigureExtractionService {
       const figureCacheDir =
         mineruCacheDir ||
         getStandalonePdfFigureCropCacheDirForAttachmentId(attachmentId);
+      const attachmentKey = `${Zotero.Items.get(attachmentId)?.key || ""}`;
 
       const manifest = mineruCacheDir
         ? await readMineruManifestFromDir(mineruCacheDir)
@@ -671,7 +680,10 @@ export class PdfFigureExtractionService {
           artifacts.push({
             ...artifactForFigure(figure, paperContext),
             ...(documentAsset
-              ? { contentHash: documentAsset.contentHash }
+              ? {
+                  contentHash: documentAsset.contentHash,
+                  sourceHash: sourceFingerprint,
+                }
               : {}),
           });
         }
@@ -679,6 +691,7 @@ export class PdfFigureExtractionService {
       const cached = await readVerifiedCachedFigures({
         cacheDir: figureCacheDir,
         attachmentId,
+        attachmentKey,
         manifest,
         manifestHash,
         pdfFingerprint,
@@ -712,6 +725,7 @@ export class PdfFigureExtractionService {
         await writePdfFigureCropCacheToDir(figureCacheDir, {
           version: PDF_FIGURE_CROP_CACHE_VERSION,
           attachmentId,
+          ...(attachmentKey ? { attachmentKey } : {}),
           manifestHash,
           pdfFingerprint,
           renderScale: FIGURE_EXTRACTION_RENDER_SCALE,

@@ -3,6 +3,7 @@ declare const Zotero: any;
 import type { GeneratedChatImage, QuoteCitation } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
+import { normalizeAnswerFigureRecipes } from "../../shared/answerFigureRecipes";
 import {
   buildLatestStoredMessagesQuery,
   storedMessageRows,
@@ -313,6 +314,18 @@ export async function loadStoredConversationMessages(config: {
         return undefined;
       }
     })();
+    const figureRecipes = (() => {
+      if (typeof row.figureRecipesJson !== "string" || !row.figureRecipesJson)
+        return undefined;
+      try {
+        const normalized = normalizeAnswerFigureRecipes(
+          JSON.parse(row.figureRecipesJson) as unknown,
+        );
+        return normalized.length ? normalized : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
     const generatedImages: GeneratedChatImage[] | undefined = (() => {
       if (
         typeof row.generatedImagesJson !== "string" ||
@@ -379,6 +392,7 @@ export async function loadStoredConversationMessages(config: {
       screenshotImages,
       attachments,
       generatedImages,
+      figureRecipes,
       modelName: typeof row.modelName === "string" ? row.modelName : undefined,
       modelEntryId:
         typeof row.modelEntryId === "string" ? row.modelEntryId : undefined,

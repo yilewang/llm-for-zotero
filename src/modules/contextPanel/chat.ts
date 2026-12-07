@@ -434,10 +434,18 @@ import {
   indexConversationAnswerFigures,
 } from "./answerFigureBlocks";
 import {
+  answerFigureRecipesForText,
+  answerFigureTokenIds,
   expandAnswerFigureTokens,
   type AnswerFigure,
   type AnswerFigureIndex,
 } from "../../agent/figures/answerFigures";
+import {
+  answerFiguresForMessage,
+  onAnswerFigureResolved,
+} from "../../agent/figures/answerFigureResolver";
+import { readConversationAnswerFigures } from "../../agent/figures/conversationAnswerFigures";
+import type { AnswerFigureRecipe } from "../../shared/answerFigureRecipes";
 import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
@@ -1389,8 +1397,11 @@ export function buildAssistantResponseActionTarget(params: {
     agentRunId: message.agentRunId,
     ...(menuContent.contentText.includes("[[figure:")
       ? {
-          answerFigures: getConversationAnswerFigures(
-            chatHistory.get(conversationKey) || [],
+          answerFigures: answerFiguresForMessage(
+            message,
+            getConversationAnswerFigures(
+              chatHistory.get(conversationKey) || [],
+            ),
           ),
         }
       : {}),
@@ -2004,6 +2015,28 @@ export function refreshActiveConversationPanels(
   }
 }
 
+// A figure an answer recorded on another computer is found in the
+// background (answerFigureResolver.ts); the answers that place recorded
+// figures are updated in place, and only those whose figures changed redraw.
+onAnswerFigureResolved(() => {
+  for (const [body, getItem] of activeContextPanels) {
+    if (!isLivePanelBody(body)) continue;
+    const item = getItem();
+    if (!item) continue;
+    const messages = new Set(
+      (chatHistory.get(getConversationKey(item)) || []).filter(
+        (message) =>
+          message.role === "assistant" && message.figureRecipes?.length,
+      ),
+    );
+    if (messages.size) {
+      refreshConversationPanels(body, item, {
+        chatOptions: { rerenderAssistantMessages: messages },
+      });
+    }
+  }
+});
+
 // Saved model providers changed (Settings). Each open panel syncs its model
 // controls; chats rebuild only when the runtime model entries they render
 // with changed. See modelProviderPanelSync.ts.
@@ -2303,6 +2336,7 @@ async function updateStoredLatestAssistantMessageByConversationUnlocked(
     conversationSystem,
   });
   if (!storageSystem) return false;
+  message = await withAnswerFigureRecipes(conversationKey, message);
   const withContextUsage = () => {
     const latestContextSnapshot = contextUsageSnapshots.get(conversationKey);
     return {
@@ -2498,6 +2532,43 @@ async function isAssistantRowStored(
 }
 
 /**
+ * The answer with a recipe for each figure its text places, so that any
+ * computer can show them without this computer's agent traces. Every
+ * runtime's answer is saved through persistConversationMessage or
+ * updateStoredLatestAssistantMessageByConversationUnlocked, which call this.
+ * A figure is taken from this conversation's runs (in memory, else as
+ * recorded), or from the recipe an earlier answer recorded for it.
+ */
+async function withAnswerFigureRecipes<
+  T extends {
+    role?: string;
+    text?: string;
+    figureRecipes?: AnswerFigureRecipe[];
+  },
+>(conversationKey: number, message: T): Promise<T> {
+  const text = message.text || "";
+  if (!text.includes("[[figure:")) return message;
+  if (message.role && message.role !== "assistant") return message;
+  const history = chatHistory.get(conversationKey) || [];
+  let figures = getConversationAnswerFigures(history);
+  if (answerFigureTokenIds(text).some((id) => !figures.has(id))) {
+    try {
+      const recorded = await readConversationAnswerFigures(conversationKey);
+      if (recorded.size) figures = new Map([...recorded, ...figures]);
+    } catch (err) {
+      appLogger.warn("LLM: Failed to read the conversation's figures", err);
+    }
+  }
+  const earlier = new Map<string, AnswerFigureRecipe>();
+  for (const entry of [...history, message]) {
+    for (const recipe of entry.figureRecipes || [])
+      earlier.set(recipe.figureId, recipe);
+  }
+  const figureRecipes = answerFigureRecipesForText(text, figures, earlier);
+  return figureRecipes ? { ...message, figureRecipes } : message;
+}
+
+/**
  * Appends one message row and runs the store upkeep after it. A failure is
  * logged and swallowed, unless `options.rethrow` asks for it to propagate
  * (the completed answer's save, which handles its own failures).
@@ -2517,6 +2588,7 @@ async function persistConversationMessage(
         generatedImages: await keepGeneratedImageFiles(message.generatedImages),
       };
     }
+    message = await withAnswerFigureRecipes(conversationKey, message);
     const expectedGeneration = Number(message.conversationGeneration);
     if (
       Number.isFinite(expectedGeneration) &&
@@ -2885,6 +2957,9 @@ function toPanelMessage(message: StoredChatMessage): Message {
     attachments,
     modelAttachments,
     generatedImages: generatedImages.length ? generatedImages : undefined,
+    figureRecipes: message.figureRecipes?.length
+      ? message.figureRecipes
+      : undefined,
     attachmentsExpanded: false,
     screenshotExpanded: false,
     screenshotActiveIndex: screenshotImages?.length ? 0 : undefined,
@@ -10870,7 +10945,8 @@ function updateMountedAssistantViews(
       : message.pendingAgentTraceEvents || [];
     const webSourceAnchors = getMessageWebSourceAnchors(message, events);
     const anchorsKey = webSourceAnchorsKey(webSourceAnchors);
-    const figuresKey = answerFiguresKeyForText(message.text, answerFigures);
+    const messageFigures = answerFiguresForMessage(message, answerFigures);
+    const figuresKey = answerFiguresKeyForText(message.text, messageFigures);
     let interleaved = false;
     if (view.trace) {
       const trace = renderAgentTrace({
@@ -10882,7 +10958,7 @@ function updateMountedAssistantViews(
         previous: view.trace,
         readOnly: isChatPanelReadOnly(body),
         actionSummaryHost: view.actionSummaryHost,
-        answerFigures,
+        answerFigures: messageFigures,
         onInterleavedText: () => {
           interleaved = true;
         },
@@ -10922,7 +10998,7 @@ function updateMountedAssistantViews(
         assistantMessage: message,
         pairedUserMessage: view.user,
         webSourceAnchors,
-        answerFigures,
+        answerFigures: messageFigures,
         incremental: true,
         onContentRendered: () =>
           scheduleChatScrollReconciliation(getConversationKey(item), box),
@@ -12351,6 +12427,7 @@ function renderChatForPanel(
         : msg.pendingAgentTraceEvents || [];
       const webSourceAnchors = getMessageWebSourceAnchors(msg, traceEvents);
       responseWebSourceAnchors = webSourceAnchors;
+      const messageFigures = answerFiguresForMessage(msg, answerFigures);
       let agentUsesInterleavedText = false;
       const actionSummaryHost = doc.createElement("div");
       actionSummaryHost.className = "llm-assistant-actions";
@@ -12364,7 +12441,7 @@ function renderChatForPanel(
               events: traceEvents,
               readOnly: isChatPanelReadOnly(body),
               actionSummaryHost,
-              answerFigures,
+              answerFigures: messageFigures,
               onTraceMissing:
                 agentRunId && !hasCachedTrace
                   ? () => {
@@ -12410,7 +12487,7 @@ function renderChatForPanel(
               assistantMessage: msg,
               pairedUserMessage: previousUserMessage,
               webSourceAnchors,
-              answerFigures,
+              answerFigures: messageFigures,
               onContentRendered: () => {
                 scheduleChatScrollReconciliation(conversationKey, chatBox);
               },
@@ -12516,7 +12593,7 @@ function renderChatForPanel(
           quoteCitations: msg.quoteCitations,
           quoteOverride: msg.quoteDisplayOverride,
           webSourceAnchorsKey: webSourceAnchorsKey(webSourceAnchors),
-          answerFiguresKey: answerFiguresKeyForText(msg.text, answerFigures),
+          answerFiguresKey: answerFiguresKeyForText(msg.text, messageFigures),
           reasoning: mountedReasoning,
         });
       }

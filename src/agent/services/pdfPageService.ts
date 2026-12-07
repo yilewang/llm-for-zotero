@@ -1,5 +1,9 @@
 import { appLogger } from "../../core/logging";
 import {
+  normalizeFigureCropRegion,
+  type FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
+import {
   ensureAttachmentBlobFromPath,
   persistAttachmentBlob,
 } from "../../services/attachmentStorage";
@@ -1399,6 +1403,11 @@ function normalizeRawFigureExtractionResult(
     const source = isPdfFigureCandidateSource(figure.source)
       ? figure.source
       : "rendered-ink";
+    const crop = normalizeFigureCropRegion({
+      rect: figure.cropRect,
+      pageSize: figure.pageSize,
+      dpi: figure.renderDpi,
+    });
     figures.push({
       id,
       label,
@@ -1410,6 +1419,7 @@ function normalizeRawFigureExtractionResult(
       captionText: collapseWhitespace(figure.captionText) || undefined,
       panelHint: collapseWhitespace(figure.panelHint) || undefined,
       rect: rectFromRawFigure(figure.rect),
+      ...(crop ? { crop } : {}),
       confidence: Number.isFinite(confidence) ? confidence : 0,
       source,
       warnings: Array.isArray(figure.warnings)
@@ -1458,6 +1468,24 @@ async function removeTempDirectory(path: string): Promise<void> {
   } catch {
     // Temporary cleanup failure should not invalidate the crop.
   }
+}
+
+/**
+ * Cuts a figure's recorded region (ExtractedPdfFigure.crop) from its PDF:
+ * the same box of the same page, scaled from the geometry's page size.
+ */
+export async function cropPdfFigureRegion(params: {
+  pdfPath: string;
+  pageIndex: number;
+  crop: FigureCropRegion;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  return cropPdfRegionWithPdftoppm({
+    pdfPath: params.pdfPath,
+    pageIndex: params.pageIndex,
+    rect: params.crop.rect,
+    dpi: params.crop.dpi,
+    sourcePageSize: params.crop.pageSize,
+  });
 }
 
 async function cropPdfRegionWithPdftoppm(params: {

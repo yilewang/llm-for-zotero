@@ -62,7 +62,9 @@ import {
 import {
   expandAnswerFigureTokens,
   type AnswerFigureIndex,
+  type AnswerFigure,
 } from "../../agent/figures/answerFigures";
+import { answerFiguresForMessage } from "../../agent/figures/answerFigureResolver";
 import {
   containsVisualFigureFences,
   replaceVisualFigureFencesWithNoteImages,
@@ -508,31 +510,55 @@ function answerFigureCropPaths(
   figures: AnswerFigureIndex | undefined,
 ): Set<string> {
   return new Set(
-    [...(figures?.values() || [])].map((figure) =>
-      figure.storedPath.replace(/\\/g, "/"),
-    ),
+    [...(figures?.values() || [])]
+      .filter((figure) => figure.storedPath)
+      .map((figure) => figure.storedPath.replace(/\\/g, "/")),
   );
+}
+
+/** Each answer's figures: the conversation's, under the answer's recipes. */
+function messagesAnswerFigures(
+  messages: readonly Message[],
+  figures: AnswerFigureIndex | undefined,
+): Map<Message, AnswerFigureIndex> {
+  const out = new Map<Message, AnswerFigureIndex>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !message.text?.includes("[[figure:"))
+      continue;
+    out.set(message, answerFiguresForMessage(message, figures || new Map()));
+  }
+  return out;
+}
+
+/** The crops the answers' figures show, for answerFigureCropPaths. */
+function messagesAnswerFigureIndex(
+  messages: readonly Message[],
+  figures: AnswerFigureIndex | undefined,
+): AnswerFigureIndex {
+  const all = new Map<string, AnswerFigure>();
+  let n = 0;
+  for (const index of messagesAnswerFigures(messages, figures).values())
+    for (const figure of index.values()) all.set(`${n++}`, figure);
+  return all;
 }
 
 export function expandMessagesAnswerFigures(
   messages: Message[],
   figures: AnswerFigureIndex | undefined,
 ): Message[] {
+  const byMessage = messagesAnswerFigures(messages, figures);
   return messages.map((message) => {
-    if (message.role !== "assistant" || !message.text?.includes("[[figure:"))
-      return message;
+    const own = byMessage.get(message);
+    if (!own) return message;
     const override = message.quoteDisplayOverride;
     return {
       ...message,
-      text: expandAnswerFigureTokens(message.text, figures || new Map()),
+      text: expandAnswerFigureTokens(message.text, own),
       ...(override
         ? {
             quoteDisplayOverride: {
               ...override,
-              markdown: expandAnswerFigureTokens(
-                override.markdown || "",
-                figures || new Map(),
-              ),
+              markdown: expandAnswerFigureTokens(override.markdown || "", own),
             },
           }
         : {}),
@@ -1610,7 +1636,9 @@ async function createChatHistoryNote(params: {
     await normalizeHistoryAttachmentsToSharedBlobs(params.history),
     params.answerFigures,
   );
-  const figureCropPaths = answerFigureCropPaths(params.answerFigures);
+  const figureCropPaths = answerFigureCropPaths(
+    messagesAnswerFigureIndex(params.history, params.answerFigures),
+  );
   const containsVisualFigures =
     Boolean(figureRender?.doc) &&
     chatHistoryContainsVisualFigures(normalizedHistory);

@@ -1,4 +1,5 @@
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
+import type { AnswerFigureRecipe } from "../../shared/answerFigureRecipes";
 import type { ContextAttachmentSupport } from "../../services/paperContent/contextAttachmentTypes";
 import type {
   SelectedTextSource,
@@ -91,6 +92,11 @@ export interface Message {
   attachments?: ChatAttachment[];
   modelAttachments?: ChatAttachment[];
   generatedImages?: GeneratedChatImage[];
+  /**
+   * The figures the answer places with `[[figure:ID]]`, recorded when it was
+   * written, so any computer can show them (answerFigureResolver.ts).
+   */
+  figureRecipes?: AnswerFigureRecipe[];
   attachmentsExpanded?: boolean;
   attachmentActiveIndex?: number;
   screenshotExpanded?: boolean;

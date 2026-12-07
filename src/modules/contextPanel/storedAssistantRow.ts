@@ -26,6 +26,7 @@ export type StoredAssistantRowBase = Pick<
   | "compactMarker"
   | "quoteCitations"
   | "generatedImages"
+  | "figureRecipes"
 > & { conversationGeneration: number };
 
 export function toStoredAssistantRow(
@@ -47,5 +48,6 @@ export function toStoredAssistantRow(
     compactMarker: message.compactMarker,
     quoteCitations: message.quoteCitations,
     generatedImages: message.generatedImages,
+    figureRecipes: message.figureRecipes,
   };
 }

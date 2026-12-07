@@ -22,6 +22,10 @@ import { messageFileHashes } from "../../../src/services/attachmentStorage";
 import { keepGeneratedImageFiles } from "../../../src/services/images/generatedImageAssets";
 import { normalizeGeneratedChatImages } from "../../../src/shared/generatedImages";
 import {
+  getStandalonePdfFigureCropCacheDirForAttachmentId,
+  writePdfFigureCropCacheToDir,
+} from "../../../src/services/pdf/pdfFigureCropCache";
+import {
   collectAndDeleteUnreferencedBlobs,
   replaceOwnerAttachmentRefs,
 } from "../../../src/utils/attachmentRefStore";
@@ -277,6 +281,172 @@ export async function skillChangedAt(): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const [id, item] of snapshot.items) out[id] = item.changedAt ?? 0;
   return out;
+}
+
+/**
+ * A turn whose answer places a figure, as persistConversationMessage writes
+ * it: the answer carries the figure's recipe (answerFigureRecipes.ts).
+ */
+export async function sendFigureAnswer(args: {
+  key: number;
+  question: string;
+  answer: string;
+  at: number;
+  recipe: Record<string, unknown>;
+}): Promise<void> {
+  await chatStore.appendMessage(args.key, {
+    role: "user",
+    text: args.question,
+    timestamp: args.at,
+  } as never);
+  await chatStore.appendMessage(args.key, {
+    role: "assistant",
+    text: args.answer,
+    timestamp: args.at + 1,
+    figureRecipes: [args.recipe],
+  } as never);
+}
+
+/** The figure recipes the stored answers of every chat hold, by text. */
+export async function figureRecipes(): Promise<Record<string, unknown[]>> {
+  const out: Record<string, unknown[]> = {};
+  for (const chat of await listChats()) {
+    for (const message of await storedMessages(chat.key)) {
+      const recipes = (message as { figureRecipes?: unknown[] }).figureRecipes;
+      // A text in more than one chat (a fork) lists each chat's.
+      if (recipes?.length)
+        out[message.text] = [...(out[message.text] || []), ...recipes];
+    }
+  }
+  return out;
+}
+
+async function sha256Of(bytes: Uint8Array): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+/** A PDF attached to a paper; returns its item and its content hash. */
+export async function addPdf(args: {
+  parentItemID: number;
+  seed: string;
+}): Promise<{ id: number; key: string; hash: string }> {
+  const fs = await import("node:fs");
+  const bytes = pictureBytes(args.seed, 4096);
+  const folder = `${Zotero.DataDirectory.dir}/incoming-pdfs`;
+  fs.mkdirSync(folder, { recursive: true });
+  const file = `${folder}/${args.seed}.pdf`;
+  fs.writeFileSync(file, bytes);
+  const item = await Zotero.Attachments.importFromFile({
+    file,
+    parentItemID: args.parentItemID,
+    title: "Full Text PDF",
+    fileBaseName: "paper",
+    contentType: "application/pdf",
+  });
+  return { id: item.id, key: item.key, hash: await sha256Of(bytes) };
+}
+
+/**
+ * A crop this computer's own figure extraction made for a PDF (no MinerU):
+ * the crop file and the paper's figure index. Returns the crop's hash.
+ */
+export async function addLocalCrop(args: {
+  attachmentId: number;
+  label: string;
+  pageNumber: number;
+  seed: string;
+}): Promise<string> {
+  const fs = await import("node:fs");
+  const dir = getStandalonePdfFigureCropCacheDirForAttachmentId(
+    args.attachmentId,
+  );
+  const bytes = pictureBytes(args.seed, 2048);
+  const cropPath = `${dir}/figure_crops/${args.seed}.png`;
+  fs.mkdirSync(`${dir}/figure_crops`, { recursive: true });
+  fs.writeFileSync(cropPath, bytes);
+  await writePdfFigureCropCacheToDir(dir, {
+    version: 1,
+    attachmentId: args.attachmentId,
+    manifestHash: "",
+    pdfFingerprint: "",
+    renderScale: 1,
+    entries: [
+      {
+        id: args.seed,
+        label: args.label,
+        baseLabel: args.label,
+        pageNumber: args.pageNumber,
+        cropPath,
+        rect: { left: 0, top: 0, width: 1, height: 1 },
+        confidence: 1,
+        source: "caption",
+        warnings: [],
+        mineruImagePaths: [],
+      },
+    ],
+  } as never);
+  return sha256Of(bytes);
+}
+
+/** Cuts made by the stand-in for pdftoppm, since the last reset. */
+let regionCuts = 0;
+
+/**
+ * Shows the figures the stored answer with this text places, as the chat
+ * does, and waits until each is found or cannot be. Regions are cut by a
+ * stand-in for pdftoppm that returns bytes made from the region.
+ */
+export async function showFigures(args: {
+  text: string;
+  reset?: boolean;
+}): Promise<{ state: string; hash: string; cuts: number }[]> {
+  const fs = await import("node:fs");
+  const resolver =
+    await import("../../../src/agent/figures/answerFigureResolver");
+  if (args.reset) {
+    regionCuts = 0;
+    resolver.resetAnswerFigureResolverForTests(async (params) => {
+      regionCuts++;
+      return {
+        bytes: pictureBytes(JSON.stringify(params.crop), 1024),
+      } as never;
+    });
+  }
+  let recipes: never[] = [];
+  for (const chat of await listChats()) {
+    for (const message of await storedMessages(chat.key)) {
+      const found = (message as { figureRecipes?: never[] }).figureRecipes;
+      if (message.text === args.text && found?.length) recipes = found;
+    }
+  }
+  for (let round = 0; round < 50; round++) {
+    const figures = recipes.map((recipe) =>
+      resolver.resolveAnswerFigureRecipe(recipe),
+    );
+    if (figures.every((figure) => figure.unresolved !== "finding")) {
+      return Promise.all(
+        figures.map(async (figure) => ({
+          state: figure.unresolved || "ready",
+          hash: figure.storedPath
+            ? await sha256Of(fs.readFileSync(figure.storedPath))
+            : "",
+          cuts: regionCuts,
+        })),
+      );
+    }
+    await new Promise<void>((resolve) => {
+      const off = resolver.onAnswerFigureResolved(() => {
+        off();
+        resolve();
+      });
+      setTimeout(() => {
+        off();
+        resolve();
+      }, 200);
+    });
+  }
+  throw new Error("figures never settled");
 }
 
 /** Bytes that do not compress, made from a seed text (the same every run). */

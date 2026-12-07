@@ -3,6 +3,11 @@ import { fnv1a32Raw } from "../../utils/fnv1a";
 import { toFileUrl } from "../../utils/pathFileUrl";
 import { quoteTokenPattern } from "../../services/quotes/quoteTokenIds";
 import type { AgentRunEventRecord, AgentToolArtifact } from "../types";
+import {
+  normalizeFigureCropRegion,
+  type AnswerFigureRecipe,
+  type FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
 
 /**
  * Figures an answer places with `[[figure:ID]]`.
@@ -14,15 +19,35 @@ import type { AgentRunEventRecord, AgentToolArtifact } from "../types";
  * crop (the figure strip reads them), and they survive a restart.
  */
 
+/**
+ * Why a placed figure shows its caption instead of its picture, on a
+ * computer that has no crop for it yet (see answerFigureResolver.ts).
+ */
+export type AnswerFigureUnresolved =
+  /** Looking for the crop, or cutting it from the PDF. */
+  | "finding"
+  /** The paper's PDF is not on this computer. */
+  | "needsPdf"
+  /** No matching crop, and the PDF here is not the one it was cut from. */
+  | "notFound";
+
 /** An extracted figure crop an answer can place. */
 export type AnswerFigure = {
   figureId: string;
+  /** The crop on this computer; empty while `unresolved` says why. */
   storedPath: string;
   mimeType: string;
   title?: string;
   pageIndex?: number;
   pageLabel?: string;
   paperContext?: PaperContextRef;
+  /** The crop's region of its page, when the extractor recorded it. */
+  crop?: FigureCropRegion;
+  /** The source PDF, by content ("sha256:<hex>"). */
+  sourceHash?: string;
+  /** The crop image, by content ("sha256:<hex>"). */
+  cropHash?: string;
+  unresolved?: AnswerFigureUnresolved;
 };
 
 /** id → figure, for one conversation. */
@@ -99,6 +124,7 @@ export function collectAnswerFigures(
     for (const artifact of artifacts) {
       if (!isAnswerFigureArtifact(artifact)) continue;
       const figureId = artifact.figureId.trim();
+      const crop = normalizeFigureCropRegion(artifact.crop);
       byId.delete(figureId);
       byId.set(figureId, {
         figureId,
@@ -112,6 +138,9 @@ export function collectAnswerFigures(
         ...(artifact.paperContext
           ? { paperContext: artifact.paperContext }
           : {}),
+        ...(crop ? { crop } : {}),
+        ...(artifact.sourceHash ? { sourceHash: artifact.sourceHash } : {}),
+        ...(artifact.contentHash ? { cropHash: artifact.contentHash } : {}),
       });
     }
   }
@@ -168,6 +197,56 @@ export function stripAnswerFigureTokens(markdown: string): string {
   return mapAnswerFigureTokens(markdown, () => "");
 }
 
+/** What an answer records about a figure it places. */
+export function answerFigureRecipe(figure: AnswerFigure): AnswerFigureRecipe {
+  const paper = figure.paperContext;
+  const itemId = Math.floor(Number(paper?.itemId));
+  const contextItemId = Math.floor(Number(paper?.contextItemId));
+  return {
+    figureId: figure.figureId,
+    label: (figure.title || "").replace(/\s+/g, " ").trim() || "Figure",
+    ...(Number.isFinite(figure.pageIndex)
+      ? { pageIndex: figure.pageIndex }
+      : {}),
+    ...(figure.pageLabel ? { pageLabel: figure.pageLabel } : {}),
+    ...(itemId > 0 && contextItemId > 0
+      ? {
+          paper: {
+            itemId,
+            contextItemId,
+            ...(paper?.title ? { title: paper.title } : {}),
+          },
+        }
+      : {}),
+    ...(figure.sourceHash ? { sourceHash: figure.sourceHash } : {}),
+    ...(figure.cropHash ? { cropHash: figure.cropHash } : {}),
+    ...(figure.crop ? { crop: figure.crop } : {}),
+  };
+}
+
+/**
+ * The recipes an answer records for the figures its text places: from the
+ * figures this computer's runs returned, or else from a recipe an earlier
+ * message recorded (an answer can place a figure an earlier turn found).
+ * Figures neither knows are left out; undefined when none is known.
+ */
+export function answerFigureRecipesForText(
+  text: string,
+  figures: AnswerFigureIndex,
+  earlier: ReadonlyMap<string, AnswerFigureRecipe>,
+): AnswerFigureRecipe[] | undefined {
+  const recipes: AnswerFigureRecipe[] = [];
+  for (const id of answerFigureTokenIds(text)) {
+    const figure = figures.get(id);
+    const recipe =
+      figure && !figure.unresolved
+        ? answerFigureRecipe(figure)
+        : earlier.get(id);
+    if (recipe) recipes.push(recipe);
+  }
+  return recipes.length ? recipes : undefined;
+}
+
 /** "Figure 2, page 4": the short caption a saved or copied figure carries. */
 export function answerFigureCaption(figure: AnswerFigure): string {
   const label = (figure.title || "").replace(/\s+/g, " ").trim() || "Figure";
@@ -178,8 +257,9 @@ export function answerFigureCaption(figure: AnswerFigure): string {
 /**
  * The markdown with each figure token as a Markdown image of its crop plus
  * its caption, for surfaces outside the chat (a note, the clipboard). A
- * token whose figure is unknown is removed. Brackets and parentheses in a
- * caption would end the image syntax early, so they are dropped from it.
+ * figure without a crop on this computer keeps its caption; a token whose
+ * figure is unknown is removed. Brackets and parentheses in a caption would
+ * end the image syntax early, so they are dropped from it.
  */
 export function expandAnswerFigureTokens(
   markdown: string,
@@ -187,9 +267,10 @@ export function expandAnswerFigureTokens(
 ): string {
   return mapAnswerFigureTokens(markdown, (id) => {
     const figure = figures.get(id);
-    const url = figure ? toFileUrl(figure.storedPath) : undefined;
-    if (!figure || !url) return "";
+    if (!figure) return "";
     const caption = answerFigureCaption(figure);
+    const url = figure.storedPath ? toFileUrl(figure.storedPath) : undefined;
+    if (!url) return `\n*${caption}*\n`;
     const alt = caption.replace(/[[\]()]/g, "");
     return `\n![${alt}](${url})\n\n*${caption}*\n`;
   });
