@@ -306,6 +306,30 @@ export async function deleteMessageRemovalsInTransaction(
   );
 }
 
+/**
+ * Every message copy the table keeps, in every store and chat: the
+ * messages the length limit trimmed, and deleted messages kept anyway.
+ * They still belong to their chats, so the files they name stay.
+ */
+export async function loadAllKeptMessageCopies<T>(): Promise<T[]> {
+  await ensureMessageRemovalsTable();
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT stored_json AS storedJson
+     FROM ${MESSAGE_REMOVALS_TABLE}
+     WHERE stored_json IS NOT NULL`,
+  )) as Array<Record<string, unknown>> | null;
+  const messages: T[] = [];
+  for (const row of rows || []) {
+    if (typeof row.storedJson !== "string") continue;
+    try {
+      messages.push(JSON.parse(row.storedJson) as T);
+    } catch {
+      // A damaged entry names no files.
+    }
+  }
+  return messages;
+}
+
 /** A chat's deletions and carried messages. */
 export async function loadMessageRemovals<T>(
   store: string,

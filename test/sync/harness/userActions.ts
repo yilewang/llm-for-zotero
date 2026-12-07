@@ -143,6 +143,9 @@ export async function sendTurn(args: {
       timestamp: args.at + 1,
     } as never);
     await chatStore.pruneConversation(key, PERSISTED_HISTORY_LIMIT);
+    // As persistConversationMessage does after each write: the chat's
+    // file references are renewed from what it now holds.
+    await renewFileRefs(key);
   });
 }
 

@@ -3,8 +3,11 @@ import { appLogger } from "../core/logging";
 import {
   ATTACHMENT_BLOBS_TABLE,
   extractManagedBlobHash,
+  messageFileHashes,
   removeAttachmentFile,
+  type MessageWithStoredFiles,
 } from "../services/attachmentStorage";
+import { loadAllKeptMessageCopies } from "../shared/conversationStore/messageRemovals";
 import { fileUrlToPath } from "./pathFileUrl";
 import {
   installConversationKeyLedgerAgentTriggers,
@@ -318,13 +321,21 @@ export async function collectAndDeleteUnreferencedBlobs(
       [cutoff],
     )) as Array<{ hash?: unknown; path?: unknown }> | undefined;
     if (!rows?.length) return;
+    // A message the length limit trimmed is kept aside, not in its chat's
+    // rows, so its files have no reference; it still belongs to the chat
+    // (sync sends it on), and so do they.
+    const keptByCopies = new Set(
+      messageFileHashes(
+        await loadAllKeptMessageCopies<MessageWithStoredFiles>(),
+      ),
+    );
 
     for (const row of rows) {
       const hash =
         typeof row.hash === "string" && /^[a-f0-9]{64}$/i.test(row.hash.trim())
           ? row.hash.trim().toLowerCase()
           : "";
-      if (!hash) continue;
+      if (!hash || keptByCopies.has(hash)) continue;
       const path = typeof row.path === "string" ? row.path.trim() : "";
       if (path) {
         try {

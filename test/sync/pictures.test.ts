@@ -385,6 +385,39 @@ describe("sync pictures", function () {
   );
 
   scenario(
+    "P12. an image in a turn the length limit trimmed still travels after the clean-up of unused files",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { A, B } = world.computers;
+      const key = await A.call<number>("createGlobalChat");
+      const original = await A.call<string>("sendGeneratedImage", {
+        key,
+        question: "draw the old pathway",
+        answer: "here is the old pathway",
+        at: await world.later(),
+        bytes: 30_000,
+        kept: true,
+      });
+      await A.call("removeFile", { path: original });
+      // 100 more turns: A's store trims the image's turn and keeps it
+      // aside, so the chat still holds it.
+      for (let i = 0; i < 100; i++) {
+        await world.send(A, key, `q${i}`, `a${i}`);
+      }
+      assert.equal(await A.chatWith("here is the old pathway"), undefined);
+      // The clean-up runs before A ever synced.
+      await A.call("cleanUpFiles");
+      await world.settle();
+      // B, which keeps every message, shows the image.
+      const onB = await B.call<Record<string, string[]>>("pictures");
+      assert.equal(onB["here is the old pathway"]?.length, 1);
+      const items = livePictureItems(world);
+      assert.equal(items.length, 1, "the trimmed turn's image was lost");
+      assert.equal(world.net.uploadsByTitle.get(items[0].title), 1);
+    },
+  );
+
+  scenario(
     "P11. an image over the 50 MB limit stays on its computer: the answer travels without it, and nothing waits for it",
     { computers: ["A", "B"] },
     async (world) => {
