@@ -147,11 +147,12 @@ pref("mcpToolGroups", "core,literature");
 // wrote and read.
 pref("syncEnabled", false);
 pref("syncData", true);
-pref("syncIncludeApiKeys", true);
+pref("syncIncludeApiKeys", false);
 pref("syncComputerId", "");
 pref("syncComputerName", "");
 pref("syncOwnFile", "");
 pref("syncOwnFilesFile", "");
+pref("syncPictures", "");
 pref("syncPeers", "");
 pref("syncPrefChangeTimes", "");
 pref("syncProviderOrderReceived", "");

@@ -234,6 +234,28 @@ export async function forgetLocalSyncRecords(
   });
 }
 
+/** Of `ids`, those with a stored record that is not a deletion. */
+export async function knownSyncRecordIds(
+  section: string,
+  ids: ReadonlyArray<string>,
+): Promise<string[]> {
+  const unique = [...new Set(ids)].filter(Boolean);
+  if (!unique.length) return [];
+  await ensureSyncRecordsTable();
+  const known: string[] = [];
+  for (let start = 0; start < unique.length; start += 400) {
+    const chunk = unique.slice(start, start + 400);
+    const rows = ((await Zotero.DB.queryAsync(
+      `SELECT record_id FROM ${SYNC_RECORDS_TABLE}
+       WHERE section = ? AND deleted = 0
+         AND record_id IN (${chunk.map(() => "?").join(", ")})`,
+      [section, ...chunk],
+    )) || []) as Array<{ record_id: string }>;
+    for (const row of rows) known.push(String(row.record_id));
+  }
+  return known;
+}
+
 /** A deletion the user made, waiting for the next sync cycle. */
 export type QueuedDeletion = { section: string; id: string; at: number };
 

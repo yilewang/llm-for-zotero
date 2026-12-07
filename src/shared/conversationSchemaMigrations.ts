@@ -131,14 +131,19 @@ export const CONVERSATION_OWNED_KEY_COLUMNS: ReadonlyArray<
   ["llm_for_zotero_research_jobs", "conversation_key"],
   ["llm_for_zotero_research_mutation_approvals", "conversation_key"],
   ["llm_for_zotero_usage_events", "conversation_key"],
+  // Sync: the chat's permanent sync ID and its removed messages stay with
+  // the chat, so the other computers still see the same chat.
+  ["llm_for_zotero_sync_chats", "conversation_key"],
+  ["llm_for_zotero_message_removals", "conversation_key"],
 ];
 
 /**
  * Key columns that are not owned rows of a live conversation, so a rekey
  * leaves them: the catalogs and messages (each store moves its own), the
  * key ledger and its quarantine (keyed by the key itself), deletion
- * tombstones (they record a deleted key), and fork links (rewritten with
- * their ids below).
+ * tombstones (they record a deleted key), fork links (rewritten with
+ * their ids below), and the per-key change counters that triggers keep
+ * (moving a chat's messages already raises the new key's counter).
  */
 export const CONVERSATION_KEY_COLUMNS_NOT_REKEYED: ReadonlyArray<string> = [
   "llm_for_zotero_chat_messages",
@@ -154,6 +159,7 @@ export const CONVERSATION_KEY_COLUMNS_NOT_REKEYED: ReadonlyArray<string> = [
   "llm_for_zotero_conversation_key_identity_quarantine",
   "llm_for_zotero_conversation_deletion_tombstones",
   "llm_for_zotero_conversation_fork_links",
+  "llm_for_zotero_chat_revisions",
 ];
 
 /**

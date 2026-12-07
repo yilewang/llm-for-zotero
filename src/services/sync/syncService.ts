@@ -2,9 +2,10 @@
  * When sync cycles run.
  *
  * - After each Zotero sync finishes, and when Zotero downloads one of the
- *   other computers' files: read and merge at once. The download event alone
- *   proves nothing (Zotero fires it for this computer's own upload too, test
- *   T11); the cycle compares checksums, so nothing new means no work.
+ *   other computers' files or a chat picture: read and merge at once. The
+ *   download event alone proves nothing (Zotero fires it for this
+ *   computer's own upload too, test T11); the cycle compares checksums, so
+ *   nothing new means no work.
  * - After a local change (a setting, a memory file): wait a couple of
  *   minutes, so a burst of changes becomes one write.
  * - Every ten minutes, for changes nothing announces (skill files edited on
@@ -25,7 +26,10 @@ import {
   scheduleSync,
 } from "./syncEngine";
 import { stopSyncWorker } from "./syncWorkerClient";
-import { isSyncAttachmentTitle } from "./zoteroSyncFiles";
+import {
+  hashFromChatPictureTitle,
+  isSyncAttachmentTitle,
+} from "./zoteroSyncFiles";
 
 const LOCAL_CHANGE_DELAY_MS = 2 * 60 * 1000;
 const PERIODIC_MS = 10 * 60 * 1000;
@@ -64,9 +68,10 @@ export function startSyncService(): () => void {
       if (change.type !== "file" || change.event !== "download") return;
       const hit = change.ids.some((id) => {
         const item = Zotero.Items.get(Number(id));
+        const title = String(item?.getField("title") || "");
         return (
           item?.isAttachment() &&
-          isSyncAttachmentTitle(String(item.getField("title") || ""))
+          (isSyncAttachmentTitle(title) || hashFromChatPictureTitle(title))
         );
       });
       if (hit) scheduleSync("a sync file arrived", 1000);

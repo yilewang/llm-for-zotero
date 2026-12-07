@@ -19,6 +19,7 @@ import type {
   LocalSyncSnapshot,
   SyncChange,
   SyncConflictCopy,
+  SyncMergeResult,
   SyncSection,
   SyncSectionContext,
 } from "./syncSection";
@@ -293,7 +294,30 @@ export async function planSectionMerge(
     records: [],
     waiting: new Set(),
   };
-  for (const [id, incoming] of incomingById) {
+  // Records the merges made besides the merged ones, by ID, with the
+  // computer whose change gave them.
+  const spawned = new Map<string, { data: unknown; by: string }>();
+  const addSpawned = async (
+    result: SyncMergeResult,
+    by: string,
+  ): Promise<void> => {
+    for (const made of result.spawned || []) {
+      const known = spawned.get(made.id);
+      if (!known) {
+        spawned.set(made.id, { data: made.data, by });
+        continue;
+      }
+      // The same record made twice in one plan: both merged.
+      const both = await section.mergeConflict!(
+        { id: made.id, vv: {}, at: 0, by: known.by, data: known.data },
+        { id: made.id, vv: {}, at: 0, by, data: made.data },
+        context,
+      );
+      spawned.set(made.id, { data: both.data, by });
+      await addSpawned({ data: null, spawned: both.spawned }, by);
+    }
+  };
+  records: for (const [id, incoming] of incomingById) {
     await yieldWhenBusy();
     // Data here that cannot be read now is never replaced unseen: it may
     // hold changes this computer has not recorded yet.
@@ -322,6 +346,8 @@ export async function planSectionMerge(
     // same version passed on by a third computer is no new conflict.
     const decidedAtSameVersion = new Set<string>();
     let decidedSameVersion = false;
+    // What this record's merges made besides it, added once it is decided.
+    const madeHere: Array<{ result: SyncMergeResult; by: string }> = [];
     for (const candidate of incoming) {
       if (!current) {
         current = candidate;
@@ -365,16 +391,35 @@ export async function planSectionMerge(
           current = { ...current, vv };
         } else if (candidate.deleted || current.deleted) {
           if (current.deleted) currentIsLocal = false;
-          const kept = candidate.deleted ? current : candidate;
+          const [kept, deletion] = candidate.deleted
+            ? [current, candidate]
+            : [candidate, current];
           current = { ...kept, vv };
+          if (section.keepDeleted) {
+            current.data = section.keepDeleted(kept, deletion, context);
+            delete current.h;
+            currentIsLocal = false;
+          }
         } else if (section.mergeConflict) {
           const newer = isNewerChange(candidate, current) ? candidate : current;
+          const result = await section.mergeConflict(
+            current,
+            candidate,
+            context,
+          );
+          // A record it makes that cannot be read here now would be
+          // written unseen: the whole merge waits for a later cycle.
+          if (result.spawned?.some((made) => unreadable.has(made.id))) {
+            plan.waiting.add(id);
+            continue records;
+          }
+          madeHere.push({ result, by: newer.by });
           current = {
             id,
             vv,
             at: newer.at,
             by: newer.by,
-            data: section.mergeConflict(current, candidate, context),
+            data: result.data,
           };
           currentIsLocal = false;
         } else {
@@ -395,6 +440,7 @@ export async function planSectionMerge(
       }
     }
     if (!current) continue;
+    for (const made of madeHere) await addSpawned(made.result, made.by);
     if (decidedSameVersion) {
       // The decision carries this computer's next counter, so it replaces
       // both versions everywhere and is never made again.
@@ -430,6 +476,26 @@ export async function planSectionMerge(
         fromComputer: current.by,
       });
     }
+  }
+  for (const [id, made] of spawned) {
+    const decided =
+      plan.records.find((record) => record.id === id) || local.get(id);
+    let data: unknown = made.data;
+    if (decided?.deleted) {
+      // Its ID was deleted: kept only if the section says the deletion did
+      // not cover it.
+      const deletion: SyncRecord = {
+        id,
+        vv: decided.vv,
+        at: decided.at,
+        by: decided.by,
+        deleted: true,
+      };
+      const kept = section.spawnAfterDeletion?.(data, deletion, context);
+      if (kept === null || kept === undefined) continue;
+      data = kept;
+    }
+    plan.changes.push({ kind: "merge", id, data, fromComputer: made.by });
   }
   return plan;
 }

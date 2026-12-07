@@ -14,7 +14,6 @@
  * on the other computers.
  */
 import type { SyncRecord } from "./syncRecords";
-import type { SyncFileSource } from "./syncWorkerClient";
 
 export type LocalSyncItem = {
   /** JSON-safe content. Equal content must serialize the same way. */
@@ -60,17 +59,36 @@ export type SyncSectionContext = {
   /** The name of a computer, for labels such as "from Office PC". */
   computerName: (computerId: string) => string;
   includeApiKeys: boolean;
-  /**
-   * During a cycle: the checked bytes of a file another computer's file
-   * carries (sections with fileSource), or null when none carries it.
-   * Absent outside a cycle (a backup being restored).
-   */
-  readIncomingFile?: (id: string) => Promise<Uint8Array | null>;
 };
+
+/** A file a section's data names by content hash (a chat picture). */
+export type NamedSyncFile = { mime?: string; name?: string };
+
+/** A file kept inside a section's own data (a picture inside a message). */
+export type InlineSyncFile = { dataUrl: string; mime: string; size: number };
 
 export type SyncChange =
   | { kind: "write"; id: string; data: unknown; fromComputer: string }
-  | { kind: "delete"; id: string; fromComputer: string };
+  | { kind: "delete"; id: string; fromComputer: string }
+  /**
+   * Content a merge made for a record of its own (SyncMergeResult.spawned):
+   * merged into the record of that ID here, or written as a new one. It
+   * has no version yet; the next read sends it like any change made here.
+   * Only sections whose mergeConflict spawns records receive it.
+   */
+  | { kind: "merge"; id: string; data: unknown; fromComputer: string };
+
+/** What mergeConflict decides. */
+export type SyncMergeResult = {
+  /** The record's merged content. */
+  data: unknown;
+  /**
+   * Records the merge makes besides it (a chat's branch that becomes a chat
+   * of its own). Their IDs must follow from their content, so every
+   * computer that makes the same merge makes the same records.
+   */
+  spawned?: Array<{ id: string; data: unknown }>;
+};
 
 /** A version that lost a conflict; the section keeps it where it can. */
 export type SyncConflictCopy = {
@@ -85,11 +103,6 @@ export type SyncConflictCopy = {
 export interface SyncSection {
   /** Lowercase letters, digits and dashes; names the entry in the file. */
   readonly id: string;
-  /**
-   * Which of the computer's files holds the section: "data" (the default)
-   * or "files" for bulky content that rarely changes.
-   */
-  readonly part?: "data" | "files";
   /** Records the section leaves out now (API keys while that box is off). */
   isWithheld?(id: string, context: SyncSectionContext): boolean;
   readLocal(context: SyncSectionContext): Promise<LocalSyncSnapshot>;
@@ -101,24 +114,25 @@ export interface SyncSection {
    */
   readonly rereadBeforeApply?: boolean;
   /**
-   * For sections whose records each carry one file (chat pictures): where
-   * the file of a record is now, including a file applied from another
-   * computer during this cycle; null when it is not on this computer. The
-   * engine packs it in the worker; the section never reads the bytes.
-   * Incoming records of such a section are applied only with their file.
-   */
-  fileSource?(id: string): Promise<SyncFileSource | null>;
-  /**
-   * With fileSource: the size a record says its file has. An incoming
-   * record is used only when its file arrived whole, with that size.
-   */
-  fileSize?(data: unknown): number;
-  /**
-   * The files (records of the section with fileSource) a record's data
-   * names. A backup of the record keeps a copy of them, so restoring it
-   * never names a picture that is gone.
+   * For sections whose data names files by content hash (chats name their
+   * pictures): the files a record's data names. They travel as chat
+   * pictures (chatPictures.ts), and a backup of the record keeps a copy of
+   * them, so restoring it never names a picture that is gone.
    */
   fileReferences?(data: unknown): string[];
+  /**
+   * With fileReferences: every file the data read by the last readLocal
+   * names, by hash, without reading any data again.
+   */
+  namedFiles?(): ReadonlyMap<string, NamedSyncFile>;
+  /**
+   * With fileReferences: a named file kept inside the section's own data
+   * (a picture stored inside a message), its type and size, found without
+   * reading anything; undefined when the data holds none.
+   */
+  inlineFileInfo?(hash: string): { mime: string; size: number } | undefined;
+  /** Such a file's content, read again from the data that holds it. */
+  loadInlineFile?(hash: string): Promise<InlineSyncFile | undefined>;
   /** Lets go of what readLocal kept for the cycle. */
   afterCycle?(): void;
   /**
@@ -143,12 +157,34 @@ export interface SyncSection {
   /**
    * Content for two versions changed on two computers at once. Without it,
    * the newer change wins and the other is passed to apply as a copy.
+   * Asynchronous so that a long merge can give Zotero its turns.
    */
   mergeConflict?(
     local: SyncRecord,
     incoming: SyncRecord,
     context: SyncSectionContext,
+  ): Promise<SyncMergeResult>;
+  /**
+   * Content for a record one computer deleted while another changed it.
+   * The change always stays (a deletion never removes work made without
+   * seeing it); this lets the section mark it, the same way on every
+   * computer. Without it the changed content stays as it is.
+   */
+  keepDeleted?(
+    kept: SyncRecord,
+    deletion: SyncRecord,
+    context: SyncSectionContext,
   ): unknown;
+  /**
+   * For a spawned record whose ID was deleted (here or on another
+   * computer): the content to keep (marked as keepDeleted marks it), or
+   * null to leave it deleted. Without it the spawned record is dropped.
+   */
+  spawnAfterDeletion?(
+    data: unknown,
+    deletion: SyncRecord,
+    context: SyncSectionContext,
+  ): unknown | null;
   /** Writes the decided changes. Throwing leaves the records unchanged. */
   apply(
     changes: SyncChange[],

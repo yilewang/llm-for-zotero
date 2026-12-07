@@ -422,7 +422,6 @@ function scheduleSyncStartup(): void {
       { memorySyncSection },
       { skillsSyncSection },
       { chatSyncSection, setChatImportHooks },
-      { chatFilesSyncSection },
       { shortcutsSyncSection },
       { runtimeChoiceSyncSection, checkWishedRuntimes },
       { detachRuntimeSessionForSyncWithinWriteLock, isConversationTurnRunning },
@@ -435,7 +434,6 @@ function scheduleSyncStartup(): void {
       import("./services/sync/sections/memorySection"),
       import("./agent/skills/skillSync"),
       import("./services/sync/sections/chatSection"),
-      import("./services/sync/sections/chatFilesSection"),
       import("./modules/contextPanel/shortcutSync"),
       import("./modules/runtimeChoiceSync"),
       import("./modules/contextPanel/runtimeSessionReset"),
@@ -461,9 +459,7 @@ function scheduleSyncStartup(): void {
       registerSyncSection(runtimeChoiceSyncSection),
       registerSyncSection(memorySyncSection),
       registerSyncSection(skillsSyncSection),
-      // After chats: it sends the files the chats just read name.
       registerSyncSection(chatSyncSection),
-      registerSyncSection(chatFilesSyncSection),
     ];
     const stopService = startSyncService();
     // A runtime turned on elsewhere whose program was installed here since.

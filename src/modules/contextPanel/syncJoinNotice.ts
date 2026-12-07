@@ -3,9 +3,11 @@
  *
  * Shown on a computer where the user never decided about sync, Zotero sync
  * is set up, and another computer's sync file is already in the library.
- * "Sync this computer" turns sync on with the usual choices (everything,
- * API keys included); "Don't sync" hides it for good. Either answer is
- * remembered, so the notice appears at most until the user answers it.
+ * "Sync this computer" turns sync on with the usual choices; API keys only
+ * if the user ticks the box, which says where they would be stored (the
+ * same choice as Settings > Sync). "Don't sync" hides it for good. Either
+ * answer is remembered, so the notice appears at most until the user
+ * answers it.
  */
 import { appLogger } from "../../core/logging";
 import {
@@ -74,6 +76,20 @@ function buildNotice(doc: Document, name: string): HTMLElement {
       "Chats, skills, memory and settings from your other computer are in your Zotero library. Sync this computer too?",
     ),
   );
+  const keys = make(doc, "div", "llm-sync-join-notice-keys");
+  const keysLabel = make(doc, "label");
+  const keysBox = make(doc, "input");
+  keysBox.type = "checkbox";
+  keysLabel.append(keysBox, doc.createTextNode(t("Also sync API keys")));
+  keys.append(
+    keysLabel,
+    make(
+      doc,
+      "span",
+      "llm-sync-join-notice-hint",
+      t("Stored in your Zotero storage or WebDAV, next to your PDFs."),
+    ),
+  );
   const actions = make(doc, "div", "llm-sync-join-notice-actions");
   const yes = make(doc, "button", "", t("Sync this computer"));
   yes.type = "button";
@@ -84,12 +100,19 @@ function buildNotice(doc: Document, name: string): HTMLElement {
     markJoinNoticeAnswered();
     yes.disabled = true;
     no.disabled = true;
-    void turnSyncOn({ data: true, mineru: true, apiKeys: true })
+    keysBox.disabled = true;
+    const apiKeys = keysBox.checked;
+    void turnSyncOn({ data: true, mineru: true, apiKeys })
       .catch((err) => appLogger.error("LLM sync: turning on failed", err))
       .finally(() => {
-        text.textContent = t(
-          "Sync is on. You can change what syncs in the Sync settings.",
-        );
+        keys.remove();
+        text.textContent = [
+          t("Sync is on."),
+          apiKeys
+            ? t("API keys sync too.")
+            : t("API keys stay on this computer."),
+          t("You can change what syncs in the Sync settings."),
+        ].join(" ");
         const open = make(doc, "button", "", t("Open sync settings"));
         open.type = "button";
         open.addEventListener("click", () =>
@@ -103,7 +126,7 @@ function buildNotice(doc: Document, name: string): HTMLElement {
     notice.remove();
   });
   actions.append(yes, no);
-  notice.append(title, text, actions);
+  notice.append(title, text, keys, actions);
   return notice;
 }
 

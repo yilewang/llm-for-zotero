@@ -149,6 +149,7 @@ declare namespace _ZoteroTypes {
       "syncComputerName": string;
       "syncOwnFile": string;
       "syncOwnFilesFile": string;
+      "syncPictures": string;
       "syncPeers": string;
       "syncPrefChangeTimes": string;
       "syncProviderOrderReceived": string;

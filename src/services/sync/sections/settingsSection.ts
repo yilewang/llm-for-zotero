@@ -34,7 +34,11 @@ import {
   prefKey,
 } from "../../../utils/pluginPrefs";
 import { PREF_SYNC_CLASSES } from "../prefClassification";
-import { prefChangedAt, recordUserDeletion } from "../syncEngine";
+import {
+  isSyncApiKeysEnabled,
+  prefChangedAt,
+  recordUserDeletion,
+} from "../syncEngine";
 import type {
   LocalSyncItem,
   LocalSyncSnapshot,
@@ -125,6 +129,32 @@ function isLocalAddress(apiBase: string): boolean {
   } catch {
     return true;
   }
+}
+
+/** Where a provider's requests go: its scheme, host and port. */
+function addressOrigin(apiBase: string): string {
+  const text = apiBase.trim();
+  try {
+    return new URL(text).origin.toLowerCase();
+  } catch {
+    return text.toLowerCase();
+  }
+}
+
+/**
+ * Whether this computer's own key may stay with an entry another computer
+ * changed: only while its requests still go to the same place, the same
+ * way. A key the user keeps on this computer is never sent to an address
+ * chosen elsewhere.
+ */
+function keyStaysWith(
+  local: ModelProviderGroup,
+  incoming: ModelProviderGroup,
+): boolean {
+  return (
+    local.authMode === incoming.authMode &&
+    addressOrigin(local.apiBase || "") === addressOrigin(incoming.apiBase || "")
+  );
 }
 
 /** A provider entry that belongs to this computer only. */
@@ -319,8 +349,14 @@ export const settingsSyncSection: SyncSection = {
         if (change.kind === "delete") {
           if (index >= 0) list.splice(index, 1);
         } else {
-          // The key stays this computer's until a key record says otherwise.
-          const localKey = index >= 0 ? list[index].apiKey : undefined;
+          // The key stays this computer's until a key record says otherwise,
+          // and while keys stay here, only for the same address.
+          const local = index >= 0 ? list[index] : undefined;
+          const keyStays =
+            local !== undefined &&
+            (isSyncApiKeysEnabled() ||
+              keyStaysWith(local, change.data as ModelProviderGroup));
+          const localKey = keyStays ? local.apiKey : undefined;
           const incoming = {
             ...(change.data as Record<string, unknown>),
             ...(localKey !== undefined ? { apiKey: localKey } : {}),

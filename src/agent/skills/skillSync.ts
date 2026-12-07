@@ -437,11 +437,13 @@ export const skillsSyncSection: SyncSection = {
         }
         const info = await io.stat(skillFile);
         const read = await readFolderFiles(child);
-        if (hasCaseClash(Object.keys(read.files))) {
-          // Kept here only: another computer could not hold it whole.
+        // Kept here only when another computer would refuse it (file
+        // names differing only in case, a name with ":"): sent, it would
+        // mark this computer's whole file damaged there.
+        if (!skillsSyncSection.isValidData(name, { files: read.files })) {
           present.add(name);
           appLogger.warn(
-            `LLM sync: skill folder ${name} has file names differing only in case; not synced`,
+            `LLM sync: skill folder ${name} has file names another computer cannot hold; not synced`,
           );
           continue;
         }

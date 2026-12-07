@@ -35,11 +35,11 @@ import type {
 } from "../../core/conversations/pendingDeletionStore";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import type { Message } from "./types";
+import { findTurnPairByTimestamps } from "./turnMessageUtils";
 import {
-  collectAttachmentHashesFromMessages,
-  findTurnPairByTimestamps,
-} from "./turnMessageUtils";
-import { removeConversationAttachmentFiles } from "../../services/attachmentStorage";
+  messageFileHashes,
+  removeConversationAttachmentFiles,
+} from "../../services/attachmentStorage";
 import { recordChatDeletion } from "../../services/sync/sections/chatSection";
 import {
   buildClaudeScope,
@@ -1387,6 +1387,7 @@ export async function finalizeQueuedTurnDeletion(
       // failed transaction rolls the purge back with it.
       await withAgentTurnPurge(entry.conversationKey, (onBeforeCommit) =>
         conversationRepository.deleteTurnMessages({
+          reason: "user",
           system: entry.system,
           conversationKey: entry.conversationKey,
           userTimestamp: entry.userTimestamp,
@@ -1452,7 +1453,7 @@ export async function finalizeQueuedTurnDeletion(
       await replaceOwnerAttachmentRefs(
         "conversation",
         entry.conversationKey,
-        collectAttachmentHashesFromMessages(remaining),
+        messageFileHashes(remaining),
       );
     } catch (err) {
       // Attachment ownership is part of the turn deletion boundary.  A failed

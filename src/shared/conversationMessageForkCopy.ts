@@ -1,15 +1,13 @@
 declare const Zotero: any;
 
-import {
-  storedMessageDisplayOrderSql,
-  storedMessageRoleOrderSql,
-} from "./conversationMessageSql";
+import { storedMessageDisplayOrderSql } from "./conversationMessageSql";
 import {
   areConversationWritesFrozen,
   getConversationWriteGeneration,
   isConversationWriteGenerationCurrent,
 } from "./conversationWriteFence";
 import { positiveIntOrZero } from "../core/values";
+import { newMessageSyncId } from "./conversationStore/messageSyncFields";
 
 export type ForkConversationMessagesResult = {
   copiedMessageCount: number;
@@ -98,25 +96,20 @@ export async function copyConversationMessagesThroughAssistantAnchor(
   const anchorTimestamp = positiveIntOrZero(anchorRow?.timestamp);
   if (!anchorId || !anchorTimestamp) return emptyResult;
 
-  const roleOrderSql = storedMessageRoleOrderSql("role");
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT ${config.copyColumns.join(", ")}
+  // Everything up to the anchor in the order the chat shows (the order key,
+  // not the visible timestamp: a retried answer keeps its place before a
+  // later turn another computer added).
+  const ordered = (await Zotero.DB.queryAsync(
+    `SELECT id AS fork_row_id, ${config.copyColumns.join(", ")}
      FROM ${config.tableName}
      WHERE ${sourceSelector.whereSql}
-       AND (
-         timestamp < ?
-         OR (timestamp = ? AND ${roleOrderSql} < 1)
-         OR (timestamp = ? AND ${roleOrderSql} = 1 AND id <= ?)
-       )
      ORDER BY ${storedMessageDisplayOrderSql()}`,
-    [
-      ...sourceSelector.params,
-      anchorTimestamp,
-      anchorTimestamp,
-      anchorTimestamp,
-      anchorId,
-    ],
-  )) as MessageCopyRow[] | undefined;
+    sourceSelector.params,
+  )) as Array<MessageCopyRow & { fork_row_id?: unknown }> | undefined;
+  const anchorIndex = (ordered || []).findIndex(
+    (row) => positiveIntOrZero(row.fork_row_id) === anchorId,
+  );
+  const rows = anchorIndex < 0 ? [] : ordered!.slice(0, anchorIndex + 1);
   if (!rows?.length) return emptyResult;
 
   // Clear/deletion preserves the numeric key and ledger witness.  The source
@@ -136,10 +129,16 @@ export async function copyConversationMessagesThroughAssistantAnchor(
     (await config.resolveTargetInstanceID?.(targetKey)) || "";
   const timestampBase = positiveIntOrZero(params.timestampBase) || Date.now();
   const targetAnchorAssistantTimestamp = timestampBase + rows.length - 1;
+  // A copy the user makes is a new chat with a history of its own: its
+  // messages get new permanent IDs, in the copy's order.
   const insertColumns = [
     "conversation_id",
     "conversation_key",
     ...config.copyColumns,
+    "sync_id",
+    "parent_sync_id",
+    "order_at",
+    "edit_stamp",
     ...(targetInstanceID ? ["conversation_instance_id"] : []),
   ];
   const placeholders = insertColumns.map(() => "?").join(", ");
@@ -156,7 +155,9 @@ export async function copyConversationMessagesThroughAssistantAnchor(
       instanceID: params.sourceInstanceID,
       conversationID: params.sourceConversationID,
     });
+    let parentSyncId: string | null = null;
     for (const [index, row] of rows.entries()) {
+      const syncId = newMessageSyncId();
       await Zotero.DB.queryAsync(
         `INSERT INTO ${config.tableName}
           (${insertColumns.join(", ")})
@@ -167,9 +168,14 @@ export async function copyConversationMessagesThroughAssistantAnchor(
           ...config.copyColumns.map((column) =>
             column === "timestamp" ? timestampBase + index : row[column],
           ),
+          syncId,
+          parentSyncId,
+          timestampBase + index,
+          timestampBase + index,
           ...(targetInstanceID ? [targetInstanceID] : []),
         ],
       );
+      parentSyncId = syncId;
     }
     await config.afterCopy?.(targetKey, targetAnchorAssistantTimestamp);
     await config.refreshCatalogSummary(targetKey);

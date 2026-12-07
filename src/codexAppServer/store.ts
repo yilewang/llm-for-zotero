@@ -27,6 +27,7 @@ import {
   normalizeConversationKey,
 } from "../shared/conversationStore/keyNormalization";
 import { logConversationStoreWarning } from "../shared/conversationStore/diagnostics";
+import { MESSAGE_SYNC_COLUMNS } from "../shared/conversationStore/messageSyncFields";
 import { clearPersistedAgentConversationRowsInTransaction } from "../modules/contextPanel/agentConversationCleanup";
 import {
   createRuntimeConversationStore,
@@ -228,10 +229,15 @@ const CONVERSATION_TRANSFER_COLUMNS = [
   "effort",
 ] as const;
 
-/** The message columns a misrouted row moves with: its key, then the copy set. */
+/**
+ * The message columns a misrouted row moves with: its key, the copy set, and
+ * its sync fields, so a moved message stays the same message on every
+ * computer (a fork copy gets new ones instead).
+ */
 const MESSAGE_TRANSFER_COLUMNS = [
   "conversation_key",
   ...CODEX_MESSAGE_COPY_COLUMNS,
+  ...MESSAGE_SYNC_COLUMNS.map(([name]) => name),
 ] as const;
 
 function transferColumnSql(columns: readonly string[]): string {
@@ -365,10 +371,17 @@ async function moveMessageRowsIfSafe(conversationKey: number): Promise<void> {
     );
     return;
   }
+  const sourceColumns = (await Zotero.DB.queryAsync(
+    `PRAGMA table_info(${CLAUDE_MESSAGES_TABLE})`,
+  )) as Array<{ name?: unknown }> | undefined;
   const columns = transferColumnSql(MESSAGE_TRANSFER_COLUMNS);
+  const selectColumns = transferSelectColumnSql(
+    MESSAGE_TRANSFER_COLUMNS,
+    sourceColumns,
+  );
   await Zotero.DB.queryAsync(
     `INSERT INTO ${CODEX_MESSAGES_TABLE} (${columns})
-     SELECT ${columns}
+     SELECT ${selectColumns}
      FROM ${CLAUDE_MESSAGES_TABLE}
      WHERE conversation_key = ?`,
     [conversationKey],
@@ -469,10 +482,10 @@ export async function appendCodexMessage(
   return store.appendMessage(...args);
 }
 
-export async function clearCodexConversation(
-  ...args: Parameters<typeof store.clearConversation>
+export async function writeCodexSyncedMessages(
+  ...args: Parameters<typeof store.writeSyncedMessages>
 ) {
-  return store.clearConversation(...args);
+  return store.writeSyncedMessages(...args);
 }
 
 export async function forkCodexConversationMessages(
@@ -605,6 +618,12 @@ export async function setCodexConversationTitle(
   ...args: Parameters<typeof store.setConversationTitle>
 ) {
   return store.setConversationTitle(...args);
+}
+
+export async function getCodexConversationTitleAt(
+  ...args: Parameters<typeof store.getTitleAt>
+) {
+  return store.getTitleAt(...args);
 }
 
 export async function deleteCodexConversation(

@@ -2038,7 +2038,7 @@ const zhCN: Record<string, string> = {
     "已生成新 Token。请为每个应用重新复制设置。",
   // Multi-device sync
   Sync: "同步",
-  "{title} (continued on {computer})": "{title}（在 {computer} 上继续）",
+  "{title} (branch)": "{title}（分支）",
   "just now": "刚刚",
   "1 minute ago": "1 分钟前",
   "minutes ago": "分钟前",
@@ -2144,11 +2144,23 @@ const zhCN: Record<string, string> = {
     "你另一台电脑上的对话、技能、记忆和设置已在你的 Zotero 文库中。本机也要同步吗？",
   "Sync this computer": "同步本机",
   "Don't sync": "不同步",
+  "Also sync API keys": "同时同步 API 密钥",
+  "Stored in your Zotero storage or WebDAV, next to your PDFs.":
+    "保存在你的 Zotero 存储或 WebDAV 中，与 PDF 放在一起。",
+  "Sync is on.": "同步已开启。",
+  "API keys sync too.": "API 密钥也会同步。",
+  "API keys stay on this computer.": "API 密钥只保留在本机。",
+  "You can change what syncs in the Sync settings.":
+    "你可以在同步设置中更改同步的内容。",
   "Sync is on. You can change what syncs in the Sync settings.":
     "同步已开启。你可以在同步设置中更改同步内容。",
   "Open sync settings": "打开同步设置",
   From: "来自",
   "another computer": "另一台电脑",
+  "Deleted on {computer}, but it was continued afterwards.":
+    "已在{computer}上删除，但之后又继续了这个对话。",
+  "this computer": "本机",
+  Keep: "保留",
 };
 
 // ── Runtime state ────────────────────────────────────────────────────────────
