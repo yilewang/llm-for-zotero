@@ -22,3 +22,15 @@ export async function readConversationAnswerFigures(
   );
   return indexAnswerFigures(collectAnswerFigures(events));
 }
+
+/** The figures one recorded run returned. */
+export async function readRunAnswerFigures(
+  runId: string | undefined,
+): Promise<AnswerFigureIndex> {
+  if (!runId) return new Map();
+  const events = await listAgentRunEventsForRuns(
+    [runId],
+    ["tool_result", "codex_tool_activity"],
+  );
+  return indexAnswerFigures(collectAnswerFigures(events));
+}

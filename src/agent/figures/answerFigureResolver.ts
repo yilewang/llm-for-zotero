@@ -7,7 +7,11 @@ import {
   readPdfFigureCropCacheFromDir,
 } from "../../services/pdf/pdfFigureCropCache";
 import { getMineruItemDir } from "../../services/mineru/mineruCache";
-import { sha256Bytes } from "../store/journalRecoveryBlobStore";
+import { hashTextInWorker } from "../../services/sync/syncWorkerClient";
+import {
+  contentHashOfFile,
+  forgetFileContentHashesForTests,
+} from "../../utils/fileContentHash";
 import { cropPdfFigureRegion } from "../services/pdfPageService";
 import type {
   AnswerFigure,
@@ -21,19 +25,20 @@ import type {
  * answer's recipe names the figure, its page region, and both the crop and
  * the source PDF by content. In order:
  *
- * 1. a crop already on this computer with the same content: one this
- *    resolver cut before, or one in the paper's figure index (a MinerU
- *    package synced from the other computer, or this computer's own
- *    extraction) with the same label and page;
+ * 1. a crop on this computer with the same content: in the paper's figure
+ *    index (a MinerU package synced from the other computer, or this
+ *    computer's own extraction) under the same label and page;
  * 2. else, when this computer's PDF has the same content as the one the
- *    figure was cut from, that one region is cut from it (pdftoppm, a
- *    separate program; no figure search, no AI, nothing uploaded);
+ *    figure was cut from, that one region is cut from it with the plugin's
+ *    PDF tools (no figure search, no AI, nothing uploaded) and kept;
  * 3. else the caption stays, with the reason.
  *
  * One figure is worked on at a time in the whole app; asking for one that
- * is already being worked on waits for the same result. Results are
- * remembered for the session. A figure waiting for its PDF is looked at
- * again while an answer still shows it.
+ * is already being worked on waits for the same result. Files are read and
+ * hashed off the main thread. A figure that could not be shown is looked at
+ * again when an answer asks for it after a while (its PDF may have arrived
+ * or changed), and, while an answer shows it, every so often. Listeners are
+ * told only when a figure's state changed.
  */
 
 type Settled =
@@ -47,10 +52,14 @@ type Entry = {
   seenAt: number;
 };
 
-/** How long a figure waits before its PDF is looked for again. */
-const PDF_RECHECK_MS = 30_000;
-/** A figure no answer asked for in this long is no longer rechecked. */
+/** How long a figure that could not be shown waits before a new look. */
+const RECHECK_MS = 30_000;
+/** A figure no answer asked for in this long is not looked at by the timer. */
 const STILL_SHOWN_MS = 5 * 60_000;
+/** Figures remembered; the least recently asked for go first. */
+const MAX_ENTRIES = 500;
+/** Cut figures kept on disk; the oldest go first. */
+const MAX_RENDERED_FILES = 300;
 
 let cutRegion: typeof cropPdfFigureRegion = cropPdfFigureRegion;
 
@@ -60,21 +69,18 @@ let working = false;
 let recheckTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 
-/** Same PDF file, same content: hashed once per file version. */
-const pdfHashes = new Map<string, Promise<string>>();
-/** Same crop file, same content. */
-const cropHashes = new Map<string, Promise<string>>();
-
 function entryKey(recipe: AnswerFigureRecipe): string {
-  return [
+  return JSON.stringify([
     recipe.figureId,
     recipe.cropHash || "",
     recipe.sourceHash || "",
     recipe.paper?.contextItemId || 0,
-  ].join("|");
+    recipe.pageIndex ?? null,
+    recipe.crop || null,
+  ]);
 }
 
-/** Called after any figure settles, so the chats showing it redraw. */
+/** Called after a figure's state changed, so the chats showing it redraw. */
 export function onAnswerFigureResolved(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -129,13 +135,30 @@ export function resolveAnswerFigureRecipe(
 ): AnswerFigure {
   const key = entryKey(recipe);
   let entry = entries.get(key);
+  const now = Date.now();
+  let look = false;
   if (!entry) {
-    entry = { recipe, seenAt: Date.now() };
-    entries.set(key, entry);
-    enqueue(key);
+    entry = { recipe, seenAt: now };
+    look = true;
   } else {
-    entry.seenAt = Date.now();
+    entries.delete(key);
+    entry.seenAt = now;
+    const settled = entry.settled;
+    look = Boolean(
+      settled &&
+      settled.state !== "ready" &&
+      now - settled.checkedAt >= RECHECK_MS,
+    );
   }
+  // Most recently asked for last, so the oldest is first to go; a figure
+  // an answer still shows is kept, or showing many would never settle.
+  entries.set(key, entry);
+  while (entries.size > MAX_ENTRIES) {
+    const [oldest, first] = entries.entries().next().value as [string, Entry];
+    if (now - first.seenAt < STILL_SHOWN_MS) break;
+    entries.delete(oldest);
+  }
+  if (look) enqueue(key);
   return figureFrom(recipe, entry.settled);
 }
 
@@ -144,30 +167,37 @@ function enqueue(key: string): void {
   void drain();
 }
 
+function sameState(a: Settled | undefined, b: Settled): boolean {
+  if (!a || a.state !== b.state) return false;
+  return a.state !== "ready" || a.path === (b as { path: string }).path;
+}
+
 async function drain(): Promise<void> {
   if (working) return;
   working = true;
-  let settledAny = false;
   try {
     for (let key = queue.shift(); key; key = queue.shift()) {
       const entry = entries.get(key);
       if (!entry) continue;
+      let settled: Settled;
       try {
-        entry.settled = await settle(entry.recipe);
+        settled = await settle(entry.recipe);
       } catch (err) {
         appLogger.warn("LLM: could not show an answer figure", err);
-        entry.settled = { state: "notFound", checkedAt: Date.now() };
+        settled = { state: "notFound", checkedAt: Date.now() };
       }
-      settledAny = true;
+      const changed = !sameState(entry.settled, settled);
+      entry.settled = settled;
+      // Each change is shown as soon as it is known, not after the queue.
+      if (changed) notify();
     }
   } finally {
     working = false;
   }
-  if (settledAny) notify();
   scheduleRecheck();
 }
 
-/** Figures waiting for their PDF are looked at again while still shown. */
+/** Figures that could not be shown are looked at again while still shown. */
 function scheduleRecheck(): void {
   if (recheckTimer) return;
   const waiting = () =>
@@ -182,13 +212,13 @@ function scheduleRecheck(): void {
     for (const [key, entry] of waiting()) {
       if (
         entry.settled?.state === "needsPdf" &&
-        Date.now() - entry.settled.checkedAt >= PDF_RECHECK_MS
+        Date.now() - entry.settled.checkedAt >= RECHECK_MS
       ) {
         enqueue(key);
       }
     }
     scheduleRecheck();
-  }, PDF_RECHECK_MS);
+  }, RECHECK_MS);
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -199,47 +229,22 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-async function contentHashOfFile(
-  path: string,
-  memo: Map<string, Promise<string>>,
-): Promise<string> {
-  let stat: { size?: number; lastModified?: number };
-  try {
-    stat = (await IOUtils.stat(path)) as {
-      size?: number;
-      lastModified?: number;
-    };
-  } catch {
-    return "";
-  }
-  const version = `${path}|${stat.size || 0}|${stat.lastModified || 0}`;
-  let hash = memo.get(version);
-  if (!hash) {
-    hash = IOUtils.read(path).then(
-      async (bytes) => `sha256:${await sha256Bytes(bytes)}`,
-    );
-    memo.set(version, hash);
-    hash.catch(() => memo.delete(version));
-  }
-  return hash;
-}
-
 function sameLabel(a: string, b: string): boolean {
   const norm = (value: string) =>
     value.replace(/\s+/g, " ").trim().toLowerCase();
   return norm(a) === norm(b);
 }
 
-/** A crop of this figure already on this computer with the same content. */
-async function findLocalCrop(
+/**
+ * A crop of this figure in the paper's figure index on this computer with
+ * the same content.
+ */
+async function findIndexedCrop(
   recipe: AnswerFigureRecipe,
   attachmentId: number,
 ): Promise<string> {
   const cropHash = recipe.cropHash;
-  if (!cropHash) return "";
-  const rendered = renderedCropPath(cropHash);
-  if (await fileExists(rendered)) return rendered;
-  if (!(attachmentId > 0)) return "";
+  if (!cropHash || !(attachmentId > 0)) return "";
   const folders = [getMineruItemDir(attachmentId)];
   try {
     folders.push(
@@ -258,8 +263,7 @@ async function findLocalCrop(
       ) {
         continue;
       }
-      if (!(await fileExists(entry.cropPath))) continue;
-      if ((await contentHashOfFile(entry.cropPath, cropHashes)) === cropHash) {
+      if ((await contentHashOfFile(entry.cropPath)) === cropHash) {
         return entry.cropPath;
       }
     }
@@ -267,29 +271,83 @@ async function findLocalCrop(
   return "";
 }
 
-/** Where a figure cut by this resolver is kept: named by the crop's hash. */
-function renderedCropPath(cropHash: string): string {
+/**
+ * Where a figure cut by this resolver is kept: named by what it was cut
+ * from (the PDF's content, the page and the region), so a file is only
+ * ever reused for the same cut.
+ */
+async function renderedCropPath(recipe: AnswerFigureRecipe): Promise<string> {
+  const inputs = JSON.stringify([
+    recipe.sourceHash,
+    recipe.pageIndex ?? 0,
+    recipe.crop,
+  ]);
   return joinLocalPath(
     getAnswerFigureRenderDir(),
-    `${cropHash.replace(/^sha256:/, "")}.png`,
+    `${await hashTextInWorker(inputs)}.png`,
   );
+}
+
+/** Keeps the newest cut figures only. */
+async function pruneRenderedCrops(): Promise<void> {
+  const dir = getAnswerFigureRenderDir();
+  let children: string[];
+  try {
+    children = (await IOUtils.getChildren(dir)).filter((path) =>
+      path.endsWith(".png"),
+    );
+  } catch {
+    return;
+  }
+  if (children.length <= MAX_RENDERED_FILES) return;
+  const dated: { path: string; at: number }[] = [];
+  for (const path of children) {
+    try {
+      const stat = (await IOUtils.stat(path)) as { lastModified?: number };
+      dated.push({ path, at: stat.lastModified || 0 });
+    } catch {
+      // Gone already.
+    }
+  }
+  dated.sort((a, b) => a.at - b.at);
+  // A figure an answer still shows keeps its file; a figure whose file
+  // goes is looked for again when an answer next asks for it.
+  const now = Date.now();
+  const shown = new Set<string>();
+  for (const entry of entries.values())
+    if (entry.settled?.state === "ready" && now - entry.seenAt < STILL_SHOWN_MS)
+      shown.add(entry.settled.path);
+  const gone = new Set<string>();
+  let extra = dated.length - MAX_RENDERED_FILES;
+  for (const { path } of dated) {
+    if (extra <= 0) break;
+    if (shown.has(path)) continue;
+    await IOUtils.remove(path, { ignoreAbsent: true }).catch(() => undefined);
+    gone.add(path);
+    extra--;
+  }
+  for (const [key, entry] of entries)
+    if (entry.settled?.state === "ready" && gone.has(entry.settled.path))
+      entries.delete(key);
 }
 
 async function settle(recipe: AnswerFigureRecipe): Promise<Settled> {
   const now = Date.now();
   const attachmentId = Math.floor(Number(recipe.paper?.contextItemId)) || 0;
-  const local = await findLocalCrop(recipe, attachmentId);
-  if (local) return { state: "ready", path: local };
-  if (!recipe.sourceHash || !recipe.crop || !recipe.cropHash) {
+  const indexed = await findIndexedCrop(recipe, attachmentId);
+  if (indexed) return { state: "ready", path: indexed };
+  if (!recipe.sourceHash || !recipe.crop) {
     return { state: "notFound", checkedAt: now };
   }
+  const rendered = await renderedCropPath(recipe);
+  if (await fileExists(rendered)) return { state: "ready", path: rendered };
   const attachment = attachmentId > 0 ? Zotero.Items.get(attachmentId) : null;
   if (!attachment) return { state: "notFound", checkedAt: now };
   const pdfPath = await attachment.getFilePathAsync?.();
   if (!pdfPath || !(await fileExists(pdfPath))) {
     return { state: "needsPdf", checkedAt: now };
   }
-  if ((await contentHashOfFile(pdfPath, pdfHashes)) !== recipe.sourceHash) {
+  if ((await contentHashOfFile(pdfPath)) !== recipe.sourceHash) {
     return { state: "notFound", checkedAt: now };
   }
   const crop = await cutRegion({
@@ -298,13 +356,13 @@ async function settle(recipe: AnswerFigureRecipe): Promise<Settled> {
     crop: recipe.crop,
   });
   if (!crop?.bytes?.length) return { state: "notFound", checkedAt: now };
-  const path = renderedCropPath(recipe.cropHash);
   await IOUtils.makeDirectory(getAnswerFigureRenderDir(), {
     ignoreExisting: true,
     createAncestors: true,
   });
-  await IOUtils.write(path, crop.bytes, { tmpPath: `${path}.tmp` });
-  return { state: "ready", path };
+  await IOUtils.write(rendered, crop.bytes, { tmpPath: `${rendered}.tmp` });
+  await pruneRenderedCrops();
+  return { state: "ready", path: rendered };
 }
 
 /**
@@ -317,18 +375,18 @@ export function resetAnswerFigureResolverForTests(
   cutRegion = cutter || cropPdfFigureRegion;
   entries.clear();
   queue.length = 0;
-  pdfHashes.clear();
-  cropHashes.clear();
+  forgetFileContentHashesForTests();
   if (recheckTimer) clearTimeout(recheckTimer);
   recheckTimer = null;
 }
 
 /**
  * The figures one message can place: the conversation's own (the runs this
- * computer has traces of), with the message's recipes taking precedence
- * where they name a different crop. Figure IDs are minted from this
- * computer's item numbers, so another computer's ID can match a figure of a
- * different paper here; the recipe's content hash tells them apart.
+ * computer has traces of), except where the message recorded a recipe. A
+ * recipe is the answer's own record and wins unless the local figure is the
+ * same crop of the same paper. Figure IDs are minted from this computer's
+ * item numbers, so another computer's ID can match a figure of a different
+ * paper here.
  */
 export function answerFiguresForMessage(
   message: { figureRecipes?: readonly AnswerFigureRecipe[] } | null | undefined,
@@ -339,12 +397,14 @@ export function answerFiguresForMessage(
   const figures = new Map(conversation);
   for (const recipe of recipes) {
     const local = conversation.get(recipe.figureId);
+    const samePaper =
+      Number(local?.paperContext?.contextItemId) ===
+      Number(recipe.paper?.contextItemId);
     const sameCrop =
       local &&
       !local.unresolved &&
-      (!recipe.cropHash ||
-        !local.cropHash ||
-        local.cropHash === recipe.cropHash);
+      samePaper &&
+      (!recipe.cropHash || local.cropHash === recipe.cropHash);
     if (!sameCrop) {
       figures.set(recipe.figureId, resolveAnswerFigureRecipe(recipe));
     }

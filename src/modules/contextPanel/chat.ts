@@ -444,8 +444,14 @@ import {
   answerFiguresForMessage,
   onAnswerFigureResolved,
 } from "../../agent/figures/answerFigureResolver";
-import { readConversationAnswerFigures } from "../../agent/figures/conversationAnswerFigures";
-import type { AnswerFigureRecipe } from "../../shared/answerFigureRecipes";
+import {
+  readConversationAnswerFigures,
+  readRunAnswerFigures,
+} from "../../agent/figures/conversationAnswerFigures";
+import {
+  normalizeAnswerFigureRecipes,
+  type AnswerFigureRecipe,
+} from "../../shared/answerFigureRecipes";
 import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
@@ -2018,16 +2024,29 @@ export function refreshActiveConversationPanels(
 // A figure an answer recorded on another computer is found in the
 // background (answerFigureResolver.ts); the answers that place recorded
 // figures are updated in place, and only those whose figures changed redraw.
-onAnswerFigureResolved(() => {
+onAnswerFigureResolved(() => redrawAnswersWithRecordedFigures());
+
+/**
+ * Redraws, in every open panel (or only the panels of one conversation),
+ * the answers that place recorded figures (or only the one given).
+ */
+function redrawAnswersWithRecordedFigures(only?: {
+  conversationKey: number;
+  message: Message;
+}): void {
   for (const [body, getItem] of activeContextPanels) {
     if (!isLivePanelBody(body)) continue;
     const item = getItem();
     if (!item) continue;
+    const conversationKey = getConversationKey(item);
+    if (only && only.conversationKey !== conversationKey) continue;
     const messages = new Set(
-      (chatHistory.get(getConversationKey(item)) || []).filter(
-        (message) =>
-          message.role === "assistant" && message.figureRecipes?.length,
-      ),
+      only
+        ? [only.message]
+        : (chatHistory.get(conversationKey) || []).filter(
+            (message) =>
+              message.role === "assistant" && message.figureRecipes?.length,
+          ),
     );
     if (messages.size) {
       refreshConversationPanels(body, item, {
@@ -2035,7 +2054,7 @@ onAnswerFigureResolved(() => {
       });
     }
   }
-});
+}
 
 // Saved model providers changed (Settings). Each open panel syncs its model
 // controls; chats rebuild only when the runtime model entries they render
@@ -2543,29 +2562,79 @@ async function withAnswerFigureRecipes<
   T extends {
     role?: string;
     text?: string;
+    timestamp?: number;
+    agentRunId?: string;
     figureRecipes?: AnswerFigureRecipe[];
   },
 >(conversationKey: number, message: T): Promise<T> {
-  const text = message.text || "";
-  if (!text.includes("[[figure:")) return message;
   if (message.role && message.role !== "assistant") return message;
+  const text = message.text || "";
   const history = chatHistory.get(conversationKey) || [];
-  let figures = getConversationAnswerFigures(history);
-  if (answerFigureTokenIds(text).some((id) => !figures.has(id))) {
-    try {
-      const recorded = await readConversationAnswerFigures(conversationKey);
-      if (recorded.size) figures = new Map([...recorded, ...figures]);
-    } catch (err) {
-      appLogger.warn("LLM: Failed to read the conversation's figures", err);
+  // The shown message is the same answer as the row: it keeps the recipes
+  // the row records, so what this computer copies, saves, and records next
+  // agrees with what the other computers read. Its run decides first.
+  const assistants = history.filter((entry) => entry.role === "assistant");
+  const shown =
+    (message.agentRunId &&
+      assistants.find((entry) => entry.agentRunId === message.agentRunId)) ||
+    (Number.isFinite(message.timestamp)
+      ? [...assistants]
+          .reverse()
+          .find((entry) => entry.timestamp === message.timestamp)
+      : undefined);
+  let figureRecipes: AnswerFigureRecipe[] | undefined;
+  if (text.includes("[[figure:")) {
+    const ids = answerFigureTokenIds(text);
+    let run = shown
+      ? answerFiguresOfRun(shown)
+      : (new Map() as AnswerFigureIndex);
+    const runId = message.agentRunId || shown?.agentRunId;
+    if (runId && ids.some((id) => !run.has(id))) {
+      try {
+        const recorded = await readRunAnswerFigures(runId);
+        if (recorded.size) run = new Map([...recorded, ...run]);
+      } catch (err) {
+        appLogger.warn("LLM: Failed to read the run's figures", err);
+      }
     }
-  }
-  const earlier = new Map<string, AnswerFigureRecipe>();
-  for (const entry of [...history, message]) {
-    for (const recipe of entry.figureRecipes || [])
+    let conversation = getConversationAnswerFigures(history);
+    if (ids.some((id) => !run.has(id) && !conversation.has(id))) {
+      try {
+        const recorded = await readConversationAnswerFigures(conversationKey);
+        if (recorded.size)
+          conversation = new Map([...recorded, ...conversation]);
+      } catch (err) {
+        appLogger.warn("LLM: Failed to read the conversation's figures", err);
+      }
+    }
+    // After the run: the answer's own recipes (a continued answer keeps the
+    // figures it already placed), then those of the messages before it.
+    const before = shown ? history.slice(0, history.indexOf(shown)) : history;
+    const earlier = new Map<string, AnswerFigureRecipe>();
+    for (const entry of before)
+      for (const recipe of entry.figureRecipes || [])
+        earlier.set(recipe.figureId, recipe);
+    for (const recipe of [
+      ...(shown?.figureRecipes || []),
+      ...(message.figureRecipes || []),
+    ])
       earlier.set(recipe.figureId, recipe);
+    const found = normalizeAnswerFigureRecipes(
+      answerFigureRecipesForText(text, { run, earlier, conversation }),
+    );
+    figureRecipes = found.length ? found : undefined;
   }
-  const figureRecipes = answerFigureRecipesForText(text, figures, earlier);
-  return figureRecipes ? { ...message, figureRecipes } : message;
+  if (
+    shown &&
+    JSON.stringify(shown.figureRecipes || null) !==
+      JSON.stringify(figureRecipes || null)
+  ) {
+    shown.figureRecipes = figureRecipes;
+    // An answer drawn before its recipes were known is drawn again.
+    redrawAnswersWithRecordedFigures({ conversationKey, message: shown });
+  }
+  const { figureRecipes: _previous, ...rest } = message;
+  return (figureRecipes ? { ...rest, figureRecipes } : rest) as T;
 }
 
 /**
@@ -3498,30 +3567,37 @@ const runAnswerFigureCache = new WeakMap<
 >();
 
 /**
+ * The figures one agent run returned (none for any other message). A run's
+ * live events stand in until the run is cached, as for the trace.
+ */
+function answerFiguresOfRun(message: Message): AnswerFigureIndex {
+  if (message.role !== "assistant" || message.runMode !== "agent")
+    return new Map();
+  const cached = getCachedAgentRunEvents(message.agentRunId);
+  const events = cached.length ? cached : message.pendingAgentTraceEvents || [];
+  if (!events.length) return new Map();
+  let entry = runAnswerFigureCache.get(events);
+  if (!entry || entry.length !== events.length) {
+    entry = {
+      length: events.length,
+      index: indexConversationAnswerFigures([events]),
+    };
+    runAnswerFigureCache.set(events, entry);
+  }
+  return entry.index;
+}
+
+/**
  * The figures every agent run of the conversation returned, for the
- * `[[figure:ID]]` tokens its answers place. A run's live events stand in
- * until the run is cached, as for the trace.
+ * `[[figure:ID]]` tokens its answers place.
  */
 function getConversationAnswerFigures(
   history: readonly Message[],
 ): AnswerFigureIndex {
   const runs: AnswerFigureIndex[] = [];
   for (const message of history) {
-    if (message.role !== "assistant" || message.runMode !== "agent") continue;
-    const cached = getCachedAgentRunEvents(message.agentRunId);
-    const events = cached.length
-      ? cached
-      : message.pendingAgentTraceEvents || [];
-    if (!events.length) continue;
-    let entry = runAnswerFigureCache.get(events);
-    if (!entry || entry.length !== events.length) {
-      entry = {
-        length: events.length,
-        index: indexConversationAnswerFigures([events]),
-      };
-      runAnswerFigureCache.set(events, entry);
-    }
-    if (entry.index.size) runs.push(entry.index);
+    const index = answerFiguresOfRun(message);
+    if (index.size) runs.push(index);
   }
   if (runs.length === 1) return runs[0];
   const merged = new Map<string, AnswerFigure>();

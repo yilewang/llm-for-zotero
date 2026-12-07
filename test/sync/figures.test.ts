@@ -122,7 +122,13 @@ describe("sync answer figures", function () {
   async function figureAnswersOnA(
     world: World,
     source: Awaited<ReturnType<typeof paperWithPdfOnA>>,
-    options: { cropHash: string; answers?: string[]; sourceHash?: string },
+    options: {
+      cropHash: string;
+      answers?: string[];
+      sourceHash?: string;
+      /** Each answer's region's left edge (all 40 when not given). */
+      lefts?: number[];
+    },
   ) {
     const { A } = world.computers;
     const key = await A.call<number>("createGlobalChat");
@@ -140,9 +146,14 @@ describe("sync answer figures", function () {
           pageLabel: "6",
           paper: { itemId: source.paper.id, contextItemId: source.pdf.id },
           sourceHash: options.sourceHash || source.pdf.hash,
-          cropHash: options.cropHash,
+          ...(options.cropHash ? { cropHash: options.cropHash } : {}),
           crop: {
-            rect: { left: 40, top: 60, width: 300, height: 200 },
+            rect: {
+              left: options.lefts?.[index] ?? 40,
+              top: 60,
+              width: 300,
+              height: 200,
+            },
             pageSize: { width: 612, height: 792 },
             dpi: 220,
           },
@@ -202,6 +213,32 @@ describe("sync answer figures", function () {
         { state: string; hash: string; cuts: number }[]
       >("showFigures", { text: "again: [[figure:F_0fig3]]" });
       assert.deepEqual(again, first);
+    },
+  );
+
+  scenario(
+    "F4b. two answers that place one figure with different regions get each its own cut",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { B } = world.computers;
+      // Recipes without a crop hash (an extraction that could not read its
+      // crop): only the region tells them apart.
+      await figureAnswerOnA(world, {
+        cropHash: "",
+        answers: ["left: [[figure:F_0fig3]]", "right: [[figure:F_0fig3]]"],
+        lefts: [40, 300],
+      });
+      await world.settle();
+      const left = await B.call<
+        { state: string; hash: string; cuts: number }[]
+      >("showFigures", { text: "left: [[figure:F_0fig3]]", reset: true });
+      const right = await B.call<
+        { state: string; hash: string; cuts: number }[]
+      >("showFigures", { text: "right: [[figure:F_0fig3]]" });
+      assert.equal(left[0].state, "ready");
+      assert.equal(right[0].state, "ready");
+      assert.equal(right[0].cuts, 2);
+      assert.notEqual(left[0].hash, right[0].hash);
     },
   );
 
