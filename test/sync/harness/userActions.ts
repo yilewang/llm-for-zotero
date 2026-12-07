@@ -389,6 +389,24 @@ export async function addLocalCrop(args: {
   return sha256Of(bytes);
 }
 
+/**
+ * A later extraction here writes another picture over a crop that
+ * addLocalCrop added: the same file, as a new extraction names it.
+ */
+export async function overwriteLocalCrop(args: {
+  attachmentId: number;
+  seed: string;
+  newSeed: string;
+}): Promise<string> {
+  const fs = await import("node:fs");
+  const dir = getStandalonePdfFigureCropCacheDirForAttachmentId(
+    args.attachmentId,
+  );
+  const bytes = pictureBytes(args.newSeed, 2048);
+  fs.writeFileSync(`${dir}/figure_crops/${args.seed}.png`, bytes);
+  return sha256Of(bytes);
+}
+
 /** Cuts made by the stand-in for pdftoppm, since the last reset. */
 let regionCuts = 0;
 
@@ -400,6 +418,8 @@ let regionCuts = 0;
 export async function showFigures(args: {
   text: string;
   reset?: boolean;
+  /** Also waits for figures that were shown before to be checked again. */
+  settled?: boolean;
 }): Promise<{ state: string; hash: string; cuts: number }[]> {
   const fs = await import("node:fs");
   const resolver =
@@ -421,9 +441,15 @@ export async function showFigures(args: {
     }
   }
   for (let round = 0; round < 50; round++) {
-    const figures = recipes.map((recipe) =>
+    let figures = recipes.map((recipe) =>
       resolver.resolveAnswerFigureRecipe(recipe),
     );
+    if (args.settled) {
+      const index = new Map(
+        figures.map((figure, at) => [String(at), figure] as const),
+      );
+      figures = [...(await resolver.settleAnswerFigures(index)).values()];
+    }
     if (figures.every((figure) => figure.unresolved !== "finding")) {
       return Promise.all(
         figures.map(async (figure) => ({

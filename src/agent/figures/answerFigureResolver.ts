@@ -45,7 +45,18 @@ import type {
  */
 
 type Settled =
-  | { state: "ready"; path: string }
+  | {
+      state: "ready";
+      path: string;
+      /**
+       * For a crop of the paper's figure index: its size and change time
+       * when its content was checked. A new extraction writes over that
+       * file under the same name, so it is checked again when it changed
+       * (a figure this resolver cut is named by what it was cut from, and
+       * never changes).
+       */
+      stamp?: string;
+    }
   | { state: Exclude<AnswerFigureUnresolved, "finding">; checkedAt: number };
 
 type Entry = {
@@ -160,8 +171,10 @@ export function resolveAnswerFigureRecipe(
     const settled = entry.settled;
     look = Boolean(
       settled &&
-      settled.state !== "ready" &&
-      now - settled.checkedAt >= RECHECK_MS,
+      (settled.state === "ready"
+        ? // A file stat, off the main thread: see settle.
+          settled.stamp !== undefined
+        : now - settled.checkedAt >= RECHECK_MS),
     );
   }
   // Most recently asked for last, so the oldest is first to go; a figure
@@ -270,7 +283,7 @@ async function drain(): Promise<void> {
       workingKey = key;
       let settled: Settled;
       try {
-        settled = await settle(entry.recipe);
+        settled = await settle(entry.recipe, entry.settled);
       } catch (err) {
         appLogger.warn("LLM: could not show an answer figure", err);
         settled = { state: "notFound", checkedAt: Date.now() };
@@ -334,9 +347,9 @@ function sameLabel(a: string, b: string): boolean {
 async function findIndexedCrop(
   recipe: AnswerFigureRecipe,
   attachmentId: number,
-): Promise<string> {
+): Promise<{ path: string; stamp: string } | null> {
   const cropHash = recipe.cropHash;
-  if (!cropHash || !(attachmentId > 0)) return "";
+  if (!cropHash || !(attachmentId > 0)) return null;
   const folders = [getMineruItemDir(attachmentId)];
   try {
     folders.push(
@@ -355,12 +368,15 @@ async function findIndexedCrop(
       ) {
         continue;
       }
+      // Taken before the hash: a write after it changes the stamp, and the
+      // crop is checked again (settle).
+      const stamp = await fileStamp(entry.cropPath);
       if ((await contentHashOfFile(entry.cropPath)) === cropHash) {
-        return entry.cropPath;
+        return { path: entry.cropPath, stamp };
       }
     }
   }
-  return "";
+  return null;
 }
 
 /**
@@ -426,11 +442,35 @@ async function pruneRenderedCrops(justCut: string): Promise<void> {
       entries.delete(key);
 }
 
-async function settle(recipe: AnswerFigureRecipe): Promise<Settled> {
+/** A file's size and change time, or "" when it cannot be read. */
+async function fileStamp(path: string): Promise<string> {
+  try {
+    const info = (await IOUtils.stat(path)) as {
+      size?: number;
+      lastModified?: number;
+    };
+    return `${info.size ?? ""}:${info.lastModified ?? ""}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Finds the figure for a recipe. A crop of the figure index found before
+ * (`previous`) is kept while its file is unchanged; once changed, it is
+ * looked for again, hash and all.
+ */
+async function settle(
+  recipe: AnswerFigureRecipe,
+  previous?: Settled,
+): Promise<Settled> {
+  if (previous?.state === "ready" && previous.stamp) {
+    if ((await fileStamp(previous.path)) === previous.stamp) return previous;
+  }
   const now = Date.now();
   const attachmentId = Math.floor(Number(recipe.paper?.contextItemId)) || 0;
   const indexed = await findIndexedCrop(recipe, attachmentId);
-  if (indexed) return { state: "ready", path: indexed };
+  if (indexed) return { state: "ready", ...indexed };
   if (!recipe.sourceHash || !recipe.crop) {
     return { state: "notFound", checkedAt: now };
   }

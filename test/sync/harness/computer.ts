@@ -160,6 +160,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   figureRecipes: () => actions.figureRecipes(),
   addPdf: (args) => actions.addPdf(args),
   addLocalCrop: (args) => actions.addLocalCrop(args),
+  overwriteLocalCrop: (args) => actions.overwriteLocalCrop(args),
   showFigures: (args) => actions.showFigures(args),
   noteFigures: (args) => actions.noteFigures(args),
   saveFromEarlierFigures: (args) => actions.saveFromEarlierFigures(args),

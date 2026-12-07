@@ -194,6 +194,46 @@ describe("sync answer figures", function () {
   );
 
   scenario(
+    "F3b. a crop a later extraction wrote over is not shown for the old answer; the figure is cut from the PDF",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { B } = world.computers;
+      const source = await paperWithPdfOnA(world);
+      await world.settle();
+      const attachmentId = await B.call<number>("paperId", {
+        key: source.pdf.key,
+      });
+      const hash = await B.call<string>("addLocalCrop", {
+        attachmentId,
+        label: "Figure 3",
+        pageNumber: 6,
+        seed: "figure three crop",
+      });
+      await figureAnswersOnA(world, source, { cropHash: hash });
+      await world.settle();
+      assert.deepEqual(
+        await B.call("showFigures", {
+          text: "[[figure:F_0fig3]]",
+          reset: true,
+        }),
+        [{ state: "ready", hash, cuts: 0 }],
+      );
+      // A new extraction of the paper writes another picture over the file.
+      const other = await B.call<string>("overwriteLocalCrop", {
+        attachmentId,
+        seed: "figure three crop",
+        newSeed: "another figure",
+      });
+      const [shown] = await B.call<
+        { state: string; hash: string; cuts: number }[]
+      >("showFigures", { text: "[[figure:F_0fig3]]", settled: true });
+      assert.equal(shown.state, "ready");
+      assert.notEqual(shown.hash, other, "shows the picture written over it");
+      assert.equal(shown.cuts, 1, "cut from the PDF instead");
+    },
+  );
+
+  scenario(
     "F4. with the same PDF, the region is cut once for every answer that places it",
     { computers: ["A", "B"] },
     async (world) => {
