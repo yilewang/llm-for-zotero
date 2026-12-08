@@ -414,6 +414,33 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     );
     return { path, format: header.format as number };
   },
+  /**
+   * Plays another plugin version on this computer, from its start: it
+   * syncs data of `version` and notes that, as the plugin does at startup.
+   */
+  async runAsPluginVersion({ version }: { version: number }) {
+    const dataVersion =
+      await import("../../../src/services/sync/syncDataVersion");
+    dataVersion.runningSyncDataVersion.value = version;
+    await dataVersion.noteSyncDataVersion();
+  },
+  /** The columns of the chat stores' message and chat tables, by table. */
+  async chatTableColumns() {
+    const tables = ((await Zotero.DB.columnQueryAsync(
+      `SELECT name FROM sqlite_master WHERE type = 'table'
+       AND (name LIKE 'llm\\_for\\_zotero\\_%messages' ESCAPE '\\'
+         OR name LIKE 'llm\\_for\\_zotero\\_%conversations' ESCAPE '\\')
+       ORDER BY name`,
+    )) || []) as string[];
+    const columns: Record<string, string[]> = {};
+    for (const table of tables) {
+      const rows = ((await Zotero.DB.queryAsync(
+        `PRAGMA table_info(${table})`,
+      )) || []) as Array<{ name: string }>;
+      columns[table] = rows.map((row) => row.name).sort();
+    }
+    return columns;
+  },
   /** Records the library searches made, or stops and returns them. */
   async searches({ on }: { on: boolean }) {
     return recordSearches(on);

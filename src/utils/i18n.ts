@@ -2110,6 +2110,8 @@ const zhCN: Record<string, string> = {
   "Zotero is now signed in to a different Zotero account than when sync last ran, so sync is paused. Nothing has been changed.":
     "Zotero 现在登录的账户与上次同步时不同，因此同步已暂停。没有改动任何内容。",
   "Sync with this account": "使用此账户同步",
+  "This computer used a newer version of LLM for Zotero, so sync is paused. Update the plugin to keep syncing. Nothing has been changed.":
+    "这台电脑曾使用更新版本的 LLM for Zotero，因此同步已暂停。请更新插件以继续同步。没有改动任何内容。",
   "Sync did not finish.": "同步未完成。",
   "Nothing on this computer was lost. Press Sync now to try again.":
     "本机没有丢失任何内容。请点击“立即同步”重试。",

@@ -426,6 +426,7 @@ function scheduleSyncStartup(): void {
       { runtimeChoiceSyncSection, checkWishedRuntimes },
       { detachRuntimeSessionForSyncWithinWriteLock, isConversationTurnRunning },
       { reloadConversationFromStore },
+      { noteSyncDataVersion },
     ] = await Promise.all([
       import("./services/sync/syncSection"),
       import("./services/sync/syncEngine"),
@@ -438,8 +439,15 @@ function scheduleSyncStartup(): void {
       import("./modules/runtimeChoiceSync"),
       import("./modules/contextPanel/runtimeSessionReset"),
       import("./modules/contextPanel/chat"),
+      import("./services/sync/syncDataVersion"),
     ]);
     if (startupLifecycle.isStopped()) return;
+    // Whether sync is on or not: data this version writes now must never
+    // be sent on by an older version installed later. Each cycle notes it
+    // again first, so a failure here only delays it.
+    await noteSyncDataVersion().catch((err) =>
+      appLogger.warn("LLM sync: could not note the sync data version", err),
+    );
     // Skills must be seeded before they are compared with other computers'.
     await ensureStartupUserSkillsLoaded();
     migrateMineruOnlySync();

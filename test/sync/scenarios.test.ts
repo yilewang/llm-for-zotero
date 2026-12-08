@@ -1497,6 +1497,92 @@ describe("sync scenarios", function () {
   );
 
   scenario(
+    "16c. going back to an older version pauses sync there, sends nothing and loses nothing; updating again resumes it",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { A, B } = world.computers;
+      const { SYNC_DATA_VERSION } =
+        await import("../../src/services/sync/syncDataVersion");
+      await world.newChat(A, [["q0", "a0"]]);
+      await world.settle();
+      // A newer version runs on A, then this version is installed again.
+      await A.call("runAsPluginVersion", { version: SYNC_DATA_VERSION + 1 });
+      await A.call("runAsPluginVersion", { version: SYNC_DATA_VERSION });
+      const filesOfA = () =>
+        world.net
+          .serverFiles()
+          .filter((file) => file.from === "A")
+          .map((file) => [file.key, Buffer.from(file.bytes).toString("hex")]);
+      const before = filesOfA();
+      await world.newChat(A, [["while older", "kept here"]]);
+      const status = await A.cycle();
+      assert.deepEqual(
+        status,
+        { state: "paused", reason: "newer-data" },
+        "the older version did not pause",
+      );
+      await world.net.round(A);
+      assert.deepEqual(filesOfA(), before, "the older version sent A's file");
+      await world.net.round(B);
+      assert.equal(
+        await B.chatWith("while older"),
+        undefined,
+        "the older version sent a chat",
+      );
+      // Other computers sync on as usual.
+      await world.newChat(B, [["from B", "b"]]);
+      await world.net.round(B);
+      assert.notEqual((await B.cycle()).state, "paused");
+      // The newer version again: A sends and receives as before.
+      await A.call("runAsPluginVersion", { version: SYNC_DATA_VERSION + 1 });
+      assert.notEqual((await A.cycle()).state, "paused");
+      await world.settle();
+      await world.assertEverywhere("while older");
+      await world.assertEverywhere("from B");
+      await world.assertEverywhere("q0");
+    },
+  );
+
+  scenario(
+    "16d. a computer on an older version passes on message fields it does not know",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { A, B } = world.computers;
+      await world.newChat(A, [["q0", "a0"]]);
+      await world.settle();
+      // A newer version on A adds a field to the messages of a new chat.
+      await world.newChat(A, [["q1", "a1"]]);
+      await world.net.round(A);
+      await world.net.rewriteFilesOf(A, () => undefined, {
+        id: "chats",
+        edit: (records) => {
+          for (const record of records) {
+            if (record.data?.title !== "q1") continue;
+            for (const message of record.data.messages) {
+              message.fromNewerVersion = { kept: true };
+            }
+          }
+        },
+      });
+      await world.net.round(B);
+      await world.net.round(B);
+      const ownRecords = [...(await world.net.serverRecords()).entries()]
+        .filter(([key]) => key.startsWith("B/chats/"))
+        .map(([, text]) => JSON.parse(text))
+        .filter((record) => record.data?.title === "q1");
+      assert.equal(ownRecords.length, 1, "B's file has no q1 chat");
+      for (const message of ownRecords[0].data.messages) {
+        assert.deepEqual(
+          message.fromNewerVersion,
+          { kept: true },
+          "B dropped a field it does not know",
+        );
+      }
+      assert.ok(await B.chatWith("q1"), "B does not show the chat");
+    },
+  );
+
+  scenario(
     "17. a record whose check throws marks its file damaged; this computer's own sync goes on",
     { computers: ["A", "B", "C"] },
     async (world) => {
