@@ -42,6 +42,10 @@ import {
   type SyncPackageHeader,
 } from "./syncPackage";
 import {
+  newerSyncDataVersionRanHere,
+  noteSyncDataVersion,
+} from "./syncDataVersion";
+import {
   hashTextInWorker,
   hashTextPiecesInWorker,
   packSyncFileInWorker,
@@ -296,7 +300,12 @@ function setSectionLocations(locations: Record<string, string>): void {
   writePref("syncSectionLocations", JSON.stringify(locations));
 }
 
-export type SyncPauseReason = "trashed" | "account";
+/**
+ * Why sync waits: this computer's file is in the trash, Zotero is signed in
+ * to another account, or a newer plugin ran here ("newer-data", see
+ * syncDataVersion; it ends by itself once that version runs again).
+ */
+export type SyncPauseReason = "trashed" | "account" | "newer-data";
 
 function getPauseReason(): SyncPauseReason | null {
   const value = readStringPref("syncPaused");
@@ -432,6 +441,9 @@ export function getSyncStatus(): SyncStatus {
   if (!isSyncEnabled()) return { state: "off" };
   const readiness = getZoteroSyncReadiness();
   if (!readiness.ready) return { state: "not-ready", reason: readiness.reason };
+  if (newerSyncDataVersionRanHere()) {
+    return { state: "paused", reason: "newer-data" };
+  }
   const paused = getPauseReason();
   if (paused) return { state: "paused", reason: paused };
   const last = readJsonPref<LastResult>("syncLastResult");
@@ -1056,6 +1068,13 @@ async function changedSinceRead(
 
 async function runCycle(reason: string): Promise<void> {
   if (!isSyncEnabled() || !isSyncDataEnabled()) return;
+  // An older plugin than one that ran here reads nothing and writes
+  // nothing: what it cannot read would be left out of what it sends.
+  await noteSyncDataVersion();
+  if (newerSyncDataVersionRanHere()) {
+    notifyStatus();
+    return;
+  }
   const readiness = getZoteroSyncReadiness();
   if (!readiness.ready) {
     notifyStatus();

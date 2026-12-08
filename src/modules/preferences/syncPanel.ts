@@ -653,6 +653,27 @@ function renderOn(
     );
     box.appendChild(actions);
     body.appendChild(box);
+  } else if (status.state === "paused" && status.reason === "newer-data") {
+    const box = alertBox(doc, "warn");
+    box.appendChild(
+      el(
+        doc,
+        "span",
+        "",
+        t(
+          "This computer used a newer version of LLM for Zotero, so sync is paused. Update the plugin to keep syncing. Nothing has been changed.",
+        ),
+      ),
+    );
+    const actions = line(doc);
+    actions.append(
+      button(doc, t("Turn off sync"), () => {
+        turnSyncOff();
+        render(state);
+      }),
+    );
+    box.appendChild(actions);
+    body.appendChild(box);
   } else if (status.state === "problem") {
     const box = alertBox(doc, "bad");
     box.appendChild(
