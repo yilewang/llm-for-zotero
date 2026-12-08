@@ -75,6 +75,25 @@ jobs:
           name: build-result
           path: .scaffold/build
 
+  sync:
+    # Multi-computer sync: simulated computers run the real chat stores and
+    # sync engine in Node, without Zotero (test/sync).
+    name: Sync tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run sync tests
+        run: npm run test:sync
+
   full-test:
     # Kept under its old name so branch rules that require it still match.
     # It used to run every test a second time; now it only checks that every
@@ -85,6 +104,7 @@ jobs:
       - lint
       - typecheck
       - build
+      - sync
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed

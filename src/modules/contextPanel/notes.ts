@@ -17,6 +17,7 @@ import {
   ensureAttachmentBlobFromPath,
   extractManagedBlobHash,
   isManagedBlobPath,
+  messageFileHashes,
 } from "../../services/attachmentStorage";
 import { toFileUrl } from "../../utils/pathFileUrl";
 import {
@@ -782,22 +783,6 @@ function buildFileListHtmlForNote(files: ChatAttachment[]): string {
     })
     .join("");
   return `<div><p>${escapeNoteHtml(formatFileEmbeddedLabel(files))}</p><ul>${items}</ul></div>`;
-}
-
-function collectAttachmentHashes(messages: Message[]): string[] {
-  const hashes = new Set<string>();
-  for (const msg of messages) {
-    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const hash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!hash) continue;
-      hashes.add(hash);
-    }
-  }
-  return Array.from(hashes);
 }
 
 async function normalizeHistoryAttachmentsToSharedBlobs(
@@ -1698,7 +1683,7 @@ async function createChatHistoryNote(params: {
   if (persisted.warnings.length) {
     appLogger.warn(logMessages.savedWithWarnings(noteId), persisted.warnings);
   }
-  const attachmentHashes = collectAttachmentHashes(normalizedHistory);
+  const attachmentHashes = messageFileHashes(normalizedHistory);
   try {
     await replaceOwnerAttachmentRefs("note", noteId, attachmentHashes);
   } catch (err) {

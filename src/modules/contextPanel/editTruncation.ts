@@ -84,6 +84,7 @@ async function deleteTrailingTurnPair(
       if (!storageSystem) return false;
       await withAgentTurnPurge(conversationKey, (onBeforeCommit) =>
         conversationRepository.deleteTurnMessages({
+          reason: "user",
           system: storageSystem,
           conversationKey,
           userTimestamp: pair.userTs,

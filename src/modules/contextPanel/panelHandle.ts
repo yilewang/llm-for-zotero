@@ -97,6 +97,11 @@ export type PanelHandle = {
     text: string,
     context?: ComposerContextHandoff | null,
   ): Promise<boolean>;
+  /**
+   * Deletes the panel's current chat the way its Delete button does, with
+   * Undo. Resolves false when nothing was deleted.
+   */
+  deleteCurrentConversation(): Promise<boolean>;
 };
 
 const panelHandles = new WeakMap<Element, PanelHandle>();

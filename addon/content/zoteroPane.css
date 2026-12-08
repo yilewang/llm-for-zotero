@@ -22461,3 +22461,119 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   background: color-mix(in srgb, var(--llm-diff-add-fg) 24%, transparent);
   color: inherit;
 }
+
+/* ---- Sync join notice (start page) ----
+   Shown once, on a computer where sync is off but another computer's sync
+   data is in the library. Sits above the start-page title. */
+.llm-sync-join-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(100%, calc(315px * var(--llm-font-scale)));
+  margin: 0 0 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 10px;
+  background: var(--material-background, transparent);
+  font-size: var(--llm-fs-12, 12px);
+  line-height: 1.4;
+  text-align: start;
+  color: var(--fill-primary);
+}
+
+.llm-sync-join-notice-text {
+  color: var(--fill-secondary);
+}
+
+.llm-sync-join-notice-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.llm-sync-join-notice-keys label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.llm-sync-join-notice-hint {
+  padding-inline-start: 22px;
+  font-size: var(--llm-fs-11, 11px);
+  color: var(--fill-secondary);
+}
+
+.llm-sync-join-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.llm-sync-join-notice-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fill-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.llm-sync-join-notice-actions button[data-primary="true"] {
+  border-color: var(--accent-green, #3aa76d);
+  background: var(--accent-green, #3aa76d);
+  color: #fff;
+}
+
+/* ---- "Deleted on another computer" note (top of the composer) ----
+   A chat deleted on one computer while it was continued stays, and asks
+   once: Keep or Delete. Inside the composer, so the floating composer's
+   height includes it; hidden while the composer is moved into a message
+   for an inline edit. */
+.llm-sync-deleted-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 10px;
+  font-size: var(--llm-fs-12, 12px);
+  line-height: 1.4;
+  color: var(--fill-primary);
+}
+
+.llm-sync-deleted-note-text {
+  flex: 1 1 160px;
+  color: var(--fill-secondary);
+}
+
+.llm-sync-deleted-note-text b {
+  color: var(--fill-primary);
+  font-weight: 600;
+}
+
+.llm-sync-deleted-note button {
+  padding: 2px 8px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fill-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.llm-sync-deleted-note button:hover:not(:disabled) {
+  background: var(--fill-quinary);
+}
+
+.llm-sync-deleted-note button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.llm-inline-edit-wrapper .llm-sync-deleted-note {
+  display: none;
+}

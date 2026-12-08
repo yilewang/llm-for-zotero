@@ -90,6 +90,7 @@ export default zotero({
         "test-workflows/**/*.test.ts",
         "test-live/**/*.test.ts",
         "test-isolated/**/*.test.ts",
+        "test/sync/**/*.test.ts",
       ],
       rules: {
         // Static fixture construction at module scope is deliberate in these tests.
