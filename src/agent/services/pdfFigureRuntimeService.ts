@@ -288,6 +288,28 @@ export async function resolveSystemPdfFigurePdftoppmPath(): Promise<
   return null;
 }
 
+/**
+ * The pdftoppm that cuts a recorded figure region again: the one in the
+ * plugin's PDF tools, which figure extraction installs and uses (installed
+ * here when missing), else a configured or system one.
+ */
+export async function resolvePdfFigureRegionPdftoppmPath(): Promise<
+  string | null
+> {
+  const platformKey = getPdfFigureRuntimePlatformKey();
+  try {
+    const runtime = await resolveManagedPdfFigureExtractionRuntime(platformKey);
+    const command = joinLocalPath(
+      runtime.popplerBinDir,
+      popplerExecutableNames(platformKey)[0],
+    );
+    if (await pathExists(command)) return command;
+  } catch {
+    // The PDF tools could not be installed: a system copy may still work.
+  }
+  return resolveSystemPdfFigurePdftoppmPath();
+}
+
 export async function resolveSystemPdfFigurePdftohtmlPath(): Promise<
   string | null
 > {

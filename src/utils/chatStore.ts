@@ -12,6 +12,10 @@ import type {
   GlobalConversationSummary,
   PaperConversationSummary,
 } from "../shared/types";
+import {
+  normalizeAnswerFigureRecipes,
+  type AnswerFigureRecipe,
+} from "../shared/answerFigureRecipes";
 import { normalizeGeneratedChatImages } from "../shared/generatedImages";
 import {
   GLOBAL_CONVERSATION_KEY_BASE,
@@ -225,6 +229,11 @@ export type StoredChatMessage = {
   attachments?: StoredChatAttachment[];
   modelAttachments?: StoredChatAttachment[];
   generatedImages?: GeneratedChatImage[];
+  /**
+   * The figures the answer places with `[[figure:ID]]`, recorded when it was
+   * written, so any computer can show them (answerFigureResolver.ts).
+   */
+  figureRecipes?: AnswerFigureRecipe[];
   modelName?: string;
   modelEntryId?: string;
   modelProviderLabel?: string;
@@ -323,6 +332,7 @@ const CHAT_MESSAGE_SELECT_COLUMNS_SQL = `id,
             attachments_json AS attachmentsJson,
             model_attachments_json AS modelAttachmentsJson,
             generated_images_json AS generatedImagesJson,
+            figure_recipes_json AS figureRecipesJson,
             model_name AS modelName,
             model_entry_id AS modelEntryId,
             model_provider_label AS modelProviderLabel,
@@ -548,6 +558,7 @@ const CHAT_MESSAGE_COPY_COLUMNS = [
   "attachments_json",
   "model_attachments_json",
   "generated_images_json",
+  "figure_recipes_json",
   "model_name",
   "model_entry_id",
   "model_provider_label",
@@ -1395,6 +1406,7 @@ export async function initChatStore(): Promise<void> {
         attachments_json TEXT,
         model_attachments_json TEXT,
         generated_images_json TEXT,
+        figure_recipes_json TEXT,
         model_name TEXT,
         model_entry_id TEXT,
         model_provider_label TEXT,
@@ -1429,6 +1441,12 @@ export async function initChatStore(): Promise<void> {
       messageColumns,
       "generated_images_json",
       "generated_images_json TEXT",
+    );
+    await ensureColumn(
+      CHAT_MESSAGES_TABLE,
+      messageColumns,
+      "figure_recipes_json",
+      "figure_recipes_json TEXT",
     );
     await ensureColumn(
       CHAT_MESSAGES_TABLE,
@@ -2285,6 +2303,7 @@ async function loadUpstreamMessageRows(
     attachmentsJson?: unknown;
     modelAttachmentsJson?: unknown;
     generatedImagesJson?: unknown;
+    figureRecipesJson?: unknown;
     modelName?: unknown;
     modelEntryId?: unknown;
     modelProviderLabel?: unknown;
@@ -2560,6 +2579,17 @@ async function loadUpstreamMessageRows(
         generatedImages = undefined;
       }
     }
+    let figureRecipes: AnswerFigureRecipe[] | undefined;
+    if (typeof row.figureRecipesJson === "string" && row.figureRecipesJson) {
+      try {
+        const normalized = normalizeAnswerFigureRecipes(
+          JSON.parse(row.figureRecipesJson) as unknown,
+        );
+        if (normalized.length) figureRecipes = normalized;
+      } catch (_err) {
+        figureRecipes = undefined;
+      }
+    }
     if (!attachments?.length && screenshotImages?.length) {
       attachments = screenshotImages.map((url, index) => ({
         id: `legacy-screenshot-${index + 1}`,
@@ -2625,6 +2655,7 @@ async function loadUpstreamMessageRows(
       attachments,
       modelAttachments,
       generatedImages,
+      figureRecipes,
       modelName: typeof row.modelName === "string" ? row.modelName : undefined,
       modelEntryId:
         typeof row.modelEntryId === "string" ? row.modelEntryId : undefined,
@@ -2769,6 +2800,7 @@ async function insertUpstreamMessageRowInTransaction(
   );
   const modelAttachments = normalizeStoredAttachments(message.modelAttachments);
   const generatedImages = normalizeGeneratedChatImages(message.generatedImages);
+  const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
   const conversationID = appendIdentity.conversationID;
   if (appendIdentity.ledgerAvailable) {
     const catalogTable = isUpstreamPaperConversationKey(normalizedKey)
@@ -2795,8 +2827,8 @@ async function insertUpstreamMessageRowInTransaction(
   const identityPlaceholder = identityAvailable ? ", ?" : "";
   await Zotero.DB.queryAsync(
     `INSERT INTO ${CHAT_MESSAGES_TABLE}
-        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, model_attachments_json, generated_images_json, model_name, model_entry_id, model_provider_label, interrupted, completion_status, completion_reason, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
+        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, model_attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, completion_status, completion_reason, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
     [
       conversationID,
       normalizedKey,
@@ -2838,6 +2870,7 @@ async function insertUpstreamMessageRowInTransaction(
       attachments.length ? JSON.stringify(attachments) : null,
       hasExplicitModelAttachments ? JSON.stringify(modelAttachments) : null,
       generatedImages.length ? JSON.stringify(generatedImages) : null,
+      figureRecipes.length ? JSON.stringify(figureRecipes) : null,
       message.modelName || null,
       message.modelEntryId || null,
       message.modelProviderLabel || null,
@@ -3222,6 +3255,7 @@ export async function updateLatestAssistantMessage(
     | "contextWindow"
     | "quoteCitations"
     | "generatedImages"
+    | "figureRecipes"
   >,
   options: UpdateLatestAssistantMessageOptions = {},
 ): Promise<boolean> {
@@ -3233,6 +3267,7 @@ export async function updateLatestAssistantMessage(
   const timestamp = Number(message.timestamp);
   const quoteCitations = normalizeQuoteCitations(message.quoteCitations);
   const generatedImages = normalizeGeneratedChatImages(message.generatedImages);
+  const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
   const selector =
     await resolveRepairingMessageConversationSelector(normalizedKey);
   let matched = true;
@@ -3270,6 +3305,7 @@ export async function updateLatestAssistantMessage(
            reasoning_details = ?,
            quote_citations_json = ?,
            generated_images_json = ?,
+           figure_recipes_json = ?,
            context_tokens = ?,
            context_window = ?
        WHERE id = (
@@ -3298,6 +3334,7 @@ export async function updateLatestAssistantMessage(
         message.reasoningDetails || null,
         quoteCitations.length ? JSON.stringify(quoteCitations) : null,
         generatedImages.length ? JSON.stringify(generatedImages) : null,
+        figureRecipes.length ? JSON.stringify(figureRecipes) : null,
         Number.isFinite(Number(message.contextTokens))
           ? Math.floor(Number(message.contextTokens))
           : null,

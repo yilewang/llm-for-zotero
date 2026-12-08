@@ -87,6 +87,7 @@ const CODEX_MESSAGE_COPY_COLUMNS = [
   "screenshot_images",
   "attachments_json",
   "generated_images_json",
+  "figure_recipes_json",
   "model_name",
   "model_entry_id",
   "model_provider_label",

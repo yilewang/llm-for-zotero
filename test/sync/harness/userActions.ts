@@ -22,6 +22,10 @@ import { messageFileHashes } from "../../../src/services/attachmentStorage";
 import { keepGeneratedImageFiles } from "../../../src/services/images/generatedImageAssets";
 import { normalizeGeneratedChatImages } from "../../../src/shared/generatedImages";
 import {
+  getStandalonePdfFigureCropCacheDirForAttachmentId,
+  writePdfFigureCropCacheToDir,
+} from "../../../src/services/pdf/pdfFigureCropCache";
+import {
   collectAndDeleteUnreferencedBlobs,
   replaceOwnerAttachmentRefs,
 } from "../../../src/utils/attachmentRefStore";
@@ -277,6 +281,302 @@ export async function skillChangedAt(): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const [id, item] of snapshot.items) out[id] = item.changedAt ?? 0;
   return out;
+}
+
+/**
+ * A turn whose answer places a figure, as persistConversationMessage writes
+ * it: the answer carries the figure's recipe (answerFigureRecipes.ts).
+ */
+export async function sendFigureAnswer(args: {
+  key: number;
+  question: string;
+  answer: string;
+  at: number;
+  recipe: Record<string, unknown>;
+}): Promise<void> {
+  await chatStore.appendMessage(args.key, {
+    role: "user",
+    text: args.question,
+    timestamp: args.at,
+  } as never);
+  await chatStore.appendMessage(args.key, {
+    role: "assistant",
+    text: args.answer,
+    timestamp: args.at + 1,
+    figureRecipes: [args.recipe],
+  } as never);
+}
+
+/** The figure recipes the stored answers of every chat hold, by text. */
+export async function figureRecipes(): Promise<Record<string, unknown[]>> {
+  const out: Record<string, unknown[]> = {};
+  for (const chat of await listChats()) {
+    for (const message of await storedMessages(chat.key)) {
+      const recipes = (message as { figureRecipes?: unknown[] }).figureRecipes;
+      // A text in more than one chat (a fork) lists each chat's.
+      if (recipes?.length)
+        out[message.text] = [...(out[message.text] || []), ...recipes];
+    }
+  }
+  return out;
+}
+
+async function sha256Of(bytes: Uint8Array): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+/** A PDF attached to a paper; returns its item and its content hash. */
+export async function addPdf(args: {
+  parentItemID: number;
+  seed: string;
+}): Promise<{ id: number; key: string; hash: string }> {
+  const fs = await import("node:fs");
+  const bytes = pictureBytes(args.seed, 4096);
+  const folder = `${Zotero.DataDirectory.dir}/incoming-pdfs`;
+  fs.mkdirSync(folder, { recursive: true });
+  const file = `${folder}/${args.seed}.pdf`;
+  fs.writeFileSync(file, bytes);
+  const item = await Zotero.Attachments.importFromFile({
+    file,
+    parentItemID: args.parentItemID,
+    title: "Full Text PDF",
+    fileBaseName: "paper",
+    contentType: "application/pdf",
+  });
+  return { id: item.id, key: item.key, hash: await sha256Of(bytes) };
+}
+
+/**
+ * A crop this computer's own figure extraction made for a PDF (no MinerU):
+ * the crop file and the paper's figure index. Returns the crop's hash.
+ */
+export async function addLocalCrop(args: {
+  attachmentId: number;
+  label: string;
+  pageNumber: number;
+  seed: string;
+}): Promise<string> {
+  const fs = await import("node:fs");
+  const dir = getStandalonePdfFigureCropCacheDirForAttachmentId(
+    args.attachmentId,
+  );
+  const bytes = pictureBytes(args.seed, 2048);
+  const cropPath = `${dir}/figure_crops/${args.seed}.png`;
+  fs.mkdirSync(`${dir}/figure_crops`, { recursive: true });
+  fs.writeFileSync(cropPath, bytes);
+  await writePdfFigureCropCacheToDir(dir, {
+    version: 1,
+    attachmentId: args.attachmentId,
+    manifestHash: "",
+    pdfFingerprint: "",
+    renderScale: 1,
+    entries: [
+      {
+        id: args.seed,
+        label: args.label,
+        baseLabel: args.label,
+        pageNumber: args.pageNumber,
+        cropPath,
+        rect: { left: 0, top: 0, width: 1, height: 1 },
+        confidence: 1,
+        source: "caption",
+        warnings: [],
+        mineruImagePaths: [],
+      },
+    ],
+  } as never);
+  return sha256Of(bytes);
+}
+
+/**
+ * A later extraction here writes another picture over a crop that
+ * addLocalCrop added: the same file, as a new extraction names it.
+ */
+export async function overwriteLocalCrop(args: {
+  attachmentId: number;
+  seed: string;
+  newSeed: string;
+}): Promise<string> {
+  const fs = await import("node:fs");
+  const dir = getStandalonePdfFigureCropCacheDirForAttachmentId(
+    args.attachmentId,
+  );
+  const bytes = pictureBytes(args.newSeed, 2048);
+  fs.writeFileSync(`${dir}/figure_crops/${args.seed}.png`, bytes);
+  return sha256Of(bytes);
+}
+
+/** Cuts made by the stand-in for pdftoppm, since the last reset. */
+let regionCuts = 0;
+
+/**
+ * Shows the figures the stored answer with this text places, as the chat
+ * does, and waits until each is found or cannot be. Regions are cut by a
+ * stand-in for pdftoppm that returns bytes made from the region.
+ */
+export async function showFigures(args: {
+  text: string;
+  reset?: boolean;
+  /** Also waits for figures that were shown before to be checked again. */
+  settled?: boolean;
+}): Promise<{ state: string; hash: string; cuts: number }[]> {
+  const fs = await import("node:fs");
+  const resolver =
+    await import("../../../src/agent/figures/answerFigureResolver");
+  if (args.reset) {
+    regionCuts = 0;
+    resolver.resetAnswerFigureResolverForTests(async (params) => {
+      regionCuts++;
+      return {
+        bytes: pictureBytes(JSON.stringify(params.crop), 1024),
+      } as never;
+    });
+  }
+  let recipes: never[] = [];
+  for (const chat of await listChats()) {
+    for (const message of await storedMessages(chat.key)) {
+      const found = (message as { figureRecipes?: never[] }).figureRecipes;
+      if (message.text === args.text && found?.length) recipes = found;
+    }
+  }
+  for (let round = 0; round < 50; round++) {
+    let figures = recipes.map((recipe) =>
+      resolver.resolveAnswerFigureRecipe(recipe),
+    );
+    if (args.settled) {
+      const index = new Map(
+        figures.map((figure, at) => [String(at), figure] as const),
+      );
+      figures = [...(await resolver.settleAnswerFigures(index)).values()];
+    }
+    if (figures.every((figure) => figure.unresolved !== "finding")) {
+      return Promise.all(
+        figures.map(async (figure) => ({
+          state: figure.unresolved || "ready",
+          hash: figure.storedPath
+            ? await sha256Of(fs.readFileSync(figure.storedPath))
+            : "",
+          cuts: regionCuts,
+        })),
+      );
+    }
+    await new Promise<void>((resolve) => {
+      const off = resolver.onAnswerFigureResolved(() => {
+        off();
+        resolve();
+      });
+      setTimeout(() => {
+        off();
+        resolve();
+      }, 200);
+    });
+  }
+  throw new Error("figures never settled");
+}
+
+/**
+ * The figures the stored answer with this text places, asked for once and
+ * awaited, as saving the answer to a note or copying it does: on a computer
+ * that never showed the answer, nothing has looked for them yet.
+ */
+export async function noteFigures(args: {
+  text: string;
+  reset?: boolean;
+  /**
+   * This computer's own run cut the figure too, at this left edge of the
+   * answer's region (the conversation's figure, from its trace).
+   */
+  localLeft?: number;
+}): Promise<{ state: string; hash: string; cuts: number }[]> {
+  const fs = await import("node:fs");
+  const resolver =
+    await import("../../../src/agent/figures/answerFigureResolver");
+  if (args.reset) {
+    regionCuts = 0;
+    resolver.resetAnswerFigureResolverForTests(async (params) => {
+      regionCuts++;
+      return {
+        bytes: pictureBytes(JSON.stringify(params.crop), 1024),
+      } as never;
+    });
+  }
+  let message: { figureRecipes?: never[] } | null = null;
+  for (const chat of await listChats()) {
+    for (const stored of await storedMessages(chat.key)) {
+      const found = (stored as { figureRecipes?: never[] }).figureRecipes;
+      if (stored.text === args.text && found?.length) message = stored as never;
+    }
+  }
+  const conversation = new Map();
+  const recipe = (
+    message?.figureRecipes as unknown as AnswerFigureRecipe[] | undefined
+  )?.[0];
+  if (args.localLeft !== undefined && recipe?.crop) {
+    const path = `${process.env.TMPDIR || "/tmp"}/local-crop-${process.pid}-${args.localLeft}.png`;
+    fs.writeFileSync(path, pictureBytes(`local crop ${args.localLeft}`, 1024));
+    conversation.set(recipe.figureId, {
+      figureId: recipe.figureId,
+      storedPath: path,
+      mimeType: "image/png",
+      title: recipe.label,
+      pageIndex: recipe.pageIndex,
+      paperContext: recipe.paper,
+      sourceHash: recipe.sourceHash,
+      crop: {
+        ...recipe.crop,
+        rect: { ...recipe.crop.rect, left: args.localLeft },
+      },
+    });
+  }
+  const figures = await resolver.settledAnswerFiguresForMessage(
+    message,
+    conversation,
+  );
+  return Promise.all(
+    [...figures.values()].map(async (figure) => ({
+      state: figure.unresolved || "ready",
+      hash: figure.storedPath
+        ? await sha256Of(fs.readFileSync(figure.storedPath))
+        : "",
+      cuts: regionCuts,
+    })),
+  );
+}
+
+/**
+ * As the answer's footer actions do: the figures are taken while still
+ * being found, the figures are found meanwhile (the chat redraws), and
+ * only then is the answer copied or saved from what was taken.
+ */
+export async function saveFromEarlierFigures(args: {
+  text: string;
+}): Promise<{ before: string[]; after: string[] }> {
+  const resolver =
+    await import("../../../src/agent/figures/answerFigureResolver");
+  regionCuts = 0;
+  resolver.resetAnswerFigureResolverForTests(async (params) => {
+    regionCuts++;
+    return {
+      bytes: pictureBytes(JSON.stringify(params.crop), 1024),
+    } as never;
+  });
+  let message: { figureRecipes?: never[] } | null = null;
+  for (const chat of await listChats()) {
+    for (const stored of await storedMessages(chat.key)) {
+      const found = (stored as { figureRecipes?: never[] }).figureRecipes;
+      if (stored.text === args.text && found?.length) message = stored as never;
+    }
+  }
+  const taken = resolver.answerFiguresForMessage(message, new Map());
+  const before = [...taken.values()].map((f) => f.unresolved || "ready");
+  // Found meanwhile, as the chat shows them.
+  await resolver.settledAnswerFiguresForMessage(message, new Map());
+  const saved = await resolver.settleAnswerFigures(taken);
+  return {
+    before,
+    after: [...saved.values()].map((f) => f.unresolved || "ready"),
+  };
 }
 
 /** Bytes that do not compress, made from a seed text (the same every run). */

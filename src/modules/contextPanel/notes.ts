@@ -62,7 +62,12 @@ import {
 import {
   expandAnswerFigureTokens,
   type AnswerFigureIndex,
+  type AnswerFigure,
 } from "../../agent/figures/answerFigures";
+import {
+  settleAnswerFigures,
+  settledAnswerFiguresForMessage,
+} from "../../agent/figures/answerFigureResolver";
 import {
   containsVisualFigureFences,
   replaceVisualFigureFencesWithNoteImages,
@@ -508,31 +513,70 @@ function answerFigureCropPaths(
   figures: AnswerFigureIndex | undefined,
 ): Set<string> {
   return new Set(
-    [...(figures?.values() || [])].map((figure) =>
-      figure.storedPath.replace(/\\/g, "/"),
-    ),
+    [...(figures?.values() || [])]
+      .filter((figure) => figure.storedPath)
+      .map((figure) => figure.storedPath.replace(/\\/g, "/")),
   );
 }
 
-export function expandMessagesAnswerFigures(
+/**
+ * Each answer's figures: the conversation's, under the answer's recipes,
+ * once found. A figure not looked for yet (an answer never shown on this
+ * computer) is waited for, so the text gets its image, not its caption.
+ */
+async function messagesAnswerFigures(
+  messages: readonly Message[],
+  figures: AnswerFigureIndex | undefined,
+): Promise<Map<Message, AnswerFigureIndex>> {
+  const out = new Map<Message, AnswerFigureIndex>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !message.text?.includes("[[figure:"))
+      continue;
+    out.set(
+      message,
+      await settledAnswerFiguresForMessage(message, figures || new Map()),
+    );
+  }
+  return out;
+}
+
+/** The crops the answers' figures show, for answerFigureCropPaths. */
+function messagesAnswerFigureIndex(
+  byMessage: Map<Message, AnswerFigureIndex>,
+): AnswerFigureIndex {
+  const all = new Map<string, AnswerFigure>();
+  let n = 0;
+  for (const index of byMessage.values())
+    for (const figure of index.values()) all.set(`${n++}`, figure);
+  return all;
+}
+
+export async function expandMessagesAnswerFigures(
   messages: Message[],
   figures: AnswerFigureIndex | undefined,
+): Promise<Message[]> {
+  return expandWithAnswerFigures(
+    messages,
+    await messagesAnswerFigures(messages, figures),
+  );
+}
+
+function expandWithAnswerFigures(
+  messages: Message[],
+  byMessage: Map<Message, AnswerFigureIndex>,
 ): Message[] {
   return messages.map((message) => {
-    if (message.role !== "assistant" || !message.text?.includes("[[figure:"))
-      return message;
+    const own = byMessage.get(message);
+    if (!own) return message;
     const override = message.quoteDisplayOverride;
     return {
       ...message,
-      text: expandAnswerFigureTokens(message.text, figures || new Map()),
+      text: expandAnswerFigureTokens(message.text, own),
       ...(override
         ? {
             quoteDisplayOverride: {
               ...override,
-              markdown: expandAnswerFigureTokens(
-                override.markdown || "",
-                figures || new Map(),
-              ),
+              markdown: expandAnswerFigureTokens(override.markdown || "", own),
             },
           }
         : {}),
@@ -1254,11 +1298,15 @@ export async function createAssistantResponseNote(params: {
   const generatedImages = normalizeEmbeddableGeneratedImages(
     params.generatedImages,
   );
-  const contentText = expandAnswerFigureTokens(
-    params.contentText,
+  // Figures still being found are waited for: a note cannot redraw.
+  const answerFigures = await settleAnswerFigures(
     params.answerFigures || new Map(),
   );
-  const figureCropPaths = answerFigureCropPaths(params.answerFigures);
+  const contentText = expandAnswerFigureTokens(
+    params.contentText,
+    answerFigures,
+  );
+  const figureCropPaths = answerFigureCropPaths(answerFigures);
   const buildHtml = async (
     noteId?: number,
     noteSaveOptions?: NotePersistenceSaveOptions,
@@ -1606,11 +1654,17 @@ async function createChatHistoryNote(params: {
   logMessages: ChatHistoryNoteLogMessages;
 }): Promise<ChatHistoryNoteResult> {
   const { figureRender, logMessages } = params;
-  const normalizedHistory = expandMessagesAnswerFigures(
-    await normalizeHistoryAttachmentsToSharedBlobs(params.history),
+  const history = await normalizeHistoryAttachmentsToSharedBlobs(
+    params.history,
+  );
+  const figuresByMessage = await messagesAnswerFigures(
+    history,
     params.answerFigures,
   );
-  const figureCropPaths = answerFigureCropPaths(params.answerFigures);
+  const normalizedHistory = expandWithAnswerFigures(history, figuresByMessage);
+  const figureCropPaths = answerFigureCropPaths(
+    messagesAnswerFigureIndex(figuresByMessage),
+  );
   const containsVisualFigures =
     Boolean(figureRender?.doc) &&
     chatHistoryContainsVisualFigures(normalizedHistory);

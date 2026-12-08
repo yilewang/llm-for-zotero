@@ -26,6 +26,7 @@ import {
 } from "../../state";
 import { openStandaloneResponseDocument } from "../../standaloneResponseDocumentWindow";
 import { positiveIntOrZero } from "../../../../core/values";
+import { settleAnswerFigures } from "../../../../agent/figures/answerFigureResolver";
 
 export type ResponseMenuTarget = ResponseActionTarget | null;
 
@@ -178,7 +179,9 @@ async function copyResponseTarget(
       deps.body,
       target.contentText,
       target.quoteCitations,
-      target.answerFigures,
+      target.answerFigures
+        ? await settleAnswerFigures(target.answerFigures)
+        : undefined,
     );
     setStatusMessage(t("Copied response"), "ready");
   } else if (target.generatedImages?.length) {
@@ -611,7 +614,7 @@ export function attachMenuActionController(
       }
       const conversationKey = deps.getConversationKey(item);
       const payload = buildChatHistoryNotePayload(
-        expandMessagesAnswerFigures(
+        await expandMessagesAnswerFigures(
           deps.getHistory(conversationKey),
           getConversationAnswerFiguresForKey(conversationKey),
         ),

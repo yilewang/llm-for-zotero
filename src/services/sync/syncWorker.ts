@@ -357,6 +357,15 @@ const actions: Record<
     return { result: true };
   },
 
+  /** The SHA-256 of a file's bytes, or null when it cannot be read. */
+  async hashFile(data: { path: string }) {
+    try {
+      return { result: await sha256Hex(await IOUtils.read(data.path)) };
+    } catch {
+      return { result: null };
+    }
+  },
+
   /**
    * Pieces of texts the client sends ahead of a request; `count`, with the
    * last of them, says how many texts there are.

@@ -9,6 +9,7 @@ import {
   buildPdfFigureCropManifestHash,
   buildPdfFigureCropPdfFingerprint,
   getPdfFigureCropCacheFreshness,
+  pdfFigureCropCacheIsForAttachment,
   getStandalonePdfFigureCropCacheDirForAttachmentId,
   pdfFigureCropFileExists,
   readPdfFigureCropCacheFromDir,
@@ -23,7 +24,7 @@ import type { PaperReadFigureExtractionResult } from "../tools/read/paperRead";
 import type { PdfTarget } from "../tools/read/pdfToolUtils";
 import type { AgentToolArtifact, AgentToolContext } from "../types";
 import type { PdfFigureSelection, PdfPageService } from "./pdfPageService";
-import { sha256Bytes } from "../store/journalRecoveryBlobStore";
+import { contentHashOfFile } from "../../utils/fileContentHash";
 import type { PlanDocumentAsset } from "../documents/types";
 import { collapseWhitespace, positiveIntOrZero } from "../../core/values";
 import {
@@ -179,6 +180,7 @@ function artifactForFigure(
     pageIndex: figure.pageNumber - 1,
     pageLabel: `${figure.pageNumber}`,
     paperContext,
+    ...(figure.crop ? { crop: figure.crop } : {}),
   };
 }
 
@@ -188,6 +190,7 @@ async function describeDocumentFigure(
   figure: ExtractedPdfFigure,
   paperContext: NonNullable<PdfTarget["paperContext"]>,
   sourceFingerprint: string,
+  contentHash: string,
 ): Promise<PlanDocumentAsset> {
   const io = (
     globalThis as unknown as {
@@ -209,7 +212,7 @@ async function describeDocumentFigure(
   }
   return {
     assetId: `${attachment.key}-${figure.id}`,
-    contentHash: `sha256:${await sha256Bytes(bytes)}`,
+    contentHash,
     mimeType: "image/png",
     byteLength: bytes.byteLength,
     width: header.getUint32(16),
@@ -467,9 +470,12 @@ function selectCachedFiguresForRequest(params: {
 async function readVerifiedCachedFigures(params: {
   cacheDir: string;
   attachmentId: number;
+  attachmentKey: string;
   manifest: MineruManifest | null;
   manifestHash: string;
   pdfFingerprint: string;
+  /** The PDF's content hash on this computer; "" when it is not here. */
+  sourceHash: string;
   paperContext: NonNullable<PdfTarget["paperContext"]>;
   selection: PdfFigureSelection;
   includeSupplementary?: boolean;
@@ -478,13 +484,18 @@ async function readVerifiedCachedFigures(params: {
   figures: ExtractedPdfFigure[];
   expectedFigures: ExpectedPdfFigure[];
   missingFigures: ExpectedPdfFigure[];
+  sourceHash: string;
 } | null> {
   const cache = await readPdfFigureCropCacheFromDir(params.cacheDir);
   if (!cache) return null;
+  // Crops cut from another version of the PDF (or from an unknown one, in
+  // an index written before indexes named their PDF) are cut again.
+  if (params.sourceHash && cache.sourceHash !== params.sourceHash) return null;
 
   const freshness = getPdfFigureCropCacheFreshness(cache, {
     manifest: params.manifest,
     paperContext: params.paperContext,
+    attachmentKey: params.attachmentKey,
   });
   if (!freshness.ok) {
     if (freshness.reason === "version" || freshness.reason === "algorithm") {
@@ -494,10 +505,13 @@ async function readVerifiedCachedFigures(params: {
   }
 
   if (!cache.entries.length) return null;
-
-  const attachmentMatches =
-    positiveIntOrZero(cache.attachmentId) === params.attachmentId;
-  if (!attachmentMatches) return null;
+  if (
+    !pdfFigureCropCacheIsForAttachment(cache, {
+      id: params.attachmentId,
+      key: params.attachmentKey,
+    })
+  )
+    return null;
 
   const figures: ExtractedPdfFigure[] = [];
   for (const figure of cache.entries) {
@@ -527,6 +541,7 @@ async function readVerifiedCachedFigures(params: {
       ...cache,
       version: PDF_FIGURE_CROP_CACHE_VERSION,
       attachmentId: params.attachmentId,
+      ...(params.attachmentKey ? { attachmentKey: params.attachmentKey } : {}),
       manifestHash: params.manifestHash,
       pdfFingerprint: params.pdfFingerprint,
       renderScale: FIGURE_EXTRACTION_RENDER_SCALE,
@@ -543,7 +558,7 @@ async function readVerifiedCachedFigures(params: {
     }
   }
 
-  return selectCachedFiguresForRequest({
+  const selected = selectCachedFiguresForRequest({
     figures,
     expectedFigures,
     missingFigures,
@@ -552,6 +567,9 @@ async function readVerifiedCachedFigures(params: {
     includeSupplementary: params.includeSupplementary,
     pages: params.pages,
   });
+  return selected
+    ? { ...selected, sourceHash: params.sourceHash || cache.sourceHash || "" }
+    : null;
 }
 
 export class PdfFigureExtractionService {
@@ -592,27 +610,18 @@ export class PdfFigureExtractionService {
     const warnings: string[] = [];
     const expectedFigures: ExpectedPdfFigure[] = [];
     const missingFigures: ExpectedPdfFigure[] = [];
-    // A document asset names its source PDF by content, so each attachment's
-    // PDF is read and hashed once in this call; nothing outlives the call.
-    const sourcePdfDigests = new Map<number, Promise<string>>();
-    const sourcePdfDigest = (attachmentId: number): Promise<string> => {
-      let digest = sourcePdfDigests.get(attachmentId);
-      if (!digest) {
-        digest = (async () => {
-          const sourcePath =
-            await Zotero.Items.get(attachmentId)?.getFilePathAsync();
-          if (!sourcePath)
-            throw new Error("The figure source PDF is unavailable");
-          const io = (
-            globalThis as unknown as {
-              IOUtils: { read: (path: string) => Promise<Uint8Array> };
-            }
-          ).IOUtils;
-          return `sha256:${await sha256Bytes(await io.read(sourcePath))}`;
-        })();
-        sourcePdfDigests.set(attachmentId, digest);
+    // Figures name their source PDF by content (read and hashed off the main
+    // thread, once per file version): document assets and answer recipes
+    // need it, and a figure index is fresh only for the PDF it was cut from.
+    const sourcePdfDigest = async (attachmentId: number): Promise<string> => {
+      try {
+        const sourcePath =
+          await Zotero.Items.get(attachmentId)?.getFilePathAsync();
+        return sourcePath ? await contentHashOfFile(sourcePath) : "";
+      } catch {
+        // Without the hash, cached crops still answer for this paper.
+        return "";
       }
-      return digest;
     };
 
     for (const paperContext of params.paperContexts) {
@@ -627,26 +636,49 @@ export class PdfFigureExtractionService {
       const figureCacheDir =
         mineruCacheDir ||
         getStandalonePdfFigureCropCacheDirForAttachmentId(attachmentId);
+      const attachmentKey = `${Zotero.Items.get(attachmentId)?.key || ""}`;
 
       const manifest = mineruCacheDir
         ? await readMineruManifestFromDir(mineruCacheDir)
         : null;
       const manifestHash = buildPdfFigureCropManifestHash(manifest);
       const pdfFingerprint = buildPdfFigureCropPdfFingerprint(paperContext);
-      // Every figure carries the asset a submitted document needs. When the
-      // asset cannot be described, the figure stays readable without one.
-      const recordFigures = async (rows: ExtractedPdfFigure[]) => {
+      const currentSourceHash = await sourcePdfDigest(attachmentId);
+      // Every figure carries its crop's and its PDF's content hash (an
+      // answer's recipe needs both) and the asset a submitted document
+      // needs. When the asset cannot be described, the figure stays readable
+      // without one. `indexSourceHash` names the PDF of a cached index, for
+      // when the PDF itself is not on this computer.
+      const recordFigures = async (
+        rows: ExtractedPdfFigure[],
+        indexSourceHash = "",
+      ) => {
+        const sourceHash = currentSourceHash || indexSourceHash;
+        const cropHashes: string[] = [];
+        for (const figure of rows) {
+          cropHashes.push(await contentHashOfFile(figure.cropPath));
+        }
         let sourceFingerprint = pdfFingerprint;
         let documentAssets: PlanDocumentAsset[] = [];
         if (rows.length && params.documentAssets !== false) {
           try {
-            const digest = await sourcePdfDigest(attachmentId);
-            for (const figure of rows) {
+            if (!currentSourceHash)
+              throw new Error("The figure source PDF is unavailable");
+            for (const [index, figure] of rows.entries()) {
+              if (!cropHashes[index])
+                throw new Error(
+                  `Extracted figure ${figure.label} is unreadable`,
+                );
               documentAssets.push(
-                await describeDocumentFigure(figure, paperContext, digest),
+                await describeDocumentFigure(
+                  figure,
+                  paperContext,
+                  currentSourceHash,
+                  cropHashes[index],
+                ),
               );
             }
-            sourceFingerprint = digest;
+            sourceFingerprint = currentSourceHash;
           } catch (error) {
             documentAssets = [];
             warnings.push(
@@ -670,18 +702,19 @@ export class PdfFigureExtractionService {
           });
           artifacts.push({
             ...artifactForFigure(figure, paperContext),
-            ...(documentAsset
-              ? { contentHash: documentAsset.contentHash }
-              : {}),
+            ...(cropHashes[index] ? { contentHash: cropHashes[index] } : {}),
+            ...(sourceHash ? { sourceHash } : {}),
           });
         }
       };
       const cached = await readVerifiedCachedFigures({
         cacheDir: figureCacheDir,
         attachmentId,
+        attachmentKey,
         manifest,
         manifestHash,
         pdfFingerprint,
+        sourceHash: currentSourceHash,
         paperContext,
         selection,
         includeSupplementary: selection.includeSupplementary,
@@ -690,7 +723,7 @@ export class PdfFigureExtractionService {
       if (cached) {
         expectedFigures.push(...cached.expectedFigures);
         missingFigures.push(...cached.missingFigures);
-        await recordFigures(cached.figures);
+        await recordFigures(cached.figures, cached.sourceHash);
         continue;
       }
       const pageService = this.pdfPageService as FigureCropPageService;
@@ -712,8 +745,10 @@ export class PdfFigureExtractionService {
         await writePdfFigureCropCacheToDir(figureCacheDir, {
           version: PDF_FIGURE_CROP_CACHE_VERSION,
           attachmentId,
+          ...(attachmentKey ? { attachmentKey } : {}),
           manifestHash,
           pdfFingerprint,
+          ...(currentSourceHash ? { sourceHash: currentSourceHash } : {}),
           renderScale: FIGURE_EXTRACTION_RENDER_SCALE,
           algorithmVersion: PDF_FIGURE_CROP_ALGORITHM_VERSION,
           generatedAt: Date.now(),

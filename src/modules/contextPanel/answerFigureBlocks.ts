@@ -45,7 +45,10 @@ export function indexConversationAnswerFigures(
 export function answerFigureIndexKey(figures: AnswerFigureIndex | undefined) {
   if (!figures?.size) return "";
   return [...figures.values()]
-    .map((figure) => `${figure.figureId}=${figure.storedPath}`)
+    .map(
+      (figure) =>
+        `${figure.figureId}=${figure.storedPath || figure.unresolved || ""}`,
+    )
     .join("|");
 }
 
@@ -59,7 +62,7 @@ export function placedAnswerFigurePaths(
   for (const text of texts) {
     for (const id of answerFigureTokenIds(text)) {
       const figure = figures.get(id);
-      if (figure) paths.add(figure.storedPath.replace(/\\/g, "/"));
+      if (figure?.storedPath) paths.add(figure.storedPath.replace(/\\/g, "/"));
     }
   }
   return paths;
@@ -100,7 +103,25 @@ export function figureActionStatusReporter(
   };
 }
 
-/** The caption a figure keeps when its crop file is gone. */
+/** Why a figure shows its caption only. */
+function unavailableFigureReason(figure: AnswerFigure): string {
+  switch (figure.unresolved) {
+    case "finding":
+      return t("Finding this figure in the paper…");
+    case "needsPdf":
+      return t("This figure appears once the paper's PDF is on this computer.");
+    case "notFound":
+      return t("This figure could not be found in the paper on this computer.");
+    default:
+      return t("This figure's image is no longer available.");
+  }
+}
+
+/**
+ * The caption a figure keeps when it has no picture: its crop file is gone,
+ * or the answer was written on another computer and the figure is still
+ * being found here or cannot be.
+ */
 function renderUnavailableFigure(
   holder: HTMLElement,
   figure: AnswerFigure,
@@ -113,7 +134,7 @@ function renderUnavailableFigure(
   caption.textContent = answerFigureCaption(figure);
   const reason = doc.createElement("div");
   reason.className = "llm-answer-figure-unavailable-reason";
-  reason.textContent = t("This figure's image is no longer available.");
+  reason.textContent = unavailableFigureReason(figure);
   notice.append(caption, reason);
   holder.replaceChildren(notice);
 }
@@ -123,11 +144,15 @@ function renderAnswerFigureBlock(
   doc: Document,
   options: GeneratedImageRenderOptions,
 ): HTMLElement | null {
-  const image = answerFigureImage(figure);
-  if (!image) return null;
   const holder = doc.createElement("div");
   holder.className = `llm-agent-image-artifacts ${ANSWER_FIGURE_CLASS}`;
   holder.dataset.figureId = figure.figureId;
+  if (figure.unresolved || !figure.storedPath) {
+    renderUnavailableFigure(holder, figure, doc);
+    return holder;
+  }
+  const image = answerFigureImage(figure);
+  if (!image) return null;
   const drawn = renderAssistantGeneratedImagesInto(holder, [image], doc, {
     onImageActionStatus: figureActionStatusReporter(doc, holder),
     ...options,

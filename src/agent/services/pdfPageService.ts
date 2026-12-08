@@ -1,5 +1,9 @@
 import { appLogger } from "../../core/logging";
 import {
+  normalizeFigureCropRegion,
+  type FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
+import {
   ensureAttachmentBlobFromPath,
   persistAttachmentBlob,
 } from "../../services/attachmentStorage";
@@ -36,6 +40,7 @@ import {
   resolvePdfFigureExtractionRuntime,
   resolveSystemPdfFigurePdftohtmlPath as resolvePdftohtmlPath,
   resolveSystemPdfFigurePdftoppmPath as resolvePdftoppmPath,
+  resolvePdfFigureRegionPdftoppmPath,
   type PdfFigureExtractionRuntime,
 } from "./pdfFigureRuntimeService";
 import { collapseWhitespace, positiveIntOrUndefined } from "../../core/values";
@@ -1399,6 +1404,11 @@ function normalizeRawFigureExtractionResult(
     const source = isPdfFigureCandidateSource(figure.source)
       ? figure.source
       : "rendered-ink";
+    const crop = normalizeFigureCropRegion({
+      rect: figure.cropRect,
+      pageSize: figure.pageSize,
+      dpi: figure.renderDpi,
+    });
     figures.push({
       id,
       label,
@@ -1410,6 +1420,7 @@ function normalizeRawFigureExtractionResult(
       captionText: collapseWhitespace(figure.captionText) || undefined,
       panelHint: collapseWhitespace(figure.panelHint) || undefined,
       rect: rectFromRawFigure(figure.rect),
+      ...(crop ? { crop } : {}),
       confidence: Number.isFinite(confidence) ? confidence : 0,
       source,
       warnings: Array.isArray(figure.warnings)
@@ -1460,14 +1471,36 @@ async function removeTempDirectory(path: string): Promise<void> {
   }
 }
 
+/**
+ * Cuts a figure's recorded region (ExtractedPdfFigure.crop) from its PDF:
+ * the same box of the same page, scaled from the geometry's page size.
+ */
+export async function cropPdfFigureRegion(params: {
+  pdfPath: string;
+  pageIndex: number;
+  crop: FigureCropRegion;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  return cropPdfRegionWithPdftoppm({
+    pdfPath: params.pdfPath,
+    pageIndex: params.pageIndex,
+    rect: params.crop.rect,
+    dpi: params.crop.dpi,
+    sourcePageSize: params.crop.pageSize,
+    command: await resolvePdfFigureRegionPdftoppmPath(),
+  });
+}
+
 async function cropPdfRegionWithPdftoppm(params: {
   pdfPath: string;
   pageIndex: number;
   rect: PdfFigureRect;
   dpi?: number;
   sourcePageSize?: PdfFigurePageSize;
+  /** The pdftoppm to run; by default a configured or system one. */
+  command?: string | null;
 }): Promise<PdfFigureHeadlessCropResult | null> {
-  const command = await resolvePdftoppmPath();
+  const command =
+    params.command === undefined ? await resolvePdftoppmPath() : params.command;
   if (!command) return null;
   const Subprocess = await loadSubprocessModule();
   if (!Subprocess?.call) return null;

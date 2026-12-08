@@ -434,10 +434,24 @@ import {
   indexConversationAnswerFigures,
 } from "./answerFigureBlocks";
 import {
+  answerFigureRecipesForText,
+  answerFigureTokenIds,
   expandAnswerFigureTokens,
   type AnswerFigure,
   type AnswerFigureIndex,
 } from "../../agent/figures/answerFigures";
+import {
+  answerFiguresForMessage,
+  onAnswerFigureResolved,
+} from "../../agent/figures/answerFigureResolver";
+import {
+  readConversationAnswerFigures,
+  readRunAnswerFigures,
+} from "../../agent/figures/conversationAnswerFigures";
+import {
+  normalizeAnswerFigureRecipes,
+  type AnswerFigureRecipe,
+} from "../../shared/answerFigureRecipes";
 import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
@@ -1389,8 +1403,11 @@ export function buildAssistantResponseActionTarget(params: {
     agentRunId: message.agentRunId,
     ...(menuContent.contentText.includes("[[figure:")
       ? {
-          answerFigures: getConversationAnswerFigures(
-            chatHistory.get(conversationKey) || [],
+          answerFigures: answerFiguresForMessage(
+            message,
+            getConversationAnswerFigures(
+              chatHistory.get(conversationKey) || [],
+            ),
           ),
         }
       : {}),
@@ -2004,6 +2021,41 @@ export function refreshActiveConversationPanels(
   }
 }
 
+// A figure an answer recorded on another computer is found in the
+// background (answerFigureResolver.ts); the answers that place recorded
+// figures are updated in place, and only those whose figures changed redraw.
+onAnswerFigureResolved(() => redrawAnswersWithRecordedFigures());
+
+/**
+ * Redraws, in every open panel (or only the panels of one conversation),
+ * the answers that place recorded figures (or only the one given).
+ */
+function redrawAnswersWithRecordedFigures(only?: {
+  conversationKey: number;
+  message: Message;
+}): void {
+  for (const [body, getItem] of activeContextPanels) {
+    if (!isLivePanelBody(body)) continue;
+    const item = getItem();
+    if (!item) continue;
+    const conversationKey = getConversationKey(item);
+    if (only && only.conversationKey !== conversationKey) continue;
+    const messages = new Set(
+      only
+        ? [only.message]
+        : (chatHistory.get(conversationKey) || []).filter(
+            (message) =>
+              message.role === "assistant" && message.figureRecipes?.length,
+          ),
+    );
+    if (messages.size) {
+      refreshConversationPanels(body, item, {
+        chatOptions: { rerenderAssistantMessages: messages },
+      });
+    }
+  }
+}
+
 // Saved model providers changed (Settings). Each open panel syncs its model
 // controls; chats rebuild only when the runtime model entries they render
 // with changed. See modelProviderPanelSync.ts.
@@ -2303,6 +2355,7 @@ async function updateStoredLatestAssistantMessageByConversationUnlocked(
     conversationSystem,
   });
   if (!storageSystem) return false;
+  message = await withAnswerFigureRecipes(conversationKey, message);
   const withContextUsage = () => {
     const latestContextSnapshot = contextUsageSnapshots.get(conversationKey);
     return {
@@ -2498,6 +2551,93 @@ async function isAssistantRowStored(
 }
 
 /**
+ * The answer with a recipe for each figure its text places, so that any
+ * computer can show them without this computer's agent traces. Every
+ * runtime's answer is saved through persistConversationMessage or
+ * updateStoredLatestAssistantMessageByConversationUnlocked, which call this.
+ * A figure is taken from this conversation's runs (in memory, else as
+ * recorded), or from the recipe an earlier answer recorded for it.
+ */
+async function withAnswerFigureRecipes<
+  T extends {
+    role?: string;
+    text?: string;
+    timestamp?: number;
+    agentRunId?: string;
+    figureRecipes?: AnswerFigureRecipe[];
+  },
+>(conversationKey: number, message: T): Promise<T> {
+  if (message.role && message.role !== "assistant") return message;
+  const text = message.text || "";
+  const history = chatHistory.get(conversationKey) || [];
+  // The shown message is the same answer as the row: it keeps the recipes
+  // the row records, so what this computer copies, saves, and records next
+  // agrees with what the other computers read. Its run decides first.
+  const assistants = history.filter((entry) => entry.role === "assistant");
+  const shown =
+    (message.agentRunId &&
+      assistants.find((entry) => entry.agentRunId === message.agentRunId)) ||
+    (Number.isFinite(message.timestamp)
+      ? [...assistants]
+          .reverse()
+          .find((entry) => entry.timestamp === message.timestamp)
+      : undefined);
+  let figureRecipes: AnswerFigureRecipe[] | undefined;
+  if (text.includes("[[figure:")) {
+    const ids = answerFigureTokenIds(text);
+    let run = shown
+      ? answerFiguresOfRun(shown)
+      : (new Map() as AnswerFigureIndex);
+    const runId = message.agentRunId || shown?.agentRunId;
+    if (runId && ids.some((id) => !run.has(id))) {
+      try {
+        const recorded = await readRunAnswerFigures(runId);
+        if (recorded.size) run = new Map([...recorded, ...run]);
+      } catch (err) {
+        appLogger.warn("LLM: Failed to read the run's figures", err);
+      }
+    }
+    let conversation = getConversationAnswerFigures(history);
+    if (ids.some((id) => !run.has(id) && !conversation.has(id))) {
+      try {
+        const recorded = await readConversationAnswerFigures(conversationKey);
+        if (recorded.size)
+          conversation = new Map([...recorded, ...conversation]);
+      } catch (err) {
+        appLogger.warn("LLM: Failed to read the conversation's figures", err);
+      }
+    }
+    // After the run: the answer's own recipes (a continued answer keeps the
+    // figures it already placed), then those of the messages before it.
+    const before = shown ? history.slice(0, history.indexOf(shown)) : history;
+    const earlier = new Map<string, AnswerFigureRecipe>();
+    for (const entry of before)
+      for (const recipe of entry.figureRecipes || [])
+        earlier.set(recipe.figureId, recipe);
+    for (const recipe of [
+      ...(shown?.figureRecipes || []),
+      ...(message.figureRecipes || []),
+    ])
+      earlier.set(recipe.figureId, recipe);
+    const found = normalizeAnswerFigureRecipes(
+      answerFigureRecipesForText(text, { run, earlier, conversation }),
+    );
+    figureRecipes = found.length ? found : undefined;
+  }
+  if (
+    shown &&
+    JSON.stringify(shown.figureRecipes || null) !==
+      JSON.stringify(figureRecipes || null)
+  ) {
+    shown.figureRecipes = figureRecipes;
+    // An answer drawn before its recipes were known is drawn again.
+    redrawAnswersWithRecordedFigures({ conversationKey, message: shown });
+  }
+  const { figureRecipes: _previous, ...rest } = message;
+  return (figureRecipes ? { ...rest, figureRecipes } : rest) as T;
+}
+
+/**
  * Appends one message row and runs the store upkeep after it. A failure is
  * logged and swallowed, unless `options.rethrow` asks for it to propagate
  * (the completed answer's save, which handles its own failures).
@@ -2517,6 +2657,7 @@ async function persistConversationMessage(
         generatedImages: await keepGeneratedImageFiles(message.generatedImages),
       };
     }
+    message = await withAnswerFigureRecipes(conversationKey, message);
     const expectedGeneration = Number(message.conversationGeneration);
     if (
       Number.isFinite(expectedGeneration) &&
@@ -2885,6 +3026,9 @@ function toPanelMessage(message: StoredChatMessage): Message {
     attachments,
     modelAttachments,
     generatedImages: generatedImages.length ? generatedImages : undefined,
+    figureRecipes: message.figureRecipes?.length
+      ? message.figureRecipes
+      : undefined,
     attachmentsExpanded: false,
     screenshotExpanded: false,
     screenshotActiveIndex: screenshotImages?.length ? 0 : undefined,
@@ -3423,30 +3567,37 @@ const runAnswerFigureCache = new WeakMap<
 >();
 
 /**
+ * The figures one agent run returned (none for any other message). A run's
+ * live events stand in until the run is cached, as for the trace.
+ */
+function answerFiguresOfRun(message: Message): AnswerFigureIndex {
+  if (message.role !== "assistant" || message.runMode !== "agent")
+    return new Map();
+  const cached = getCachedAgentRunEvents(message.agentRunId);
+  const events = cached.length ? cached : message.pendingAgentTraceEvents || [];
+  if (!events.length) return new Map();
+  let entry = runAnswerFigureCache.get(events);
+  if (!entry || entry.length !== events.length) {
+    entry = {
+      length: events.length,
+      index: indexConversationAnswerFigures([events]),
+    };
+    runAnswerFigureCache.set(events, entry);
+  }
+  return entry.index;
+}
+
+/**
  * The figures every agent run of the conversation returned, for the
- * `[[figure:ID]]` tokens its answers place. A run's live events stand in
- * until the run is cached, as for the trace.
+ * `[[figure:ID]]` tokens its answers place.
  */
 function getConversationAnswerFigures(
   history: readonly Message[],
 ): AnswerFigureIndex {
   const runs: AnswerFigureIndex[] = [];
   for (const message of history) {
-    if (message.role !== "assistant" || message.runMode !== "agent") continue;
-    const cached = getCachedAgentRunEvents(message.agentRunId);
-    const events = cached.length
-      ? cached
-      : message.pendingAgentTraceEvents || [];
-    if (!events.length) continue;
-    let entry = runAnswerFigureCache.get(events);
-    if (!entry || entry.length !== events.length) {
-      entry = {
-        length: events.length,
-        index: indexConversationAnswerFigures([events]),
-      };
-      runAnswerFigureCache.set(events, entry);
-    }
-    if (entry.index.size) runs.push(entry.index);
+    const index = answerFiguresOfRun(message);
+    if (index.size) runs.push(index);
   }
   if (runs.length === 1) return runs[0];
   const merged = new Map<string, AnswerFigure>();
@@ -10870,7 +11021,8 @@ function updateMountedAssistantViews(
       : message.pendingAgentTraceEvents || [];
     const webSourceAnchors = getMessageWebSourceAnchors(message, events);
     const anchorsKey = webSourceAnchorsKey(webSourceAnchors);
-    const figuresKey = answerFiguresKeyForText(message.text, answerFigures);
+    const messageFigures = answerFiguresForMessage(message, answerFigures);
+    const figuresKey = answerFiguresKeyForText(message.text, messageFigures);
     let interleaved = false;
     if (view.trace) {
       const trace = renderAgentTrace({
@@ -10882,7 +11034,7 @@ function updateMountedAssistantViews(
         previous: view.trace,
         readOnly: isChatPanelReadOnly(body),
         actionSummaryHost: view.actionSummaryHost,
-        answerFigures,
+        answerFigures: messageFigures,
         onInterleavedText: () => {
           interleaved = true;
         },
@@ -10922,7 +11074,7 @@ function updateMountedAssistantViews(
         assistantMessage: message,
         pairedUserMessage: view.user,
         webSourceAnchors,
-        answerFigures,
+        answerFigures: messageFigures,
         incremental: true,
         onContentRendered: () =>
           scheduleChatScrollReconciliation(getConversationKey(item), box),
@@ -12351,6 +12503,7 @@ function renderChatForPanel(
         : msg.pendingAgentTraceEvents || [];
       const webSourceAnchors = getMessageWebSourceAnchors(msg, traceEvents);
       responseWebSourceAnchors = webSourceAnchors;
+      const messageFigures = answerFiguresForMessage(msg, answerFigures);
       let agentUsesInterleavedText = false;
       const actionSummaryHost = doc.createElement("div");
       actionSummaryHost.className = "llm-assistant-actions";
@@ -12364,7 +12517,7 @@ function renderChatForPanel(
               events: traceEvents,
               readOnly: isChatPanelReadOnly(body),
               actionSummaryHost,
-              answerFigures,
+              answerFigures: messageFigures,
               onTraceMissing:
                 agentRunId && !hasCachedTrace
                   ? () => {
@@ -12410,7 +12563,7 @@ function renderChatForPanel(
               assistantMessage: msg,
               pairedUserMessage: previousUserMessage,
               webSourceAnchors,
-              answerFigures,
+              answerFigures: messageFigures,
               onContentRendered: () => {
                 scheduleChatScrollReconciliation(conversationKey, chatBox);
               },
@@ -12516,7 +12669,7 @@ function renderChatForPanel(
           quoteCitations: msg.quoteCitations,
           quoteOverride: msg.quoteDisplayOverride,
           webSourceAnchorsKey: webSourceAnchorsKey(webSourceAnchors),
-          answerFiguresKey: answerFiguresKeyForText(msg.text, answerFigures),
+          answerFiguresKey: answerFiguresKeyForText(msg.text, messageFigures),
           reasoning: mountedReasoning,
         });
       }

@@ -1900,6 +1900,11 @@ const zhCN: Record<string, string> = {
   "Save as image": "另存为图片",
   "Copy image": "复制图片",
   "This figure's image is no longer available.": "此图的图像已不可用。",
+  "Finding this figure in the paper…": "正在论文中查找此图…",
+  "This figure appears once the paper's PDF is on this computer.":
+    "论文的 PDF 下载到这台电脑后即会显示此图。",
+  "This figure could not be found in the paper on this computer.":
+    "在这台电脑上的论文中找不到此图。",
   "Save image": "保存图片",
   "Go to page": "转到页面",
   "Copy table": "复制表格",

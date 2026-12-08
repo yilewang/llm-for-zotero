@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
+import { normalizeAnswerFigureRecipes } from "../../shared/answerFigureRecipes";
 import {
   synthesizeSelectedTextContexts,
   normalizePaperContextRefs,
@@ -323,6 +324,7 @@ export const RUNTIME_MESSAGE_SELECT_COLUMNS_SQL = `id,
             screenshot_images AS screenshotImages,
             attachments_json AS attachmentsJson,
             generated_images_json AS generatedImagesJson,
+            figure_recipes_json AS figureRecipesJson,
             model_name AS modelName,
             model_entry_id AS modelEntryId,
             model_provider_label AS modelProviderLabel,
@@ -1273,6 +1275,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const generatedImages = normalizeGeneratedChatImages(
       message.generatedImages,
     );
+    const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
     const messageTimestamp = Number.isFinite(message.timestamp)
       ? Math.floor(message.timestamp)
       : Date.now();
@@ -1301,8 +1304,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const identityPlaceholder = identityAvailable ? ", ?" : "";
     await Zotero.DB.queryAsync(
       `INSERT INTO ${tables.messages}
-        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
+        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
       [
         conversationID,
         normalizedKey,
@@ -1345,6 +1348,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         screenshotImages.length ? JSON.stringify(screenshotImages) : null,
         attachments.length ? JSON.stringify(attachments) : null,
         generatedImages.length ? JSON.stringify(generatedImages) : null,
+        figureRecipes.length ? JSON.stringify(figureRecipes) : null,
         message.modelName || null,
         message.modelEntryId || null,
         message.modelProviderLabel || null,
@@ -1878,6 +1882,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       | "contextWindow"
       | "quoteCitations"
       | "generatedImages"
+      | "figureRecipes"
     >,
     options: UpdateLatestAssistantMessageOptions = {},
   ): Promise<boolean> {
@@ -1891,6 +1896,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const generatedImages = normalizeGeneratedChatImages(
       message.generatedImages,
     );
+    const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
     let matched = true;
@@ -1927,6 +1933,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
            compact_marker = ?,
            quote_citations_json = ?,
            generated_images_json = ?,
+           figure_recipes_json = ?,
            context_tokens = COALESCE(?, context_tokens),
            context_window = COALESCE(?, context_window)
        WHERE id = (
@@ -1954,6 +1961,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           message.compactMarker ? 1 : 0,
           quoteCitations.length ? JSON.stringify(quoteCitations) : null,
           generatedImages.length ? JSON.stringify(generatedImages) : null,
+          figureRecipes.length ? JSON.stringify(figureRecipes) : null,
           Number.isFinite(Number(message.contextTokens)) &&
           Number(message.contextTokens) > 0
             ? Math.floor(Number(message.contextTokens))
@@ -2775,6 +2783,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         screenshot_images TEXT,
         attachments_json TEXT,
         generated_images_json TEXT,
+        figure_recipes_json TEXT,
         model_name TEXT,
         model_entry_id TEXT,
         model_provider_label TEXT,
@@ -2902,6 +2911,12 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns,
         "generated_images_json",
         "generated_images_json TEXT",
+      );
+      await ensureColumn(
+        tables.messages,
+        columns,
+        "figure_recipes_json",
+        "figure_recipes_json TEXT",
       );
       await ensureColumn(
         tables.messages,
