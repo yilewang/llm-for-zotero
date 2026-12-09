@@ -1,4 +1,4 @@
-import { hashFileInWorker } from "../services/sync/syncWorkerClient";
+import { hashFileInWorker } from "./sync/syncWorkerClient";
 
 /** File versions whose hash is remembered; the oldest go first. */
 const MAX_REMEMBERED = 500;

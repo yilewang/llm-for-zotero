@@ -240,6 +240,8 @@ const UNDECLARED_PREF_CLASSES = {
 
   agentFilesDirectory: "device",
   agentTraceExportEnabled: "device",
+  pdftoppmPath: "device",
+  popplerPdftoppmPath: "device",
   claudeCodeManagedInstructionTemplate: "synced",
   codexDirectReasoningSelections: "synced",
 

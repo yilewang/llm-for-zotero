@@ -14,7 +14,7 @@ import { hashTextInWorker } from "../../services/sync/syncWorkerClient";
 import {
   contentHashOfFile,
   forgetFileContentHashesForTests,
-} from "../../utils/fileContentHash";
+} from "../../services/fileContentHash";
 import { cropPdfFigureRegion } from "../services/pdfPageService";
 import type {
   AnswerFigure,

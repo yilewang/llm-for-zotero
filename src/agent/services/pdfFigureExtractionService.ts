@@ -24,7 +24,7 @@ import type { PaperReadFigureExtractionResult } from "../tools/read/paperRead";
 import type { PdfTarget } from "../tools/read/pdfToolUtils";
 import type { AgentToolArtifact, AgentToolContext } from "../types";
 import type { PdfFigureSelection, PdfPageService } from "./pdfPageService";
-import { contentHashOfFile } from "../../utils/fileContentHash";
+import { contentHashOfFile } from "../../services/fileContentHash";
 import type { PlanDocumentAsset } from "../documents/types";
 import { collapseWhitespace, positiveIntOrZero } from "../../core/values";
 import {
