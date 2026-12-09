@@ -58,6 +58,7 @@ import {
   pickGeneratedImageSavePath,
 } from "./generatedImageRender";
 import { openFigureViewer } from "./figureViewer";
+import { getWheelZoomScale } from "./wheelZoom";
 import { copyTextToClipboard } from "./clipboard";
 import { saveGeneratedImageAssetToPath } from "../../services/images/generatedImageAssets";
 import {
@@ -96,8 +97,6 @@ const MERMAID_ERROR_MESSAGE_MAX_CHARS = 220;
 const MERMAID_ZOOM_MIN = 0.5;
 const MERMAID_ZOOM_MAX = 4;
 const MERMAID_ZOOM_STEP = 0.25;
-const MERMAID_WHEEL_ZOOM_DELTA_MAX = 24;
-const MERMAID_WHEEL_ZOOM_SENSITIVITY = 0.002;
 type MermaidThemeKey = "light" | "dark";
 // Bumped when the palette changes so cached SVGs (keyed by version, theme
 // and source) and rendered previews are drawn again.
@@ -1395,14 +1394,6 @@ function clampMermaidZoom(scale: number): number {
   return Math.min(MERMAID_ZOOM_MAX, Math.max(MERMAID_ZOOM_MIN, scale));
 }
 
-function getMermaidWheelZoomScale(scale: number, deltaY: number): number {
-  const boundedDelta = Math.min(
-    MERMAID_WHEEL_ZOOM_DELTA_MAX,
-    Math.max(-MERMAID_WHEEL_ZOOM_DELTA_MAX, deltaY),
-  );
-  return scale * Math.exp(-boundedDelta * MERMAID_WHEEL_ZOOM_SENSITIVITY);
-}
-
 function formatMermaidZoomLabel(scale: number): string {
   return `${Math.round(scale * 100)}%`;
 }
@@ -1545,7 +1536,7 @@ function openPreviewViewer(
     if (!zoomable) return;
     if (!event.metaKey && !event.ctrlKey) return;
     event.preventDefault();
-    applyZoom(getMermaidWheelZoomScale(scale, event.deltaY));
+    applyZoom(getWheelZoomScale(scale, event));
   });
   doc.addEventListener("keydown", handleKeyDown);
 
