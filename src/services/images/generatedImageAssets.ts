@@ -6,6 +6,7 @@ import {
 } from "../../shared/generatedImages";
 import { fileUrlToPath, toFileUrl } from "../../utils/localPath";
 import {
+  adoptLocalFile,
   copyAttachmentFile,
   readAttachmentBytes,
   writeAttachmentBytes,
@@ -81,8 +82,9 @@ export function getGeneratedImageFileName(
   mimeType = inferGeneratedImageMimeType(image.path || image.label),
 ): string {
   const candidate =
-    sanitizeFileName(image.label || basenameFromPath(image.path) || image.id) ||
-    "generated-image";
+    sanitizeFileName(
+      image.label || image.fileName || basenameFromPath(image.path) || image.id,
+    ) || "generated-image";
   return fileNameHasImageExtension(candidate)
     ? candidate
     : `${candidate}${extensionForMimeType(mimeType)}`;
@@ -109,6 +111,44 @@ export function resolveGeneratedImageLocalPath(
 ): string {
   const normalized = normalizeGeneratedChatImages([image])[0];
   return normalized ? resolveNormalizedGeneratedImageLocalPath(normalized) : "";
+}
+
+/**
+ * Generated images as a chat keeps them. Each image on disk is copied into
+ * the file store when its message is written and named by its content, so
+ * it outlives the folder the agent wrote it to, the chat's file references
+ * keep it, and sync sends it to the user's other computers. An image
+ * already kept, one over the store's size limit, and one not on disk stay
+ * as they are.
+ */
+export async function keepGeneratedImageFiles(
+  images: GeneratedChatImage[] | undefined,
+): Promise<GeneratedChatImage[] | undefined> {
+  if (!images?.length) return images;
+  let changed = false;
+  const out: GeneratedChatImage[] = [];
+  for (const image of images) {
+    const path = image?.contentHash
+      ? ""
+      : resolveGeneratedImageLocalPath(image);
+    const kept = path
+      ? await adoptLocalFile(path, getGeneratedImageFileName(image))
+      : null;
+    if (kept && "contentHash" in kept) {
+      out.push({
+        ...image,
+        fileName: image.fileName || basenameFromPath(path) || undefined,
+        path: kept.storedPath,
+        contentHash: kept.contentHash,
+        sizeBytes: kept.sizeBytes,
+        mimeType: image.mimeType || kept.mimeType,
+      });
+      changed = true;
+    } else {
+      out.push(image);
+    }
+  }
+  return changed ? out : images;
 }
 
 function decodeBase64Bytes(base64: string): Uint8Array {

@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 export type PropertyTestDb = {
   queryAsync: (sql: string, params?: unknown[]) => Promise<unknown[]>;
+  valueQueryAsync: (sql: string, params?: unknown[]) => Promise<unknown>;
   executeTransaction: <T>(task: () => Promise<T>) => Promise<T>;
   /** Direct read for assertions, outside the plugin's own code paths. */
   all: (sql: string, params?: unknown[]) => Record<string, unknown>[];
@@ -53,6 +54,13 @@ export function createPropertyTestDb(
       stats.statements++;
       if (!inTransaction.getStore()) unit();
       return run(sql, params);
+    },
+    async valueQueryAsync(sql, params) {
+      stats.statements++;
+      if (!inTransaction.getStore()) unit();
+      const first = run(sql, params)[0] as Record<string, unknown> | undefined;
+      // Zotero answers false when there is no row.
+      return first ? Object.values(first)[0] : false;
     },
     executeTransaction<T>(task: () => Promise<T>): Promise<T> {
       if (inTransaction.getStore()) return task();

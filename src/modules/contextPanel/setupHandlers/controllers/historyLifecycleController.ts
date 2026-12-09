@@ -3888,6 +3888,7 @@ export function createHistoryLifecycleController(
           ).length,
         deleteTurn: (userTimestamp, assistantTimestamp) =>
           conversationRepository.deleteTurnMessages({
+            reason: "rollback",
             system,
             conversationKey,
             userTimestamp,

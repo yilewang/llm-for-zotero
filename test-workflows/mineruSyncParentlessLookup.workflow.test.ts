@@ -74,6 +74,9 @@ describe("workflow: MinerU sync lookup for a parentless PDF", function () {
     const originalToolkit = (globalThis as any).ztoolkit;
     const pref = "extensions.zotero.llmforzotero.mineruSyncEnabled";
     const oldSync = Zotero.Prefs.get(pref, true);
+    // MinerU results sync only while sync itself is on.
+    const syncPref = "extensions.zotero.llmforzotero.syncEnabled";
+    const oldSyncOn = Zotero.Prefs.get(syncPref, true);
     const restoreInvalidator = composeRetrievalCandidateInvalidation();
     const createdItemIds: number[] = [];
     const cacheIds: number[] = [];
@@ -83,6 +86,7 @@ describe("workflow: MinerU sync lookup for a parentless PDF", function () {
     try {
       (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
       Zotero.Prefs.set(pref, true, true);
+      Zotero.Prefs.set(syncPref, true, true);
 
       // Source: a parentless imported PDF whose package is therefore a
       // standalone attachment, found only through the library-wide scan.
@@ -248,6 +252,8 @@ describe("workflow: MinerU sync lookup for a parentless PDF", function () {
       }
       if (oldSync === undefined) Zotero.Prefs.clear(pref, true);
       else Zotero.Prefs.set(pref, oldSync, true);
+      if (oldSyncOn === undefined) Zotero.Prefs.clear(syncPref, true);
+      else Zotero.Prefs.set(syncPref, oldSyncOn, true);
       restoreInvalidator();
       (globalThis as any).ztoolkit = originalToolkit;
     }

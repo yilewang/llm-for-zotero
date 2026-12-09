@@ -46,6 +46,10 @@ export type QuoteDisplayOverride = {
 export interface Message {
   /** Immutable database row identity when this message came from persistence. */
   id?: number;
+  /** The stored message's permanent ID (messageSyncFields.ts). */
+  syncId?: string;
+  /** The stored message's fixed order key (messageSyncFields.ts). */
+  orderAt?: number;
   /** Internal lifecycle witness; never persisted as conversation content. */
   conversationGeneration?: number;
   role: "user" | "assistant";

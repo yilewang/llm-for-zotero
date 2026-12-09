@@ -50,6 +50,7 @@ import {
   latestUserRowFilter,
   storedMessageCursorOf,
   storedMessageCursorParams,
+  storedMessageRows,
 } from "../src/core/conversations/conversationMessageSql";
 import {
   groupPaperWorks,
@@ -691,6 +692,8 @@ test("PROOF 3: TurnBoundary FSM proves termination, final_only absorption, settl
 });
 
 // Proof 4: Exhaustive StoredMessageCursor total-order and exact page tiling across all 4 roles.
+// A chat is shown in its order key (order_at, role, sync_id, id), the order
+// every computer that syncs it agrees on; ties at each level are covered.
 test("PROOF 4: StoredMessageCursor SQL total order tiles every role including system/tool with tied timestamps", async () => {
   const db = installPropertyTestZotero();
   try {
@@ -699,23 +702,28 @@ test("PROOF 4: StoredMessageCursor SQL total order tiles every role including sy
       conversation_key INTEGER NOT NULL,
       role TEXT NOT NULL,
       text TEXT NOT NULL,
-      timestamp INTEGER NOT NULL
+      timestamp INTEGER NOT NULL,
+      order_at INTEGER NOT NULL,
+      sync_id TEXT NOT NULL
     )`);
+    // Ties on order_at and role; sync IDs out of id order; one sync ID
+    // shared by two rows, so the id decides between them.
     const rows = [
-      { id: 1, role: "tool", timestamp: 100 },
-      { id: 2, role: "assistant", timestamp: 100 },
-      { id: 3, role: "user", timestamp: 100 },
-      { id: 4, role: "system", timestamp: 100 },
-      { id: 5, role: "user", timestamp: 100 },
-      { id: 6, role: "assistant", timestamp: 100 },
-      { id: 7, role: "system", timestamp: 200 },
-      { id: 8, role: "tool", timestamp: 200 },
-      { id: 9, role: "user", timestamp: 300 },
+      { id: 1, role: "tool", orderAt: 100, syncId: "c" },
+      { id: 2, role: "assistant", orderAt: 100, syncId: "b" },
+      { id: 3, role: "user", orderAt: 100, syncId: "z" },
+      { id: 4, role: "system", orderAt: 100, syncId: "a" },
+      { id: 5, role: "user", orderAt: 100, syncId: "y" },
+      { id: 6, role: "assistant", orderAt: 100, syncId: "b" },
+      { id: 7, role: "system", orderAt: 200, syncId: "q" },
+      { id: 8, role: "tool", orderAt: 200, syncId: "p" },
+      { id: 9, role: "user", orderAt: 300, syncId: "a" },
     ];
     for (const r of rows) {
       db.all(
-        `INSERT INTO msgs (id, conversation_key, role, text, timestamp) VALUES (?, 1, ?, ?, ?)`,
-        [r.id, r.role, `m${r.id}`, r.timestamp],
+        `INSERT INTO msgs (id, conversation_key, role, text, timestamp, order_at, sync_id)
+         VALUES (?, 1, ?, ?, ?, ?, ?)`,
+        [r.id, r.role, `m${r.id}`, r.orderAt, r.orderAt, r.syncId],
       );
     }
     const roleRank = (role: string) =>
@@ -724,8 +732,9 @@ test("PROOF 4: StoredMessageCursor SQL total order tiles every role including sy
       .slice()
       .sort(
         (a, b) =>
-          a.timestamp - b.timestamp ||
+          a.orderAt - b.orderAt ||
           roleRank(a.role) - roleRank(b.role) ||
+          (a.syncId < b.syncId ? -1 : a.syncId > b.syncId ? 1 : 0) ||
           a.id - b.id,
       )
       .map((r) => r.id);
@@ -737,17 +746,22 @@ test("PROOF 4: StoredMessageCursor SQL total order tiles every role including sy
       for (let guard = 0; guard <= rows.length + 2; guard += 1) {
         const sql = buildLatestStoredMessagesQuery({
           tableName: "msgs",
-          selectColumnsSql: "id, role, timestamp",
+          selectColumnsSql: "id, role, order_at AS orderAt, sync_id AS syncId",
           whereSql: "conversation_key = ?",
           before: Boolean(before),
         });
         const params = before
           ? [1, ...storedMessageCursorParams(before), limit]
           : [1, limit];
-        const pageRows = db.all(sql, params) as Array<{
+        const pageRows = [
+          ...storedMessageRows(
+            db.all(sql, params) as Array<{ rowsJson?: unknown }>,
+          ),
+        ] as Array<{
           id: number;
           role: string;
-          timestamp: number;
+          orderAt: number;
+          syncId: string;
         }>;
         if (!pageRows.length) break;
         collectedReverse.push(pageRows.map((r) => r.id));

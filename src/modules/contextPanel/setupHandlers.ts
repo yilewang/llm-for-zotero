@@ -7845,6 +7845,10 @@ export function setupHandlers(
       await executeSend();
       return true;
     },
+    deleteCurrentConversation: async () => {
+      if (setupHandlersCleaned || !item) return false;
+      return historyLifecycleController.queueCurrentConversationDeletion();
+    },
     startConversationWithTurns: async (input) => {
       const refusal = seedConversationRefusal({
         panelAlive: !setupHandlersCleaned && Boolean(item),

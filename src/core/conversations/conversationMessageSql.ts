@@ -16,9 +16,15 @@ export function storedMessageDisplayOrderSql(
   const direction = options.direction === "desc" ? "DESC" : "ASC";
   const column = (name: string) =>
     options.tableAlias ? `${options.tableAlias}.${name}` : name;
+  // The fixed order key (messageSyncFields.ts), not the visible timestamp: a
+  // retry re-stamps its answer, which must not move it past a later turn.
+  // Equal keys (two computers' messages made in the same millisecond) fall
+  // to the permanent ID, so every computer shows one order; the row number
+  // is last only for rows that have no ID yet.
   return [
-    `${column("timestamp")} ${direction}`,
+    `${column("order_at")} ${direction}`,
     `${storedMessageRoleOrderSql(column("role"))} ${direction}`,
+    `${column("sync_id")} ${direction}`,
     `${column("id")} ${direction}`,
   ].join(", ");
 }
@@ -32,38 +38,47 @@ export function storedMessageDisplayOrderSql(
 export const RECENT_MESSAGE_WINDOW = 200;
 
 /**
- * A stored message's place in its conversation's display order. A page read
- * hands the oldest message it returned back as the cursor of the next, older
- * page. All three parts are needed: two rows can share a timestamp, and a
- * user row and its assistant row can too.
+ * A stored message's place in its conversation's display order
+ * (storedMessageDisplayOrderSql). A page read hands the oldest message it
+ * returned back as the cursor of the next, older page. Every part of the
+ * order is needed: messages from two computers can share an order key, and
+ * a user row and its assistant row can too.
  */
 export type StoredMessageCursor = {
-  timestamp: number;
+  orderAt: number;
   role: "user" | "assistant" | (string & {});
+  syncId: string;
   id: number;
 };
 
 /** The cursor of a loaded message; null when the row has no identity. */
 export function storedMessageCursorOf(message: {
-  timestamp: number;
+  orderAt?: number;
+  syncId?: string;
   role: "user" | "assistant" | (string & {});
   id?: number;
 }): StoredMessageCursor | null {
   const id = Number(message.id);
-  const timestamp = Number(message.timestamp);
-  if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(timestamp)) {
+  const orderAt = Number(message.orderAt);
+  if (
+    !Number.isInteger(id) ||
+    id <= 0 ||
+    !Number.isFinite(orderAt) ||
+    typeof message.syncId !== "string" ||
+    !message.syncId
+  ) {
     return null;
   }
-  return { timestamp, role: message.role, id };
+  return { orderAt, role: message.role, syncId: message.syncId, id };
 }
 
 /** Bound parameters of the "before this message" condition, in order. */
 export function storedMessageCursorParams(
   cursor: StoredMessageCursor,
-): [number, number, number] {
+): [number, number, string, number] {
   const roleOrder =
     cursor.role === "user" ? 0 : cursor.role === "assistant" ? 1 : 2;
-  return [cursor.timestamp, roleOrder, cursor.id];
+  return [cursor.orderAt, roleOrder, cursor.syncId, cursor.id];
 }
 
 /**
@@ -75,11 +90,38 @@ export type StoredMessagePage =
   | { before: StoredMessageCursor; fromStart?: undefined }
   | { fromStart: true; before?: undefined };
 
+/** The names a select list gives its columns ("expr AS name" or "name"). */
+function selectedColumnNames(selectColumnsSql: string): string[] {
+  return selectColumnsSql.split(",").map((part) => {
+    const text = part.trim();
+    const name = /\s+AS\s+(\w+)$/i.exec(text)?.[1] ?? text;
+    if (!/^\w+$/.test(name)) {
+      throw new Error(`Unsupported message column: ${text}`);
+    }
+    return name;
+  });
+}
+
+/**
+ * Characters of message JSON per result row of
+ * buildLatestStoredMessagesQuery: each row is parsed in one go, so its
+ * size, not its number of messages, bounds that step (a million
+ * characters parse in a few milliseconds; 500 long answers took 30).
+ */
+const CHARS_PER_RESULT_ROW = 1024 * 1024;
+
 /**
  * The newest `LIMIT ?` messages of a conversation, oldest first. With
  * `before`, only messages that come earlier in display order than the cursor
  * bound after the selector's parameters (storedMessageCursorParams): this is
  * how an older page is read. With `fromStart`, the first messages instead.
+ *
+ * Each result row is a JSON array of about CHARS_PER_RESULT_ROW characters
+ * (`rowsJson`; read them with storedMessageRows). A few values per page, not
+ * one per column of every message: Zotero hands each value over as its own
+ * object, and freeing those for thousands of messages held the main thread
+ * for about 50 ms at a time. One statement, so the rows are one consistent
+ * reading of the chat.
  */
 export function buildLatestStoredMessagesQuery(params: {
   tableName: string;
@@ -88,20 +130,58 @@ export function buildLatestStoredMessagesQuery(params: {
   before?: boolean;
   fromStart?: boolean;
 }): string {
+  const fields = selectedColumnNames(params.selectColumnsSql)
+    .map((name) => `'${name}', ${name}`)
+    .join(", ");
   const beforeSql = params.before
-    ? ` AND (timestamp, ${storedMessageRoleOrderSql()}, id) < (?, ?, ?)`
+    ? ` AND (order_at, ${storedMessageRoleOrderSql()}, sync_id, id) < (?, ?, ?, ?)`
     : "";
-  return `SELECT *
+  // The inner rows carry the order columns under their own names, for the
+  // ORDER BY that numbers them (the select list may rename them).
+  // A message's part: the characters of the messages before it, in
+  // CHARS_PER_RESULT_ROW steps (a longer message has a part of its own).
+  return `SELECT json_group_array(json(message)) AS rowsJson
     FROM (
-      SELECT ${params.selectColumnsSql}
-      FROM ${params.tableName}
-      WHERE ${params.whereSql}${beforeSql}
-      ORDER BY ${storedMessageDisplayOrderSql({
-        direction: params.fromStart ? "asc" : "desc",
-      })}
-      LIMIT ?
+      SELECT message,
+             (SUM(LENGTH(message)) OVER (ORDER BY place) - LENGTH(message))
+               / ${CHARS_PER_RESULT_ROW} AS part
+      FROM (
+        SELECT json_object('_n', place, ${fields}) AS message, place
+        FROM (
+          SELECT *, row_number() OVER (
+            ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}
+          ) AS place
+          FROM (
+            SELECT ${params.selectColumnsSql}, order_at, sync_id
+            FROM ${params.tableName}
+            WHERE ${params.whereSql}${beforeSql}
+            ORDER BY ${storedMessageDisplayOrderSql({
+              direction: params.fromStart ? "asc" : "desc",
+            })}
+            LIMIT ?
+          )
+        )
+      )
     )
-    ORDER BY ${storedMessageDisplayOrderSql({ direction: "asc" })}`;
+    GROUP BY part
+    ORDER BY part`;
+}
+
+/**
+ * The messages of buildLatestStoredMessagesQuery's result, oldest first,
+ * each by column name. Each part is read when the loop reaches it.
+ */
+export function* storedMessageRows(
+  rows: ReadonlyArray<{ rowsJson?: unknown }> | undefined,
+): Generator<Record<string, unknown>> {
+  for (const row of rows || []) {
+    const part = JSON.parse(String(row.rowsJson)) as Array<
+      Record<string, unknown>
+    >;
+    // The order inside a group is not SQL's to promise: the number is.
+    part.sort((a, b) => Number(a._n) - Number(b._n));
+    yield* part;
+  }
 }
 
 /**
@@ -125,20 +205,42 @@ export function buildStoredMessageTextsQuery(params: {
 }
 
 /**
- * The attachment lists of every message of a conversation that has one. A
- * narrow read for attachment bookkeeping, which must see the whole
- * conversation and needs nothing else from it.
+ * The attachment and generated-image lists of every message of a
+ * conversation that has either. A narrow read for the bookkeeping of stored
+ * files, which must see the whole conversation and needs nothing else from
+ * it.
  */
-export function buildStoredMessageAttachmentsQuery(params: {
+export function buildStoredMessageFilesQuery(params: {
   tableName: string;
   whereSql: string;
 }): string {
-  return `SELECT attachments_json AS attachmentsJson
+  const named = (column: string) =>
+    `(${column} IS NOT NULL AND ${column} <> '' AND ${column} <> '[]')`;
+  return `SELECT attachments_json AS attachmentsJson,
+           generated_images_json AS generatedImagesJson
     FROM ${params.tableName}
     WHERE ${params.whereSql}
-      AND attachments_json IS NOT NULL
-      AND attachments_json <> ''
-      AND attachments_json <> '[]'`;
+      AND (${named("attachments_json")} OR ${named("generated_images_json")})`;
+}
+
+/** A row of buildStoredMessageFilesQuery. */
+export type StoredMessageFilesJson = {
+  attachmentsJson?: string;
+  generatedImagesJson?: string;
+};
+
+/** Rows of buildStoredMessageFilesQuery as StoredMessageFilesJson. */
+export function readStoredMessageFilesJson(
+  rows: ReadonlyArray<Record<string, unknown>> | undefined,
+): StoredMessageFilesJson[] {
+  return (rows || []).map((row) => ({
+    ...(typeof row.attachmentsJson === "string"
+      ? { attachmentsJson: row.attachmentsJson }
+      : {}),
+    ...(typeof row.generatedImagesJson === "string"
+      ? { generatedImagesJson: row.generatedImagesJson }
+      : {}),
+  }));
 }
 
 /** Rows of buildStoredMessageTextsQuery as StoredMessageText. */

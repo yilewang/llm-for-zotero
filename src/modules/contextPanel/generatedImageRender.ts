@@ -432,7 +432,8 @@ export function buildFlatFigureCaption(image: GeneratedChatImage): {
   if (!image.figure) {
     return {
       kind: t("Picture"),
-      text: basenameOf(image.path) || (image.label || "").trim(),
+      text:
+        image.fileName || basenameOf(image.path) || (image.label || "").trim(),
     };
   }
   const { name, rest } = splitFigureLabel(image.label);

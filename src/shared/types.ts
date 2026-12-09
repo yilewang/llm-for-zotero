@@ -49,6 +49,19 @@ export type GeneratedChatImage = {
   label?: string;
   path?: string;
   src?: string;
+  /**
+   * The file's content, by which it travels to the other computers (sync
+   * names files by content, never by this computer's path).
+   */
+  contentHash?: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  /**
+   * The picture's own file name, kept when its file moves into the store
+   * (whose copies are named by content), so the caption and "Save as" still
+   * show it on every computer.
+   */
+  fileName?: string;
   revisedPrompt?: string;
   figure?: GeneratedChatImageFigure;
 };

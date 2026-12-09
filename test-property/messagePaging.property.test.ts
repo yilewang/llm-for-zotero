@@ -144,8 +144,9 @@ test("pages of a conversation put together are the whole conversation", async ()
           whole.map(view),
         );
 
-        const attachments =
-          await conversationRepository.loadMessageAttachments(target);
+        const attachments = (
+          await conversationRepository.loadMessageFiles(target)
+        ).flatMap((files) => files.attachments);
         assert.deepEqual(
           [...new Set(attachments.map((a) => a.contentHash))].sort(),
           [...hashes].sort(),
@@ -253,8 +254,9 @@ test("a long conversation keeps its first message and its first attachment", asy
     );
     const texts = await conversationRepository.loadMessageTexts(target);
     assert.equal(texts.length, count);
-    const attachments =
-      await conversationRepository.loadMessageAttachments(target);
+    const attachments = (
+      await conversationRepository.loadMessageFiles(target)
+    ).flatMap((files) => files.attachments);
     assert.deepEqual(
       attachments.map((a) => a.contentHash),
       [hash],
