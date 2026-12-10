@@ -547,7 +547,6 @@ import {
   transferQueuedFollowUpThreadState,
 } from "./queuedFollowUps";
 import { getConversationKey } from "./conversationIdentity";
-import { recordContextCacheTelemetry } from "../../contextCache/manager";
 import { resolveContextAttachmentSupportFromMetadata } from "../../services/paperContent/contextAttachmentSupport";
 import { createLocalPdfResourceResolver } from "./setupHandlers/controllers/localPdfResourceResolver";
 import {
@@ -4542,6 +4541,8 @@ export function updateContextUsageSnapshotFromProvider(params: {
     fallbackContextWindow: params.fallbackContextWindow,
     fallbackInputLimitSource: params.fallbackInputLimitSource,
   });
+  // Chat mode shows no cache figures: it caches only a paper's full text, so
+  // its hit rate says little. The usage ledger still records them.
   return setContextUsageSnapshot(params.conversationKey, {
     contextTokens,
     contextWindow: resolvedWindow.contextWindow,
@@ -4551,11 +4552,6 @@ export function updateContextUsageSnapshotFromProvider(params: {
       ? "provider"
       : "estimated",
     contextWindowIsAuthoritative: resolvedWindow.contextWindowIsAuthoritative,
-    cacheReadTokens: params.usage.cacheReadTokens,
-    cacheWriteTokens: params.usage.cacheWriteTokens,
-    cacheMissTokens: params.usage.cacheMissTokens,
-    cacheHitRatio: params.usage.cacheHitRatio,
-    cacheProvider: params.usage.cacheProvider,
   });
 }
 
@@ -4564,7 +4560,6 @@ function createStreamUsageHandler(params: {
   tokenUsageEl: HTMLElement | null;
   conversationKey: number;
   conversationGeneration?: number;
-  contextCache: Parameters<typeof recordContextCacheTelemetry>[0];
   fallbackContextWindow: number;
   fallbackInputLimitSource: ModelInputTokenLimitSource;
   /**
@@ -4586,7 +4581,6 @@ function createStreamUsageHandler(params: {
       return;
     }
     params.usageRecorder?.record(usage);
-    recordContextCacheTelemetry(params.contextCache, usage);
     const snapshot = updateContextUsageSnapshotFromProvider({
       conversationKey: params.conversationKey,
       usage,
@@ -7696,7 +7690,6 @@ export async function retryLatestAssistantResponse(
       tokenUsageEl: ui.tokenUsageEl,
       conversationKey,
       conversationGeneration,
-      contextCache: contextPlan.contextCache,
       fallbackContextWindow: finalPrepared.inputCap.limitTokens,
       fallbackInputLimitSource: finalPrepared.inputCap.limitSource,
       usageRecorder,
@@ -10540,7 +10533,6 @@ export async function sendQuestion(
       tokenUsageEl: ui.tokenUsageEl,
       conversationKey,
       conversationGeneration,
-      contextCache: contextPlan.contextCache,
       fallbackContextWindow: finalPrepared.inputCap.limitTokens,
       fallbackInputLimitSource: finalPrepared.inputCap.limitSource,
       usageRecorder,
