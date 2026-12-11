@@ -1,3 +1,16 @@
+import {
+  prefKey,
+  readPositiveIntPref,
+  writePref,
+} from "../../utils/pluginPrefs";
+
+/**
+ * The chat area's height (with a one-line composer) that the user last
+ * dragged to, in CSS pixels. One value for every sidebar chat panel on this
+ * computer; it stays off multi-device sync, since screens differ.
+ */
+const SIDEBAR_CHAT_SHELL_HEIGHT_PREF = "sidebarChatShellHeight";
+
 function parseCssPixels(value: string | null | undefined): number | null {
   if (!value) return null;
   const parsed = Number.parseFloat(value);
@@ -9,7 +22,8 @@ function parseCssPixels(value: string | null | undefined): number | null {
  * change the chat area's height (stored in `--llm-chat-shell-height`). The
  * new height is the start height plus the pointer's vertical travel, within
  * the chat shell's computed min-height and max-height. The handle shows its
- * arc while the drag runs.
+ * arc while the drag runs. The height is saved once, when the drag ends, and
+ * every sidebar panel opens at (and follows) the saved height.
  */
 export function installChatShellResizeBehavior(
   win: Window,
@@ -28,6 +42,14 @@ export function installChatShellResizeBehavior(
 
   let activeDrag: ActiveDrag | null = null;
 
+  const applySavedHeight = () => {
+    const saved = readPositiveIntPref(SIDEBAR_CHAT_SHELL_HEIGHT_PREF);
+    if (saved === null) return;
+    root
+      .querySelector<HTMLElement>("#llm-chat-shell")
+      ?.style.setProperty("--llm-chat-shell-height", `${saved}px`);
+  };
+
   const endDrag = () => {
     const drag = activeDrag;
     activeDrag = null;
@@ -36,6 +58,12 @@ export function installChatShellResizeBehavior(
       (drag?.handle as any)?.releaseCapture?.();
     } catch {
       // Gecko can throw if capture was already released by window teardown.
+    }
+    if (drag && drag.lastHeight !== drag.startHeight) {
+      writePref(
+        SIDEBAR_CHAT_SHELL_HEIGHT_PREF,
+        Math.round(drag.lastHeight + drag.growth),
+      );
     }
   };
 
@@ -109,6 +137,15 @@ export function installChatShellResizeBehavior(
     event.stopPropagation();
   };
 
+  applySavedHeight();
+  // A drag in another panel (the library pane or a reader tab) moves this one.
+  const prefs = typeof Zotero !== "undefined" ? Zotero.Prefs : undefined;
+  const heightObserver = prefs?.registerObserver?.(
+    prefKey(SIDEBAR_CHAT_SHELL_HEIGHT_PREF),
+    applySavedHeight,
+    true,
+  );
+
   root.addEventListener("mousedown", onMouseDown, true);
   win.addEventListener("mousemove", onMouseMove, true);
   win.addEventListener("mouseup", endDrag, true);
@@ -116,6 +153,8 @@ export function installChatShellResizeBehavior(
 
   return () => {
     endDrag();
+    if (heightObserver !== undefined)
+      prefs?.unregisterObserver?.(heightObserver);
     root.removeEventListener("mousedown", onMouseDown, true);
     win.removeEventListener("mousemove", onMouseMove, true);
     win.removeEventListener("mouseup", endDrag, true);

@@ -260,6 +260,8 @@ const UNDECLARED_PREF_CLASSES = {
   messageWordSpacing: "synced",
   panelFontScale: "device",
   sideReaderTextSize: "device",
+  // The sidebar chat area's dragged height: screens differ between computers.
+  sidebarChatShellHeight: "device",
 
   // Last-used state of the chat panel.
   lastUsedReasoningLevel: "synced",
