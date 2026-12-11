@@ -833,6 +833,73 @@ async function packageProvenanceMatchesSource(
 }
 
 /**
+ * Decides which source key a package may name to belong to one PDF.
+ */
+type PackageSourceMatcher = {
+  /** The PDF's own key, the one a package published for it names. */
+  sourceKey: string;
+  /** Whether `packageItem`, naming `key`, belongs to the PDF. */
+  accepts(key: string, packageItem: Zotero.Item): Promise<boolean>;
+};
+
+/**
+ * Whether the PDF with `key` in another library is the one Zotero copied
+ * `sourceAttachment` from or to. Copying an item to another library gives
+ * the PDF and its package new keys but keeps the package's title and
+ * metadata, and Zotero links each copy to its original.
+ */
+async function isLinkedCopyOfSource(
+  key: string,
+  sourceAttachment: Zotero.Item,
+): Promise<boolean> {
+  const sourceLibraryID = getLibraryIdOf(sourceAttachment);
+  if (sourceLibraryID === null) return false;
+  for (const libraryID of getKnownLibraryIds()) {
+    if (libraryID === sourceLibraryID) continue;
+    try {
+      const original = Zotero.Items.getByLibraryAndKey(libraryID, key);
+      if (!original) continue;
+      const linked = await original.getLinkedItem(sourceLibraryID, true);
+      if (linked && linked.id === sourceAttachment.id) return true;
+    } catch {
+      /* ignore lookup failures */
+    }
+  }
+  return false;
+}
+
+/**
+ * A package belongs to a PDF when it names the PDF's key, or when it was
+ * copied along with the PDF from another library: it sits beside the PDF
+ * and names the PDF the copy was made from. Only packages beside the PDF
+ * get the copy check, so a library-wide scan never runs it per package.
+ */
+function packageSourceMatcher(
+  sourceKey: string,
+  sourceAttachment?: Zotero.Item,
+): PackageSourceMatcher {
+  const copyChecks = new Map<string, Promise<boolean>>();
+  return {
+    sourceKey,
+    accepts(key, packageItem) {
+      if (key === sourceKey) return Promise.resolve(true);
+      if (
+        !sourceAttachment?.parentID ||
+        packageItem.parentID !== sourceAttachment.parentID
+      ) {
+        return Promise.resolve(false);
+      }
+      let check = copyChecks.get(key);
+      if (!check) {
+        check = isLinkedCopyOfSource(key, sourceAttachment);
+        copyChecks.set(key, check);
+      }
+      return check;
+    },
+  };
+}
+
+/**
  * A stored hash may come from any formula this plugin has shipped. Older
  * versions hashed the raw package entries instead of the finalized cache
  * entries (69e3af5b), included the source provenance file (6ab0e06e), and
@@ -1092,6 +1159,7 @@ async function findPackageCandidatesForSource(
   if (!sourceKey) return [];
 
   const matches: MineruPackageCandidate[] = [];
+  const matcher = packageSourceMatcher(sourceKey, sourceAttachment);
   const candidates = await collectPackageAttachmentCandidates(
     sourceAttachment,
     { readOnly: options.readOnly },
@@ -1099,10 +1167,11 @@ async function findPackageCandidatesForSource(
   for (const item of candidates) {
     // A plugin package titled for another source cannot belong to this one.
     const titleKey = getPackageTitleSourceKey(item);
-    if (titleKey && titleKey !== sourceKey) continue;
+    if (titleKey && !(await matcher.accepts(titleKey, item))) continue;
     const titleMatched =
-      isMineruSyncPackageAttachment(item) &&
-      getPackageAttachmentSearchText(item).includes(sourceKey);
+      titleKey !== null ||
+      (isMineruSyncPackageAttachment(item) &&
+        getPackageAttachmentSearchText(item).includes(sourceKey));
     const filename = getAttachmentFilename(item).toLowerCase();
     const contentType = String(
       (item as unknown as { attachmentContentType?: unknown })
@@ -1127,10 +1196,9 @@ async function findPackageCandidatesForSource(
       }
       const extracted = bytes ? extractPackageFiles(bytes) : null;
       const metadata = extracted?.metadata;
-      if (metadata && metadata.sourceAttachmentKey !== sourceKey) continue;
       if (
         metadata &&
-        !(await packageProvenanceMatchesSource(metadata, sourceAttachment))
+        !(await matcher.accepts(metadata.sourceAttachmentKey, item))
       ) {
         continue;
       }
@@ -1725,10 +1793,11 @@ function getParentItemFromProvenance(
 
 async function packageAttachmentMatchesRemovedSource(
   item: Zotero.Item | null | undefined,
-  sourceAttachmentKey: string,
+  matcher: PackageSourceMatcher,
 ): Promise<boolean> {
   if (!item?.isAttachment?.() || isDeletedItem(item)) return false;
 
+  const sourceAttachmentKey = matcher.sourceKey;
   const expectedTitle = buildPackageTitle(sourceAttachmentKey);
   if (
     isMineruSyncPackageAttachment(item) &&
@@ -1737,7 +1806,9 @@ async function packageAttachmentMatchesRemovedSource(
     return true;
   }
   const titleKey = getPackageTitleSourceKey(item);
-  if (titleKey && titleKey !== sourceAttachmentKey) return false;
+  if (titleKey && titleKey !== sourceAttachmentKey) {
+    return matcher.accepts(titleKey, item);
+  }
   if (!mayBeMineruSyncPackageAttachment(item)) return false;
 
   try {
@@ -1745,7 +1816,9 @@ async function packageAttachmentMatchesRemovedSource(
     const metadata = bytes
       ? readMineruSyncMetadataFromPackageBytes(bytes)
       : null;
-    return metadata?.sourceAttachmentKey === sourceAttachmentKey;
+    return metadata
+      ? matcher.accepts(metadata.sourceAttachmentKey, item)
+      : false;
   } catch {
     return false;
   }
@@ -1753,11 +1826,11 @@ async function packageAttachmentMatchesRemovedSource(
 
 async function packageAttachmentIsPluginOwned(
   item: Zotero.Item | null | undefined,
-  sourceAttachmentKey?: string,
+  matcher?: PackageSourceMatcher,
 ): Promise<boolean> {
   if (!item?.isAttachment?.() || isDeletedItem(item)) return false;
-  if (sourceAttachmentKey) {
-    return packageAttachmentMatchesRemovedSource(item, sourceAttachmentKey);
+  if (matcher) {
+    return packageAttachmentMatchesRemovedSource(item, matcher);
   }
   if (isMineruSyncPackageAttachment(item)) return true;
   return packageAttachmentHasMetadata(item);
@@ -1765,13 +1838,13 @@ async function packageAttachmentIsPluginOwned(
 
 async function deleteMatchingPackageAttachment(
   item: Zotero.Item | null | undefined,
-  sourceAttachmentKey: string | undefined,
+  matcher: PackageSourceMatcher | undefined,
   seenPackageIds: Set<number>,
 ): Promise<"deleted" | "skipped" | "failed"> {
   if (!item?.isAttachment?.()) return "skipped";
   if (seenPackageIds.has(item.id)) return "skipped";
   seenPackageIds.add(item.id);
-  if (!(await packageAttachmentIsPluginOwned(item, sourceAttachmentKey))) {
+  if (!(await packageAttachmentIsPluginOwned(item, matcher))) {
     return "skipped";
   }
   try {
@@ -1784,12 +1857,12 @@ async function deleteMatchingPackageAttachment(
 
 async function deleteMatchingPackageAttachmentsInParent(params: {
   parentItem: Zotero.Item | null;
-  sourceAttachmentKey: string | undefined;
+  matcher: PackageSourceMatcher | undefined;
   sourceAttachmentId: number;
   seenPackageIds: Set<number>;
 }): Promise<{ deleted: number; failed: number }> {
   const result = { deleted: 0, failed: 0 };
-  if (!params.parentItem?.getAttachments || !params.sourceAttachmentKey) {
+  if (!params.parentItem?.getAttachments || !params.matcher) {
     return result;
   }
 
@@ -1798,7 +1871,7 @@ async function deleteMatchingPackageAttachmentsInParent(params: {
     const item = Zotero.Items.get(attachmentId);
     const deleted = await deleteMatchingPackageAttachment(
       item,
-      params.sourceAttachmentKey,
+      params.matcher,
       params.seenPackageIds,
     );
     if (deleted === "deleted") result.deleted += 1;
@@ -1809,11 +1882,11 @@ async function deleteMatchingPackageAttachmentsInParent(params: {
 
 async function deleteMatchingPackageAttachmentsForSource(params: {
   sourceAttachment: Zotero.Item;
-  sourceAttachmentKey: string | undefined;
+  matcher: PackageSourceMatcher | undefined;
   seenPackageIds: Set<number>;
 }): Promise<{ deleted: number; failed: number }> {
   const result = { deleted: 0, failed: 0 };
-  if (!params.sourceAttachmentKey) return result;
+  if (!params.matcher) return result;
 
   for (const item of await collectPackageAttachmentCandidates(
     params.sourceAttachment,
@@ -1821,7 +1894,7 @@ async function deleteMatchingPackageAttachmentsForSource(params: {
     if (item.id === params.sourceAttachment.id) continue;
     const deleted = await deleteMatchingPackageAttachment(
       item,
-      params.sourceAttachmentKey,
+      params.matcher,
       params.seenPackageIds,
     );
     if (deleted === "deleted") result.deleted += 1;
@@ -1832,20 +1905,20 @@ async function deleteMatchingPackageAttachmentsForSource(params: {
 
 async function deleteMatchingPackageAttachmentsByTitle(params: {
   libraryIds: number[];
-  sourceAttachmentKey: string | undefined;
+  matcher: PackageSourceMatcher | undefined;
   seenPackageIds: Set<number>;
 }): Promise<{ deleted: number; failed: number }> {
   const result = { deleted: 0, failed: 0 };
-  if (!params.sourceAttachmentKey) return result;
+  if (!params.matcher) return result;
 
   for (const libraryID of params.libraryIds) {
     for (const item of await searchPackageAttachmentsByTitle(
       libraryID,
-      params.sourceAttachmentKey,
+      params.matcher.sourceKey,
     )) {
       const deleted = await deleteMatchingPackageAttachment(
         item,
-        params.sourceAttachmentKey,
+        params.matcher,
         params.seenPackageIds,
       );
       if (deleted === "deleted") result.deleted += 1;
@@ -1912,6 +1985,9 @@ export async function deleteMineruCacheArtifactsForAttachment(
     getItemKey(liveItem) ||
     sourceProvenance?.attachmentKey ||
     localSyncState?.sourceAttachmentKey;
+  const matcher = sourceAttachmentKey
+    ? packageSourceMatcher(sourceAttachmentKey, liveItem)
+    : undefined;
   const packageAttachmentId = positiveIntOrNull(
     sourceProvenance?.packageAttachmentId ??
       localSyncState?.packageAttachmentId,
@@ -1923,7 +1999,7 @@ export async function deleteMineruCacheArtifactsForAttachment(
   if (packageAttachmentId !== null) {
     const deleted = await deleteMatchingPackageAttachment(
       Zotero.Items.get(packageAttachmentId),
-      sourceAttachmentKey,
+      matcher,
       seenPackageIds,
     );
     if (deleted === "deleted") removedSyncPackages += 1;
@@ -1932,7 +2008,7 @@ export async function deleteMineruCacheArtifactsForAttachment(
 
   const sourceCleanup = await deleteMatchingPackageAttachmentsForSource({
     sourceAttachment: liveItem,
-    sourceAttachmentKey,
+    matcher,
     seenPackageIds,
   });
   removedSyncPackages += sourceCleanup.deleted;
@@ -2034,6 +2110,9 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
     (liveItem ? getItemKey(liveItem) : "") ||
     sourceProvenance?.attachmentKey ||
     localSyncState?.sourceAttachmentKey;
+  const matcher = sourceAttachmentKey
+    ? packageSourceMatcher(sourceAttachmentKey, liveItem || undefined)
+    : undefined;
   const parentItem =
     (liveItem ? getParentItem(liveItem) : null) ||
     getParentItemFromProvenance(sourceProvenance?.parentItemKey);
@@ -2048,7 +2127,7 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
   if (packageAttachmentId !== null) {
     const deleted = await deleteMatchingPackageAttachment(
       Zotero.Items.get(packageAttachmentId),
-      sourceAttachmentKey,
+      matcher,
       seenPackageIds,
     );
     if (deleted === "deleted") removedSyncPackages += 1;
@@ -2057,7 +2136,7 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
 
   const parentCleanup = await deleteMatchingPackageAttachmentsInParent({
     parentItem,
-    sourceAttachmentKey,
+    matcher,
     sourceAttachmentId: normalizedAttachmentId,
     seenPackageIds,
   });
@@ -2068,7 +2147,7 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
   const liveLibraryId = liveItem ? getLibraryIdOf(liveItem) : null;
   const titleCleanup = await deleteMatchingPackageAttachmentsByTitle({
     libraryIds: liveLibraryId !== null ? [liveLibraryId] : getKnownLibraryIds(),
-    sourceAttachmentKey,
+    matcher,
     seenPackageIds,
   });
   removedSyncPackages += titleCleanup.deleted;
