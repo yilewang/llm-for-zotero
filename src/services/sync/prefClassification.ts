@@ -262,6 +262,8 @@ const UNDECLARED_PREF_CLASSES = {
   sideReaderTextSize: "device",
   // The sidebar chat area's dragged height: screens differ between computers.
   sidebarChatShellHeight: "device",
+  // Whether the Independent item pane last showed the chat: window layout.
+  sidebarChatViewOpen: "device",
 
   // Last-used state of the chat panel.
   lastUsedReasoningLevel: "synced",
