@@ -12624,6 +12624,83 @@ label.llm-search-results-item:hover {
   background: transparent;
 }
 
+/* The page and its code share the space under the toolbar; Show code swaps
+ * which one is visible without reloading the page. */
+.llm-viewer-window-page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.llm-viewer-window-page > [hidden] {
+  display: none;
+}
+
+.llm-viewer-window-code {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 16px 28px;
+  overflow: auto;
+  background: var(--llm-mermaid-canvas-bg);
+  color: var(--llm-mermaid-button-text);
+  font:
+    12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  white-space: pre;
+  user-select: text;
+}
+
+.llm-viewer-window-action-source::before {
+  mask-image: url("icons/action-source-code.svg");
+  -webkit-mask-image: url("icons/action-source-code.svg");
+}
+
+.llm-mermaid-window-toolbar .llm-generated-image-action[aria-pressed="true"] {
+  background: var(--llm-mermaid-button-hover-bg);
+  opacity: 1;
+}
+
+/* Copy and Save turn green after they worked, red after they failed. */
+.llm-mermaid-window-toolbar
+  .llm-generated-image-action[data-action-state="done"] {
+  color: #22c55e;
+  opacity: 1;
+}
+
+.llm-mermaid-window-toolbar
+  .llm-generated-image-action[data-action-state="failed"] {
+  color: #ef4444;
+  opacity: 1;
+}
+
+/* "Saved to … · Show in Finder": the caption ignores the mouse, its link
+ * does not. */
+.llm-mermaid-window-caption-link {
+  appearance: none;
+  -moz-appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-accent, #3b82f6);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.llm-mermaid-window-caption-link:hover {
+  text-decoration: underline;
+}
+
+.llm-mermaid-window-root.llm-viewer-window-html.llm-viewer-window-captioned {
+  padding-bottom: 36px;
+}
+
 .llm-mermaid-window-root.llm-viewer-window-html {
   display: flex;
   flex-direction: column;

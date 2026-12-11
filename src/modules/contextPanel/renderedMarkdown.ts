@@ -26,6 +26,7 @@ import {
 } from "./standaloneMermaidWindow";
 import { sanitizeText } from "../../utils/textSanitization";
 import {
+  buildHtmlPreviewExportDocument,
   createSandboxedHtmlFrame,
   type HtmlPreviewFit,
 } from "./htmlPreviewFrame";
@@ -60,7 +61,15 @@ import {
 import { openFigureViewer } from "./figureViewer";
 import { getWheelZoomScale } from "./wheelZoom";
 import { copyTextToClipboard } from "./clipboard";
-import { saveGeneratedImageAssetToPath } from "../../services/images/generatedImageAssets";
+import {
+  sanitizeFileName,
+  saveGeneratedImageAssetToPath,
+} from "../../services/images/generatedImageAssets";
+import {
+  revealLocalPath,
+  revealLocalPathLabel,
+  savedToFolderLabel,
+} from "../../utils/revealLocalPath";
 import {
   NO_SIDE_ITEMS_ATTRIBUTE,
   SIDE_ITEM_KIND_ATTRIBUTE,
@@ -1673,6 +1682,9 @@ function openHtmlPreviewFullView(
     source,
     title: t("HTML preview"),
     themeKey: previewThemeFor(source, getMermaidThemeKey(doc, preview)),
+    // The dialog opens over the window the button is in.
+    saveAsHtml: (targetDoc) =>
+      saveFlatPreviewAsHtml(targetDoc, source, parseHtmlTitle(source)),
   });
   if (!opened) openHtmlPreviewViewer(doc, source, preview);
 }
@@ -3041,8 +3053,40 @@ async function saveFlatPreviewAsImage(
 }
 
 /**
+ * "Save as HTML": the page as a file of its own, written where the user picks,
+ * named after the page's title.
+ */
+async function saveFlatPreviewAsHtml(
+  doc: Document,
+  source: string,
+  title: string,
+): Promise<
+  { status: "saved"; path: string } | { status: "cancelled" | "failed" }
+> {
+  try {
+    const fileName = `${sanitizeFileName(title || "web page")}.html`;
+    const target = await pickGeneratedImageSavePath(doc, fileName, {
+      title: t("Save as HTML"),
+      filter: { label: "HTML", pattern: "*.html;*.htm" },
+    });
+    if (target.status === "cancelled") return { status: "cancelled" };
+    if (target.status !== "selected") return { status: "failed" };
+    const bytes = new TextEncoder().encode(
+      buildHtmlPreviewExportDocument(source),
+    );
+    await saveGeneratedImageAssetToPath(
+      { image: { id: fileName }, bytes, mimeType: "text/html", fileName },
+      target.path,
+    );
+    return { status: "saved", path: target.path };
+  } catch {
+    return { status: "failed" };
+  }
+}
+
+/**
  * The flat answer style for diagrams, drawings and web pages: no header or
- * corner buttons. One hover bar (Show code, Copy, Save as image, Full view,
+ * corner buttons. One hover bar (Show code, Copy, Save as image or HTML, Full view,
  * Side panel), a caption under the content, and the source folded away until
  * "Show code". Runs once per block, after the other controls exist; blocks
  * outside a flat scope are left as they are.
@@ -3124,7 +3168,62 @@ export function attachFlatPreviewChrome(root: ParentNode, doc: Document): void {
         ? buildSafeSvgMarkup(preview.dataset.llmSvgSource || "")
         : preview.dataset.llmRenderedSvg || null;
 
-    if (kind !== "html") {
+    const captionKind =
+      kind === "mermaid"
+        ? t("Diagram")
+        : kind === "svg"
+          ? t("Drawing")
+          : t("Web page");
+    const captionText =
+      kind === "mermaid"
+        ? parseMermaidTitle(preview.dataset.llmMermaidSource || "")
+        : kind === "svg"
+          ? parseSvgTitle(preview.dataset.llmSvgSource || "")
+          : parseHtmlTitle(preview.dataset.llmHtmlSource || "");
+
+    if (kind === "html") {
+      const saveButton = appendContentBarButton(
+        bar,
+        {
+          className: "llm-content-bar-save",
+          label: t("Save as HTML"),
+          onClick: () => {
+            const source = preview.dataset.llmHtmlSource || "";
+            if (!source.trim()) return;
+            saveButton.disabled = true;
+            void saveFlatPreviewAsHtml(doc, source, captionText).then(
+              (result) => {
+                saveButton.disabled = false;
+                if (result.status === "cancelled") return;
+                saveButton.dataset.saveState = result.status;
+                doc.defaultView?.setTimeout?.(() => {
+                  delete saveButton.dataset.saveState;
+                }, FLAT_SAVE_RESET_DELAY_MS);
+                if (result.status !== "saved") return;
+                // The caption names where the file went and can show it.
+                const savedTo = savedToFolderLabel(result.path);
+                const caption = appendContentCaption(
+                  shell,
+                  {
+                    kind: captionKind,
+                    text: captionText
+                      ? `${captionText} · ${savedTo} ·`
+                      : `${savedTo} ·`,
+                    link: {
+                      label: revealLocalPathLabel(),
+                      onClick: () => void revealLocalPath(result.path),
+                    },
+                  },
+                  doc,
+                );
+                shell.insertBefore(caption, body);
+              },
+            );
+          },
+        },
+        doc,
+      );
+    } else {
       const saveButton = appendContentBarButton(
         bar,
         {
@@ -3218,23 +3317,9 @@ export function attachFlatPreviewChrome(root: ParentNode, doc: Document): void {
     }
 
     // The caption sits under the content, above the folded source.
-    const captionText =
-      kind === "mermaid"
-        ? parseMermaidTitle(preview.dataset.llmMermaidSource || "")
-        : kind === "svg"
-          ? parseSvgTitle(preview.dataset.llmSvgSource || "")
-          : parseHtmlTitle(preview.dataset.llmHtmlSource || "");
     const caption = appendContentCaption(
       shell,
-      {
-        kind:
-          kind === "mermaid"
-            ? t("Diagram")
-            : kind === "svg"
-              ? t("Drawing")
-              : t("Web page"),
-        text: captionText || undefined,
-      },
+      { kind: captionKind, text: captionText || undefined },
       doc,
     );
     shell.insertBefore(caption, body);

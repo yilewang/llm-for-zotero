@@ -1972,6 +1972,8 @@ const zhCN: Record<string, string> = {
   "Go to page": "转到页面",
   "Copy table": "复制表格",
   "Save as CSV": "另存为 CSV",
+  "Save as HTML": "另存为 HTML",
+  "Saved to {folder}": "已保存到 {folder}",
   "Copy LaTeX": "复制 LaTeX",
   "Show the whole page": "显示整个页面",
   "Show less": "收起",

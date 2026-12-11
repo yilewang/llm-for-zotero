@@ -27,7 +27,7 @@ function cleanText(value: unknown, maxLength: number): string {
   return text.length > maxLength ? text.slice(0, maxLength) : text;
 }
 
-function sanitizeFileName(name: string): string {
+export function sanitizeFileName(name: string): string {
   const trimmed = cleanText(name, 240) || "generated-image";
   const withoutReserved = trimmed.replace(/[\\?%*:|"<>/]/g, "_");
   const safe = Array.from(withoutReserved, (ch) => {

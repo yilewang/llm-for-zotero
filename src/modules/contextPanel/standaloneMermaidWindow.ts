@@ -7,6 +7,13 @@ import { createInlineSvgElement } from "./mermaidSvg";
 import { createSandboxedHtmlFrame } from "./htmlPreviewFrame";
 import { ZOOM_BUTTON_STEP } from "./wheelZoom";
 import { attachFigurePanZoom, inlineSvgNaturalSize } from "./figureViewer";
+import { copyTextToClipboard } from "./clipboard";
+import { t } from "../../utils/i18n";
+import {
+  revealLocalPath,
+  revealLocalPathLabel,
+  savedToFolderLabel,
+} from "../../utils/revealLocalPath";
 
 type MermaidThemeKey = "light" | "dark";
 
@@ -25,6 +32,11 @@ export type StandaloneSvgPayload = {
   toolbarLabel?: string;
   zoomTargetLabel?: string;
 };
+
+/** What a "Save as HTML" in the page window ended with. */
+export type HtmlSaveResult =
+  | { status: "saved"; path: string }
+  | { status: "cancelled" | "failed" };
 
 export type StandaloneViewerPayload =
   | ({ kind: "svg" } & StandaloneSvgPayload)
@@ -47,6 +59,11 @@ export type StandaloneViewerPayload =
       source: string;
       title?: string;
       themeKey?: MermaidThemeKey;
+      /**
+       * Writes the page to a file the user picks. The dialog opens over the
+       * window whose document it is given. Without it there is no Save button.
+       */
+      saveAsHtml?: (targetDoc: Document) => Promise<HtmlSaveResult>;
     }
   | {
       kind: "markdown";
@@ -66,6 +83,9 @@ type ViewerContent = {
   /** Runs once the window is laid out and the stylesheet is in. */
   afterMount?: (css: HTMLLinkElement) => void;
 };
+
+/** How long Copy and Save stay green (or red) after they ran. */
+const ACTION_STATE_RESET_MS = 1600;
 
 const MERMAID_WINDOW_MIN_WIDTH_PX = 640;
 const MERMAID_WINDOW_MIN_HEIGHT_PX = 420;
@@ -206,6 +226,127 @@ function buildZoomContent(
   };
 }
 
+/** A round toolbar button drawn with one of the figure action icons. */
+function createIconButton(
+  doc: Document,
+  iconClass: string,
+  label: string,
+): HTMLButtonElement {
+  const button = doc.createElementNS(HTML_NS, "button") as HTMLButtonElement;
+  button.type = "button";
+  button.className = `llm-generated-image-action ${iconClass}`;
+  button.setAttribute("aria-label", label);
+  return button;
+}
+
+/** Green after it worked, red after it failed, then back to plain. */
+function flashActionState(
+  targetWin: Window,
+  button: HTMLElement,
+  state: "done" | "failed",
+): void {
+  button.dataset.actionState = state;
+  targetWin.setTimeout(() => {
+    delete button.dataset.actionState;
+  }, ACTION_STATE_RESET_MS);
+}
+
+/**
+ * The web page kind: the page itself, with Show code, Copy HTML and Save as
+ * HTML in the toolbar, as in the chat's hover bar. Show code hides the page
+ * without reloading it, so what the page has drawn stays. After a save, the
+ * line at the bottom names the folder and can show the file.
+ */
+function buildHtmlPageContent(
+  doc: Document,
+  targetWin: Window,
+  root: HTMLElement,
+  payload: Extract<StandaloneViewerPayload, { kind: "html" }>,
+  themeKey: MermaidThemeKey,
+): ViewerContent {
+  const frame = createSandboxedHtmlFrame(
+    doc,
+    payload.source,
+    "llm-viewer-window-frame",
+    themeKey,
+  );
+  const code = doc.createElementNS(HTML_NS, "pre") as HTMLPreElement;
+  code.className = "llm-viewer-window-code";
+  code.textContent = payload.source;
+  code.hidden = true;
+  const body = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
+  body.className = "llm-viewer-window-page";
+  body.append(frame, code);
+
+  const showCode = createIconButton(
+    doc,
+    "llm-viewer-window-action-source",
+    t("Show code"),
+  );
+  const setCodeShown = (shown: boolean) => {
+    code.hidden = !shown;
+    frame.hidden = shown;
+    const label = shown ? t("Hide code") : t("Show code");
+    showCode.setAttribute("aria-label", label);
+    showCode.setAttribute("aria-pressed", shown ? "true" : "false");
+  };
+  setCodeShown(false);
+  showCode.addEventListener("click", () => setCodeShown(code.hidden));
+
+  const copy = createIconButton(
+    doc,
+    "llm-generated-image-action-copy",
+    t("Copy HTML"),
+  );
+  copy.addEventListener("click", () => {
+    void copyTextToClipboard(copy, payload.source).then(
+      () => flashActionState(targetWin, copy, "done"),
+      () => flashActionState(targetWin, copy, "failed"),
+    );
+  });
+
+  const buttons: HTMLElement[] = [showCode, copy];
+  const saveAsHtml = payload.saveAsHtml;
+  if (saveAsHtml) {
+    const save = createIconButton(
+      doc,
+      "llm-generated-image-action-save",
+      t("Save as HTML"),
+    );
+    save.addEventListener("click", () => {
+      save.disabled = true;
+      void saveAsHtml(doc).then((result) => {
+        save.disabled = false;
+        if (result.status === "cancelled") return;
+        flashActionState(
+          targetWin,
+          save,
+          result.status === "saved" ? "done" : "failed",
+        );
+        if (result.status === "saved") showSavedCaption(doc, root, result.path);
+      });
+    });
+    buttons.push(save);
+  }
+  return { buttons, body };
+}
+
+/** "Saved to Downloads · Show in Finder" along the bottom of the window. */
+function showSavedCaption(doc: Document, root: HTMLElement, path: string) {
+  root.querySelector(":scope > .llm-mermaid-window-caption")?.remove();
+  const caption = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
+  caption.className = "llm-mermaid-window-caption";
+  caption.textContent = `${savedToFolderLabel(path)} · `;
+  const reveal = doc.createElementNS(HTML_NS, "button") as HTMLButtonElement;
+  reveal.type = "button";
+  reveal.className = "llm-mermaid-window-caption-link";
+  reveal.textContent = revealLocalPathLabel();
+  reveal.addEventListener("click", () => void revealLocalPath(path));
+  caption.appendChild(reveal);
+  root.appendChild(caption);
+  root.classList.add("llm-viewer-window-captioned");
+}
+
 function buildViewerContent(
   doc: Document,
   targetWin: Window,
@@ -245,13 +386,10 @@ function buildViewerContent(
     };
   }
   if (payload.kind === "html") {
-    const frame = createSandboxedHtmlFrame(
-      doc,
-      payload.source,
-      "llm-viewer-window-frame",
-      themeKey,
-    );
-    return { content: { buttons: [], body: frame }, label: "page" };
+    return {
+      content: buildHtmlPageContent(doc, targetWin, root, payload, themeKey),
+      label: "page",
+    };
   }
   const scroller = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
   scroller.className = "llm-viewer-window-document";

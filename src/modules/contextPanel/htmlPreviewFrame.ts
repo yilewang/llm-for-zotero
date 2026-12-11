@@ -107,6 +107,26 @@ export function buildHtmlPreviewSrcdoc(
   return `${preamble}${HTML_PREVIEW_CSP_META}${sheet}${fitSheet}${source.slice(preamble.length)}`;
 }
 
+/**
+ * A page leaving the plugin ("Save as HTML"): the user's own file, opened in a
+ * browser, so no CSP and no sandbox. The named colors resolve to the light
+ * theme, as a saved drawing does, and the encoding is declared so text such
+ * as "µm" reads right from disk. The model's own rules come later and win.
+ */
+export function buildHtmlPreviewExportDocument(source: string): string {
+  const preamble = extractSrcdocPreamble(source);
+  const charset = /<meta[^>]+charset/i.test(source)
+    ? ""
+    : '<meta charset="utf-8">';
+  const sheet = buildHtmlPreviewThemeSheet(
+    "light",
+    "paper",
+    needsPreviewThemeSheet(source),
+  );
+  const doctype = /^\s*<!doctype/i.test(preamble) ? "" : "<!DOCTYPE html>";
+  return `${doctype}${preamble}${charset}${sheet}${source.slice(preamble.length)}`;
+}
+
 /** A chat preview that takes its page's height and the chat's font. */
 export type HtmlPreviewFit = {
   /** The chat's font as a CSS `font` value, read when the page loads. */

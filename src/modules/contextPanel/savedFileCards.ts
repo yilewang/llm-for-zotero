@@ -26,7 +26,11 @@ import {
   joinLocalPath,
   toFileUrl,
 } from "../../utils/localPath";
-import { launchLocalPath, revealLocalPath } from "../../utils/revealLocalPath";
+import {
+  launchLocalPath,
+  revealLocalPath,
+  revealLocalPathLabel,
+} from "../../utils/revealLocalPath";
 import {
   AGENT_FILES_WORK_FOLDER,
   getAgentFilesRoot,
@@ -660,12 +664,6 @@ const ACTION_LABELS: Record<SavedFileClickAction, string> = {
   "default-app": "Open in default app",
 };
 
-function isMacRuntime(): boolean {
-  return Boolean(
-    (globalThis as { Zotero?: { isMac?: boolean } }).Zotero?.isMac,
-  );
-}
-
 async function readText(path: string): Promise<string | null> {
   try {
     const bytes = await io()?.read?.(path);
@@ -1074,7 +1072,7 @@ export async function createSavedFileCard(
       });
       items.push("divider", {
         icon: "folder",
-        label: isMacRuntime() ? t("Show in Finder") : t("Show in folder"),
+        label: revealLocalPathLabel(),
         run: () => void revealLocalPath(path),
       });
       items.push({
