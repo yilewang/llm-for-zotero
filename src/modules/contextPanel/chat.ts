@@ -402,10 +402,7 @@ import {
   getStringPref,
   setLastReasoningExpanded,
 } from "./prefHelpers";
-import {
-  resolveMultiContextPlan,
-  limitFullTextPaperContexts,
-} from "./multiContextPlanner";
+import { resolveMultiContextPlan } from "./multiContextPlanner";
 import {
   formatPaperCitationLabel,
   resolvePaperContextDisplayRef,
@@ -6455,14 +6452,6 @@ function normalizeEditablePaperContexts(
   return normalizePaperContexts(paperContexts);
 }
 
-function normalizeEditableFullTextPaperContexts(
-  fullTextPaperContexts?: PaperContextRef[],
-): PaperContextRef[] {
-  return limitFullTextPaperContexts(
-    normalizePaperContexts(fullTextPaperContexts),
-  );
-}
-
 function includeAutoLoadedPaperContext(
   item: Zotero.Item,
   paperContexts?: PaperContextRef[],
@@ -6489,8 +6478,8 @@ function includeAutoLoadedPaperContext(
       paperContexts: normalizedPaperContexts,
       fullTextPaperContexts:
         fullTextPaperContexts === undefined
-          ? limitFullTextPaperContexts(normalizedPaperContexts)
-          : limitFullTextPaperContexts(normalizedFullTextPaperContexts),
+          ? normalizedPaperContexts
+          : normalizedFullTextPaperContexts,
     };
   }
   const autoLoadedPaperContext = resolveAutoLoadedPaperContextForItem(
@@ -6500,9 +6489,7 @@ function includeAutoLoadedPaperContext(
   if (!autoLoadedPaperContext) {
     return {
       paperContexts: normalizedPaperContexts,
-      fullTextPaperContexts: limitFullTextPaperContexts(
-        normalizedFullTextPaperContexts,
-      ),
+      fullTextPaperContexts: normalizedFullTextPaperContexts,
     };
   }
   const activePaperContext: PaperContextRef = {
@@ -6523,15 +6510,13 @@ function includeAutoLoadedPaperContext(
           ...normalizedPaperContexts,
         ]),
     fullTextPaperContexts: isExcludedFromTextPipeline
-      ? limitFullTextPaperContexts(normalizedFullTextPaperContexts)
+      ? normalizedFullTextPaperContexts
       : fullTextPaperContexts === undefined
-        ? limitFullTextPaperContexts(
-            normalizePaperContexts([
-              activePaperContext,
-              ...normalizedFullTextPaperContexts,
-            ]),
-          )
-        : limitFullTextPaperContexts(normalizedFullTextPaperContexts),
+        ? normalizePaperContexts([
+            activePaperContext,
+            ...normalizedFullTextPaperContexts,
+          ])
+        : normalizedFullTextPaperContexts,
     activePaperContext,
   };
 }
@@ -6784,7 +6769,7 @@ export async function editLatestUserMessageAndRetry(
   } = normalizeStoredPaperContextRoutes({
     paperContexts: normalizedPaperContextsInput,
     pdfPaperContexts: normalizePaperContexts(pdfPaperContexts),
-    fullTextPaperContexts: normalizeEditableFullTextPaperContexts(
+    fullTextPaperContexts: normalizeEditablePaperContexts(
       fullTextPaperContexts,
     ),
   });
@@ -8316,8 +8301,9 @@ export async function editUserTurnAndRetry(opts: {
   const normalizedPdfPaperContexts = normalizePaperContexts(
     pdfPaperContexts,
   ).map((paper) => ({ ...paper, contentSourceMode: "pdf" as const }));
-  const normalizedFullTextPaperContexts =
-    normalizeEditableFullTextPaperContexts(fullTextPaperContexts);
+  const normalizedFullTextPaperContexts = normalizeEditablePaperContexts(
+    fullTextPaperContexts,
+  );
   const selectedCollectionContextsForMessage = normalizeCollectionContexts(
     selectedCollectionContexts,
   );

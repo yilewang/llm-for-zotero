@@ -17,10 +17,6 @@ import type {
 } from "./steering/turnSteering";
 import { config } from "../../package.json";
 import type { AgentContentInputCapabilities } from "./types";
-import {
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
-  MAX_SELECTED_PAPER_CONTEXTS,
-} from "../shared/contextLimits";
 import { getConversationSystemPref } from "../shared/conversationSystemPrefs";
 import {
   getClaudeBridgeUrl,
@@ -1545,7 +1541,7 @@ export function buildExternalRuntimeZoteroMcpScope(
   };
 }
 
-function normalizePaperRefs(list: unknown, limit = 8): PaperContextRef[] {
+function normalizePaperRefs(list: unknown): PaperContextRef[] {
   if (!Array.isArray(list)) return [];
   const refs: PaperContextRef[] = [];
   for (const entry of list) {
@@ -1586,7 +1582,6 @@ function normalizePaperRefs(list: unknown, limit = 8): PaperContextRef[] {
           : undefined,
     };
     refs.push(paperRef);
-    if (refs.length >= limit) break;
   }
   return refs;
 }
@@ -1738,11 +1733,9 @@ function buildContextEnvelope(request: AgentRuntimeRequest): ContextEnvelope {
     .filter((row) => row.text);
   const selectedPapers = normalizePaperRefs(
     requestPaperRefs(request, ["selected"]),
-    MAX_SELECTED_PAPER_CONTEXTS,
   );
   const fullTextPapers = normalizePaperRefs(
     requestPaperRefs(request, ["full_text"]),
-    MAX_FULL_TEXT_PAPER_CONTEXTS,
   ).map((paper) => ({
     itemId: paper.itemId,
     contextItemId: paper.contextItemId,
@@ -1750,7 +1743,6 @@ function buildContextEnvelope(request: AgentRuntimeRequest): ContextEnvelope {
   }));
   const pinnedPapers = normalizePaperRefs(
     requestPaperRefs(request, ["pinned"]),
-    MAX_FULL_TEXT_PAPER_CONTEXTS,
   ).map((paper) => ({
     itemId: paper.itemId,
     contextItemId: paper.contextItemId,

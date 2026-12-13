@@ -13199,6 +13199,48 @@ export function installWorkflowTestHarness(targetAddon: {
       }
       return { text: step.text, textDeltas, reasoning };
     },
+    async renderAgentResponsesRequest(input) {
+      assertWorkflowTestEnabled();
+      const [
+        { preparePaperPromptContext },
+        { buildAgentResourceContextPlan },
+        { composeAgentModelInput, renderAgentPromptEnvelope },
+        { buildResponsesInitialInput },
+      ] = await Promise.all([
+        import("../../agent/context/paperPromptContext"),
+        import("../../agent/context/resourceContextPlan"),
+        import("../../agent/model/messageBuilder"),
+        import("../../agent/model/responsesShared"),
+      ]);
+      const request = resolveAgentRuntimeRequest({
+        conversationKey: 9_000_000_000_002,
+        mode: "agent",
+        userText: input.userText,
+        libraryID: Zotero.Libraries.userLibraryID,
+        model: input.model,
+        authMode: "codex_auth",
+        providerProtocol: "codex_responses",
+        selectedPaperContexts: input.papers,
+        fullTextPaperContexts: input.papers,
+        advanced: {
+          temperature: 0.3,
+          outputTokenLimit: { mode: "auto" },
+          inputTokenCap: input.inputTokenCap,
+        },
+      });
+      const plan = buildAgentResourceContextPlan(request);
+      plan.paperContext = await preparePaperPromptContext(request);
+      const rendered = await renderAgentPromptEnvelope(request, [], [], plan);
+      const { instructions, input: items } = await buildResponsesInitialInput(
+        composeAgentModelInput(rendered.envelope),
+        { resolveFilePart: async () => [] },
+      );
+      return {
+        instructions: instructions || "",
+        inputText: JSON.stringify(items),
+        paperBlocks: plan.paperContext.blocks,
+      };
+    },
     async renderRuntimePromptParity(input) {
       assertWorkflowTestEnabled();
       const [
