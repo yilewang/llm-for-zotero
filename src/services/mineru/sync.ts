@@ -147,6 +147,8 @@ export type MineruSyncCleanupResult = {
 export type MineruCacheRepairResult = {
   checked: number;
   restored: number;
+  /** Older sync packages given their PDF's fingerprint. */
+  fingerprinted: number;
   removedOrphanCaches: number;
   removedOrphanSyncPackages: number;
   failed: number;
@@ -2360,12 +2362,78 @@ async function cleanupOrphanSyncedMineruPackages(
   return result;
 }
 
+/**
+ * Gives this PDF's sync packages that predate `sourcePdfMd5` the PDF's
+ * fingerprint, so they still match after Zotero's copy link is gone. Only
+ * packages the matcher proves are the PDF's own (its key, or a copy link)
+ * are rewritten, in place; Zotero uploads each changed file on its next
+ * file sync. Returns how many packages were rewritten.
+ */
+async function addPdfFingerprintToPackages(
+  sourceAttachment: Zotero.Item,
+): Promise<number> {
+  const candidates = await findPackageCandidatesForSource(sourceAttachment, {
+    loadBytes: true,
+    requireReadable: true,
+  });
+  const stale = candidates.filter(
+    (candidate) => candidate.metadata && !candidate.metadata.sourcePdfMd5,
+  );
+  if (!stale.length) return 0;
+  const pdfMd5 = await getPdfMd5(sourceAttachment);
+  if (!pdfMd5) return 0;
+
+  let rewritten = 0;
+  for (const candidate of stale) {
+    if (!candidate.bytes || !candidate.metadata) continue;
+    const libraryID = getLibraryIdOf(candidate.item);
+    const library = libraryID !== null ? Zotero.Libraries.get(libraryID) : null;
+    if (!library || !library.filesEditable) continue;
+    const path = await (
+      candidate.item as unknown as {
+        getFilePathAsync?: () => Promise<string | false>;
+      }
+    ).getFilePathAsync?.();
+    if (!path) continue;
+    const entries = unzipSync(candidate.bytes);
+    entries[MINERU_SYNC_METADATA_FILE] = new TextEncoder().encode(
+      JSON.stringify({ ...candidate.metadata, sourcePdfMd5: pdfMd5 }, null, 2),
+    );
+    await writeFileBytes(path, zipSync(entries, { level: 6 }));
+    rewritten += 1;
+  }
+  return rewritten;
+}
+
+/**
+ * The PDFs Zotero linked to `pdf` as its copies in other libraries. Repair
+ * walks My Library only, and a copy's older package can be proven only
+ * while this link exists.
+ */
+async function getLinkedPdfCopies(pdf: Zotero.Item): Promise<Zotero.Item[]> {
+  const pdfLibraryID = getLibraryIdOf(pdf);
+  const copies: Zotero.Item[] = [];
+  for (const libraryID of getKnownLibraryIds()) {
+    if (libraryID === pdfLibraryID) continue;
+    try {
+      const copy = await pdf.getLinkedItem(libraryID, true);
+      if (copy && isPdfAttachment(copy) && !isDeletedItem(copy)) {
+        copies.push(copy);
+      }
+    } catch {
+      /* ignore lookup failures */
+    }
+  }
+  return copies;
+}
+
 export async function repairMineruCaches(
   options: MineruCacheRepairOptions = {},
 ): Promise<MineruCacheRepairResult> {
   const result: MineruCacheRepairResult = {
     checked: 0,
     restored: 0,
+    fingerprinted: 0,
     removedOrphanCaches: 0,
     removedOrphanSyncPackages: 0,
     failed: 0,
@@ -2414,6 +2482,10 @@ export async function repairMineruCaches(
         } else if (restored.status === "error") {
           result.failed += 1;
         }
+      }
+      result.fingerprinted += await addPdfFingerprintToPackages(item);
+      for (const copy of await getLinkedPdfCopies(item)) {
+        result.fingerprinted += await addPdfFingerprintToPackages(copy);
       }
     } catch (error) {
       result.failed += 1;

@@ -13,9 +13,12 @@ import {
   deleteMineruCacheArtifactsForAttachment,
   ensureMineruRuntimeCacheForAttachment,
   getMineruAvailabilityForAttachment,
+  MINERU_SYNC_METADATA_FILE,
   publishMineruCachePackageForAttachment,
   readMineruSyncMetadataFromPackageBytes,
+  repairMineruCaches,
 } from "../src/services/mineru/sync";
+import { unzipSync, zipSync } from "fflate";
 
 function packageIdsUnder(parent: Zotero.Item): number[] {
   return parent
@@ -48,6 +51,28 @@ async function importPdf(
     parentItemID: parent.id,
     contentType: "application/pdf",
   } as any);
+}
+
+async function readPackageBytes(packageId: number): Promise<Uint8Array> {
+  return (globalThis as any).IOUtils.read(
+    await Zotero.Items.get(packageId).getFilePathAsync(),
+  );
+}
+
+/** Rewrites a package as one made before packages recorded the PDF's MD5. */
+async function dropPdfFingerprint(packageId: number): Promise<void> {
+  const entries = unzipSync(await readPackageBytes(packageId));
+  const metadata = JSON.parse(
+    new TextDecoder().decode(entries[MINERU_SYNC_METADATA_FILE]),
+  );
+  delete metadata.sourcePdfMd5;
+  entries[MINERU_SYNC_METADATA_FILE] = new TextEncoder().encode(
+    JSON.stringify(metadata),
+  );
+  await (globalThis as any).IOUtils.write(
+    await Zotero.Items.get(packageId).getFilePathAsync(),
+    zipSync(entries),
+  );
 }
 
 async function createGroup(): Promise<Zotero.Group> {
@@ -279,6 +304,80 @@ describe("workflow: MinerU sync package copied to another library", function () 
       const siblingRestore =
         await ensureMineruRuntimeCacheForAttachment(sibling);
       assert.notEqual(siblingRestore.status, "restored");
+    } finally {
+      for (const id of pdfIds) await invalidateMineruMd(id);
+      if (original) await original.eraseTx();
+      await group.eraseTx();
+      for (const file of files) {
+        await (globalThis as any).IOUtils.remove(file, { ignoreAbsent: true });
+      }
+    }
+  });
+  it("Repair caches fingerprints older packages, so a later move keeps them", async function () {
+    const group = await createGroup();
+    const files: string[] = [];
+    let original: Zotero.Item | null = null;
+    const pdfIds: number[] = [];
+    try {
+      original = new Zotero.Item("journalArticle");
+      original.setField("title", "Group repair fixture");
+      await original.saveTx();
+      const pdf = await importPdf(original, files);
+      pdfIds.push(pdf.id);
+      const markdown = "# Extraction\n\nParsed before fingerprints.";
+      await writeMineruCacheFiles(pdf.id, markdown, []);
+      await writeMineruSourceProvenanceForAttachment(pdf);
+      const published = await publishMineruCachePackageForAttachment(pdf.id);
+      assert.equal(published.status, "published", published.reason);
+      await dropPdfFingerprint(published.packageAttachmentId!);
+
+      const copy = await copyItemToLibrary(original, group.libraryID);
+      const copiedPdf = Zotero.Items.get(copy.getAttachments()).find(
+        (item: Zotero.Item) => item.attachmentContentType === "application/pdf",
+      )!;
+      pdfIds.push(copiedPdf.id);
+      const [copiedPackageId] = packageIdsUnder(copy);
+      assert.isUndefined(
+        readMineruSyncMetadataFromPackageBytes(
+          await readPackageBytes(copiedPackageId),
+        )?.sourcePdfMd5,
+        "the copied package predates fingerprints",
+      );
+
+      const repair = await repairMineruCaches({ yieldMs: 0 });
+      assert.isAtLeast(repair.fingerprinted, 2);
+      const pdfMd5 = await (pdf as any).attachmentHash;
+      for (const packageId of [
+        published.packageAttachmentId!,
+        copiedPackageId,
+      ]) {
+        assert.equal(
+          readMineruSyncMetadataFromPackageBytes(
+            await readPackageBytes(packageId),
+          )?.sourcePdfMd5,
+          pdfMd5,
+        );
+      }
+      await invalidateMineruMd(copiedPdf.id);
+
+      // Then the move: the original is trashed and the trash emptied.
+      await Zotero.Items.trashTx([original.id]);
+      const pdfId = pdf.id;
+      await original.eraseTx();
+      original = null;
+      await cleanupMineruArtifactsForRemovedAttachment(pdfId, {
+        libraryID: Zotero.Libraries.userLibraryID,
+      });
+      assert.deepEqual(packageIdsUnder(copy), [copiedPackageId]);
+      const restored = await ensureMineruRuntimeCacheForAttachment(copiedPdf);
+      assert.equal(restored.status, "restored", restored.reason);
+      assert.equal(restored.packageAttachmentId, copiedPackageId);
+      assert.equal(
+        await Zotero.File.getContentsAsync(
+          PathUtils.join(getMineruItemDir(copiedPdf.id), "full.md"),
+        ),
+        markdown,
+      );
     } finally {
       for (const id of pdfIds) await invalidateMineruMd(id);
       if (original) await original.eraseTx();
