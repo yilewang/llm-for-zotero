@@ -2279,21 +2279,10 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
   };
 }
 
-async function getAllLibraryPdfAttachments(): Promise<Zotero.Item[]> {
-  const libraryID = Number(Zotero.Libraries.userLibraryID);
-  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
-  let allItems: Zotero.Item[];
-  try {
-    allItems = await Zotero.Items.getAll(
-      Math.floor(libraryID),
-      true,
-      false,
-      false,
-    );
-  } catch {
-    return [];
-  }
-
+/** The PDF attachments of the given libraries. */
+async function getPdfAttachmentsInLibraries(
+  libraryIds: number[],
+): Promise<Zotero.Item[]> {
   const out: Zotero.Item[] = [];
   const seen = new Set<number>();
   const addPdf = (item: Zotero.Item | null | undefined) => {
@@ -2302,16 +2291,31 @@ async function getAllLibraryPdfAttachments(): Promise<Zotero.Item[]> {
     out.push(item);
   };
 
-  for (const item of allItems) {
-    if (item?.isRegularItem?.()) {
-      for (const attachmentId of item.getAttachments?.() || []) {
-        addPdf(Zotero.Items.get(attachmentId));
+  for (const libraryID of libraryIds) {
+    let allItems: Zotero.Item[];
+    try {
+      allItems = await Zotero.Items.getAll(libraryID, true, false, false);
+    } catch {
+      continue;
+    }
+    for (const item of allItems) {
+      if (item?.isRegularItem?.()) {
+        for (const attachmentId of item.getAttachments?.() || []) {
+          addPdf(Zotero.Items.get(attachmentId));
+        }
+      } else {
+        addPdf(item);
       }
-    } else {
-      addPdf(item);
     }
   }
   return out;
+}
+
+function getUserLibraryIds(): number[] {
+  const libraryID = Number(Zotero.Libraries.userLibraryID);
+  return Number.isFinite(libraryID) && libraryID > 0
+    ? [Math.floor(libraryID)]
+    : [];
 }
 
 function cloneRepairResult(
@@ -2443,28 +2447,6 @@ async function addPdfFingerprintToPackages(
   return rewritten;
 }
 
-/**
- * The PDFs Zotero linked to `pdf` as its copies in other libraries. Repair
- * walks My Library only, and a copy's older package can be proven only
- * while this link exists.
- */
-async function getLinkedPdfCopies(pdf: Zotero.Item): Promise<Zotero.Item[]> {
-  const pdfLibraryID = getLibraryIdOf(pdf);
-  const copies: Zotero.Item[] = [];
-  for (const libraryID of getKnownLibraryIds()) {
-    if (libraryID === pdfLibraryID) continue;
-    try {
-      const copy = await pdf.getLinkedItem(libraryID, true);
-      if (copy && isPdfAttachment(copy) && !isDeletedItem(copy)) {
-        copies.push(copy);
-      }
-    } catch {
-      /* ignore lookup failures */
-    }
-  }
-  return copies;
-}
-
 export async function repairMineruCaches(
   options: MineruCacheRepairOptions = {},
 ): Promise<MineruCacheRepairResult> {
@@ -2485,7 +2467,10 @@ export async function repairMineruCaches(
       ? Math.floor(Number(options.yieldMs))
       : 10;
 
-  const pdfAttachments = await getAllLibraryPdfAttachments();
+  // Every library: a local cache whose PDF is in a group library is not
+  // an orphan, and a group PDF's packages need restoring and fingerprints.
+  const pdfAttachments =
+    await getPdfAttachmentsInLibraries(getKnownLibraryIds());
   const currentPdfIds = new Set(pdfAttachments.map((item) => item.id));
   const currentPdfByKey = new Map<string, Zotero.Item>();
   for (const item of pdfAttachments) {
@@ -2522,9 +2507,6 @@ export async function repairMineruCaches(
         }
       }
       result.fingerprinted += await addPdfFingerprintToPackages(item);
-      for (const copy of await getLinkedPdfCopies(item)) {
-        result.fingerprinted += await addPdfFingerprintToPackages(copy);
-      }
     } catch (error) {
       result.failed += 1;
       appLogger.warn("LLM: MinerU cache repair failed", item.id, error);
@@ -2568,7 +2550,7 @@ export async function publishExistingMineruCaches(
       ? Math.floor(Number(options.yieldMs))
       : 25;
 
-  for (const item of await getAllLibraryPdfAttachments()) {
+  for (const item of await getPdfAttachmentsInLibraries(getUserLibraryIds())) {
     result.scanned += 1;
     try {
       const restored = await repairSyncedMineruCacheForAttachment(item);

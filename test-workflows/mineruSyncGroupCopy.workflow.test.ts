@@ -397,4 +397,36 @@ describe("workflow: MinerU sync package copied to another library", function () 
       }
     }
   });
+  it("Repair Cache keeps the MinerU cache of a paper in a group library", async function () {
+    const group = await createGroup();
+    const files: string[] = [];
+    let pdfId: number | null = null;
+    try {
+      const parent = new Zotero.Item("journalArticle");
+      parent.libraryID = group.libraryID;
+      parent.setField("title", "Group-only fixture");
+      await parent.saveTx();
+      const pdf = await importPdf(parent, files);
+      pdfId = pdf.id;
+      assert.equal(pdf.libraryID, group.libraryID);
+      const markdown = "# Extraction\n\nParsed in the group.";
+      await writeMineruCacheFiles(pdf.id, markdown, []);
+      await writeMineruSourceProvenanceForAttachment(pdf);
+
+      await repairMineruCaches({ yieldMs: 0 });
+      assert.equal(
+        await Zotero.File.getContentsAsync(
+          PathUtils.join(getMineruItemDir(pdf.id), "full.md"),
+        ),
+        markdown,
+        "the group paper's cache survives Repair",
+      );
+    } finally {
+      if (pdfId !== null) await invalidateMineruMd(pdfId);
+      await group.eraseTx();
+      for (const file of files) {
+        await (globalThis as any).IOUtils.remove(file, { ignoreAbsent: true });
+      }
+    }
+  });
 });
