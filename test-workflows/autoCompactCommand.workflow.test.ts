@@ -72,7 +72,7 @@ describe("workflow: /autocompact", function () {
     dividers: Array<{ label: string; hint: string }>;
   }) => result.dividers[result.dividers.length - 1];
 
-  it("1. the built-in agent: sets, shows, refuses and turns off the threshold, without a turn", async function () {
+  it("1. the built-in agent: sets, shows, refuses and turns off the threshold, without a turn, and the dividers stay after a reopen", async function () {
     await withPrefs(async () => {
       const panelId = await openChat("upstream");
       const menu = await api.openSlashMenuInPanel(panelId, { text: "/" });
@@ -141,6 +141,10 @@ describe("workflow: /autocompact", function () {
       );
       assert.equal(pref("agentAutoCompact"), "off");
       assert.lengthOf(off.dividers, 5, JSON.stringify(off.dividers));
+
+      // The built-in chat store keeps them as dividers, not answers.
+      const reopened = await api.reloadPanelChatFromStore(panelId);
+      assert.deepEqual(reopened, off.dividers);
     });
   });
 

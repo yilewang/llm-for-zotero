@@ -90,6 +90,7 @@ const SHAPES: Record<number, Record<string, string[]>> = {
       "attachments_json",
       "citation_paper_contexts_json",
       "collection_contexts_json",
+      "compact_marker",
       "completion_reason",
       "completion_status",
       "context_tokens",

@@ -346,6 +346,7 @@ const CHAT_MESSAGE_SELECT_COLUMNS_SQL = `id,
             webchat_completion_reason AS webchatCompletionReason,
             reasoning_summary AS reasoningSummary,
             reasoning_details AS reasoningDetails,
+            compact_marker AS compactMarker,
             context_tokens AS contextTokens,
             context_window AS contextWindow,
             ${MESSAGE_SYNC_SELECT_SQL}`;
@@ -572,6 +573,7 @@ const CHAT_MESSAGE_COPY_COLUMNS = [
   "webchat_completion_reason",
   "reasoning_summary",
   "reasoning_details",
+  "compact_marker",
   "context_tokens",
   "context_window",
 ] as const;
@@ -1420,6 +1422,7 @@ export async function initChatStore(): Promise<void> {
         webchat_completion_reason TEXT,
         reasoning_summary TEXT,
         reasoning_details TEXT,
+        compact_marker INTEGER,
         context_tokens INTEGER,
         context_window INTEGER
       )`,
@@ -1450,6 +1453,14 @@ export async function initChatStore(): Promise<void> {
       messageColumns,
       "figure_recipes_json",
       "figure_recipes_json TEXT",
+    );
+    // A divider line ("Conversation compacted", /autocompact), as the
+    // runtime stores keep it; without it a reopened chat shows it as an answer.
+    await ensureColumn(
+      CHAT_MESSAGES_TABLE,
+      messageColumns,
+      "compact_marker",
+      "compact_marker INTEGER",
     );
     await ensureColumn(
       CHAT_MESSAGES_TABLE,
@@ -2249,6 +2260,7 @@ export async function loadConversationTexts(
     buildStoredMessageTextsQuery({
       tableName: CHAT_MESSAGES_TABLE,
       whereSql: selector.whereSql,
+      compactMarkerColumn: "compact_marker",
       before,
     }),
     [...selector.params, ...(before ? [beforeTimestamp] : [])],
@@ -2357,6 +2369,7 @@ async function loadUpstreamMessageRows(
     webchatCompletionReason?: unknown;
     reasoningSummary?: unknown;
     reasoningDetails?: unknown;
+    compactMarker?: unknown;
     contextTokens?: unknown;
     contextWindow?: unknown;
   };
@@ -2744,6 +2757,7 @@ async function loadUpstreamMessageRows(
         typeof row.reasoningDetails === "string"
           ? row.reasoningDetails
           : undefined,
+      compactMarker: Number(row.compactMarker) === 1 ? true : undefined,
       contextTokens: Number.isFinite(Number(row.contextTokens))
         ? Math.floor(Number(row.contextTokens))
         : undefined,
@@ -2870,8 +2884,8 @@ async function insertUpstreamMessageRowInTransaction(
   const identityPlaceholder = identityAvailable ? ", ?" : "";
   await Zotero.DB.queryAsync(
     `INSERT INTO ${CHAT_MESSAGES_TABLE}
-        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, model_attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, completion_status, completion_reason, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
+        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, model_attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, completion_status, completion_reason, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
     [
       conversationID,
       normalizedKey,
@@ -2924,6 +2938,7 @@ async function insertUpstreamMessageRowInTransaction(
       message.webchatCompletionReason || null,
       message.reasoningSummary || null,
       message.reasoningDetails || null,
+      message.compactMarker ? 1 : 0,
       Number.isFinite(Number(message.contextTokens))
         ? Math.floor(Number(message.contextTokens))
         : null,
@@ -3346,6 +3361,7 @@ export async function updateLatestAssistantMessage(
            webchat_completion_reason = ?,
            reasoning_summary = ?,
            reasoning_details = ?,
+           compact_marker = ?,
            quote_citations_json = ?,
            generated_images_json = ?,
            figure_recipes_json = ?,
@@ -3375,6 +3391,7 @@ export async function updateLatestAssistantMessage(
         message.webchatCompletionReason || null,
         message.reasoningSummary || null,
         message.reasoningDetails || null,
+        message.compactMarker ? 1 : 0,
         quoteCitations.length ? JSON.stringify(quoteCitations) : null,
         generatedImages.length ? JSON.stringify(generatedImages) : null,
         figureRecipes.length ? JSON.stringify(figureRecipes) : null,
