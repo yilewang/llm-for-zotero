@@ -90,7 +90,6 @@ import { canSteerTurn } from "../../agent/steering/turnSteering";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatFileCountLabel,
@@ -3012,16 +3011,16 @@ export function setupHandlers(
     currentItem: Zotero.Item,
     selectedPaperContexts?: PaperContextRef[],
   ): PaperContextRef[] => {
-    return getAllEffectivePaperContexts(currentItem, selectedPaperContexts)
-      .filter(
-        (paperContext) =>
-          resolvePaperContentSourceMode(currentItem.id, paperContext) !==
-            "pdf" &&
-          isPaperContextFullTextMode(
-            resolvePaperContextNextSendMode(currentItem.id, paperContext),
-          ),
-      )
-      .slice(0, MAX_FULL_TEXT_PAPER_CONTEXTS);
+    return getAllEffectivePaperContexts(
+      currentItem,
+      selectedPaperContexts,
+    ).filter(
+      (paperContext) =>
+        resolvePaperContentSourceMode(currentItem.id, paperContext) !== "pdf" &&
+        isPaperContextFullTextMode(
+          resolvePaperContextNextSendMode(currentItem.id, paperContext),
+        ),
+    );
   };
 
   const getEffectivePdfModePaperContexts = (

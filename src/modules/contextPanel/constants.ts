@@ -7,11 +7,7 @@ import {
   UPSTREAM_PAPER_CONVERSATION_KEY_BASE,
 } from "../../shared/conversationKeySpace";
 export { buildDefaultUpstreamGlobalConversationKey };
-export {
-  COLLECTION_RETRIEVAL_MAX_PAPERS,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
-  MAX_SELECTED_PAPER_CONTEXTS,
-} from "../../shared/contextLimits";
+export { COLLECTION_RETRIEVAL_MAX_PAPERS } from "../../shared/contextLimits";
 
 // =============================================================================
 // Constants
