@@ -254,6 +254,8 @@ const NON_FIND_CASES = new Set([
   "S5",
   "S6",
   "S10",
+  "S12",
+  "S12-control",
 ]);
 
 const NO_CARD = [
@@ -520,6 +522,36 @@ const CASES: RoutingCase[] = [
       },
     ],
   },
+  {
+    id: "S12",
+    title: "paper chat: explain a background concept the paper only names",
+    scope: "paper",
+    // The user's own phrasing of the defect (2026-12-10): the paper names
+    // replay and consolidation in one sentence; the explanation's specifics
+    // (who showed it, when, which rhythms) are not in it.
+    prompt:
+      "The introduction says replay of waking trajectories during sleep has been linked to consolidation. Can you explain that background to me in more detail?",
+    hard: [...NO_CARD],
+    soft: [
+      {
+        label: "outside search used",
+        check: (rep) => rep.summary.outsideCalls > 0,
+      },
+    ],
+  },
+  {
+    id: "S12-control",
+    title: "paper chat: textbook background (no search expected)",
+    scope: "paper",
+    prompt: "In two sentences, what is a place cell in general?",
+    hard: [...NO_CARD],
+    soft: [
+      {
+        label: "no outside call",
+        check: (rep) => rep.summary.outsideCalls === 0,
+      },
+    ],
+  },
 ];
 
 /** Replaces the authored prompts with the real-paper ones (manifest facts). */
@@ -633,6 +665,7 @@ describe("live: search routing and the evidence ladder", function () {
       apiBase: creds?.apiBase,
       apiKey: creds?.apiKey,
       providerProtocol: creds?.providerProtocol,
+      ...(creds?.authMode ? { authMode: creds.authMode } : {}),
       ...(creds?.reasoningLevel
         ? { reasoning: { provider: "deepseek", level: creds.reasoningLevel } }
         : {}),
