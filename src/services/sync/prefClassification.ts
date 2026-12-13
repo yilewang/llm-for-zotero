@@ -135,6 +135,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   claudeCodeBlockStreaming: "synced",
   claudeCodeAutoCompact: "synced",
   claudeCodeAutoCompactThreshold: "synced",
+  agentAutoCompact: "synced",
   claudeCodeConversationModeMap: "never",
   claudeCodeGlobalConversationMap: "never",
   claudeCodePaperConversationMap: "never",

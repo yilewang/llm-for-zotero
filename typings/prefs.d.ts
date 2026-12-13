@@ -121,6 +121,7 @@ declare namespace _ZoteroTypes {
       "claudeCodeBlockStreaming": boolean;
       "claudeCodeAutoCompact": boolean;
       "claudeCodeAutoCompactThreshold": number;
+      "agentAutoCompact": string;
       "obsidianVaultPath": string;
       "obsidianTargetFolder": string;
       "obsidianAttachmentsFolder": string;

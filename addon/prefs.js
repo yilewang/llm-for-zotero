@@ -118,6 +118,7 @@ pref("claudeCodeReasoning", "auto");
 pref("claudeCodeBlockStreaming", false);
 pref("claudeCodeAutoCompact", false);
 pref("claudeCodeAutoCompactThreshold", 50);
+pref("agentAutoCompact", "");
 pref("obsidianVaultPath", "");
 pref("obsidianTargetFolder", "Zotero Notes");
 pref("obsidianAttachmentsFolder", "assets");

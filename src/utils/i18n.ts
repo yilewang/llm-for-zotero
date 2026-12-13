@@ -132,6 +132,8 @@ const zhCN: Record<string, string> = {
     "编写修改文库的 zotero_script，包括在文库之间复制或移动条目",
   "Compact the current Codex context.": "压缩当前 Codex 上下文。",
   "Compact the current agent context.": "压缩当前助手上下文。",
+  "Set when the context compacts on its own: 120k, 70% or off":
+    "设置上下文何时自动压缩：120k、70% 或 off",
 
   // ── Shortcut actions ────────────────────────────────────────────────────
   Summarize: "摘要",

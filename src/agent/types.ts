@@ -885,6 +885,12 @@ export type AgentUserMessage = {
     workingDirectory?: string;
   };
   /**
+   * Marks the model-written summary of the older turns, stored in the
+   * transcript right after the last message it covers
+   * (context/conversationCompaction.ts). Prompts start from the newest one.
+   */
+  compaction?: { createdAt: number; model?: string };
+  /**
    * Host state the model should see this turn and never again.
    *
    * The transcript and its checkpoints are durable; a transient message is

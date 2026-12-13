@@ -123,6 +123,8 @@ import {
   preflightClaudeBridgeLocalPdfCapability,
 } from "../../agent/externalBackendBridge";
 import { validateLocalPdfDocumentBatch } from "../../agent/context/localDocumentBatch";
+import { resolveAgentPromptBudgetLimits } from "../../agent/context/promptBudget";
+import { runAutoCompactCommand } from "./autoCompactCommand";
 import {
   type ChatParams,
   ChatFileAttachment,
@@ -882,6 +884,96 @@ export function storedMessagesMatchActivePaper(
 
 function isCompactCommandText(text: string): boolean {
   return /^\/compact(?:\s|$)/i.test((text || "").trim());
+}
+
+/**
+ * Runs `/autocompact …` for the chat on `item`: shows or changes when the
+ * chat's runtime compacts on its own (autoCompactCommand), and leaves the
+ * answer in the chat as a divider like the one /compact leaves. No turn
+ * starts and nothing is sent to a model.
+ */
+export async function runAutoCompactCommandInChat(params: {
+  body: Element;
+  item: Zotero.Item;
+  text: string;
+  model?: string;
+  apiBase?: string;
+  authMode?: Parameters<
+    typeof resolveEffectiveConversationSystem
+  >[0]["authMode"];
+  providerProtocol?: ProviderProtocol;
+  modelEntryId?: string;
+  modelProviderLabel?: string;
+  advanced?: AdvancedModelParams;
+}): Promise<void> {
+  const { body, item } = params;
+  const system = resolveEffectiveConversationSystem(params);
+  const storageSystem =
+    resolveConversationStorageSystemForItem({
+      item,
+      conversationSystem: system,
+    }) || system;
+  const conversationKey = getConversationKey(item);
+  const model = params.model || "";
+  const budget = resolveAgentPromptBudgetLimits({
+    model,
+    inputTokenCap: params.advanced?.inputTokenCap,
+    apiBase: params.apiBase,
+    providerProtocol: params.providerProtocol,
+    authMode: params.authMode,
+    profileOverride: params.advanced?.profileOverride,
+    outputTokenLimit: params.advanced?.outputTokenLimit,
+  });
+  // Claude Code reports its real context window once a turn has run; its
+  // compaction is measured against that window.
+  const snapshot = contextUsageSnapshots.get(conversationKey);
+  const contextWindow =
+    system === "claude_code" &&
+    snapshot?.contextWindowIsAuthoritative &&
+    snapshot.contextWindow
+      ? snapshot.contextWindow
+      : budget.contextWindow;
+  const notice = runAutoCompactCommand(params.text, {
+    system,
+    modelLabel: model,
+    limits: { contextWindow, inputBudgetTokens: budget.softLimitTokens },
+  });
+  const message: Message = {
+    role: "assistant",
+    // The divider's first line; a second line is its quieter hint.
+    text: notice.hint ? `${notice.text}\n${notice.hint}` : notice.text,
+    timestamp: Date.now(),
+    runMode: "agent",
+    modelName: model || undefined,
+    modelEntryId: params.modelEntryId,
+    modelProviderLabel: params.modelProviderLabel,
+    compactMarker: true,
+  };
+  if (!chatHistory.has(conversationKey)) chatHistory.set(conversationKey, []);
+  chatHistory.get(conversationKey)!.push(message);
+  const panelUpdates = createPanelUpdateHelpers(
+    body,
+    item,
+    conversationKey,
+    getPanelRequestUI(body),
+  );
+  panelUpdates.refreshChatSafely();
+  await persistConversationMessage(
+    conversationKey,
+    {
+      role: "assistant",
+      text: message.text,
+      timestamp: message.timestamp,
+      runMode: message.runMode,
+      modelName: message.modelName,
+      modelEntryId: message.modelEntryId,
+      modelProviderLabel: message.modelProviderLabel,
+      compactMarker: true,
+    },
+    storageSystem,
+  );
+  // The send set "Preparing attached context…"; nothing else replaces it.
+  panelUpdates.setStatusSafely("Ready", "ready");
 }
 
 function removeMessageReference(history: Message[], message: Message): void {
@@ -10945,6 +11037,8 @@ export function renderCompactMarkerInto(
   text: string,
   doc: Document,
   pending: boolean,
+  /** A quieter line under the divider (an /autocompact answer's hint). */
+  hint = "",
 ): void {
   bubble.textContent = "";
   bubble.classList.add("llm-compact-marker");
@@ -10963,6 +11057,12 @@ export function renderCompactMarkerInto(
   rightRule.className = "llm-compact-marker-rule";
 
   bubble.append(leftRule, icon, label, rightRule);
+  if (hint) {
+    const hintEl = doc.createElement("span") as HTMLSpanElement;
+    hintEl.className = "llm-compact-marker-hint";
+    hintEl.textContent = hint;
+    bubble.append(hintEl);
+  }
 }
 
 export function renderForkSourceMarkerInto(
@@ -12754,12 +12854,16 @@ function renderChatForPanel(
         bubble.appendChild(answerHost);
         if (msg.streaming) bubble.classList.add("streaming");
         if (msg.compactMarker) {
+          const [label, ...hint] = (
+            safeText ||
+            (msg.streaming ? "Compacting context..." : "Context compacted")
+          ).split("\n");
           renderCompactMarkerInto(
             bubble,
-            safeText ||
-              (msg.streaming ? "Compacting context..." : "Context compacted"),
+            label,
             doc,
             Boolean(msg.streaming),
+            hint.join(" ").trim(),
           );
         } else
           try {

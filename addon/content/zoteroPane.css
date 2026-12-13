@@ -17785,6 +17785,18 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   user-select: none;
 }
 
+.llm-compact-marker-hint {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+  font-size: var(--llm-fs-11);
+  font-weight: 400;
+  text-align: center;
+}
+
+.llm-compact-marker-label {
+  text-align: center;
+}
+
 .llm-compact-marker-rule {
   height: 1px;
   min-width: 28px;

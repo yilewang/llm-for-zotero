@@ -207,6 +207,7 @@ import {
 import type { ModelProfileOverride } from "../../modelCapabilities";
 import {
   sendQuestion,
+  runAutoCompactCommandInChat,
   refreshChat,
   syncUserContextAlignmentWidths,
   getConversationKey,
@@ -8822,6 +8823,19 @@ export function setupHandlers(
     },
     getLatestEditablePair,
     editLatestUserMessageAndRetry,
+    runAutoCompactCommand: ({ item: commandItem, text, profile, advanced }) =>
+      runAutoCompactCommandInChat({
+        body,
+        item: commandItem,
+        text,
+        model: profile?.model,
+        apiBase: profile?.apiBase,
+        authMode: profile?.authMode,
+        providerProtocol: profile?.providerProtocol,
+        modelEntryId: profile?.entryId,
+        modelProviderLabel: profile?.providerLabel,
+        advanced,
+      }),
     sendQuestion: async (opts) => {
       const workflowTestSendInterceptor = getWorkflowTestSendInterceptor();
       if (workflowTestSendInterceptor) {

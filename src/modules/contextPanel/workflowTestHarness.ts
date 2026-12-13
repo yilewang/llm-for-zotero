@@ -93,6 +93,7 @@ import {
   startNoteBatchUntilQuit,
 } from "./noteBatchRestartReplay";
 import { exerciseAgentStopRules } from "./stopRulesReplay";
+import { exerciseAgentCompaction } from "./compactionReplay";
 import { registerScopedZoteroMcpScope } from "../../agent/mcp/server";
 import { buildMcpToolActivityEvent } from "../../agent/externalRuntimeTurnHost";
 import { buildCodexMcpToolActivityEvent } from "../../codexAppServer/nativeClient";
@@ -2734,6 +2735,69 @@ async function measurePanelFooterLayout(
     panel.body.style.width = previousWidth;
     status.textContent = previousStatusText;
   }
+}
+
+/**
+ * Types `text` into the composer and sends it, as the reader does, for a
+ * command the panel runs itself (/autocompact). Reads whether a send reached
+ * the model boundary, the chat's dividers, and what stayed in the composer.
+ */
+async function runComposerCommandInPanel(
+  panelId: string,
+  text: string,
+): Promise<{
+  reachedModel: boolean;
+  dividers: Array<{ label: string; hint: string }>;
+  composer: string;
+  statusText: string;
+}> {
+  assertWorkflowTestEnabled();
+  lastSend = null;
+  const panel = getPanel(panelId);
+  const input = panel.body.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!input) throw new Error("Workflow test input box was not rendered");
+  const settledBefore = getWorkflowTestSendSettledSequence();
+  input.value = text;
+  const eventCtor = panel.body.ownerDocument.defaultView?.Event ?? Event;
+  input.dispatchEvent(new eventCtor("input", { bubbles: true }));
+  (panel.body.querySelector("#llm-send") as HTMLButtonElement | null)?.click();
+  const startedAt = Date.now();
+  while (
+    getWorkflowTestSendSettledSequence() <= settledBefore &&
+    Date.now() - startedAt <= 5000
+  ) {
+    await Zotero.Promise.delay(10);
+  }
+  if (getWorkflowTestSendSettledSequence() <= settledBefore)
+    throw new Error(`The composer did not settle after sending ${text}`);
+  await Zotero.Promise.delay(100);
+  return {
+    reachedModel: lastSend !== null,
+    dividers: readChatDividers(panel.body),
+    composer: input.value,
+    statusText:
+      (panel.body.querySelector("#llm-status") as HTMLElement | null)
+        ?.textContent || "",
+  };
+}
+
+function readChatDividers(
+  body: Element,
+): Array<{ label: string; hint: string }> {
+  return (
+    Array.from(
+      body.querySelectorAll(".llm-bubble.llm-compact-marker"),
+    ) as HTMLElement[]
+  ).map((bubble) => ({
+    label: (
+      bubble.querySelector(".llm-compact-marker-label")?.textContent || ""
+    ).trim(),
+    hint: (
+      bubble.querySelector(".llm-compact-marker-hint")?.textContent || ""
+    ).trim(),
+  }));
 }
 
 async function ask(
@@ -6173,6 +6237,7 @@ async function openSlashMenuInPanel(
   open: boolean;
   skillIds: string[];
   rows: string[];
+  titles: string[];
   commandChip: string;
 }> {
   assertWorkflowTestEnabled();
@@ -6208,6 +6273,15 @@ async function openSlashMenuInPanel(
       if (row.hasAttribute("data-slash-base-item")) return "base";
       return "item";
     });
+  const titles = (
+    Array.from(
+      list?.querySelectorAll("button.llm-action-picker-item") || [],
+    ) as HTMLElement[]
+  )
+    .filter((row) => win?.getComputedStyle(row)?.display !== "none")
+    .map((row) =>
+      (row.querySelector(".llm-action-picker-title")?.textContent || "").trim(),
+    );
   let commandChip = "";
   if (input.pickSkillId) {
     const row = skillRows.find(
@@ -6224,7 +6298,7 @@ async function openSlashMenuInPanel(
       ? (body.querySelector("#llm-command-row-badge")?.textContent || "").trim()
       : "";
   }
-  return { open, skillIds, rows, commandChip };
+  return { open, skillIds, rows, titles, commandChip };
 }
 
 async function closeAtPickerInPanel(panelId: string): Promise<void> {
@@ -13775,6 +13849,10 @@ export function installWorkflowTestHarness(targetAddon: {
       workflowMcpScopes.get(token)?.();
       workflowMcpScopes.delete(token);
     },
+    exerciseAgentCompaction: (input) =>
+      exerciseAgentCompaction(getPanel(input.panelId), {
+        scenario: input.scenario,
+      }),
     exerciseAgentStopRules: (input) =>
       exerciseAgentStopRules(getPanel(input.panelId), {
         scenario: input.scenario,
@@ -13973,6 +14051,19 @@ export function installWorkflowTestHarness(targetAddon: {
     selectNoteEditorText,
     seedPanelTextContexts,
     ask,
+    runComposerCommandInPanel,
+    readChatDividersInPanel: (panelId: string) =>
+      readChatDividers(getPanel(panelId).body),
+    reloadPanelChatFromStore: async (panelId: string) => {
+      const panel = getPanel(panelId);
+      const key = getConversationKey(panel.item);
+      chatHistory.delete(key);
+      loadedConversationKeys.delete(key);
+      await ensureConversationLoaded(panel.item);
+      refreshChat(panel.body, panel.item);
+      await Zotero.Promise.delay(100);
+      return readChatDividers(panel.body);
+    },
     renderAssistantForPanel,
     clickStandaloneReasoningOption: async (label) => {
       assertWorkflowTestEnabled();

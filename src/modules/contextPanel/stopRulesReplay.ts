@@ -21,6 +21,8 @@ import { ActionContractService } from "../../agent/contracts/actionContract";
 import { ZoteroGateway } from "../../agent/services/zoteroGateway";
 import { AnthropicMessagesAgentAdapter } from "../../agent/model/anthropicMessages";
 import type { AgentStepParams } from "../../agent/model/adapter";
+import type { AutoCompactThreshold } from "../../agent/context/autoCompactThreshold";
+import type { ReaderCompletion } from "../../shared/readerCompletion";
 import type { TurnSafetyLimits } from "../../agent/loop/turnBoundary";
 import type { CollectionContextRef } from "../../shared/types";
 import type { TaskPaperScopeSet } from "../../agent/context/taskPaperScopeListing";
@@ -142,6 +144,7 @@ type TurnRecord = {
   rounds: Array<Record<string, unknown>>;
   boundaries: Array<Record<string, unknown>>;
   retries: Array<Record<string, unknown>>;
+  contextBudget: Array<Record<string, unknown>>;
 };
 
 /**
@@ -149,7 +152,7 @@ type TurnRecord = {
  * library tools. `step` scripts each model request from what the model is
  * sent; `adapter` replaces the scripted model with a real adapter.
  */
-async function stopRuleTurn(
+export async function stopRuleTurn(
   panel: { body: HTMLElement; item: Zotero.Item },
   input: {
     question: string;
@@ -167,6 +170,17 @@ async function stopRuleTurn(
     retryBackoffMs?: readonly number[];
     /** Real tools of the plugin's runtime, beside the stubs. */
     realTools?: readonly string[];
+    /** Further scripted tools, registered after the library stubs. */
+    extraTools?: readonly unknown[];
+    /**
+     * Writes a compaction summary; by default a summary call fails, so no
+     * scenario reaches a real provider.
+     */
+    summarize?: ReaderCompletion;
+    /** The chat's input cap, to fill a context in a few turns. */
+    inputTokenCap?: number;
+    /** The /autocompact setting the turn runs with (default: the default). */
+    autoCompact?: AutoCompactThreshold;
   },
 ): Promise<TurnRecord> {
   const { body, item } = panel;
@@ -181,13 +195,26 @@ async function stopRuleTurn(
   );
   registry.register(deps.getAgentRuntime().getToolDefinition("task_update")!);
   for (const tool of stubLibraryTools(item.libraryID)) registry.register(tool);
+  for (const tool of input.extraTools || []) registry.register(tool as never);
   for (const name of input.realTools || [])
     registry.register(deps.getAgentRuntime().getToolDefinition(name)!);
   const prompts: string[] = [];
   const toolChoices: Array<string | undefined> = [];
   let steps = 0;
+  const summarize: ReaderCompletion =
+    input.summarize ||
+    (async () => {
+      throw new Error("No compaction summary is scripted for this scenario.");
+    });
   const runtime = new AgentRuntime({
     registry,
+    autoCompactSetting: () => input.autoCompact ?? { kind: "default" },
+    readerFactories: {
+      turnModel: () => summarize,
+      codexResponses: () => summarize,
+      claudeBridge: () => summarize,
+      antigravity: () => summarize,
+    },
     ...(input.scope ? { resolveTurnScopePapers: async () => input.scope } : {}),
     ...(input.now ? { now: input.now } : {}),
     ...(input.turnLimits ? { turnLimits: input.turnLimits } : {}),
@@ -240,7 +267,11 @@ async function stopRuleTurn(
       ...(input.collection
         ? { selectedCollectionContexts: [input.collection] }
         : {}),
-      advanced: { temperature: 0, outputTokenLimit: { mode: "auto" } },
+      advanced: {
+        temperature: 0,
+        outputTokenLimit: { mode: "auto" },
+        ...(input.inputTokenCap ? { inputTokenCap: input.inputTokenCap } : {}),
+      },
     },
     deps,
   );
@@ -265,6 +296,7 @@ async function stopRuleTurn(
     rounds: provider("agent_round_progress"),
     boundaries: provider("agent_search_boundary"),
     retries: provider("agent_model_retry"),
+    contextBudget: provider("agent_context_budget"),
   };
 }
 

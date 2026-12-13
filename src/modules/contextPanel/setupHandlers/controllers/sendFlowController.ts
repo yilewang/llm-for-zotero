@@ -1,4 +1,5 @@
 import { PENDING_RESET_REFUSAL } from "../../runtimeSessionReset";
+import { isAutoCompactCommandText } from "../../autoCompactCommand";
 import { appLogger } from "../../../../core/logging";
 import {
   usesExternalTurnHost,
@@ -222,6 +223,13 @@ type SendFlowControllerDeps = {
   sendQuestion: (
     opts: import("../../types").SendQuestionOptions,
   ) => Promise<void>;
+  /** Runs `/autocompact …` for the chat; no turn starts. */
+  runAutoCompactCommand?: (params: {
+    item: Zotero.Item;
+    text: string;
+    profile: SelectedProfile | null;
+    advanced: AdvancedModelParams | undefined;
+  }) => Promise<void>;
   retainClaudeRuntime?: (body: Element, item: Zotero.Item) => Promise<void>;
   retainPinnedImageState: (itemId: number) => void;
   retainPaperState: (itemId: number) => void;
@@ -339,8 +347,11 @@ export function createSendFlowController(deps: SendFlowControllerDeps): {
     const shouldClearDraft = !options?.preserveInputDraft;
     let submittedInputRestored = false;
     let providerDispatchStarted = false;
+    // A command the panel ran itself: its text is used, not given back.
+    let commandRan = false;
     const restoreSubmittedInput = () => {
-      if (providerDispatchStarted || submittedInputRestored) return;
+      if (providerDispatchStarted || submittedInputRestored || commandRan)
+        return;
       submittedInputRestored = true;
       if (options?.preserveInputDraft) {
         options.restoreQueuedInput();
@@ -393,6 +404,21 @@ export function createSendFlowController(deps: SendFlowControllerDeps): {
       deps.closeSlashMenu();
       deps.closePaperPicker();
       deps.autoLockGlobalChat();
+      // A setting, not a turn: the composer's chips and files stay for the
+      // next message.
+      if (
+        deps.runAutoCompactCommand &&
+        isAutoCompactCommandText(rawSubmittedText)
+      ) {
+        commandRan = true;
+        await deps.runAutoCompactCommand({
+          item,
+          text: rawSubmittedText,
+          profile: panel.selectedProfile,
+          advanced: panel.advancedModelParams,
+        });
+        return;
+      }
 
       const earlyProfile = panel.selectedProfile;
       const codexNativeSkillText =

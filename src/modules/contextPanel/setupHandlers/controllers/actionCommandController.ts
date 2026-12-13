@@ -907,6 +907,14 @@ export function createActionCommandController(
     actionName: string,
     params: string,
   ): Promise<void> => {
+    // The panel's own setting command, for every runtime (sendFlowController).
+    if (actionName === "autocompact") {
+      inputBox.value = params.trim()
+        ? `/autocompact ${params.trim()}`
+        : "/autocompact";
+      await deps.getDoSend()?.();
+      return;
+    }
     // A runtime on the external turn host takes the command as its own.
     if (
       usesExternalTurnHost(deps.getRuntimeConversationSystem()) ||

@@ -1719,6 +1719,11 @@ export type WorkflowTestApi = {
     scope: import("../../agent/mcp/server").ZoteroMcpActiveScope,
   ) => { token: string };
   clearScopedMcpScope: (token: string) => void;
+  /** Multi-turn compaction scenarios with a scripted model (compactionReplay.ts). */
+  exerciseAgentCompaction: (input: {
+    panelId: string;
+    scenario: import("./compactionReplay").CompactionScenario;
+  }) => ReturnType<typeof import("./compactionReplay").exerciseAgentCompaction>;
   exerciseAgentStopRules: (input: {
     panelId: string;
     scenario: import("./stopRulesReplay").StopRuleScenario;
@@ -2097,6 +2102,8 @@ export type WorkflowTestApi = {
      * any other row as "item".
      */
     rows: string[];
+    /** Every shown command or action row's title, such as "/compact". */
+    titles: string[];
     /** After a pick: the command chip's label, or "" when none shows. */
     commandChip: string;
   }>;
@@ -2154,6 +2161,32 @@ export type WorkflowTestApi = {
   /** Adds reader text chips to the panel's composer, as Add Text does. */
   seedPanelTextContexts: (panelId: string, texts: string[]) => Promise<void>;
   ask: (panelId: string, text: string) => Promise<SendQuestionOptions>;
+  /**
+   * Sends `text` from the composer for a command the panel runs itself
+   * (/autocompact): whether a send reached the model boundary, the chat's
+   * divider lines, and the composer's text afterwards.
+   */
+  runComposerCommandInPanel: (
+    panelId: string,
+    text: string,
+  ) => Promise<{
+    reachedModel: boolean;
+    dividers: Array<{ label: string; hint: string }>;
+    composer: string;
+    /** The status line under the composer once the command settled. */
+    statusText: string;
+  }>;
+  /**
+   * Drops the panel chat's in-memory history and loads it again from its
+   * store, as reopening the chat does; returns its divider lines.
+   */
+  reloadPanelChatFromStore: (
+    panelId: string,
+  ) => Promise<Array<{ label: string; hint: string }>>;
+  /** The chat's divider lines (/compact, /autocompact), top to bottom. */
+  readChatDividersInPanel: (
+    panelId: string,
+  ) => Array<{ label: string; hint: string }>;
   renderAssistantForPanel: (
     panelId: string,
     input: {
