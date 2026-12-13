@@ -3079,12 +3079,19 @@ export function buildOllamaChatPayload(params: {
   };
 }
 
-/** Ollama represents its runtime-managed/unlimited output policy as -1. */
+/**
+ * Ollama represents its runtime-managed/unlimited output policy as -1. Its
+ * cloud models ("name:cloud", "name:31b-cloud") reject negative values, so
+ * they get no num_predict instead.
+ */
 export function resolveOllamaNumPredict(
   policy: OutputRequestPolicy,
+  model: string,
 ): number | undefined {
   if (policy.mode === "numeric") return policy.tokens;
-  if (policy.mode === "unlimited") return -1;
+  if (policy.mode === "unlimited") {
+    return /[:-]cloud$/i.test(model.trim()) ? undefined : -1;
+  }
   return undefined;
 }
 
@@ -4130,7 +4137,7 @@ async function callNativeProtocol(params: {
           messages,
           stream: isStreaming,
           temperature: normalizeTemperature(rawTemperature),
-          numPredict: resolveOllamaNumPredict(outputPolicy),
+          numPredict: resolveOllamaNumPredict(outputPolicy, model),
           numCtx: params.numCtx,
           reasoningExtra: buildReasoningPayload(
             reasoningOverride,
