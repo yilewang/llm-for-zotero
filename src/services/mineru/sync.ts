@@ -54,6 +54,13 @@ export type MineruSyncMetadata = {
   attachmentKey?: string;
   sourceAttachmentKey: string;
   sourceAttachmentFilename?: string;
+  /**
+   * MD5 of the PDF file the cache was made from, as Zotero computes it.
+   * Proves a package belongs to a PDF whose key has changed (a copy to
+   * another library, or an export and import) once Zotero's copy link is
+   * gone. Packages made before this field existed have none.
+   */
+  sourcePdfMd5?: string;
   parentItemKey?: string;
   parsedAt?: string;
 };
@@ -553,6 +560,7 @@ async function createMetadata(
     attachmentKey: getItemKey(sourceAttachment),
     sourceAttachmentKey: getItemKey(sourceAttachment),
     sourceAttachmentFilename: getAttachmentFilename(sourceAttachment),
+    sourcePdfMd5: (await getPdfMd5(sourceAttachment)) || undefined,
     parentItemKey: getItemKey(parentItem),
     parsedAt: localProvenance?.parsedAt,
   };
@@ -641,33 +649,45 @@ async function collectMineruCachePackageEntries(
   return entries["full.md"] ? entries : null;
 }
 
-async function buildMineruSyncPackage(sourceAttachment: Zotero.Item): Promise<{
-  packageBytes: Uint8Array;
-  metadata: MineruSyncMetadata;
+type MineruSyncPackageContent = {
+  entries: Record<string, Uint8Array>;
   contentHash: string;
-} | null> {
+};
+
+async function collectMineruSyncPackageContent(
+  sourceAttachment: Zotero.Item,
+): Promise<MineruSyncPackageContent | null> {
   const entries = await collectMineruCachePackageEntries(sourceAttachment);
   if (!entries) return null;
-  const contentHash = computeCacheEntriesContentHash(entries);
-  const metadata = await createMetadata(sourceAttachment, contentHash);
-  const packageEntries: Record<string, Uint8Array> = {
-    ...entries,
-    [MINERU_SYNC_METADATA_FILE]: new TextEncoder().encode(
-      JSON.stringify(metadata, null, 2),
-    ),
-  };
-  return {
-    packageBytes: zipSync(packageEntries, { level: 6 }),
-    metadata,
-    contentHash,
-  };
+  return { entries, contentHash: computeCacheEntriesContentHash(entries) };
+}
+
+/**
+ * Zips the cache with its metadata. Kept apart from collecting the content
+ * so a package that is already up to date is never zipped, and its PDF
+ * never hashed for the metadata.
+ */
+async function packMineruSyncPackage(
+  sourceAttachment: Zotero.Item,
+  content: MineruSyncPackageContent,
+): Promise<Uint8Array> {
+  const metadata = await createMetadata(sourceAttachment, content.contentHash);
+  return zipSync(
+    {
+      ...content.entries,
+      [MINERU_SYNC_METADATA_FILE]: new TextEncoder().encode(
+        JSON.stringify(metadata, null, 2),
+      ),
+    },
+    { level: 6 },
+  );
 }
 
 export async function buildMineruSyncPackageBytes(
   sourceAttachment: Zotero.Item,
 ): Promise<Uint8Array | null> {
-  const built = await buildMineruSyncPackage(sourceAttachment);
-  return built?.packageBytes || null;
+  const content = await collectMineruSyncPackageContent(sourceAttachment);
+  return content ? packMineruSyncPackage(sourceAttachment, content) : null;
 }
 
 function getTempRootDir(): string {
@@ -833,14 +853,36 @@ async function packageProvenanceMatchesSource(
 }
 
 /**
- * Decides which source key a package may name to belong to one PDF.
+ * Decides whether a package belongs to one PDF.
  */
 type PackageSourceMatcher = {
   /** The PDF's own key, the one a package published for it names. */
   sourceKey: string;
-  /** Whether `packageItem`, naming `key`, belongs to the PDF. */
-  accepts(key: string, packageItem: Zotero.Item): Promise<boolean>;
+  /** Whether `packageItem` sits beside the PDF, under the same parent. */
+  isBeside(packageItem: Zotero.Item): boolean;
+  /**
+   * Whether `packageItem`, naming `key`, belongs to the PDF. Pass the
+   * package's metadata to let its PDF fingerprint decide when the key and
+   * Zotero's copy link do not.
+   */
+  accepts(
+    key: string,
+    packageItem: Zotero.Item,
+    metadata?: MineruSyncMetadata | null,
+  ): Promise<boolean>;
 };
+
+/** MD5 of the PDF's file as Zotero computes it, or null without a file. */
+async function getPdfMd5(pdf: Zotero.Item): Promise<string | null> {
+  try {
+    const hash = await (
+      pdf as unknown as { attachmentHash?: Promise<string | false | undefined> }
+    ).attachmentHash;
+    return typeof hash === "string" && hash ? hash : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Whether the PDF with `key` in another library is the one Zotero copied
@@ -869,32 +911,40 @@ async function isLinkedCopyOfSource(
 }
 
 /**
- * A package belongs to a PDF when it names the PDF's key, or when it was
- * copied along with the PDF from another library: it sits beside the PDF
- * and names the PDF the copy was made from. Only packages beside the PDF
- * get the copy check, so a library-wide scan never runs it per package.
+ * A package belongs to a PDF when it names the PDF's key. A package beside
+ * the PDF that names another key also belongs to it when Zotero links the
+ * PDF with that key as this one's copy, or when the package records this
+ * PDF file's fingerprint: a copy whose original was deleted, or an export
+ * and import, leaves no link. Only packages beside the PDF get these
+ * checks, so a library-wide scan never runs them per package. Each check
+ * runs at most once per matcher.
  */
 function packageSourceMatcher(
   sourceKey: string,
   sourceAttachment?: Zotero.Item,
 ): PackageSourceMatcher {
   const copyChecks = new Map<string, Promise<boolean>>();
+  let pdfMd5: Promise<string | null> | null = null;
+  const isBeside = (packageItem: Zotero.Item) =>
+    Boolean(
+      sourceAttachment?.parentID &&
+      packageItem.parentID === sourceAttachment.parentID,
+    );
   return {
     sourceKey,
-    accepts(key, packageItem) {
-      if (key === sourceKey) return Promise.resolve(true);
-      if (
-        !sourceAttachment?.parentID ||
-        packageItem.parentID !== sourceAttachment.parentID
-      ) {
-        return Promise.resolve(false);
+    isBeside,
+    async accepts(key, packageItem, metadata) {
+      if (key === sourceKey) return true;
+      if (!sourceAttachment || !isBeside(packageItem)) return false;
+      let copyCheck = copyChecks.get(key);
+      if (!copyCheck) {
+        copyCheck = isLinkedCopyOfSource(key, sourceAttachment);
+        copyChecks.set(key, copyCheck);
       }
-      let check = copyChecks.get(key);
-      if (!check) {
-        check = isLinkedCopyOfSource(key, sourceAttachment);
-        copyChecks.set(key, check);
-      }
-      return check;
+      if (await copyCheck) return true;
+      if (!metadata?.sourcePdfMd5) return false;
+      pdfMd5 ??= getPdfMd5(sourceAttachment);
+      return metadata.sourcePdfMd5 === (await pdfMd5);
     },
   };
 }
@@ -1165,9 +1215,22 @@ async function findPackageCandidatesForSource(
     { readOnly: options.readOnly },
   );
   for (const item of candidates) {
-    // A plugin package titled for another source cannot belong to this one.
+    // A package titled for another source belongs to this one only through
+    // the matcher's copy link or, when its bytes are read, its fingerprint.
+    // Lookups that read nothing leave the fingerprint to restore, which runs
+    // before every MinerU parse.
     const titleKey = getPackageTitleSourceKey(item);
-    if (titleKey && !(await matcher.accepts(titleKey, item))) continue;
+    const shouldRead = Boolean(options.loadBytes || options.requireReadable);
+    let bytes: Uint8Array | null = null;
+    if (titleKey && !(await matcher.accepts(titleKey, item))) {
+      // Only a read can prove a package beside the PDF by its fingerprint.
+      if (!shouldRead || !matcher.isBeside(item)) continue;
+      bytes = await readAttachmentFileBytes(item).catch(() => null);
+      const metadata = bytes
+        ? readMineruSyncMetadataFromPackageBytes(bytes)
+        : null;
+      if (!(await matcher.accepts(titleKey, item, metadata))) continue;
+    }
     const titleMatched =
       titleKey !== null ||
       (isMineruSyncPackageAttachment(item) &&
@@ -1181,9 +1244,8 @@ async function findPackageCandidatesForSource(
     if (!titleMatched && !zipish) continue;
 
     try {
-      const shouldRead = Boolean(options.loadBytes || options.requireReadable);
       if (!titleMatched && !shouldRead) continue;
-      const bytes = shouldRead ? await readAttachmentFileBytes(item) : null;
+      if (shouldRead) bytes ??= await readAttachmentFileBytes(item);
       // A library-wide scan reaches every ZIP attachment, so one whose title
       // does not name the source is extracted only after its metadata does.
       if (
@@ -1198,7 +1260,7 @@ async function findPackageCandidatesForSource(
       const metadata = extracted?.metadata;
       if (
         metadata &&
-        !(await matcher.accepts(metadata.sourceAttachmentKey, item))
+        !(await matcher.accepts(metadata.sourceAttachmentKey, item, metadata))
       ) {
         continue;
       }
@@ -1498,8 +1560,8 @@ export async function publishMineruCachePackageForAttachment(
     const sourceKey = getItemKey(sourceAttachment);
     if (!sourceKey) return { status: "missing_key", attachmentId };
 
-    const built = await buildMineruSyncPackage(sourceAttachment);
-    if (!built) return { status: "no_cache", attachmentId };
+    const content = await collectMineruSyncPackageContent(sourceAttachment);
+    if (!content) return { status: "no_cache", attachmentId };
 
     const existing = await findPackageCandidatesForSource(sourceAttachment, {
       loadBytes: true,
@@ -1507,7 +1569,7 @@ export async function publishMineruCachePackageForAttachment(
     });
     const equivalent = selectBestPackageCandidate(
       existing.filter(
-        (candidate) => candidate.contentHash === built.contentHash,
+        (candidate) => candidate.contentHash === content.contentHash,
       ),
     );
     if (equivalent) {
@@ -1522,7 +1584,7 @@ export async function publishMineruCachePackageForAttachment(
 
     const imported = await importPackageAttachment({
       sourceAttachment,
-      packageBytes: built.packageBytes,
+      packageBytes: await packMineruSyncPackage(sourceAttachment, content),
     });
     if (!imported) {
       return {
@@ -1807,7 +1869,9 @@ async function packageAttachmentMatchesRemovedSource(
   }
   const titleKey = getPackageTitleSourceKey(item);
   if (titleKey && titleKey !== sourceAttachmentKey) {
-    return matcher.accepts(titleKey, item);
+    if (await matcher.accepts(titleKey, item)) return true;
+    // Only a package beside the PDF can still prove it by its fingerprint.
+    if (!matcher.isBeside(item)) return false;
   }
   if (!mayBeMineruSyncPackageAttachment(item)) return false;
 
@@ -1817,7 +1881,7 @@ async function packageAttachmentMatchesRemovedSource(
       ? readMineruSyncMetadataFromPackageBytes(bytes)
       : null;
     return metadata
-      ? matcher.accepts(metadata.sourceAttachmentKey, item)
+      ? matcher.accepts(metadata.sourceAttachmentKey, item, metadata)
       : false;
   } catch {
     return false;
@@ -2025,8 +2089,14 @@ export async function deleteMineruCacheArtifactsForAttachment(
   };
 }
 
+/**
+ * Removes the local cache and the sync packages of a PDF that was trashed
+ * or erased. `removedFrom` is the library an erased PDF was in, as Zotero's
+ * delete notification gives it.
+ */
 export async function cleanupMineruArtifactsForRemovedAttachment(
   attachmentId: number,
+  removedFrom?: { libraryID?: number },
 ): Promise<MineruAttachmentCleanupResult> {
   const normalizedAttachmentId = normalizeAttachmentId(attachmentId);
   if (normalizedAttachmentId === null) {
@@ -2143,15 +2213,21 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
   removedSyncPackages += parentCleanup.deleted;
   failed += parentCleanup.failed;
 
-  // A package left behind when the PDF moved to another parent.
-  const liveLibraryId = liveItem ? getLibraryIdOf(liveItem) : null;
-  const titleCleanup = await deleteMatchingPackageAttachmentsByTitle({
-    libraryIds: liveLibraryId !== null ? [liveLibraryId] : getKnownLibraryIds(),
-    matcher,
-    seenPackageIds,
-  });
-  removedSyncPackages += titleCleanup.deleted;
-  failed += titleCleanup.failed;
+  // A package left behind when the PDF moved to another parent. A PDF never
+  // moves between libraries, so the search stays in the PDF's own library:
+  // a copy in another library keeps a package with the same title.
+  const sourceLibraryId = liveItem
+    ? getLibraryIdOf(liveItem)
+    : positiveIntOrNull(removedFrom?.libraryID);
+  if (sourceLibraryId !== null) {
+    const titleCleanup = await deleteMatchingPackageAttachmentsByTitle({
+      libraryIds: [sourceLibraryId],
+      matcher,
+      seenPackageIds,
+    });
+    removedSyncPackages += titleCleanup.deleted;
+    failed += titleCleanup.failed;
+  }
 
   await invalidateMineruMd(normalizedAttachmentId);
   await invalidateMineruRuntimeCache(normalizedAttachmentId);

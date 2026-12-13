@@ -24,6 +24,7 @@ import {
 import {
   cleanSyncedMineruPackages,
   deleteMineruCacheArtifactsForAttachment,
+  ensureMineruRuntimeCacheForAttachment,
   getMineruAvailabilityForAttachment,
   publishMineruCachePackageForAttachment,
   type MineruAvailabilityStatus,
@@ -323,6 +324,20 @@ async function processNext(): Promise<void> {
         `MinerU batch: no file path for ${entry.attachmentId}, skipping`,
       );
       setItemFailed(entry.attachmentId, "No file path");
+      scheduleNext();
+      return;
+    }
+
+    // A synced result made from this PDF makes the parse unnecessary. The
+    // queue's quick check reads no package, so only this restore can prove
+    // one by its PDF fingerprint.
+    const restored = await ensureMineruRuntimeCacheForAttachment(pdfItem);
+    if (restored.status === "restored") {
+      setItemCached(entry.attachmentId);
+      invalidateCachedContextText(entry.attachmentId);
+      state.processedCount++;
+      state.lastFailedItemId = null;
+      currentAbort = null;
       scheduleNext();
       return;
     }
