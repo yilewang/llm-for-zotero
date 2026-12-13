@@ -870,6 +870,12 @@ export type AgentSystemMessage = {
   role: "system";
   content: string | AgentModelContentPart[];
   cachePolicy?: "stable-prefix";
+  /**
+   * Source material (preloaded paper text, a side chat's background), not
+   * instructions. A transport whose instruction field is size-limited sends
+   * it as input instead.
+   */
+  sourceData?: true;
 };
 
 export type AgentUserMessage = {

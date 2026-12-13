@@ -582,6 +582,7 @@ export async function renderAgentPromptEnvelope(
         role: "system",
         content,
         cachePolicy: "stable-prefix",
+        sourceData: true,
       }),
     ),
     ...(stableResourceBlock
@@ -600,6 +601,7 @@ export async function renderAgentPromptEnvelope(
           freezeEnvelopeMessage<AgentSystemMessage>({
             role: "system",
             content: ephemeralBackgroundBlock,
+            sourceData: true,
           }),
         ]
       : []),

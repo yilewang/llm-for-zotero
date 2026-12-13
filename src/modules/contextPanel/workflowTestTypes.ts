@@ -1423,6 +1423,21 @@ export type WorkflowTestApi = {
     params: RuntimePromptParityInput,
   ) => Promise<RuntimePromptParityResult>;
   /**
+   * Builds the original agent's first Responses request (Codex Direct and
+   * the OpenAI Responses API) for papers attached in full, through the
+   * runtime's own paper preload, prompt envelope and Responses input builder.
+   */
+  renderAgentResponsesRequest: (params: {
+    papers: import("../../shared/types").PaperContextRef[];
+    model: string;
+    inputTokenCap: number;
+    userText: string;
+  }) => Promise<{
+    instructions: string;
+    inputText: string;
+    paperBlocks: string[];
+  }>;
+  /**
    * Sends one plain-chat request that carries document context, the way a
    * paper chat does, once through callLLM and once through callLLMStream.
    */

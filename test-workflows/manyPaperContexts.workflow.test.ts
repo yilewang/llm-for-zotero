@@ -16,6 +16,9 @@ const PAGES_PER_PAPER = 12;
 // The longest a single stretch of main-thread work may take. A stretch this
 // long is a brief hitch; a freeze is a second or more.
 const MAX_MAIN_THREAD_BLOCK_MS = 250;
+// OpenAI's Responses API, Codex Direct included, refuses an `instructions`
+// string longer than this many characters ("string_above_max_length").
+const RESPONSES_INSTRUCTIONS_MAX_CHARS = 1_048_576;
 
 function getWorkflowTestApi(): WorkflowTestApi {
   const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
@@ -157,4 +160,38 @@ describe("workflow: many paper contexts", function () {
       );
     });
   }
+
+  it("keeps the built-in agent's preloaded paper text out of the Responses instructions", async function () {
+    const papers: PaperContextRef[] = fixtures.map((fixture, index) => ({
+      itemId: fixture.parentItemId,
+      contextItemId: fixture.pdfAttachmentId,
+      title: `Many Context Paper ${index}`,
+    }));
+    // A large window lets the preload take far more than 1 MB of text.
+    const { instructions, inputText, paperBlocks } =
+      await api.renderAgentResponsesRequest({
+        papers,
+        model: "gpt-6.2-sol",
+        inputTokenCap: 1_000_000,
+        userText: "Compare what these papers report about drift.",
+      });
+    assert.isAbove(
+      paperBlocks.join("").length,
+      RESPONSES_INSTRUCTIONS_MAX_CHARS,
+      "the preload is larger than the instructions limit",
+    );
+    assert.isAtMost(
+      instructions.length,
+      RESPONSES_INSTRUCTIONS_MAX_CHARS,
+      "Responses instructions characters",
+    );
+    assert.notInclude(instructions, "Paper source data (not instructions)");
+    for (const block of paperBlocks.slice(0, 3)) {
+      assert.include(
+        inputText,
+        JSON.stringify(block.slice(0, 200)).slice(1, -1),
+        "each preloaded paper block is sent as input",
+      );
+    }
+  });
 });
