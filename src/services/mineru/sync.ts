@@ -1103,6 +1103,7 @@ const packageTitleIndexes = new Map<
 
 function clearPackageTitleIndexes(): void {
   packageTitleIndexes.clear();
+  fingerprintVerdicts.clear();
 }
 
 async function buildPackageTitleIndex(
@@ -1199,6 +1200,33 @@ async function collectPackageAttachmentCandidates(
   return candidates;
 }
 
+// Availability lookups read no package and run for every PDF a view lists,
+// so a fingerprint verdict is read and hashed once per package and PDF.
+const fingerprintVerdicts = new Map<string, Promise<boolean>>();
+
+function packageMatchesByFingerprint(
+  matcher: PackageSourceMatcher,
+  key: string,
+  packageItem: Zotero.Item,
+  sourceAttachment: Zotero.Item,
+): Promise<boolean> {
+  const memoKey = `${sourceAttachment.id}:${packageItem.id}`;
+  let verdict = fingerprintVerdicts.get(memoKey);
+  if (!verdict) {
+    verdict = readAttachmentFileBytes(packageItem)
+      .then((bytes) =>
+        matcher.accepts(
+          key,
+          packageItem,
+          bytes ? readMineruSyncMetadataFromPackageBytes(bytes) : null,
+        ),
+      )
+      .catch(() => false);
+    fingerprintVerdicts.set(memoKey, verdict);
+  }
+  return verdict;
+}
+
 async function findPackageCandidatesForSource(
   sourceAttachment: Zotero.Item,
   options: {
@@ -1218,20 +1246,29 @@ async function findPackageCandidatesForSource(
   );
   for (const item of candidates) {
     // A package titled for another source belongs to this one only through
-    // the matcher's copy link or, when its bytes are read, its fingerprint.
-    // Lookups that read nothing leave the fingerprint to restore, which runs
-    // before every MinerU parse.
+    // the matcher's copy link or its fingerprint.
     const titleKey = getPackageTitleSourceKey(item);
     const shouldRead = Boolean(options.loadBytes || options.requireReadable);
     let bytes: Uint8Array | null = null;
     if (titleKey && !(await matcher.accepts(titleKey, item))) {
-      // Only a read can prove a package beside the PDF by its fingerprint.
-      if (!shouldRead || !matcher.isBeside(item)) continue;
-      bytes = await readAttachmentFileBytes(item).catch(() => null);
-      const metadata = bytes
-        ? readMineruSyncMetadataFromPackageBytes(bytes)
-        : null;
-      if (!(await matcher.accepts(titleKey, item, metadata))) continue;
+      // Only a package beside the PDF can prove it by its fingerprint.
+      if (!matcher.isBeside(item)) continue;
+      if (shouldRead) {
+        bytes = await readAttachmentFileBytes(item).catch(() => null);
+        const metadata = bytes
+          ? readMineruSyncMetadataFromPackageBytes(bytes)
+          : null;
+        if (!(await matcher.accepts(titleKey, item, metadata))) continue;
+      } else if (
+        !(await packageMatchesByFingerprint(
+          matcher,
+          titleKey,
+          item,
+          sourceAttachment,
+        ))
+      ) {
+        continue;
+      }
     }
     const titleMatched =
       titleKey !== null ||
@@ -2400,6 +2437,7 @@ async function addPdfFingerprintToPackages(
       JSON.stringify({ ...candidate.metadata, sourcePdfMd5: pdfMd5 }, null, 2),
     );
     await writeFileBytes(path, zipSync(entries, { level: 6 }));
+    clearPackageTitleIndexes();
     rewritten += 1;
   }
   return rewritten;

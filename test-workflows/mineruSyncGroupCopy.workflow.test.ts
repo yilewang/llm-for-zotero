@@ -279,6 +279,16 @@ describe("workflow: MinerU sync package copied to another library", function () 
         [copiedPackageId],
         "the copy keeps its package",
       );
+      // The quick check the chat and the queues use reads no package bytes
+      // up front, yet must still see the fingerprint match.
+      assert.equal(
+        (
+          await getMineruAvailabilityForAttachment(copiedPdf, {
+            validateSyncedPackage: false,
+          })
+        ).status,
+        "synced",
+      );
 
       assert.equal(
         (await getMineruAvailabilityForAttachment(copiedPdf)).status,
