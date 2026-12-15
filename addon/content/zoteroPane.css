@@ -6816,6 +6816,7 @@
 /* Assistant-text selection popup: Quote buttons, then the inline prompt box. */
 .llm-assistant-selection-popup {
   position: absolute;
+  max-width: calc(100% - 24px);
   z-index: 8;
   display: flex;
   flex-direction: column;
@@ -6853,6 +6854,7 @@
 
 .llm-assistant-selection-prompt {
   display: none;
+  max-width: 100%;
   flex-direction: column;
   gap: 4px;
   width: min(360px, 80vw);
@@ -6921,27 +6923,35 @@
   color: var(--fill-primary);
 }
 
-/* One pill; with "Quote in side chat" shown (.is-split) it has two halves. */
+/* Keep every action reachable even in a narrow reader. */
 .llm-assistant-selection-actions {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  box-sizing: border-box;
   align-self: flex-start;
   overflow: hidden;
   border: 1px solid var(--stroke-secondary);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--material-background);
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
 }
 
 .llm-assistant-selection-actions .llm-assistant-selection-action {
   min-height: 28px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
   border: none;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
 
-.llm-assistant-selection-actions .llm-assistant-selection-side-action {
-  border-left: 1px solid var(--stroke-secondary);
+.llm-assistant-selection-actions
+  .llm-assistant-selection-action
+  + .llm-assistant-selection-action {
+  border-inline-start: 1px solid var(--stroke-secondary);
 }
 
 .llm-assistant-selection-actions.is-split

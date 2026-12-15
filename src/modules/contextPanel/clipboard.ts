@@ -5,8 +5,16 @@ export async function copyTextToClipboard(
   body: Element,
   text: string,
 ): Promise<void> {
+  await tryCopyTextToClipboard(body, text);
+}
+
+/** Report an actual write to callers which show a success notification. */
+export async function tryCopyTextToClipboard(
+  body: Element,
+  text: string,
+): Promise<boolean> {
   const safeText = sanitizeText(text).trim();
-  if (!safeText) return;
+  if (!safeText) return false;
 
   const win = body.ownerDocument?.defaultView as
     | (Window & { navigator?: Navigator })
@@ -14,7 +22,7 @@ export async function copyTextToClipboard(
   if (win?.navigator?.clipboard?.writeText) {
     try {
       await win.navigator.clipboard.writeText(safeText);
-      return;
+      return true;
     } catch (err) {
       appLogger.debug("Clipboard API copy failed:", err);
     }
@@ -34,8 +42,11 @@ export async function copyTextToClipboard(
     ]?.getService(helper.interfaces.nsIClipboardHelper) as
       | { copyString: (value: string) => void }
       | undefined;
-    if (svc) svc.copyString(safeText);
+    if (!svc) return false;
+    svc.copyString(safeText);
+    return true;
   } catch (err) {
     appLogger.warn("Clipboard fallback copy failed:", err);
+    return false;
   }
 }

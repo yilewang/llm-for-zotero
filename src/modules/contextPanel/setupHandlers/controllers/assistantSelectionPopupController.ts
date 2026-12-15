@@ -1,5 +1,6 @@
 import { createElement } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
+import { tryCopyTextToClipboard } from "../../clipboard";
 import {
   addSelectedTextContext,
   type AppendSelectedTextOutcome,
@@ -652,6 +653,39 @@ export function attachAssistantSelectionPopup(
       hideSelectionPopup();
     });
   };
+  const copyMarkdown = createElement(
+    panelDoc,
+    "button",
+    "llm-shortcut-btn llm-assistant-selection-action llm-selection-copy-markdown",
+    {
+      type: "button",
+      textContent: t("Copy as Markdown"),
+      title: t("Copy as Markdown"),
+    },
+  );
+  actionRow.append(copyMarkdown);
+  bindSelectionPopupAction(copyMarkdown, () => {
+    // Reuse Quote's cached Markdown. Pointerdown may already have moved
+    // focus, and a second read of the browser selection could lose math.
+    const selected = readSelectedAssistantText();
+    if (!selected) return;
+    const owner = panelRoot.dataset.itemId;
+    hideSelectionPopup();
+    void tryCopyTextToClipboard(body, selected.text).then((ok) => {
+      if (
+        status &&
+        panelRoot.isConnected &&
+        panelRoot.dataset.itemId === owner
+      ) {
+        setStatus(
+          status,
+          ok ? t("Copied") : t("Could not copy selection"),
+          ok ? "ready" : "error",
+        );
+      }
+    });
+  });
+
   bindSelectionPopupAction(quoteButton, quoteSelectedAssistantText);
   bindSelectionPopupAction(sideChatQuoteButton, quoteSelectedTextInSideChat);
 

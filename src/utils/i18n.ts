@@ -219,6 +219,8 @@ const zhCN: Record<string, string> = {
   "Fork this turn": "从此轮分叉",
   "Start a new chat from this turn": "从此轮开始新的对话",
   "Copy chat as md": "复制对话为 Markdown",
+  "Copy as Markdown": "复制为 Markdown",
+  "Could not copy selection": "未能复制选段",
   "Save chat as note": "保存对话为笔记",
   "Upload files": "上传文件",
   "Add documents or images": "添加文档或图片",
