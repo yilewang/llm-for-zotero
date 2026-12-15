@@ -235,6 +235,8 @@ const MIGRATION_OBLIGATIONS = [
   "runtime:src/core/conversations/repository.ts -> src/shared/conversationForkLinks.ts",
   "runtime:src/core/conversations/repository.ts -> src/shared/conversationKeyLedger.ts",
   "runtime:src/core/conversations/repository.ts -> src/shared/conversationKeySpace.ts",
+  "runtime:src/core/conversations/repository.ts -> src/shared/conversationStore/chatRevisions.ts",
+  "runtime:src/core/conversations/repository.ts -> src/shared/conversationStore/messageRemovals.ts",
   "runtime:src/core/conversations/repository.ts -> src/shared/conversationRegistry.ts",
   "runtime:src/core/conversations/repository.ts -> src/shared/conversationWriteFence.ts",
   "runtime:src/core/conversations/repository.ts -> src/utils/chatStore.ts",

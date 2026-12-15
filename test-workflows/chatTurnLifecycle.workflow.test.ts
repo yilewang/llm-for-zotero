@@ -241,6 +241,17 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
     state: WorkflowTestChatTurnLifecycleState,
     role: "user" | "assistant",
   ) => [...state.storedRows].reverse().find((row) => row.role === role) as Row;
+  /**
+   * A stored row without its edit stamp. Writing a row back is an edit for
+   * sync: its stamp rises past the edit it undoes, so another computer that
+   * saw that edit takes the written-back row. Every other field is restored.
+   */
+  const withoutEditStamp = (row: Record<string, unknown>) => {
+    const { edit_stamp: _stamp, ...rest } = row;
+    return rest;
+  };
+  const stampOf = (row: Record<string, unknown> | undefined) =>
+    Number(row?.edit_stamp) || 0;
   const waitForPartial = (conversationKey: number, text: string) =>
     waitFor(
       () => read(conversationKey),
@@ -880,11 +891,17 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
       const userAfter = storedOf(state, "user");
       assert.include(String(userBefore.tag_contexts_json || ""), TAG_NAME);
       // The restore rewrites the user row from memory with every field, so
-      // the stored rows are exactly the rows before the retry.
+      // the stored rows are exactly the rows before the retry, apart from
+      // the user row's edit stamp, which passes the retry's edit.
       assert.deepEqual(
-        state.storedRows,
-        before.storedRows,
+        state.storedRows.map(withoutEditStamp),
+        before.storedRows.map(withoutEditStamp),
         "stored rows are restored exactly",
+      );
+      assert.isAbove(
+        stampOf(userAfter),
+        stampOf(storedOf(during, "user")),
+        "the restore is a later edit than the retry's",
       );
       assert.equal(userAfter.model_name, MODEL);
       assert.include(String(userAfter.tag_contexts_json || ""), TAG_NAME);
@@ -1179,6 +1196,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
       // a new question. The retry's write-back runs after the new row exists.
       await api().holdNextFinalRequest();
       let retry: Promise<unknown> | undefined;
+      let retryStamp = 0;
       let newSend:
         | { conversationKey: number; sendSettledSequenceBefore: number }
         | undefined;
@@ -1195,6 +1213,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
           RETRY_MODEL,
           "the retry wrote its user row before the hold",
         );
+        retryStamp = stampOf(storedOf(during, "user"));
         panelElement("#llm-cancel").click();
         newSend = await startSend(NEW_QUESTION);
         await waitFor(
@@ -1219,9 +1238,16 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
       const userRows = state.storedRows.filter((row) => row.role === "user");
       assert.lengthOf(userRows, 2, "one stored user row per turn");
       assert.deepEqual(
-        userRows[0],
-        before.storedRows.filter((row) => row.role === "user")[0],
+        withoutEditStamp(userRows[0]),
+        withoutEditStamp(
+          before.storedRows.filter((row) => row.role === "user")[0],
+        ),
         "the old turn's stored user row is restored exactly",
+      );
+      assert.isAbove(
+        stampOf(userRows[0]),
+        retryStamp,
+        "the restore is a later edit than the retry's",
       );
       assert.equal(
         userRows[1].text,
@@ -1423,7 +1449,8 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
   /**
    * Makes the next `failures` matching store writes throw: the send's answer
    * row INSERT, the retry's answer row UPDATE, or the prune that follows an
-   * appended row. Returns how many it threw.
+   * appended row (its read of the rows past the limit). Returns how many it
+   * threw.
    */
   const withAssistantRowWriteFaults = async (
     write: "insert" | "update" | "prune",
@@ -1445,7 +1472,9 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
           : write === "update"
             ? /UPDATE\s+llm_for_zotero_chat_messages\b/i.test(text) &&
               /role = 'assistant'/.test(text)
-            : /DELETE\s+FROM\s+llm_for_zotero_chat_messages\b/i.test(text) &&
+            : // The prune's first statement: it reads the rows past the
+              // limit (kept for sync) before deleting them.
+              /FROM\s+llm_for_zotero_chat_messages\b/i.test(text) &&
               /OFFSET \?/.test(text);
       if (remaining > 0 && assistantRowWrite) {
         remaining -= 1;

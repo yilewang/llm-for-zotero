@@ -1,6 +1,9 @@
 import { pendingDeletionStore } from "./pendingDeletionStore";
 import { antigravityConversationStore } from "../../antigravity/store";
 import {
+  appendClaudeMessage,
+  writeClaudeSyncedMessages,
+  clearClaudeConversationSessionMetadata,
   createClaudeGlobalConversation,
   createClaudePaperConversation,
   deleteClaudeConversationLocalRows,
@@ -17,10 +20,14 @@ import {
   listClaudePaperConversations,
   preflightDeleteClaudeConversationLocalRows,
   setClaudeConversationTitle,
+  getClaudeConversationTitleAt,
   touchClaudeConversationTitle,
   upsertClaudeConversationSummary,
 } from "../../claudeCode/store";
 import {
+  appendCodexMessage,
+  writeCodexSyncedMessages,
+  clearCodexConversationSessionMetadata,
   createCodexGlobalConversation,
   createCodexPaperConversation,
   deleteCodexConversationLocalRows,
@@ -39,6 +46,7 @@ import {
   listCodexPaperConversations,
   preflightDeleteCodexConversationLocalRows,
   setCodexConversationTitle,
+  getCodexConversationTitleAt,
   touchCodexConversationTitle,
   upsertCodexConversationSummary,
 } from "../../codexAppServer/store";
@@ -59,7 +67,16 @@ import type {
   PaperConversationSummary,
   StoredMessageText,
 } from "../../shared/types";
+import type { SyncedMessagesBatch } from "../../shared/conversationStore/syncedMessageWrites";
 import {
+  loadMessageRemovals,
+  type CarriedMessage,
+  type MessageDeletion,
+} from "../../shared/conversationStore/messageRemovals";
+import { loadChatRevisions } from "../../shared/conversationStore/chatRevisions";
+import {
+  appendMessage as appendUpstreamMessage,
+  writeSyncedMessages as writeUpstreamSyncedMessages,
   clearConversationTitle,
   createGlobalConversation,
   createPaperConversation,
@@ -70,6 +87,7 @@ import {
   ensureGlobalConversationExists,
   ensurePaperV1Conversation,
   forkUpstreamConversationMessages,
+  getConversationTitleAt,
   getGlobalConversation,
   getPaperConversation,
   loadConversation as loadUpstreamConversation,
@@ -117,6 +135,13 @@ import {
   type RuntimeConversationSystem,
 } from "./conversationSystems";
 import { positiveIntOrZero, trimmedStringOrUndefined } from "../values";
+
+/**
+ * Sync's write of another computer's messages into one chat (see
+ * writeSyncedMessages): rows to remove by permanent ID, and messages to
+ * store with their own ID, order and stamp.
+ */
+export type SyncedMessagesWrite = SyncedMessagesBatch<StoredChatMessage>;
 
 export type ConversationCatalogKind = "global" | "paper";
 
@@ -223,7 +248,15 @@ type TurnDeletionBeforeCommit = (deleted: {
   documentIds: string[];
 }) => Promise<void>;
 
+/**
+ * Why a turn's rows go: the user deleted them, or a failed write is undone
+ * (the store kernel's `TurnDeletionReason`).
+ */
+type TurnDeletionReason = "user" | "rollback";
+
 type DeleteTurnMessagesParams = ConversationMessageTarget & {
+  /** Whether the user deleted the turn or a failed write is undone. */
+  reason: TurnDeletionReason;
   userTimestamp: number;
   assistantTimestamp: number;
   /** Immutable row IDs captured when the turn was selected. */
@@ -543,6 +576,8 @@ type CatalogTitleIdentity = {
   instanceID?: string;
   conversationID?: string;
   inTransaction?: boolean;
+  /** The title's time as sync carries it (titleTime.ts). */
+  titleAt?: number;
 };
 
 type LocalRowDeletionIdentity = {
@@ -573,6 +608,7 @@ type ConversationStoreAdapter = {
     beforeTimestamp?: number,
   ): Promise<StoredMessageText[]>;
   deleteTurnMessages(
+    reason: TurnDeletionReason,
     conversationKey: number,
     userTimestamp: number,
     assistantTimestamp: number,
@@ -624,15 +660,19 @@ type ConversationStoreAdapter = {
     libraryID: number,
     options: ConversationCatalogLibraryReadOptions,
   ): Promise<number>;
+  /** `titleAt` as sync carries it; without it, a user's rename now. */
   setCatalogTitle(
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
     title: string,
+    titleAt?: number,
   ): Promise<void>;
   clearCatalogTitle(
     conversationKey: number,
     identity: CatalogTitleIdentity,
   ): Promise<void>;
+  /** When the chat's title was set (titleTime.ts); 0 when unknown. */
+  loadTitleAt(conversationKey: number): Promise<number>;
   touchCatalogTitle(
     conversationKey: number,
     kind: ConversationCatalogKind | undefined,
@@ -655,6 +695,17 @@ type ConversationStoreAdapter = {
     identity: LocalRowDeletionIdentity,
   ): Promise<void>;
   preflightDeleteLocalConversationRows(conversationKey: number): Promise<void>;
+  /** Adds one message as given: no pruning, no activity touch. */
+  appendMessage(
+    conversationKey: number,
+    message: StoredChatMessage,
+    instanceID: string | undefined,
+  ): Promise<void>;
+  /** Sync's write of another computer's messages, in one transaction. */
+  writeSyncedMessages(
+    conversationKey: number,
+    params: SyncedMessagesWrite,
+  ): Promise<void>;
   /** Runs after either deletion (Codex releases the MCP scope token). */
   afterDelete?(conversationKey: number, instanceID: string | undefined): void;
   /** The provider job a deleted conversation queues (runtime stores only). */
@@ -690,6 +741,7 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
   },
 
   async deleteTurnMessages(
+    reason,
     conversationKey,
     userTimestamp,
     assistantTimestamp,
@@ -698,6 +750,7 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
     onBeforeCommit,
   ) {
     await deleteUpstreamTurnMessages(
+      reason,
       conversationKey,
       userTimestamp,
       assistantTimestamp,
@@ -824,16 +877,20 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
     ]);
   },
 
-  async setCatalogTitle(conversationKey, kind, title) {
+  async setCatalogTitle(conversationKey, kind, title, titleAt) {
     if (kind === "paper" || isUpstreamPaperConversationKey(conversationKey)) {
-      await setPaperConversationTitle(conversationKey, title);
+      await setPaperConversationTitle(conversationKey, title, titleAt);
       return;
     }
-    await setGlobalConversationTitle(conversationKey, title);
+    await setGlobalConversationTitle(conversationKey, title, titleAt);
   },
 
   async clearCatalogTitle(conversationKey, identity) {
     await clearConversationTitle(conversationKey, identity);
+  },
+
+  loadTitleAt(conversationKey) {
+    return getConversationTitleAt(conversationKey);
   },
 
   async touchCatalogTitle(conversationKey, kind, title) {
@@ -897,6 +954,14 @@ const UPSTREAM_STORE: ConversationStoreAdapter = {
   async preflightDeleteLocalConversationRows(conversationKey) {
     await preflightDeleteUpstreamConversationLocalRows(conversationKey);
   },
+
+  async appendMessage(conversationKey, message, instanceID) {
+    await appendUpstreamMessage(conversationKey, message, instanceID);
+  },
+
+  async writeSyncedMessages(conversationKey, params) {
+    await writeUpstreamSyncedMessages(conversationKey, params);
+  },
 };
 
 /** The store functions a runtime backend (Claude Code, Codex) exports. */
@@ -918,11 +983,15 @@ type RuntimeStoreFunctions = {
   listAllPaperConversationsByLibrary: typeof listAllClaudePaperConversationsByLibrary;
   countConversations: typeof countClaudeConversations;
   setConversationTitle: typeof setClaudeConversationTitle;
+  getTitleAt: typeof getClaudeConversationTitleAt;
   touchConversationTitle: typeof touchClaudeConversationTitle;
   upsertSummary: typeof upsertClaudeConversationSummary;
   deleteConversation: typeof deleteClaudeConversation;
   deleteConversationLocalRows: typeof deleteClaudeConversationLocalRows;
   preflightDeleteConversationLocalRows: typeof preflightDeleteClaudeConversationLocalRows;
+  appendMessage: typeof appendClaudeMessage;
+  writeSyncedMessages: typeof writeClaudeSyncedMessages;
+  clearConversationSessionMetadata: typeof clearClaudeConversationSessionMetadata;
 };
 
 /**
@@ -951,6 +1020,7 @@ function createRuntimeStoreAdapter(
     },
 
     async deleteTurnMessages(
+      reason,
       conversationKey,
       userTimestamp,
       assistantTimestamp,
@@ -959,6 +1029,7 @@ function createRuntimeStoreAdapter(
       onBeforeCommit,
     ) {
       await store.deleteTurnMessages(
+        reason,
         conversationKey,
         userTimestamp,
         assistantTimestamp,
@@ -1064,12 +1135,16 @@ function createRuntimeStoreAdapter(
       );
     },
 
-    async setCatalogTitle(conversationKey, _kind, title) {
-      await store.setConversationTitle(conversationKey, title);
+    async setCatalogTitle(conversationKey, _kind, title, titleAt) {
+      await store.setConversationTitle(conversationKey, title, { titleAt });
     },
 
     async clearCatalogTitle(conversationKey, identity) {
       await store.setConversationTitle(conversationKey, "", identity);
+    },
+
+    loadTitleAt(conversationKey) {
+      return store.getTitleAt(conversationKey);
     },
 
     async touchCatalogTitle(conversationKey, _kind, title) {
@@ -1119,6 +1194,14 @@ function createRuntimeStoreAdapter(
       await store.preflightDeleteConversationLocalRows(conversationKey);
     },
 
+    async appendMessage(conversationKey, message, instanceID) {
+      await store.appendMessage(conversationKey, message, instanceID);
+    },
+
+    async writeSyncedMessages(conversationKey, params) {
+      await store.writeSyncedMessages(conversationKey, params);
+    },
+
     ...extra,
   };
 }
@@ -1141,12 +1224,16 @@ const CLAUDE_CODE_STORE = createRuntimeStoreAdapter(
       listAllClaudePaperConversationsByLibrary,
     countConversations: countClaudeConversations,
     setConversationTitle: setClaudeConversationTitle,
+    getTitleAt: getClaudeConversationTitleAt,
     touchConversationTitle: touchClaudeConversationTitle,
     upsertSummary: upsertClaudeConversationSummary,
     deleteConversation: deleteClaudeConversation,
     deleteConversationLocalRows: deleteClaudeConversationLocalRows,
     preflightDeleteConversationLocalRows:
       preflightDeleteClaudeConversationLocalRows,
+    appendMessage: appendClaudeMessage,
+    writeSyncedMessages: writeClaudeSyncedMessages,
+    clearConversationSessionMetadata: clearClaudeConversationSessionMetadata,
   },
   {
     providerCleanup: {
@@ -1174,12 +1261,16 @@ const CODEX_STORE = createRuntimeStoreAdapter(
     listAllPaperConversationsByLibrary: listAllCodexPaperConversationsByLibrary,
     countConversations: countCodexConversations,
     setConversationTitle: setCodexConversationTitle,
+    getTitleAt: getCodexConversationTitleAt,
     touchConversationTitle: touchCodexConversationTitle,
     upsertSummary: upsertCodexConversationSummary,
     deleteConversation: deleteCodexConversation,
     deleteConversationLocalRows: deleteCodexConversationLocalRows,
     preflightDeleteConversationLocalRows:
       preflightDeleteCodexConversationLocalRows,
+    appendMessage: appendCodexMessage,
+    writeSyncedMessages: writeCodexSyncedMessages,
+    clearConversationSessionMetadata: clearCodexConversationSessionMetadata,
   },
   {
     fork: {
@@ -1229,6 +1320,7 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
       antigravityConversationStore.listAllPaperConversationsByLibrary,
     countConversations: antigravityConversationStore.countConversations,
     setConversationTitle: antigravityConversationStore.setConversationTitle,
+    getTitleAt: antigravityConversationStore.getTitleAt,
     touchConversationTitle: antigravityConversationStore.touchConversationTitle,
     upsertSummary: antigravityConversationStore.upsertSummary,
     deleteConversation: antigravityConversationStore.deleteConversation,
@@ -1236,6 +1328,10 @@ const ANTIGRAVITY_STORE = createRuntimeStoreAdapter(
       antigravityConversationStore.deleteConversationLocalRows,
     preflightDeleteConversationLocalRows:
       antigravityConversationStore.preflightDeleteConversationLocalRows,
+    appendMessage: antigravityConversationStore.appendMessage,
+    writeSyncedMessages: antigravityConversationStore.writeSyncedMessages,
+    clearConversationSessionMetadata:
+      antigravityConversationStore.clearConversationSessionMetadata,
   },
   // No fork (ACP has none) and no provider cleanup (ACP cannot delete a
   // session; it stays in the agy data folder the plugin runs agy on).
@@ -1252,6 +1348,20 @@ const STORES: Readonly<
 
 function storeFor(system: ConversationSystem): ConversationStoreAdapter {
   return isRuntimeConversationSystem(system) ? STORES[system] : UPSTREAM_STORE;
+}
+
+/**
+ * True when `target` expects no title time, or the chat's title was still
+ * set at `expectedTitleAt` (0: no time recorded). Read under the chat's
+ * write lock, so a rename cannot land between this and the write.
+ */
+async function titleStillAt(
+  target: { system: ConversationSystem; expectedTitleAt?: number },
+  conversationKey: number,
+): Promise<boolean> {
+  if (target.expectedTitleAt === undefined) return true;
+  const now = await storeFor(target.system).loadTitleAt(conversationKey);
+  return (now || 0) === target.expectedTitleAt;
 }
 
 export const conversationRepository = {
@@ -1362,6 +1472,7 @@ export const conversationRepository = {
     const userTimestamp = normalizeTimestamp(target.userTimestamp);
     const assistantTimestamp = normalizeTimestamp(target.assistantTimestamp);
     await storeFor(target.system).deleteTurnMessages(
+      target.reason,
       conversationKey,
       userTimestamp,
       assistantTimestamp,
@@ -1688,8 +1799,18 @@ export const conversationRepository = {
     });
   },
 
+  /**
+   * Sets a chat's title: a user's rename, stamped now, or with `titleAt` a
+   * title sync carries with its own time (titleTime.ts). With
+   * `expectedTitleAt` (sync), only while the title is still the one set at
+   * that time: a rename made since is later and wins.
+   */
   async setCatalogTitle(
-    target: ConversationCatalogMutationTarget & { title: string },
+    target: ConversationCatalogMutationTarget & {
+      title: string;
+      titleAt?: number;
+      expectedTitleAt?: number;
+    },
   ): Promise<void> {
     const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
@@ -1704,24 +1825,53 @@ export const conversationRepository = {
       ) {
         return;
       }
+      if (!(await titleStillAt(target, conversationKey))) return;
       await storeFor(target.system).setCatalogTitle(
         conversationKey,
         target.kind,
         target.title,
+        target.titleAt,
       );
     });
   },
 
+  /**
+   * Removes a chat's title, for sync: `titleAt` is that version's time, and
+   * `expectedTitleAt` as for setCatalogTitle.
+   */
   async clearCatalogTitle(
-    target: ConversationCatalogMutationTarget,
+    target: ConversationCatalogMutationTarget & {
+      titleAt?: number;
+      expectedTitleAt?: number;
+    },
   ): Promise<void> {
     const conversationKey = positiveIntOrZero(target.conversationKey);
     if (!conversationKey) return;
-    await storeFor(target.system).clearCatalogTitle(conversationKey, {
-      instanceID: target.instanceID,
-      conversationID: target.conversationID,
-      inTransaction: target.inTransaction,
+    await withConversationWriteLock(conversationKey, async () => {
+      if (!(await titleStillAt(target, conversationKey))) return;
+      await storeFor(target.system).clearCatalogTitle(conversationKey, {
+        instanceID: target.instanceID,
+        conversationID: target.conversationID,
+        inTransaction: target.inTransaction,
+        titleAt: target.titleAt,
+      });
     });
+  },
+
+  /**
+   * Every chat's change counter (chatRevisions.ts), by conversation key
+   * (keys are unique across all stores): it moves whenever anything a chat
+   * sends to other computers changes.
+   */
+  loadChatChangeCounters(): Promise<Map<number, number>> {
+    return loadChatRevisions();
+  },
+
+  /** When a chat's title was set (titleTime.ts); 0 when unknown. */
+  async loadCatalogTitleAt(target: ConversationMessageTarget): Promise<number> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return 0;
+    return storeFor(target.system).loadTitleAt(conversationKey);
   },
 
   async touchCatalogTitle(
@@ -1866,6 +2016,92 @@ export const conversationRepository = {
     });
     store.afterDelete?.(conversationKey, target.instanceID);
     notifyBackgroundCleanupNeeded();
+  },
+
+  /**
+   * The messages that left a chat with a reason (messageRemovals.ts): the
+   * user's deletions, and the messages the length limit trimmed, as stored.
+   */
+  async loadMessageRemovals(target: ConversationMessageTarget): Promise<{
+    deletions: MessageDeletion[];
+    carried: CarriedMessage<StoredChatMessage>[];
+  }> {
+    const conversationKey = positiveIntOrZero(target.conversationKey);
+    if (!conversationKey) return { deletions: [], carried: [] };
+    return loadMessageRemovals<StoredChatMessage>(
+      target.system,
+      conversationKey,
+    );
+  },
+
+  /**
+   * Writes a chat's messages as multi-device sync decided them, under the
+   * chat's write lock and in one database transaction: the messages named by
+   * `removeSyncIds` go, `messages` are stored with their own ID, order and
+   * stamp, `deletions` are recorded, and `inTransaction` (sync's own
+   * bookkeeping) commits with them.
+   * A runtime chat whose messages came from another computer no longer
+   * matches its local provider session, so the store detaches the session
+   * in the same transaction and the next turn starts a fresh one with the
+   * history replayed. `beforeWrite`
+   * runs inside the lock just before the write; it may throw to leave the
+   * chat as it is. `afterWrite` runs inside the lock after the commit.
+   */
+  async writeSyncedMessages(
+    params: SyncedMessagesWrite & {
+      system: ConversationSystem;
+      conversationKey: number;
+      beforeWrite?: () => Promise<void>;
+      afterWrite?: () => Promise<void>;
+    },
+  ): Promise<void> {
+    const conversationKey = positiveIntOrZero(params.conversationKey);
+    if (!conversationKey) throw new Error("No conversation to write");
+    const store = storeFor(params.system);
+    await withConversationWriteLock(conversationKey, async () => {
+      if (
+        areConversationWritesFrozen(conversationKey) ||
+        pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+      ) {
+        throw new Error(
+          `Conversation ${conversationKey} is being deleted or changed`,
+        );
+      }
+      await params.beforeWrite?.();
+      await store.writeSyncedMessages(conversationKey, {
+        removeSyncIds: params.removeSyncIds,
+        messages: params.messages,
+        deletions: params.deletions,
+        instanceID: params.instanceID,
+        inTransaction: params.inTransaction,
+      });
+      await params.afterWrite?.();
+    });
+  },
+
+  /**
+   * Deletes a chat as multi-device sync decided (the user deleted it on
+   * another computer), under the chat's write lock. `beforeDelete` runs
+   * inside the lock just before; it may throw to leave the chat as it is.
+   */
+  async deleteSyncedConversation(params: {
+    target: ConversationCatalogMutationTarget;
+    beforeDelete?: () => Promise<void>;
+  }): Promise<void> {
+    const conversationKey = positiveIntOrZero(params.target.conversationKey);
+    if (!conversationKey) return;
+    await withConversationWriteLock(conversationKey, async () => {
+      if (
+        areConversationWritesFrozen(conversationKey) ||
+        pendingDeletionStore.isConversationPendingDeletion(conversationKey)
+      ) {
+        throw new Error(
+          `Conversation ${conversationKey} is being deleted or changed`,
+        );
+      }
+      await params.beforeDelete?.();
+      await conversationRepository.deleteCatalogEntry(params.target);
+    });
   },
 
   async preflightDeleteLocalConversationRows(

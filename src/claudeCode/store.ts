@@ -92,6 +92,12 @@ export async function appendClaudeMessage(
   return store.appendMessage(...args);
 }
 
+export async function writeClaudeSyncedMessages(
+  ...args: Parameters<typeof store.writeSyncedMessages>
+) {
+  return store.writeSyncedMessages(...args);
+}
+
 export async function loadClaudeConversation(
   ...args: Parameters<typeof store.loadConversation>
 ) {
@@ -210,6 +216,12 @@ export async function setClaudeConversationTitle(
   ...args: Parameters<typeof store.setConversationTitle>
 ) {
   return store.setConversationTitle(...args);
+}
+
+export async function getClaudeConversationTitleAt(
+  ...args: Parameters<typeof store.getTitleAt>
+) {
+  return store.getTitleAt(...args);
 }
 
 export async function deleteClaudeConversation(

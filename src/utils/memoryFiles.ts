@@ -39,8 +39,11 @@ export const MEMORY_FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
   library: "Library wiki",
 };
 
-/** Who made a change, as the Memory card and the chat note say it. */
-export type MemoryEditSource = "user" | "agent" | "refresh" | "undo";
+/**
+ * Who made a change, as the Memory card and the chat note say it. "sync" is
+ * a change that came from another computer.
+ */
+export type MemoryEditSource = "user" | "agent" | "refresh" | "undo" | "sync";
 
 export type MemoryVersion = {
   id: string;
@@ -48,6 +51,8 @@ export type MemoryVersion = {
   /** When the change happened (file modification time, or the save). */
   at: number;
   source: MemoryEditSource;
+  /** For "sync": the computer the change came from. */
+  computer?: string;
   before: string;
   after: string;
 };
@@ -206,6 +211,36 @@ export async function readMemoryFile(id: MemoryFileId): Promise<string> {
   return text;
 }
 
+/**
+ * A file as sync offers it; "unreadable" when it may exist but could not be
+ * read, "absent" when there is no file (sync then leaves it alone either
+ * way: a missing file is not an edit). `everHadText` tells a file the user
+ * or the agent emptied, which is an edit like any other, from one that was
+ * always empty, as on a new computer.
+ */
+export async function readMemoryFileForSync(
+  id: MemoryFileId,
+): Promise<{ text: string; everHadText: boolean } | "unreadable" | "absent"> {
+  const path = memoryFilePath(id);
+  if (!path) return "unreadable";
+  const text = await readText(path);
+  if (text === null) {
+    try {
+      return (await getIOUtils()?.exists?.(path)) ? "unreadable" : "absent";
+    } catch {
+      return "unreadable";
+    }
+  }
+  updateCache(id, text);
+  const index = await loadHistory();
+  const everHadText =
+    Boolean(index.known[id]) ||
+    index.versions.some(
+      (version) => version.file === id && (version.before || version.after),
+    );
+  return { text, everHadText };
+}
+
 export async function readAllMemoryFiles(): Promise<
   Record<MemoryFileId, string>
 > {
@@ -223,6 +258,7 @@ export function writeMemoryFile(
   id: MemoryFileId,
   text: string,
   source: MemoryEditSource,
+  computer?: string,
 ): Promise<MemoryVersion | null> {
   return serialized(async () => {
     const path = memoryFilePath(id);
@@ -251,6 +287,7 @@ export function writeMemoryFile(
       file: id,
       at,
       source,
+      ...(computer ? { computer } : {}),
       before: current,
       after: text,
     };
@@ -261,6 +298,57 @@ export function writeMemoryFile(
     notifyMemoryChanged();
     return version;
   });
+}
+
+/**
+ * Keeps another computer's text that lost to this computer's newer edit,
+ * as a history entry: undoing it brings that text back. The file itself is
+ * not changed.
+ */
+export function recordMemoryTextFromAnotherComputer(
+  id: MemoryFileId,
+  text: string,
+  at: number,
+  computer: string,
+): Promise<void> {
+  return serialized(async () => {
+    const path = memoryFilePath(id);
+    if (!path) return;
+    const index = await loadHistory();
+    const current = (await readText(path)) ?? "";
+    if (current === text) return;
+    index.versions.push({
+      id: newVersionId(at),
+      file: id,
+      at,
+      source: "sync",
+      computer,
+      before: text,
+      after: current,
+    });
+    await saveHistory(index);
+    notifyMemoryChanged();
+  });
+}
+
+/**
+ * When a file last changed: the later of its newest recorded edit and the
+ * file's own time, since an edit by hand is not recorded until it is seen.
+ * 0 when neither is known.
+ */
+export async function getMemoryFileChangedAt(
+  id: MemoryFileId,
+): Promise<number> {
+  const versions = await listMemoryHistory(id);
+  const recorded = versions[0]?.at || 0;
+  const path = memoryFilePath(id);
+  const io = getIOUtils();
+  if (!path || !io?.stat) return recorded;
+  try {
+    return Math.max(recorded, Number((await io.stat(path)).lastModified) || 0);
+  } catch {
+    return recorded;
+  }
 }
 
 function recordUnrecorded(

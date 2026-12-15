@@ -94,8 +94,8 @@ import {
   resolveShortcutMode,
 } from "../../portalScope";
 import { replaceOwnerAttachmentRefs } from "../../../../utils/attachmentRefStore";
+import { messageFileHashes } from "../../../../services/attachmentStorage";
 import {
-  collectAttachmentHashesFromMessages,
   filterMessagesInPendingTurns,
   findTurnPairByTimestamps,
 } from "../../turnMessageUtils";
@@ -3032,7 +3032,7 @@ export function createHistoryLifecycleController(
       await replaceOwnerAttachmentRefs(
         "conversation",
         nextConversationKey,
-        collectAttachmentHashesFromMessages(forkedHistory),
+        messageFileHashes(forkedHistory),
         getConversationWriteGeneration(nextConversationKey),
       );
     } catch (err) {
@@ -3888,6 +3888,7 @@ export function createHistoryLifecycleController(
           ).length,
         deleteTurn: (userTimestamp, assistantTimestamp) =>
           conversationRepository.deleteTurnMessages({
+            reason: "rollback",
             system,
             conversationKey,
             userTimestamp,

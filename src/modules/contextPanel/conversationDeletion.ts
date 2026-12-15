@@ -35,11 +35,12 @@ import type {
 } from "../../core/conversations/pendingDeletionStore";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import type { Message } from "./types";
+import { findTurnPairByTimestamps } from "./turnMessageUtils";
 import {
-  collectAttachmentHashesFromMessages,
-  findTurnPairByTimestamps,
-} from "./turnMessageUtils";
-import { removeConversationAttachmentFiles } from "../../services/attachmentStorage";
+  messageFileHashes,
+  removeConversationAttachmentFiles,
+} from "../../services/attachmentStorage";
+import { recordChatDeletion } from "../../services/sync/sections/chatSection";
 import {
   buildClaudeScope,
   invalidateClaudeConversationSession,
@@ -118,6 +119,7 @@ export type ConversationDeletionIssueCode =
   | "claude_session"
   | "codex_thread_archive"
   | "message_rows"
+  | "sync_deletion"
   | "attachment_refs"
   | "attachment_files"
   | "catalog_row"
@@ -678,6 +680,17 @@ export async function finalizeConversationDeletion(
   if (result.errors.length > localDeleteErrorCount) {
     return result;
   }
+  // The user's deletion reaches the other computers, recorded only now that
+  // the rows are gone. If this fails, the write-ahead intent stays and the
+  // post-commit recovery records it (retryPostCommitCleanupForDeletedInstance).
+  await runStep(
+    result,
+    "sync_deletion",
+    "LLM: Failed to record the conversation deletion for sync",
+    () =>
+      recordSyncDeletion(normalizedTarget.conversationSystem, conversationKey),
+    log,
+  );
   await runStep(
     result,
     "runtime_cache",
@@ -1119,6 +1132,7 @@ async function retryPostCommitCleanupForDeletedInstance(
     providerSessionId: entry.providerSessionId,
   };
   const operations = buildOperations(deps);
+  await recordSyncDeletion(entry.system, entry.conversationKey);
   clearSharedRuntimeCaches(target, deps);
   const agentHadError = await clearDeletedAgentConversationState(
     {
@@ -1140,6 +1154,16 @@ async function retryPostCommitCleanupForDeletedInstance(
     entry.instanceID,
   );
   await operations.clearRememberedSelection(target);
+}
+
+/** Sends the user's deletion of a chat to the other computers (sync). */
+async function recordSyncDeletion(
+  system: ConversationSystem,
+  conversationKey: number,
+): Promise<void> {
+  if (!(await recordChatDeletion(system, conversationKey))) {
+    throw new Error("sync deletion not recorded");
+  }
 }
 
 async function hasRetiredLedgerIdentity(
@@ -1363,6 +1387,7 @@ export async function finalizeQueuedTurnDeletion(
       // failed transaction rolls the purge back with it.
       await withAgentTurnPurge(entry.conversationKey, (onBeforeCommit) =>
         conversationRepository.deleteTurnMessages({
+          reason: "user",
           system: entry.system,
           conversationKey: entry.conversationKey,
           userTimestamp: entry.userTimestamp,
@@ -1428,7 +1453,7 @@ export async function finalizeQueuedTurnDeletion(
       await replaceOwnerAttachmentRefs(
         "conversation",
         entry.conversationKey,
-        collectAttachmentHashesFromMessages(remaining),
+        messageFileHashes(remaining),
       );
     } catch (err) {
       // Attachment ownership is part of the turn deletion boundary.  A failed
