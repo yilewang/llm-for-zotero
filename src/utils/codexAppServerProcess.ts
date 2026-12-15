@@ -1300,9 +1300,18 @@ export function waitForCodexAppServerTurnCompletion(params: {
         callbackError ||= error;
       });
     };
+    let interruptAfterStart: ((id: string) => void) | undefined;
+    const completed = new Set<string>();
+    const noteCompletion = (value: unknown) => {
+      const thread = extractCodexAppServerNotificationThreadId(value);
+      if (thread && params.threadId && thread !== params.threadId) return;
+      const id = extractCodexAppServerNotificationTurnId(value);
+      if (id && (!turnId || turnId === id)) completed.add(id);
+    };
     const buffered: Array<() => void> = [];
     const subscribe = (method: string, callback: (value: unknown) => void) =>
       proc.onNotification(method, (value) => {
+        if (method === "turn/completed") noteCompletion(value);
         const deliver = () => {
           if (settled || !value || typeof value !== "object") return;
           const record = value as Record<string, any>;
@@ -1606,57 +1615,65 @@ export function waitForCodexAppServerTurnCompletion(params: {
         // answers, so it keeps its own hold for the decision below.
         const releaseHold = proc.holdActiveTurn();
         const releaseCaller = params.holdWhileInterrupting?.();
+        // Observe completion before sending. Codex can finish while the
+        // interrupt is still pending, including before an error response.
+        let released = false;
         let interruptFailed = false;
-        void proc
-          .sendRequest(
-            "turn/interrupt",
-            { threadId: params.threadId, turnId },
-            5000,
-            { failProcessOnTimeout: false },
-          )
-          .catch((error) => {
-            appLogger.warn(
-              "Codex app-server: turn/interrupt failed; retiring process",
-              new Error(
-                redactAllRememberedLocalDocumentPathsFromTerminalText(
-                  error instanceof Error ? error.message : String(error),
-                ),
-              ),
-            );
-            retireProcess();
-            interruptFailed = true;
-          })
-          .finally(() => {
+        const release = () => {
+          if (released) return;
+          released = true;
+          offCompleted();
+          offClose();
+          releaseCaller?.();
+        };
+        const offCompleted = proc.onNotification("turn/completed", (value) => {
+          noteCompletion(value);
+          if (interruptFailed && completed.has(turnId)) release();
+        });
+        const offClose = proc.onClose(() => {
+          releaseHold();
+          release();
+        });
+        const interrupt = (id: string) => {
+          // A failed start has no turn to interrupt. A completed turn cannot
+          // be interrupted either, and won't send another completion.
+          if (!id || completed.has(id) || proc.isClosed()) {
             releaseHold();
-            if (!interruptFailed || proc.isClosed()) {
-              releaseCaller?.();
-              return;
-            }
-            // A failed interrupt is no proof the turn stopped: the retired
-            // process may still run it for another chat's sake. The caller's
-            // hold lasts until codex completes this turn or the process
-            // closes, whichever comes first.
-            let released = false;
-            const release = () => {
-              if (released) return;
-              released = true;
-              offCompleted();
-              offClose();
-              releaseCaller?.();
-            };
-            const offCompleted = proc.onNotification(
-              "turn/completed",
-              (value) => {
-                if (!value || typeof value !== "object") return;
-                const record = value as Record<string, any>;
-                const eventThread = record.threadId || record.thread?.id;
-                if (eventThread && eventThread !== params.threadId) return;
-                if (extractCodexAppServerNotificationTurnId(value) === turnId)
-                  release();
-              },
-            );
-            const offClose = proc.onClose(release);
-          });
+            release();
+            return;
+          }
+          turnId = id;
+          void proc
+            .sendRequest(
+              "turn/interrupt",
+              { threadId: params.threadId, turnId },
+              5000,
+              { failProcessOnTimeout: false },
+            )
+            .catch((error) => {
+              appLogger.warn(
+                "Codex app-server: turn/interrupt failed; retiring process",
+                new Error(
+                  redactAllRememberedLocalDocumentPathsFromTerminalText(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+                ),
+              );
+              retireProcess();
+              interruptFailed = true;
+            })
+            .finally(() => {
+              releaseHold();
+              // A retired process can still serve another chat. On failure
+              // keep this caller's hold until its own turn ends or it closes.
+              if (!interruptFailed || completed.has(id) || proc.isClosed())
+                release();
+            });
+        };
+        // Stop the UI immediately. If turn/start is still pending, keep the
+        // holds and interrupt the exact turn once its response arrives.
+        if (!turnId && params.startTurn) interruptAfterStart = interrupt;
+        else interrupt(turnId);
       } else {
         retireProcess();
       }
@@ -2128,12 +2145,16 @@ export function waitForCodexAppServerTurnCompletion(params: {
       void params
         .startTurn()
         .then((id) => {
+          if (interruptAfterStart) return interruptAfterStart(id);
           if (settled) return;
           if (!id) throw new Error("Codex app-server did not return a turn ID");
           turnId = id;
           for (const deliver of buffered.splice(0)) deliver();
         })
-        .catch((error) => settle(() => reject(error)));
+        .catch((error) => {
+          if (interruptAfterStart) return interruptAfterStart("");
+          settle(() => reject(error));
+        });
     }
   });
 }

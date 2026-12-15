@@ -3760,6 +3760,9 @@ async function runRegisteredCodexAppServerNativeTurn(
                 turnId = extractCodexAppServerTurnId(turnResult) || "";
                 if (!turnId)
                   throw new Error("Codex app-server did not return a turn ID");
+                // Stop may already have torn down this turn. The transport
+                // still needs its real ID, but must not reopen its controls.
+                if (params.signal?.aborted) return turnId;
                 activeTurnIdentity = { threadId: args.thread.threadId, turnId };
                 steering = openCodexTurnSteering({
                   conversationKey: params.scope.conversationKey,
@@ -3788,7 +3791,7 @@ async function runRegisteredCodexAppServerNativeTurn(
                   },
                 });
                 resolveTurnStarted();
-                if (scopedMcp)
+                if (scopedMcp && !params.signal?.aborted)
                   updateScopedZoteroMcpScope(scopedMcp.token, {
                     runId: turnId,
                   });
