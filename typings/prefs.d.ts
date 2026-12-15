@@ -11,6 +11,7 @@ declare namespace _ZoteroTypes {
       "logLevel": string;
       "sidebarLayout": string;
       "standaloneSidebarWidth": number;
+      "standaloneFullWidth": boolean;
       "standalonePinnedPapers": string;
       "standaloneSidebarSectionOptions": string;
       "standaloneSidebarPinnedCollapsed": boolean;

@@ -141,6 +141,8 @@ const zhCN: Record<string, string> = {
   // ── Chat panel UI ───────────────────────────────────────────────────────
   "LLM-for-Zotero": "LLM-for-Zotero",
   "Sidebar layout": "侧栏布局",
+  "Use the full available width in standalone chat windows":
+    "独立聊天窗口使用全部可用宽度",
   Independent: "独立",
   "Stacked (default)": "堆叠（默认）",
   "Show chat in its own sidebar or alongside Zotero’s other item sections. Changes apply immediately.":

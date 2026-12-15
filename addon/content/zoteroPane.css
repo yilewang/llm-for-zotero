@@ -5300,6 +5300,12 @@
   opacity: 1;
 }
 
+/* Keep the same gutters and alignment in both the main and side columns. */
+#llmforzotero-standalone-chat-root[data-full-chat-width="true"] {
+  --llm-standalone-chat-max-width: 100cqw;
+  --llm-standalone-prose-max-width: none;
+}
+
 /* Centered responsive width for standalone chat content */
 [data-standalone="true"].llm-panel {
   width: min(100%, var(--llm-standalone-chat-max-width));
@@ -5402,7 +5408,7 @@
   .llm-message-wrapper.assistant
   .llm-rendered-markdown
   :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, .llm-quote-card) {
-  max-width: 70ch;
+  max-width: var(--llm-standalone-prose-max-width, 70ch);
 }
 
 /* ---- Chat start page (shared layout for all modes) ---- */

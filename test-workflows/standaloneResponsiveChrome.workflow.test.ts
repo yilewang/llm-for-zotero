@@ -26,6 +26,58 @@ describe("workflow: standalone responsive chrome", function () {
     await api.reset();
   });
 
+  it("lets a standalone answer use its whole column and restores the reading width", async function () {
+    const key = "extensions.zotero.llmforzotero.standaloneFullWidth";
+    const saved = Zotero.Prefs.get(key, true);
+    const doc = win.document;
+    const root = doc.getElementById("llmforzotero-standalone-chat-root")!;
+    // Fixed container sizes make this independent of the monitor and sidebar.
+    const host = doc.createElement("div");
+    host.style.cssText =
+      "position:fixed;left:0;top:0;container-type:inline-size;width:1600px;visibility:hidden";
+    const panel = doc.createElement("div");
+    panel.className = "llm-panel";
+    panel.dataset.standalone = "true";
+    const answer = doc.createElement("div");
+    answer.className = "llm-message-wrapper assistant";
+    const markdown = doc.createElement("div");
+    markdown.className = "llm-rendered-markdown";
+    const p = doc.createElement("p");
+    p.textContent = "A long paragraph of text. ".repeat(90);
+    markdown.append(p);
+    answer.append(markdown);
+    panel.append(answer);
+    host.append(panel);
+    root.append(host);
+    const toggle = async (on: boolean) => {
+      Zotero.Prefs.set(key, on, true);
+      const until = Date.now() + 3000;
+      while (root.dataset.fullChatWidth !== String(on) && Date.now() < until)
+        await Zotero.Promise.delay(40);
+      assert.equal(root.dataset.fullChatWidth, String(on));
+    };
+    try {
+      await toggle(false);
+      const measure = win.getComputedStyle(p)!.maxWidth;
+      assert.notEqual(measure, "none");
+      const width = panel.getBoundingClientRect().width;
+      assert.isAtMost(width, 1281);
+      await toggle(true);
+      assert.closeTo(panel.getBoundingClientRect().width, 1600, 1);
+      assert.equal(win.getComputedStyle(p)!.maxWidth, "none");
+      host.style.width = "380px";
+      assert.closeTo(panel.getBoundingClientRect().width, 380, 1);
+      host.style.width = "1600px";
+      await toggle(false);
+      assert.closeTo(panel.getBoundingClientRect().width, width, 1);
+      assert.equal(win.getComputedStyle(p)!.maxWidth, measure);
+    } finally {
+      host.remove();
+      if (saved === undefined) Zotero.Prefs.clear(key, true);
+      else Zotero.Prefs.set(key, saved as boolean, true);
+    }
+  });
+
   it("keeps each embedded header row on one line at every font size", async function () {
     const doc = win.document;
     const panel = doc.createElement("div");

@@ -3573,6 +3573,23 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     sidebarLayoutSelect.dataset.preferenceBound = "true";
   }
 
+  const fullWidth = doc.querySelector<HTMLInputElement>(
+    `#${config.addonRef}-standalone-full-width`,
+  );
+  if (fullWidth) {
+    const pref = `${config.prefsPrefix}.standaloneFullWidth`;
+    const label = doc.getElementById(`${fullWidth.id}-label`);
+    if (label)
+      label.textContent = t(
+        "Use the full available width in standalone chat windows",
+      );
+    fullWidth.checked = Zotero.Prefs.get(pref, true) === true;
+    fullWidth.addEventListener("change", () => {
+      Zotero.Prefs.set(pref, fullWidth.checked, true);
+    });
+    fullWidth.dataset.preferenceBound = "true";
+  }
+
   const fontScaleSlider = doc.querySelector(
     `#${config.addonRef}-panel-font-scale`,
   ) as HTMLInputElement | null;

@@ -1517,6 +1517,13 @@ function openChatWindowInstance(
       if (!root) return;
 
       root.dataset.standalone = "true";
+      const widthPrefKey = `${config.prefsPrefix}.standaloneFullWidth`;
+      const syncChatWidth = () => {
+        root.dataset.fullChatWidth = String(
+          Zotero.Prefs.get(widthPrefKey, true) === true,
+        );
+      };
+      syncChatWidth();
       // The leader has the chat list and follows the PDF reader; a follower
       // holds one chat in two compact header rows.
       root.dataset.windowRole = linkedToReader ? "leader" : "follower";
@@ -6205,8 +6212,13 @@ function openChatWindowInstance(
         const codexModePrefKey = `${config.prefsPrefix}.enableCodexAppServerMode`;
         let claudeObserverId: symbol | undefined;
         let codexObserverId: symbol | undefined;
+        let widthObserverId: symbol | undefined;
         const unregister = () => {
-          for (const observerId of [claudeObserverId, codexObserverId]) {
+          for (const observerId of [
+            claudeObserverId,
+            codexObserverId,
+            widthObserverId,
+          ]) {
             if (observerId === undefined) continue;
             try {
               (Zotero as any).Prefs.unregisterObserver(observerId);
@@ -6216,6 +6228,7 @@ function openChatWindowInstance(
           }
           claudeObserverId = undefined;
           codexObserverId = undefined;
+          widthObserverId = undefined;
         };
         cleanupStandalonePrefObserver = unregister;
         // The runtime of the chat on screen was turned off. The leader moves
@@ -6281,6 +6294,12 @@ function openChatWindowInstance(
             onCodexModePrefChange,
             true,
           );
+          widthObserverId = (Zotero as any).Prefs.registerObserver(
+            widthPrefKey,
+            syncChatWidth,
+            true,
+          );
+          syncChatWidth();
         } catch {
           void 0;
         }
