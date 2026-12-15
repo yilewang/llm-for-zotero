@@ -221,6 +221,7 @@ import {
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
 import { isEmbeddableGeneratedImage } from "../../services/images/generatedImageAssets";
 import { copyTextToClipboard } from "./clipboard";
+import { restoreAnswerMarks } from "./answerMarks";
 import {
   capturePanelOperationLease,
   evaluatePanelOwnership,
@@ -12954,6 +12955,17 @@ function renderChatForPanel(
       restoreExpandedQuoteCards(wrapper, expandedQuoteCards);
     } else {
       target.appendChild(wrapper);
+    }
+    if (
+      !isUser &&
+      panelRoot &&
+      Number(panelRoot.dataset.itemId) === conversationKey
+    ) {
+      void restoreAnswerMarks(
+        panelRoot,
+        bubble,
+        Number(wrapper.dataset.messageTimestamp),
+      );
     }
     if (
       !useTargetedRerender &&
