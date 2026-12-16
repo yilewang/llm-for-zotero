@@ -3,18 +3,23 @@
  *
  * A full chat render of a long conversation first draws the messages at the
  * reading position (the newest ones, or the ones around a restored scroll
- * anchor), enough to fill two viewports on each side, and adds the rest in
- * small pieces on later frames. This file holds the plan (which messages the
- * first pass draws) and the per-chat-box registry of the waiting messages,
- * so code that needs one of them in the DOM can draw it first.
+ * anchor), enough to fill two viewports on each side. The rest are drawn as
+ * the reader scrolls within two viewports of them, in small pieces on later
+ * frames. This file holds the plan (which messages the first pass draws) and
+ * the per-chat-box registry of the waiting messages, so code that needs one
+ * of them in the DOM can draw it first.
  */
 
 /** Conversations with at most this many messages are drawn in one pass. */
 export const PROGRESSIVE_CHAT_RENDER_MIN_MESSAGES = 24;
-/** Messages the first pass draws at the reading position before measuring. */
-export const PROGRESSIVE_CHAT_RENDER_INITIAL_TAIL = 6;
+/**
+ * Messages the first pass draws at the reading position before measuring:
+ * the latest turn. A long answer fills the viewports alone, and each answer
+ * drawn costs the opening chat a frame or more.
+ */
+export const PROGRESSIVE_CHAT_RENDER_INITIAL_TAIL = 2;
 /** Messages added per step while the first pass fills the viewports. */
-export const PROGRESSIVE_CHAT_RENDER_FILL_STEP = 4;
+export const PROGRESSIVE_CHAT_RENDER_FILL_STEP = 2;
 /** Messages drawn above a restored scroll anchor before measuring. */
 export const PROGRESSIVE_CHAT_RENDER_ANCHOR_MARGIN = 2;
 /** Build time per frame for waiting messages; layout comes on top. */
