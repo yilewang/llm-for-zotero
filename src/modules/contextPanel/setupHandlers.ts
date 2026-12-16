@@ -48,7 +48,10 @@ import {
   getClaudeFastModeReport,
   onClaudeFastModeReport,
 } from "../../claudeCode/fastModeStatus";
-import { observeHistoryActivity } from "./historyActivity";
+import {
+  bindHistoryOriginCard,
+  observeHistoryActivity,
+} from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { isReaderApiEntry } from "../../agent/reader/readerChoiceFromSelection";
@@ -5107,6 +5110,14 @@ export function setupHandlers(
   const disposeHistoryActivity = historyMenu
     ? observeHistoryActivity(historyMenu)
     : null;
+  // The menu is emptied on every redraw; the card lives in the panel root.
+  const disposeHistoryOriginCard = historyMenu
+    ? bindHistoryOriginCard(
+        body.ownerDocument as Document,
+        historyMenu,
+        panelRoot,
+      )
+    : null;
   const runPanelStateRefreshNow = () => {
     if (!panelRoot.isConnected) return;
     const previousHeight = measureContextPreviewHeight();
@@ -10039,6 +10050,7 @@ export function setupHandlers(
     cleanupModelProviderSync?.();
     cleanupModelProviderSync = null;
     disposeHistoryActivity?.();
+    disposeHistoryOriginCard?.();
     // Before the panel's teardown, which would repaint the button.
     unbindTaskProgressToggle?.();
     uninstallChatShellResize?.();

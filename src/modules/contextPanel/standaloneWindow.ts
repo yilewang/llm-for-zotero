@@ -91,8 +91,11 @@ import {
 import { mountPanelShell } from "./panelMount";
 import {
   createHistoryActivityIndicator,
+  bindHistoryOriginCard,
+  createHistoryOriginIcon,
   observeHistoryActivity,
 } from "./historyActivity";
+import { bindHoverCard, createHoverCard } from "./hoverCard";
 import {
   disposeSetupHandlers,
   type ContextPreviewRenderMetrics,
@@ -485,91 +488,21 @@ export async function getFollowerTitle(
 }
 
 const UNLINKED_CARD_ID = "llmforzotero-unlinked-card";
-const UNLINKED_CARD_SHOW_DELAY_MS = 250;
-const UNLINKED_CARD_HIDE_GRACE_MS = 150;
-
-/**
- * A follower's unlinked icon explains itself in a small hover card: it opens
- * after a short hover or on keyboard focus, sits under the icon inside the
- * window, and closes on leave (with a grace so the pointer can reach the
- * card), blur, Escape or when the window loses focus. One card per window.
- */
-function bindUnlinkedHoverCard(
-  doc: Document,
-  root: HTMLElement,
-  icon: HTMLElement,
-): void {
-  const win = doc.defaultView;
-  if (!win) return;
-  const card = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-  card.id = UNLINKED_CARD_ID;
-  card.className = "llm-unlinked-card";
-  card.setAttribute("role", "tooltip");
-  card.hidden = true;
+/** A follower's unlinked icon explains itself in a small hover card. */
+function bindUnlinkedHoverCard(doc: Document, root: HTMLElement): void {
+  const card = createHoverCard(doc, UNLINKED_CARD_ID);
   const heading = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-  heading.className = "llm-unlinked-card-title";
+  heading.className = "llm-hover-card-title";
   heading.textContent = t("Not linked to the PDF reader");
   const body = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-  body.className = "llm-unlinked-card-body";
   body.textContent = t(
     "This chat keeps its own context. Switching PDF tabs in Zotero does not change it.",
   );
   card.append(heading, body);
-  root.append(card);
-
-  let showTimer: number | undefined;
-  let hideTimer: number | undefined;
-  const clearTimers = () => {
-    if (showTimer !== undefined) win.clearTimeout(showTimer);
-    if (hideTimer !== undefined) win.clearTimeout(hideTimer);
-    showTimer = hideTimer = undefined;
-  };
-  const hide = () => {
-    clearTimers();
-    card.hidden = true;
-  };
-  const show = () => {
-    clearTimers();
-    card.hidden = false;
-    const margin = 8;
-    const iconRect = icon.getBoundingClientRect();
-    const width = card.offsetWidth;
-    const left = Math.max(
-      margin,
-      Math.min(iconRect.left, win.innerWidth - width - margin),
-    );
-    card.style.left = `${Math.round(left)}px`;
-    card.style.top = `${Math.round(iconRect.bottom + 6)}px`;
-  };
-  const scheduleShow = (delay: number) => {
-    if (hideTimer !== undefined) win.clearTimeout(hideTimer);
-    hideTimer = undefined;
-    if (!card.hidden || showTimer !== undefined) return;
-    showTimer = win.setTimeout(show, delay);
-  };
-  const scheduleHide = () => {
-    if (showTimer !== undefined) win.clearTimeout(showTimer);
-    showTimer = undefined;
-    if (card.hidden || hideTimer !== undefined) return;
-    hideTimer = win.setTimeout(hide, UNLINKED_CARD_HIDE_GRACE_MS);
-  };
-  const keepOpen = () => {
-    if (hideTimer !== undefined) win.clearTimeout(hideTimer);
-    hideTimer = undefined;
-  };
-
-  icon.addEventListener("mouseenter", () =>
-    scheduleShow(UNLINKED_CARD_SHOW_DELAY_MS),
-  );
-  icon.addEventListener("mouseleave", scheduleHide);
-  card.addEventListener("mouseenter", keepOpen);
-  card.addEventListener("mouseleave", scheduleHide);
-  icon.addEventListener("focus", show);
-  icon.addEventListener("blur", hide);
-  doc.addEventListener("keydown", (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !card.hidden) hide();
+  bindHoverCard(doc, root, {
+    card,
+    anchorSelector: ".llm-standalone-unlinked-icon",
   });
-  win.addEventListener("blur", hide);
 }
 
 /**
@@ -1603,7 +1536,16 @@ function openChatWindowInstance(
       // The main chat each paper last showed in this window.
       const shownPaperConversationKeys = new Map<number, number>();
       let renderPinnedPapers: () => void = () => {};
-      disposeHistoryActivity = observeHistoryActivity(sidebarView.list);
+      const disposeActivity = observeHistoryActivity(sidebarView.list);
+      const disposeOriginCard = bindHistoryOriginCard(
+        doc,
+        sidebarView.list,
+        root,
+      );
+      disposeHistoryActivity = () => {
+        disposeActivity();
+        disposeOriginCard();
+      };
       // The plugin-update control lives in the standalone window only; torn
       // windows close on an update.
       if (linkedToReader) {
@@ -1743,7 +1685,7 @@ function openChatWindowInstance(
         root.dataset.readerLink = "unlinked";
       }
 
-      if (unlinkedIcon) bindUnlinkedHoverCard(doc, root, unlinkedIcon);
+      if (unlinkedIcon) bindUnlinkedHoverCard(doc, root);
 
       const contentTitleBarSpacer = doc.createElementNS(
         HTML_NS,
@@ -3800,6 +3742,16 @@ function openChatWindowInstance(
               ),
               titleSpan,
             );
+            const originIcon = createHistoryOriginIcon(
+              doc,
+              {
+                system: conv.conversationSystem || currentConversationSystem,
+                conversationKey: conv.conversationKey,
+                lastActivityAt: conv.lastActivityAt,
+              },
+              t,
+            );
+            if (originIcon) btn.appendChild(originIcon);
             // The section label names the runtime, so rows carry no tag.
             if (sectionOptions.showDates) {
               const time = getStandaloneSidebarEntryTime(

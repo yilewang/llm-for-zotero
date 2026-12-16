@@ -2363,6 +2363,53 @@
   margin-inline-start: 6px;
 }
 
+/* A chat last continued on another computer: a small grey computer after
+ * its title; pointing at it opens a card with the computer's name. */
+.llm-history-origin {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  background-color: var(--fill-secondary);
+  mask: url("icons/pref-display.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/pref-display.svg") center / contain no-repeat;
+}
+
+.llm-standalone-conv-item > .llm-history-origin {
+  margin-inline-start: 6px;
+}
+
+.llm-hover-card.llm-history-origin-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 6px 10px;
+  color: var(--fill-primary);
+  white-space: nowrap;
+}
+
+.llm-hover-card.llm-history-origin-card[hidden] {
+  display: none;
+}
+
+.llm-history-origin-card-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-history-origin-card-lead {
+  color: var(--fill-secondary);
+}
+
+.llm-history-origin-card-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  background-color: var(--color-accent);
+  mask: url("icons/pref-display.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/pref-display.svg") center / contain no-repeat;
+}
+
 .llm-standalone-search-title {
   flex: 1;
   min-width: 0;
@@ -5103,8 +5150,9 @@
   color: var(--fill-primary);
 }
 
-/* The unlinked icon's hover card: one per follower window, under the icon. */
-.llm-unlinked-card {
+/* A small card that explains an icon on hover (hoverCard.ts): the follower
+ * window's unlinked icon, the history rows' computer icon. */
+.llm-hover-card {
   position: fixed;
   z-index: 2147483600;
   box-sizing: border-box;
@@ -5123,11 +5171,11 @@
   user-select: none;
 }
 
-.llm-unlinked-card[hidden] {
+.llm-hover-card[hidden] {
   display: none;
 }
 
-.llm-unlinked-card-title {
+.llm-hover-card-title {
   margin-bottom: 2px;
   font-weight: 600;
   color: var(--fill-primary);

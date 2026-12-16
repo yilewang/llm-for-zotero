@@ -1,6 +1,8 @@
 import { createElement } from "../../../../utils/domHelpers";
 import {
   createHistoryActivityIndicator,
+  bindHistoryOriginCard,
+  createHistoryOriginIcon,
   observeHistoryActivity,
 } from "../../historyActivity";
 import {
@@ -331,6 +333,11 @@ export function createHistorySearchListView(
   const translate: TranslateFn = deps.translate || ((label) => label);
   const log = deps.log || (() => undefined);
   const disposeHistoryActivity = observeHistoryActivity(results);
+  const disposeOriginCard = bindHistoryOriginCard(
+    doc,
+    results,
+    results.parentElement || results,
+  );
 
   let active = false;
   let destroyed = false;
@@ -494,6 +501,8 @@ export function createHistorySearchListView(
           ),
           title,
         );
+        const originIcon = createHistoryOriginIcon(doc, entry, translate);
+        if (originIcon) textWrap.appendChild(originIcon);
         const runtimeLabel = deps.showRuntimeLabel
           ? getHistoryRowRuntimeLabel(entry.system)
           : "";
@@ -761,6 +770,7 @@ export function createHistorySearchListView(
       view.clear();
       destroyed = true;
       disposeHistoryActivity();
+      disposeOriginCard();
       input?.removeEventListener("input", onInput);
       results.removeEventListener("click", onResultsClick);
       results.removeEventListener("keydown", onResultsKeydown);
