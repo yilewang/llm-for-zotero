@@ -68,10 +68,10 @@ describe("workflow: a send keeps the earlier turns it drew", function () {
     assert.exists(chatBox);
     const wrappers = () =>
       Array.from(
-        chatBox.querySelectorAll<HTMLElement>(
+        chatBox.querySelectorAll(
           ":scope > .llm-message-wrapper[data-message-index]",
         ),
-      );
+      ) as HTMLElement[];
 
     await sendTurn(panel.panelId, "Question 1", 60_000);
     await sendTurn(panel.panelId, "Question 2", 60_000);

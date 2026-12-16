@@ -10351,7 +10351,7 @@ async function exerciseAssistantSelectionKeyboardCopy(input: {
     selection.removeAllRanges();
     selection.addRange(range);
   };
-  const clipboardHelper = Components.classes[
+  const clipboardHelper = (Components.classes as Record<string, any>)[
     "@mozilla.org/widget/clipboardhelper;1"
   ].getService(Components.interfaces.nsIClipboardHelper);
 
