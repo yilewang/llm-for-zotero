@@ -353,6 +353,11 @@ import {
 } from "./inlineEditState";
 import { agentRunTraceCache, agentRunTraceLoadingTasks } from "./agentState";
 import {
+  matchesDrawnInput,
+  snapshotDrawnInput,
+  type DrawnInputSnapshot,
+} from "./drawnMessageInputs";
+import {
   formatTime,
   setStatus,
   setTokenUsage,
@@ -1898,14 +1903,25 @@ function getUserBubbleElement(wrapper: HTMLElement): HTMLDivElement | null {
   return null;
 }
 
-export function syncUserContextAlignmentWidths(body: Element): void {
+/**
+ * Gives each lined-up prompt its bubble's width. `drawn`: only these prompts,
+ * just drawn; a prompt's width changes only when it is drawn or the panel's
+ * width changes, and measuring every prompt of a long chat each time a few
+ * were drawn cost as much as drawing them.
+ */
+export function syncUserContextAlignmentWidths(
+  body: Element,
+  drawn?: readonly HTMLElement[],
+): void {
   const chatBox = body.querySelector("#llm-chat-box") as HTMLDivElement | null;
   if (!chatBox) return;
-  const wrappers = Array.from(
-    chatBox.querySelectorAll(
-      ".llm-message-wrapper.user.llm-user-context-aligned",
-    ),
-  ) as HTMLDivElement[];
+  const wrappers = drawn
+    ? drawn.filter((wrapper) => wrapper.parentElement === chatBox)
+    : (Array.from(
+        chatBox.querySelectorAll(
+          ".llm-message-wrapper.user.llm-user-context-aligned",
+        ),
+      ) as HTMLElement[]);
   // Read every width first, then write: a layout read after each style
   // write forced a synchronous reflow per message. A wrapper's width only
   // sizes its own context rows, so batching does not change the result.
@@ -4662,8 +4678,11 @@ function createPanelUpdateHelpers(
     kind: Parameters<typeof setStatus>[2],
   ) => void;
 } {
+  // A turn changes only the conversation's messages.
   const refreshChatSafely = () => {
-    refreshConversationPanels(body, item);
+    refreshConversationPanels(body, item, {
+      chatOptions: { messagesOnly: true },
+    });
   };
   const refreshAssistantMessageSafely = (message: Message) => {
     refreshConversationPanels(body, item, {
@@ -11358,7 +11377,83 @@ function updateMountedAssistantViews(
 
 export type RefreshChatOptions = {
   rerenderAssistantMessages?: ReadonlySet<Message>;
+  /**
+   * Only the conversation's messages changed since the panel last drew it:
+   * a turn was added, replaced, removed or updated, and nothing else the
+   * drawing reads. The render keeps the drawn messages it would draw the
+   * same way and draws the rest (see keepUnchangedDrawnMessages).
+   */
+  messagesOnly?: boolean;
 };
+
+/**
+ * What each drawn message wrapper was drawn from: the message, a snapshot of
+ * its data, and the rest of what its drawing read (see messageRenderContext
+ * in renderChatForPanel).
+ */
+const drawnMessageRecords = new WeakMap<
+  HTMLElement,
+  { message: Message; content: DrawnInputSnapshot; context: string }
+>();
+
+/**
+ * Keeps the leading drawn messages whose drawing would not change, removes
+ * everything after them, and returns where the kept run starts and its
+ * wrappers (none: the caller draws the whole chat). The drawn messages of a
+ * long chat start where the reader has scrolled to; older ones are not drawn
+ * yet. A message's drawing can read the messages before it, so only an
+ * unbroken run from the first drawn message is kept.
+ */
+function keepUnchangedDrawnMessages(
+  chatBox: HTMLDivElement,
+  history: readonly Message[],
+  contextOf: (index: number, message: Message) => string,
+): { first: number; wrappers: HTMLElement[] } {
+  const wrappers = (Array.from(chatBox.children) as HTMLElement[]).filter(
+    (child) => child.dataset.messageIndex !== undefined,
+  );
+  const first = Number(wrappers[0]?.dataset.messageIndex);
+  if (!Number.isInteger(first) || first < 0) return { first: 0, wrappers: [] };
+  let kept = 0;
+  while (kept < wrappers.length && first + kept < history.length) {
+    const wrapper = wrappers[kept];
+    const index = first + kept;
+    const record = drawnMessageRecords.get(wrapper);
+    if (
+      !record ||
+      wrapper.dataset.messageIndex !== `${index}` ||
+      record.message !== history[index] ||
+      record.context !== contextOf(index, history[index]) ||
+      !matchesDrawnInput(record.content, history[index])
+    ) {
+      break;
+    }
+    kept += 1;
+  }
+  if (!kept) return { first: 0, wrappers: [] };
+  // A kept message's fork marker stays with it.
+  let node: ChildNode | null = wrappers[kept - 1].nextSibling;
+  while (
+    (node as HTMLElement | null)?.classList?.contains(
+      "llm-fork-source-marker-wrapper",
+    )
+  ) {
+    node = node!.nextSibling;
+  }
+  const keptMessages = new Set<Message>(history.slice(first, first + kept));
+  const mounted = mountedAssistantViews.get(chatBox);
+  for (const [message, view] of mounted || []) {
+    if (keptMessages.has(message)) continue;
+    disposeMountedAssistantView(view);
+    mounted!.delete(message);
+  }
+  while (node) {
+    const next: ChildNode | null = node.nextSibling;
+    node.remove();
+    node = next;
+  }
+  return { first, wrappers: wrappers.slice(0, kept) };
+}
 
 export function refreshChat(
   body: Element,
@@ -11638,13 +11733,6 @@ function renderChatForPanel(
       }, 450);
     }
   }
-  if (!useTargetedRerender) {
-    for (const view of mountedAssistantViews.get(chatBox)?.values() || [])
-      disposeMountedAssistantView(view);
-    mountedAssistantViews.delete(chatBox);
-    chatBox.innerHTML = "";
-  }
-
   const latestRetryPair = findLatestRetryPair(history);
   const latestAssistantIndex = latestRetryPair
     ? latestRetryPair.userIndex + 1
@@ -11666,10 +11754,10 @@ function renderChatForPanel(
       assistantPair: history[index + 1],
       providerProtocol: renderProviderProtocol,
     });
-  if (useTargetedRerender) {
-    // Completion unlocks every paired prompt, including wrappers retained from
-    // the busy render, by showing their edit buttons again.
-    for (const wrapper of renderedWrappers) {
+  // A prompt's edit button shows only while the conversation is idle; the
+  // prompts a render keeps get the button's current state here.
+  const syncKeptPromptEditButtons = (wrappers: readonly HTMLElement[]) => {
+    for (const wrapper of wrappers) {
       if (wrapper.dataset.messageRole !== "user") continue;
       const editable = canEditPromptAt(Number(wrapper.dataset.messageIndex));
       const editButton = wrapper.querySelector(
@@ -11677,7 +11765,81 @@ function renderChatForPanel(
       ) as HTMLElement | null;
       if (editButton) editButton.hidden = !editable;
     }
+  };
+  // Completion unlocks every paired prompt, including wrappers retained from
+  // the busy render.
+  if (useTargetedRerender) syncKeptPromptEditButtons(renderedWrappers);
+  /**
+   * Everything a message's drawing reads besides the message itself and the
+   * messages before it (keepUnchangedDrawnMessages keeps only an unbroken
+   * leading run): the turn after it and this render's panel state. The
+   * conversation's busy state is left out for prompts, whose edit button
+   * syncKeptPromptEditButtons updates in place.
+   */
+  const messageRenderContext = (index: number, msg: Message): string => {
+    const next = history[index + 1];
+    let nextUserTimestamp: number | null = null;
+    if (msg.role === "assistant") {
+      for (let cursor = index + 1; cursor < history.length; cursor += 1) {
+        if (history[cursor].role !== "user") continue;
+        nextUserTimestamp = Number(history[cursor].timestamp) || 0;
+        break;
+      }
+    }
+    const previous = history[index - 1];
+    const runId = msg.agentRunId?.trim();
+    return JSON.stringify([
+      conversationKey,
+      item?.id ?? 0,
+      index,
+      previous ? [previous.role, previous.timestamp] : null,
+      next ? [next.role, next.timestamp, Boolean(next.streaming)] : null,
+      nextUserTimestamp,
+      index === latestAssistantIndex,
+      // Only the latest answer's Continue button reads the busy state.
+      index === latestAssistantIndex ? conversationIsIdle : null,
+      forkLink?.targetAnchorAssistantTimestamp ?? null,
+      renderProviderProtocol,
+      readOnly,
+      sideChat,
+      extraAssistantActions.length,
+      runId
+        ? [agentRunTraceCache.has(runId), getCachedAgentRunEvents(runId).length]
+        : null,
+      answerFiguresKeyForText(
+        msg.text,
+        answerFiguresForMessage(msg, answerFigures),
+      ),
+    ]);
+  };
+  // A full render empties the box. When only the messages changed, the
+  // leading messages it would draw the same way stay and the rest is drawn.
+  let kept: { first: number; wrappers: HTMLElement[] } = {
+    first: 0,
+    wrappers: [],
+  };
+  if (!useTargetedRerender) {
+    kept =
+      options.messagesOnly &&
+      !wasStartPage &&
+      panelEditIndex < 0 &&
+      !panelExtensions?.afterRender &&
+      !readOnly &&
+      !sideChat
+        ? keepUnchangedDrawnMessages(chatBox, history, messageRenderContext)
+        : kept;
+    if (kept.wrappers.length) {
+      syncKeptPromptEditButtons(kept.wrappers);
+    } else {
+      for (const view of mountedAssistantViews.get(chatBox)?.values() || [])
+        disposeMountedAssistantView(view);
+      mountedAssistantViews.delete(chatBox);
+      chatBox.innerHTML = "";
+    }
   }
+  // Prompts lined up with their context rows, as this render draws them;
+  // only these need their widths measured (syncUserContextAlignmentWidths).
+  const alignedPromptsDrawn: HTMLElement[] = [];
   const renderMessageInto = (
     index: number,
     msg: Message,
@@ -13442,6 +13604,11 @@ function renderChatForPanel(
     } else {
       target.appendChild(wrapper);
     }
+    drawnMessageRecords.set(wrapper, {
+      message: msg,
+      content: snapshotDrawnInput(msg),
+      context: messageRenderContext(index, msg),
+    });
     if (
       !useTargetedRerender &&
       forkLink &&
@@ -13459,14 +13626,44 @@ function renderChatForPanel(
     }
     if (isUser && hasUserContext) {
       wrapper.classList.add("llm-user-context-aligned");
+      alignedPromptsDrawn.push(wrapper);
     }
   };
 
   // A long conversation draws the messages at the reading position (the
   // newest ones, or the ones around a restored scroll anchor) now and the
   // rest on later frames (see progressiveChatRender.ts).
+  // Messages [drawnFrom, drawnTo) are in the DOM. The others wait to be
+  // drawn until the reader scrolls near them or something needs one of them
+  // (see drawWaitingMessages).
+  const total = history.length;
+  let drawnFrom = 0;
+  let drawnTo = total;
+  const messageWrapperAt = (index: number): HTMLElement | null => {
+    for (const child of Array.from(chatBox.children) as HTMLElement[]) {
+      if (child.dataset.messageIndex === `${index}`) return child;
+    }
+    return null;
+  };
+  // Older messages go before the first drawn one; newer ones after the
+  // last drawn one and its fork marker, before any card that follows.
+  const insertionPoint = (
+    side: "above" | "below",
+  ): { parent: HTMLDivElement; before: ChildNode | null } | null => {
+    if (side === "above") {
+      const first = messageWrapperAt(drawnFrom);
+      return first ? { parent: chatBox, before: first } : null;
+    }
+    const last = messageWrapperAt(drawnTo - 1);
+    if (!last) return null;
+    let before = last.nextElementSibling;
+    while (before?.classList.contains("llm-fork-source-marker-wrapper")) {
+      before = before.nextElementSibling;
+    }
+    return { parent: chatBox, before };
+  };
+
   const renderMessagesProgressively = (): void => {
-    const total = history.length;
     const anchorIndex =
       baselineSnapshot.mode === "manual"
         ? resolveAnchorMessageIndex(history, baselineSnapshot.anchor)
@@ -13490,34 +13687,9 @@ function renderChatForPanel(
       renderMessageInto(index, history[index], firstPass);
     }
     chatBox.appendChild(firstPass);
-    if (firstPassRange.start <= 0 && firstPassRange.end >= total) return;
-
-    // Messages [drawnFrom, drawnTo) are in the DOM.
-    let drawnFrom = firstPassRange.start;
-    let drawnTo = firstPassRange.end;
-    const messageWrapperAt = (index: number): HTMLElement | null => {
-      for (const child of Array.from(chatBox.children) as HTMLElement[]) {
-        if (child.dataset.messageIndex === `${index}`) return child;
-      }
-      return null;
-    };
-    // Older messages go before the first drawn one; newer ones after the
-    // last drawn one and its fork marker, before any card that follows.
-    const insertionPoint = (
-      side: "above" | "below",
-    ): { parent: HTMLDivElement; before: ChildNode | null } | null => {
-      if (side === "above") {
-        const first = messageWrapperAt(drawnFrom);
-        return first ? { parent: chatBox, before: first } : null;
-      }
-      const last = messageWrapperAt(drawnTo - 1);
-      if (!last) return null;
-      let before = last.nextElementSibling;
-      while (before?.classList.contains("llm-fork-source-marker-wrapper")) {
-        before = before.nextElementSibling;
-      }
-      return { parent: chatBox, before };
-    };
+    drawnFrom = firstPassRange.start;
+    drawnTo = firstPassRange.end;
+    if (drawnFrom <= 0 && drawnTo >= total) return;
     const drawRange = (from: number, to: number, side: "above" | "below") => {
       const point = insertionPoint(side);
       if (!point) return false;
@@ -13569,8 +13741,19 @@ function renderChatForPanel(
       if (!drawRange(from, drawnFrom, "above")) break;
       drawnFrom = from;
     }
-    if (drawnFrom <= 0 && drawnTo >= total) return;
+    drawWaitingMessages();
+  };
 
+  /**
+   * Draws the messages outside [drawnFrom, drawnTo) as the reader scrolls
+   * within two viewports of them, a frame's budget at a time; every one at
+   * once when something needs them (flushPendingChatRender: the turn rail,
+   * "Show in answer"). Drawing a long answer costs a frame or more, so
+   * drawing them all on later frames kept Zotero busy for seconds after a
+   * long chat opened, for messages the reader had not scrolled to.
+   */
+  const drawWaitingMessages = (): void => {
+    if (drawnFrom <= 0 && drawnTo >= total) return;
     const win = doc.defaultView;
     const now = () => win?.performance?.now?.() ?? Date.now();
     const rawHistoryAtRender = rawHistory;
@@ -13586,12 +13769,19 @@ function renderChatForPanel(
       if (frameHandle !== null) win?.cancelAnimationFrame(frameHandle);
       frameHandle = null;
       waiting.clear();
+      chatBox.removeEventListener("scroll", schedule);
       clearPendingChatRender(chatBox, pending);
     };
+    const reach = () => chatBox.clientHeight * 2;
+    const nearDrawnTop = () => drawnFrom > 0 && chatBox.scrollTop < reach();
+    const nearDrawnBottom = () =>
+      drawnTo < total &&
+      chatBox.scrollHeight - chatBox.clientHeight - chatBox.scrollTop < reach();
     const isStillShown = () =>
       isLivePanelBody(chatBox) &&
       Number(panelRoot?.dataset.itemId || 0) === conversationKey;
-    const drawWaiting = (budgetMs: number) => {
+    // `all`: draw every waiting message, wherever the reader is.
+    const drawWaiting = (budgetMs: number, all: boolean) => {
       frameHandle = null;
       if (done) return;
       if (
@@ -13606,14 +13796,18 @@ function renderChatForPanel(
         if (redraw) refreshChat(body, item);
         return;
       }
+      const drawBelow = drawnTo < total && (all || nearDrawnBottom());
+      const drawAbove = drawnFrom > 0 && (all || nearDrawnTop());
+      if (!drawBelow && !drawAbove) return;
       conversationIsIdle = !history.some((m) => m.streaming);
       const started = now();
       const overBudget = () => now() - started >= budgetMs;
       let inserted = true;
+      const firstPromptDrawn = alignedPromptsDrawn.length;
       withScrollGuard(chatBox, conversationKey, () => {
         // Newer messages first: the end of the conversation is where new
         // turns and their cards arrive.
-        if (drawnTo < total) {
+        if (drawBelow) {
           const point = insertionPoint("below");
           if (!point) {
             inserted = false;
@@ -13637,7 +13831,7 @@ function renderChatForPanel(
           point.parent.insertBefore(fragment, point.before);
           drawnTo = to;
         }
-        if (drawnFrom > 0 && !overBudget()) {
+        if (drawAbove && !overBudget()) {
           const point = insertionPoint("above");
           if (!point) {
             inserted = false;
@@ -13662,7 +13856,10 @@ function renderChatForPanel(
           point.parent.insertBefore(fragment, point.before);
           drawnFrom = from;
         }
-        syncUserContextAlignmentWidths(body);
+        syncUserContextAlignmentWidths(
+          body,
+          alignedPromptsDrawn.slice(firstPromptDrawn),
+        );
       });
       if (!inserted) {
         stop();
@@ -13679,10 +13876,10 @@ function renderChatForPanel(
       if (done || frameHandle !== null) return;
       if (win?.requestAnimationFrame) {
         frameHandle = win.requestAnimationFrame(() =>
-          drawWaiting(PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS),
+          drawWaiting(PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS, false),
         );
       } else {
-        drawWaiting(Number.POSITIVE_INFINITY);
+        drawWaiting(Number.POSITIVE_INFINITY, false);
       }
     };
     const pending: PendingChatRender = {
@@ -13692,11 +13889,12 @@ function renderChatForPanel(
         if (done) return;
         if (frameHandle !== null) win?.cancelAnimationFrame(frameHandle);
         frameHandle = null;
-        drawWaiting(Number.POSITIVE_INFINITY);
+        drawWaiting(Number.POSITIVE_INFINITY, true);
       },
       cancel: stop,
     };
     setPendingChatRender(chatBox, pending);
+    chatBox.addEventListener("scroll", schedule, { passive: true });
     schedule();
   };
 
@@ -13706,6 +13904,20 @@ function renderChatForPanel(
         renderMessageInto(index, msg, chatBox);
       }
     }
+  } else if (kept.wrappers.length) {
+    drawnFrom = kept.first;
+    const fragment = doc.createDocumentFragment();
+    for (
+      let index = kept.first + kept.wrappers.length;
+      index < total;
+      index += 1
+    ) {
+      renderMessageInto(index, history[index], fragment);
+    }
+    chatBox.appendChild(fragment);
+    // Older messages the reader has not scrolled to stay waiting.
+    drawWaitingMessages();
+    syncEarlierMessagesLine(chatBox, conversationKey);
   } else {
     renderMessagesProgressively();
     // A full render emptied the box; the staged render adds older messages
@@ -13714,7 +13926,7 @@ function renderChatForPanel(
   }
 
   syncTaskProgressPanel(body);
-  syncUserContextAlignmentWidths(body);
+  syncUserContextAlignmentWidths(body, alignedPromptsDrawn);
   syncConversationTurnNavigator(body, history, {
     conversationKey,
     targetedMessages: useTargetedRerender ? requestedRerenders : undefined,

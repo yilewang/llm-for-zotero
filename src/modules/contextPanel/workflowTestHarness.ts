@@ -27,7 +27,7 @@ import { latestTaskPaperDecision } from "../../agent/context/taskPaperLedger";
 import { createProviderRequestScope } from "../../utils/providerTransport";
 import { waitForElementGeometrySettled } from "./workflowLayout";
 import { getChatScrollSnapshot } from "./chatScrollSnapshots";
-import { getPendingChatRender } from "./progressiveChatRender";
+import { flushPendingChatRender } from "./progressiveChatRender";
 import { getEarlierMessagesState } from "./earlierMessages";
 import { exerciseNativeQuestionReview } from "./nativePlanReviewReplay";
 import { exerciseCodexApprovalFailClosed } from "./codexApprovalReplay";
@@ -11561,14 +11561,11 @@ async function scrollPanelChatToTop(panelId: string) {
     ) as HTMLElement[];
   const offsetOf = (element: Element) =>
     element.getBoundingClientRect().top - chatBox.getBoundingClientRect().top;
+  // As a reader who keeps scrolling up: every message still waiting to be
+  // drawn is drawn before the box's top is the top of the loaded list.
   const settle = async () => {
-    for (
-      let waited = 0;
-      waited < 200 && getPendingChatRender(chatBox);
-      waited++
-    ) {
-      await Zotero.Promise.delay(20);
-    }
+    flushPendingChatRender(chatBox);
+    await Zotero.Promise.delay(20);
   };
   await settle();
   const loadedBefore = history().length;

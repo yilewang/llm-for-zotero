@@ -1,6 +1,7 @@
 const DEFAULT_MIN_HEIGHT = 60;
 const DEFAULT_MAX_HEIGHT = 220;
 const HEIGHT_EPSILON = 0.5;
+const SCROLL_HEIGHT_ROUNDING = 1;
 
 export type AdaptiveTextareaHeightParams = {
   scrollHeight: number;
@@ -33,9 +34,17 @@ export function calculateAdaptiveTextareaHeight(
   const borderHeight = finiteNonNegative(params.borderHeight ?? 0, 0);
   const naturalHeight =
     finiteNonNegative(params.scrollHeight, minHeight) + borderHeight;
+  // scrollHeight is a whole number of pixels, so one line of text in a box
+  // whose one-line height is fractional (37.06px at some font scales) reads
+  // up to 1px taller than the box. Taking that as growth made the composer
+  // 1px taller whenever it held text, and each such change restyles the whole
+  // chat (see chatFloatingComposer.ts).
+  const fitsMinHeight = naturalHeight < minHeight + SCROLL_HEIGHT_ROUNDING;
 
   return {
-    height: Math.min(maxHeight, Math.max(minHeight, naturalHeight)),
+    height: fitsMinHeight
+      ? minHeight
+      : Math.min(maxHeight, Math.max(minHeight, naturalHeight)),
     overflowY: naturalHeight > maxHeight + HEIGHT_EPSILON ? "auto" : "hidden",
   };
 }
