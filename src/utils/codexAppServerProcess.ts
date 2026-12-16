@@ -12,7 +12,6 @@ import { getIOUtils, pathExists, resolveRealPath } from "./geckoFs";
 import { getCodexHomePref } from "./codexHomePref";
 import { getRuntimeCpuArch, getRuntimePlatformInfo } from "./runtimePlatform";
 import { getReasoningDefaultLevelForModel } from "./reasoningProfiles";
-import { extractContextCacheUsage } from "../contextCache/manager";
 import { appLogger } from "../core/logging";
 import { positiveIntOrZero, trimmedString } from "../core/values";
 import { KeyedProcessPool } from "./keyedProcessPool";
@@ -1224,37 +1223,47 @@ type CodexTokenUsageBreakdown = {
   inputTokens?: unknown;
   outputTokens?: unknown;
   cachedInputTokens?: unknown;
-  cacheWriteInputTokens?: unknown;
   cachedTokens?: unknown;
   cacheReadTokens?: unknown;
   cacheWriteTokens?: unknown;
-  cacheMissTokens?: unknown;
 };
 
+const MAX_TRACKED_USAGE_THREADS = 128;
+const codexThreadUsage = new WeakMap<
+  CodexAppServerProcess,
+  Map<string, UsageStats>
+>();
+
+function rememberCodexThreadUsage(
+  proc: CodexAppServerProcess,
+  threadId: string,
+  total: UsageStats,
+): void {
+  let threads = codexThreadUsage.get(proc);
+  if (!threads) {
+    threads = new Map();
+    codexThreadUsage.set(proc, threads);
+  }
+  threads.delete(threadId);
+  threads.set(threadId, total);
+  if (threads.size > MAX_TRACKED_USAGE_THREADS) {
+    const oldest = threads.keys().next().value;
+    if (oldest !== undefined) threads.delete(oldest);
+  }
+}
+
 function parseCodexTokenUsage(usage: CodexTokenUsageBreakdown): UsageStats {
-  const promptTokens = positiveIntOrZero(usage.inputTokens);
-  const cached = usage.cachedInputTokens ?? usage.cachedTokens;
-  const cacheWrite = positiveIntOrZero(
-    usage.cacheWriteInputTokens ?? usage.cacheWriteTokens,
-  );
+  const cached =
+    usage.cachedInputTokens ?? usage.cachedTokens ?? usage.cacheReadTokens;
   return {
-    promptTokens,
+    promptTokens: positiveIntOrZero(usage.inputTokens),
     completionTokens: positiveIntOrZero(usage.outputTokens),
     totalTokens: positiveIntOrZero(usage.totalTokens),
-    ...extractContextCacheUsage({
-      inputTokens: promptTokens,
-      prompt_tokens_details: { cached_tokens: cached },
-      cacheReadTokens: usage.cacheReadTokens,
-      cacheWriteTokens: cacheWrite,
-      cacheMissTokens: usage.cacheMissTokens,
-    }),
-    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
-    ...(typeof cached === "number" && cached === 0
-      ? {
-          cacheReadTokens: 0,
-          cacheMissTokens: promptTokens,
-          cacheProvider: "openai",
-        }
+    ...(typeof cached === "number"
+      ? { cacheReadTokens: positiveIntOrZero(cached) }
+      : {}),
+    ...(typeof usage.cacheWriteTokens === "number"
+      ? { cacheWriteTokens: positiveIntOrZero(usage.cacheWriteTokens) }
       : {}),
   };
 }
@@ -1263,33 +1272,27 @@ function subtractCodexTokenUsage(
   usage: UsageStats,
   previous: UsageStats,
 ): UsageStats {
-  const promptTokens = Math.max(0, usage.promptTokens - previous.promptTokens);
-  const cacheReadTokens = Math.max(
-    0,
-    (usage.cacheReadTokens ?? 0) - (previous.cacheReadTokens ?? 0),
-  );
   return {
-    promptTokens,
+    promptTokens: Math.max(0, usage.promptTokens - previous.promptTokens),
     completionTokens: Math.max(
       0,
       usage.completionTokens - previous.completionTokens,
     ),
     totalTokens: Math.max(0, usage.totalTokens - previous.totalTokens),
-    cacheReadTokens,
-    cacheWriteTokens: Math.max(
-      0,
-      (usage.cacheWriteTokens ?? 0) - (previous.cacheWriteTokens ?? 0),
-    ),
-    cacheMissTokens: Math.max(
-      0,
-      (usage.cacheMissTokens ?? 0) - (previous.cacheMissTokens ?? 0),
-    ),
-    ...(usage.cacheProvider
+    ...(usage.cacheReadTokens !== undefined
       ? {
-          cacheProvider: usage.cacheProvider,
-          ...(promptTokens > 0
-            ? { cacheHitRatio: cacheReadTokens / promptTokens }
-            : {}),
+          cacheReadTokens: Math.max(
+            0,
+            usage.cacheReadTokens - (previous.cacheReadTokens ?? 0),
+          ),
+        }
+      : {}),
+    ...(usage.cacheWriteTokens !== undefined
+      ? {
+          cacheWriteTokens: Math.max(
+            0,
+            usage.cacheWriteTokens - (previous.cacheWriteTokens ?? 0),
+          ),
         }
       : {}),
   };
@@ -1404,7 +1407,11 @@ export function waitForCodexAppServerTurnCompletion(params: {
     let accumulated = "";
     let settled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    let lastEmittedUsageTotals: UsageStats | null = null;
+    let startingUsageTotal = params.threadId
+      ? codexThreadUsage.get(proc)?.get(params.threadId)
+      : undefined;
+    let latestUsageTotal = startingUsageTotal;
+    let lastEmittedTurnUsage: UsageStats | undefined;
     let lastMessageItemId = "";
     const messageTextByItemId = new Map<string, string>();
     const getResolvedMessageText = () => {
@@ -1456,42 +1463,20 @@ export function waitForCodexAppServerTurnCompletion(params: {
         // Ignore downstream consumer errors so the transport can finish cleanly.
       });
     };
-    const emitUsage = (usage: UsageStats, firstTurnUsage?: UsageStats) => {
-      if (
-        lastEmittedUsageTotals &&
-        usage.totalTokens < lastEmittedUsageTotals.totalTokens
-      ) {
-        return; // A delayed snapshot must not become the next baseline.
-      }
-      // The first total includes earlier turns, even immediately after resume.
-      // Only its last request is known to belong to this turn.
-      const previous =
-        lastEmittedUsageTotals ??
-        (firstTurnUsage
-          ? subtractCodexTokenUsage(usage, firstTurnUsage)
-          : null);
-      const counts = previous
-        ? subtractCodexTokenUsage(usage, previous)
-        : usage;
+    const emitUsage = (usage: UsageStats) => {
       const contextChanged =
         usage.contextWindowIsAuthoritative === true &&
-        (usage.contextTokens !== lastEmittedUsageTotals?.contextTokens ||
-          usage.contextWindow !== lastEmittedUsageTotals?.contextWindow);
-      lastEmittedUsageTotals = usage;
-      if (counts.totalTokens <= 0 && !contextChanged) return;
-      Promise.resolve(
-        onUsage?.({
-          ...counts,
-          tokenCountsAreDelta: true,
-          ...(usage.contextWindowIsAuthoritative
-            ? {
-                contextTokens: usage.contextTokens,
-                contextWindow: usage.contextWindow,
-                contextWindowIsAuthoritative: true,
-              }
-            : {}),
-        }),
-      ).catch(() => {
+        (usage.contextTokens !== lastEmittedTurnUsage?.contextTokens ||
+          usage.contextWindow !== lastEmittedTurnUsage?.contextWindow);
+      if (
+        !contextChanged &&
+        (usage.totalTokens <= 0 ||
+          usage.totalTokens === lastEmittedTurnUsage?.totalTokens)
+      ) {
+        return;
+      }
+      lastEmittedTurnUsage = usage;
+      Promise.resolve(onUsage?.(usage)).catch(() => {
         // Ignore downstream consumer errors so the transport can finish cleanly.
       });
     };
@@ -1944,8 +1929,39 @@ export function waitForCodexAppServerTurnCompletion(params: {
         if (!wire) return;
         const last = wire.last ? parseCodexTokenUsage(wire.last) : undefined;
         const total = wire.total ? parseCodexTokenUsage(wire.total) : undefined;
-        const usage = total ?? last;
-        if (!usage || usage.totalTokens <= 0) return;
+        if (!total && !last) return;
+        const threadId =
+          params.threadId ??
+          extractCodexAppServerNotificationThreadId(rawParams);
+        if (total && !latestUsageTotal && threadId) {
+          startingUsageTotal ??= codexThreadUsage.get(proc)?.get(threadId);
+          latestUsageTotal = startingUsageTotal;
+        }
+        if (
+          total &&
+          latestUsageTotal &&
+          total.totalTokens < latestUsageTotal.totalTokens
+        ) {
+          return; // A delayed snapshot must not become the next baseline.
+        }
+        let counts = last;
+        if (total) {
+          // With no prior thread total, only the last request is known to
+          // belong to this turn. A total-only update starts at zero turn usage.
+          startingUsageTotal ??= last
+            ? subtractCodexTokenUsage(total, last)
+            : total;
+          counts = subtractCodexTokenUsage(total, startingUsageTotal);
+          latestUsageTotal = total;
+          if (threadId) rememberCodexThreadUsage(proc, threadId, total);
+        } else if (
+          lastEmittedTurnUsage &&
+          counts &&
+          counts.totalTokens < lastEmittedTurnUsage.totalTokens
+        ) {
+          counts = lastEmittedTurnUsage;
+        }
+        if (!counts) return;
         const contextWindow = wire.modelContextWindow;
         const contextTokens = last?.promptTokens;
         const hasRuntimeContext =
@@ -1954,23 +1970,16 @@ export function waitForCodexAppServerTurnCompletion(params: {
           contextWindow > 0 &&
           typeof contextTokens === "number" &&
           contextTokens > 0;
-        emitUsage(
-          {
-            ...usage,
-            ...(hasRuntimeContext
-              ? {
-                  contextTokens,
-                  contextWindow,
-                  contextWindowIsAuthoritative: true,
-                }
-              : {}),
-          },
-          // A total without a last snapshot can establish a baseline, but it
-          // cannot tell us how much of it belongs to this turn.
-          total
-            ? (last ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 })
-            : undefined,
-        );
+        emitUsage({
+          ...counts,
+          ...(hasRuntimeContext
+            ? {
+                contextTokens,
+                contextWindow,
+                contextWindowIsAuthoritative: true,
+              }
+            : {}),
+        });
       },
     );
 

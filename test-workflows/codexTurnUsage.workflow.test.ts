@@ -118,6 +118,27 @@ describe("workflow: Codex turn usage", function () {
     });
   });
 
+  it("uses the known thread baseline before a multi-request snapshot", async function () {
+    const previous = usage(100, 10, 50);
+    await runTurn("thread", "one", [{ total: previous, last: previous }]);
+
+    const { samples, event } = await runTurn("thread", "two", [
+      { total: usage(400, 40, 200), last: usage(100, 10, 50) },
+    ]);
+    assert.include(event, { totalTokens: 330, cacheReadTokens: 150 });
+    assert.include(samples[0], { totalTokens: 330, contextTokens: 100 });
+  });
+
+  it("uses last on a different thread without a known baseline", async function () {
+    const previous = usage(100, 10, 50);
+    await runTurn("one", "first", [{ total: previous, last: previous }]);
+
+    const { event } = await runTurn("two", "first", [
+      { total: usage(400, 40, 200), last: usage(100, 10, 50) },
+    ]);
+    assert.include(event, { totalTokens: 110, cacheReadTokens: 50 });
+  });
+
   it("uses a total-only snapshot as a baseline, not as turn usage", async function () {
     const { samples, event } = await runTurn("resumed", "three", [
       { total: usage(1100, 110, 450) },
@@ -135,7 +156,7 @@ describe("workflow: Codex turn usage", function () {
     });
   });
 
-  it("adds increments once while preserving the latest request context", async function () {
+  it("reports running turn totals while preserving the latest request context", async function () {
     const first = { total: usage(100, 10, 50), last: usage(100, 10, 50) };
     const later = { total: usage(300, 30, 130), last: usage(200, 20, 80) };
     const unrelated = {
@@ -164,7 +185,7 @@ describe("workflow: Codex turn usage", function () {
       ]),
       [
         [110, 50, 100],
-        [220, 80, 200],
+        [330, 130, 200],
       ],
     );
   });

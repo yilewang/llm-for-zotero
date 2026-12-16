@@ -123,7 +123,6 @@ export function createTurnUsageRecorder(
 
   /** Segments already closed: their maxima are final and get summed. */
   const bankedSegments: SegmentTotals[] = [];
-  const deltaTotals = { ...EMPTY_TOTALS };
   let currentSegmentId: number | string | null = null;
   let currentSegment: SegmentTotals | null = null;
   let dispatched = false;
@@ -161,13 +160,7 @@ export function createTurnUsageRecorder(
         cacheReadTokens: sum.cacheReadTokens + segment.cacheReadTokens,
         cacheWriteTokens: sum.cacheWriteTokens + segment.cacheWriteTokens,
       }),
-      {
-        ...deltaTotals,
-        totalTokens: Math.max(
-          deltaTotals.totalTokens,
-          deltaTotals.promptTokens + deltaTotals.completionTokens,
-        ),
-      },
+      { ...EMPTY_TOTALS },
     );
   };
 
@@ -192,14 +185,6 @@ export function createTurnUsageRecorder(
         !sample.cacheWriteTokens
       ) {
         // Context-only telemetry (the agent emits zero-token context events).
-        return;
-      }
-      if (usage.tokenCountsAreDelta) {
-        for (const key of Object.keys(sample) as (keyof UsageTurnTotals)[]) {
-          deltaTotals[key] += sample[key];
-        }
-        sawUsage = true;
-        if (firstSampleAt === null) firstSampleAt = now();
         return;
       }
       const segmentId = options?.segment ?? null;
