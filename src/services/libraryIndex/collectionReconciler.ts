@@ -125,12 +125,15 @@ export function reconcileCollections(
     }
   }
   const pathRoots = new Set<number>();
-  for (const id of ids) {
+  // Walk all `affected` ids (including unseen parent collections added above),
+  // not just `ids`, so every collection in collectionById gets a path entry.
+  for (const id of affected) {
     const before = previousCollections.get(id);
     const after = collectionUpdates.get(id);
     if (
       !before ||
       !after ||
+      !snapshot.collectionPathById.has(id) ||
       before.name !== after.name ||
       before.parentCollectionId !== after.parentCollectionId
     ) {
@@ -173,32 +176,46 @@ export function reconcileCollections(
   const pathUpdates = new Map<number, string>();
   const pathDeletes = new Set<number>();
   const computedPaths = new Map<number, string>();
-  const resolvePath = (id: number, seen = new Set<number>()): string => {
+  const resolvePathWithCycle = (
+    id: number,
+    seen: Set<number>,
+  ): { path: string; hitCycle: boolean } => {
     const computed = computedPaths.get(id);
-    if (computed !== undefined) return computed;
+    if (computed !== undefined) return { path: computed, hitCycle: false };
     const collection = collectionById.get(id);
-    if (!collection) return "";
-    if (seen.has(id)) return collection.name;
+    if (!collection) return { path: "", hitCycle: false };
+    if (seen.has(id)) return { path: collection.name, hitCycle: true };
     seen.add(id);
     const parent = collection.parentCollectionId;
-    const parentPath =
-      parent && collectionById.has(parent)
-        ? !pathAffected.has(parent)
-          ? snapshot.collectionPathById.get(parent) || resolvePath(parent, seen)
-          : resolvePath(parent, seen)
-        : "";
+    let parentPath = "";
+    let hitCycle = false;
+    if (parent && collectionById.has(parent)) {
+      const cachedParent = !pathAffected.has(parent)
+        ? snapshot.collectionPathById.get(parent)
+        : undefined;
+      if (cachedParent) {
+        parentPath = cachedParent;
+      } else {
+        const res = resolvePathWithCycle(parent, seen);
+        parentPath = res.path;
+        hitCycle = res.hitCycle;
+      }
+    }
+    seen.delete(id);
     const path = parentPath
       ? `${parentPath} / ${collection.name}`
       : collection.name;
-    computedPaths.set(id, path);
-    return path;
+    // Never memoize cycle-broken partial paths, so cyclic parents resolve
+    // identically regardless of traversal order.
+    if (!hitCycle) computedPaths.set(id, path);
+    return { path, hitCycle };
   };
   for (const id of pathAffected) {
     if (!collectionById.has(id)) {
       pathDeletes.add(id);
       continue;
     }
-    const path = resolvePath(id);
+    const { path } = resolvePathWithCycle(id, new Set<number>());
     if (snapshot.collectionPathById.get(id) !== path) {
       pathUpdates.set(id, path);
     }

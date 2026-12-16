@@ -3,8 +3,15 @@ declare const Zotero: any;
 import type { GeneratedChatImage, QuoteCitation } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
-import { buildLatestStoredMessagesQuery } from "../../shared/conversationMessageSql";
+import { normalizeAnswerFigureRecipes } from "../../shared/answerFigureRecipes";
+import {
+  buildLatestStoredMessagesQuery,
+  storedMessageRows,
+  storedMessageCursorParams,
+  type StoredMessagePage,
+} from "../../shared/conversationMessageSql";
 import { parseForcedSkillIdsJson } from "../../shared/skillIds";
+import { readMessageSyncFields } from "../../shared/conversationStore/messageSyncFields";
 import {
   normalizeCollectionContextRefs,
   normalizePaperContextRefs,
@@ -17,6 +24,7 @@ import {
 } from "../context/normalizers";
 import { normalizeQuoteCitations } from "../quotes/quoteCitations";
 import { restoreQuoteSourceFileStates } from "../../shared/quoteLocationStorage";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 
 /**
  * Read a conversation's most recent message rows and map them back into
@@ -39,20 +47,32 @@ export async function loadStoredConversationMessages(config: {
   whereSql: string;
   params: unknown[];
   limit: number;
+  /** Which messages; the newest when not given. */
+  page?: StoredMessagePage;
 }): Promise<StoredChatMessage[]> {
   const rows = (await Zotero.DB.queryAsync(
     buildLatestStoredMessagesQuery({
       tableName: config.messagesTable,
       selectColumnsSql: config.selectColumnsSql,
       whereSql: config.whereSql,
+      before: Boolean(config.page?.before),
+      fromStart: Boolean(config.page?.fromStart),
     }),
-    [...config.params, config.limit],
-  )) as Array<Record<string, unknown>> | undefined;
+    [
+      ...config.params,
+      ...(config.page?.before
+        ? storedMessageCursorParams(config.page.before)
+        : []),
+      config.limit,
+    ],
+  )) as Array<{ rowsJson?: unknown }> | undefined;
 
   if (!rows?.length) return [];
 
   const messages: StoredChatMessage[] = [];
-  for (const row of rows) {
+  for (const row of storedMessageRows(rows)) {
+    // A long chat with pictures takes hundreds of milliseconds to convert.
+    await yieldWhenBusy();
     const role =
       row.role === "assistant"
         ? "assistant"
@@ -306,6 +326,18 @@ export async function loadStoredConversationMessages(config: {
         return undefined;
       }
     })();
+    const figureRecipes = (() => {
+      if (typeof row.figureRecipesJson !== "string" || !row.figureRecipesJson)
+        return undefined;
+      try {
+        const normalized = normalizeAnswerFigureRecipes(
+          JSON.parse(row.figureRecipesJson) as unknown,
+        );
+        return normalized.length ? normalized : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
     const generatedImages: GeneratedChatImage[] | undefined = (() => {
       if (
         typeof row.generatedImagesJson !== "string" ||
@@ -372,6 +404,7 @@ export async function loadStoredConversationMessages(config: {
       screenshotImages,
       attachments,
       generatedImages,
+      figureRecipes,
       modelName: typeof row.modelName === "string" ? row.modelName : undefined,
       modelEntryId:
         typeof row.modelEntryId === "string" ? row.modelEntryId : undefined,
@@ -412,6 +445,7 @@ export async function loadStoredConversationMessages(config: {
         Number(row.contextWindow) > 0
           ? Math.floor(Number(row.contextWindow))
           : undefined,
+      ...readMessageSyncFields(row as Record<string, unknown>),
     });
   }
   return messages;

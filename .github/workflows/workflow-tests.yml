@@ -2,12 +2,12 @@ name: Workflow Tests (macOS)
 
 # The workflow tests drive a real Zotero. This run is for information only:
 # no pull request, push or release waits on it, and it must not become a
-# required check while the suite still fails now and then.
+# required check while the suite still fails now and then. It runs only when
+# started by hand: GitHub's hosted Mac is too slow for parts of the suite, so a
+# nightly run failed every night; one shard at a time on a desktop Mac is the
+# reliable full check.
 on:
   workflow_dispatch:
-  schedule:
-    # Every night at 09:23 UTC. A scheduled run uses the default branch.
-    - cron: "23 9 * * *"
 
 permissions:
   contents: read
@@ -65,6 +65,13 @@ jobs:
           echo "Zotero $(grep -m1 '^Version=' .scaffold/zotero-ci/Zotero.app/Contents/Resources/app/application.ini)"
           echo "macOS $(sw_vers -productVersion), $(sysctl -n hw.ncpu) cores, $(($(sysctl -n hw.memsize) / 1073741824)) GB"
           system_profiler SPDisplaysDataType | grep -i resolution || echo "No display reported"
+      - name: Turn motion back on
+        # GitHub's macOS image switches on Reduce motion. The plugin then
+        # skips its animations, as it should, and every test that watches
+        # an animation fails. A desktop Mac has motion on, so match it.
+        run: |
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          test "$(defaults read com.apple.universalaccess reduceMotion)" = 0
       - name: Run workflow tests
         id: tests
         # Its own limit, below the job's: after a hang the steps that

@@ -18,7 +18,6 @@ export type AgentTranscriptSegment = {
   conversationKey: number;
   compatibilityKey: string;
   messages: AgentModelMessage[];
-  compactedAt?: number;
 };
 
 export type AgentTranscriptWriteResult =
@@ -123,6 +122,9 @@ function sanitizeMessageForTranscript(
       : {}),
     ...(message.role === "user" && message.retainedTool
       ? { retainedTool: message.retainedTool }
+      : {}),
+    ...(message.role === "user" && message.compaction
+      ? { compaction: message.compaction }
       : {}),
     content: sanitizeContentForTranscript(message.content),
   };
@@ -248,8 +250,7 @@ async function hydrateTranscriptSegment(params: {
   if (!dbReady || !db) return;
   try {
     const rows = (await db.queryAsync(
-      `SELECT message_json AS messageJson,
-              compacted_at AS compactedAt
+      `SELECT message_json AS messageJson
        FROM ${TRANSCRIPT_TABLE}
        WHERE conversation_key = ?
          AND compatibility_key = ?
@@ -258,7 +259,6 @@ async function hydrateTranscriptSegment(params: {
     )) as
       | Array<{
           messageJson?: unknown;
-          compactedAt?: unknown;
         }>
       | undefined;
     if (
@@ -273,11 +273,7 @@ async function hydrateTranscriptSegment(params: {
       return;
     }
     const messages: AgentModelMessage[] = [];
-    let compactedAt: number | undefined;
     for (const row of rows) {
-      if (compactedAt === undefined) {
-        compactedAt = positiveIntOrUndefined(row.compactedAt);
-      }
       const raw = typeof row.messageJson === "string" ? row.messageJson : "";
       if (!raw) continue;
       try {
@@ -291,7 +287,6 @@ async function hydrateTranscriptSegment(params: {
       conversationKey,
       compatibilityKey: params.compatibilityKey,
       messages,
-      compactedAt,
     });
     hydratedKeys.add(key);
   } catch (error) {
@@ -365,7 +360,10 @@ export async function readAgentConversationMessages(
   return (segment?.messages || []).filter(
     (message) =>
       (message.role === "assistant" && !message.tool_calls?.length) ||
-      (message.role === "user" && !message.transient && !message.retainedTool),
+      (message.role === "user" &&
+        !message.transient &&
+        !message.retainedTool &&
+        !message.compaction),
   );
 }
 
@@ -404,14 +402,13 @@ async function persistTranscriptSegment(
       for (let index = 0; index < segment.messages.length; index += 1) {
         await db.queryAsync(
           `INSERT INTO ${TRANSCRIPT_TABLE}
-            (conversation_key, compatibility_key, sequence, message_json, compacted_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+            (conversation_key, compatibility_key, sequence, message_json, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
           [
             segment.conversationKey,
             segment.compatibilityKey,
             index,
             stableJson(segment.messages[index]),
-            segment.compactedAt || null,
             createdAt,
           ],
         );

@@ -115,11 +115,16 @@ describe("workflow: pop-out window chat switch timing", function () {
           );
         await waitUntil(() => Boolean(rowFor(keyA) && rowFor(keyB)), "rows");
 
+        const messageCount = () =>
+          content().querySelectorAll("#llm-chat-box .llm-message-wrapper")
+            .length;
         const samples: Array<Record<string, number | string>> = [];
         for (let round = 0; round < 6; round += 1) {
           const toA = round % 2 === 0;
           const key = toA ? keyA : keyB;
           const marker = toA ? markerA : markerB;
+          // A switch immediately after seeding can interrupt a progressive draw.
+          const messagesBeforeClick = messageCount();
           let lastMutation = now();
           const observer = new win.MutationObserver(() => {
             lastMutation = now();
@@ -130,45 +135,114 @@ describe("workflow: pop-out window chat switch timing", function () {
             attributes: true,
             characterData: true,
           });
-          // Longest single main-thread block while the switch runs.
+          // Frame gaps include scheduling delays as well as main-thread work.
           let longestFrame = 0;
           let lastFrame = now();
-          let measuring = true;
           const frameLoop = () => {
             const t = now();
             longestFrame = Math.max(longestFrame, t - lastFrame);
             lastFrame = t;
-            if (measuring) win.requestAnimationFrame(frameLoop);
+            frame = win.requestAnimationFrame(frameLoop);
           };
-          win.requestAnimationFrame(frameLoop);
-          const started = now();
-          rowFor(key)!.click();
-          const clicked = now();
-          while (
-            !(
-              mountedKey() === key &&
-              chatText().includes(`${marker} answer ${turns - 1}`)
-            )
-          ) {
-            if (now() - started > 30000) assert.fail(`timed out on ${marker}`);
-            await nextFrame();
+          let frame = win.requestAnimationFrame(frameLoop);
+          try {
+            const started = now();
+            rowFor(key)!.click();
+            const clicked = now();
+            while (
+              !(
+                mountedKey() === key &&
+                chatText().includes(`${marker} answer ${turns - 1}`)
+              )
+            ) {
+              if (now() - started > 30000)
+                assert.fail(`timed out on ${marker}`);
+              await nextFrame();
+            }
+            const shown = now();
+            // Older turns wait for a scroll. Time the view the reader opens.
+            await waitUntil(
+              () => now() - lastMutation >= 300,
+              `settled chat ${marker}`,
+            );
+            assert.equal(mountedKey(), key);
+            assert.include(chatText(), `${marker} answer ${turns - 1}`);
+            const markers = content().querySelectorAll(
+              ".llm-turn-navigator-marker",
+            );
+            assert.lengthOf(markers, turns);
+            assert.include(
+              markers[0].getAttribute("aria-label"),
+              `${marker} question 0`,
+            );
+            samples.push({
+              tab,
+              round,
+              messagesBeforeClick,
+              drawnMessages: messageCount(),
+              to: toA ? "A" : "B",
+              clickMs: Math.round(clicked - started),
+              shownMs: Math.round(shown - started),
+              settledMs: Math.round(Math.max(lastMutation, shown) - started),
+              longestFrameMs: Math.round(longestFrame),
+            });
+          } finally {
+            win.cancelAnimationFrame(frame);
+            observer.disconnect();
           }
-          const shown = now();
-          while (now() - lastMutation < 300 && now() - started < 5000) {
-            await Zotero.Promise.delay(20);
-          }
-          measuring = false;
-          observer.disconnect();
-          samples.push({
-            tab,
-            to: toA ? "A" : "B",
-            clickMs: Math.round(clicked - started),
-            shownMs: Math.round(shown - started),
-            settledMs: Math.round(Math.max(lastMutation, shown) - started),
-            longestFrameMs: Math.round(longestFrame),
-          });
         }
-        results.push({ turns, tab, samples });
+        // Only now request the first turn. The resize workload still has
+        // the entire rich conversation in the DOM.
+        content()
+          .querySelector<HTMLButtonElement>(
+            '.llm-turn-navigator-marker[data-turn-index="0"]',
+          )!
+          .click();
+        assert.equal(messageCount(), turns * 2);
+        assert.include(chatText(), `${markerB} answer 0`);
+        const box = content().querySelector<HTMLElement>("#llm-chat-box")!;
+        await waitUntil(() => box.scrollTop <= 16, "the first turn is in view");
+        box.scrollTop = box.scrollHeight;
+        await nextFrame();
+        await nextFrame();
+        const resizes = [];
+        if (turns === 120 && tab === "paper") {
+          const input =
+            content().querySelector<HTMLTextAreaElement>("#llm-input")!;
+          const change = (value: string) => {
+            input.value = value;
+            input.dispatchEvent(new win.Event("input", { bubbles: true }));
+          };
+          const short = "What is the finding?";
+          const long = Array(6).fill(short).join("\n");
+          change(short);
+          await nextFrame();
+          await nextFrame();
+          const shortHeight = input.getBoundingClientRect().height;
+          for (let i = 0; i < 16; i++) {
+            const growing = i % 2 === 0;
+            const value = growing ? long : short;
+            const start = now();
+            change(value);
+            const handlerMs = now() - start;
+            // Include both the resize observer and the ensuing layout.
+            const frameMs: number[] = [];
+            let previous = start;
+            for (let frame = 0; frame < 4; frame++) {
+              await nextFrame();
+              const time = now();
+              frameMs.push(time - previous);
+              previous = time;
+            }
+            const height = input.getBoundingClientRect().height;
+            assert.isTrue(input.isConnected);
+            assert.equal(input.value, value);
+            assert.equal(height > shortHeight, growing, "the composer resized");
+            resizes.push({ growing, height, handlerMs, frameMs });
+          }
+          change("");
+        }
+        results.push({ turns, tab, samples, resizes });
       }
     });
   }

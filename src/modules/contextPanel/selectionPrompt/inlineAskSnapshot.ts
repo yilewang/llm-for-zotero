@@ -129,6 +129,33 @@ export function readInlineAskSelectionDraft(
   };
 }
 
+/**
+ * The box a screenshot card's Save writes as an image annotation, from
+ * where the capture sits on its page. A box that is not wholly on one page
+ * has no PDF rect: Save is blocked as cross-page.
+ */
+export function readInlineAskScreenshotDraft(
+  region: {
+    pageIndex: number;
+    pageLabel: string;
+    pdfRect: number[] | null;
+    sortIndex: string;
+  } | null,
+): InlineAskSelectionDraftRead {
+  if (!region?.pdfRect || !isRect(region.pdfRect) || !region.sortIndex)
+    return { ok: false, block: "cross_page" };
+  return {
+    ok: true,
+    selection: {
+      pageIndex: region.pageIndex,
+      rects: [region.pdfRect],
+      sortIndex: region.sortIndex,
+      pageLabel: region.pageLabel,
+      text: "",
+    },
+  };
+}
+
 /** The first reason Save cannot run, or null when it can. */
 export function checkInlineAskSave(facts: {
   isPdf: boolean;

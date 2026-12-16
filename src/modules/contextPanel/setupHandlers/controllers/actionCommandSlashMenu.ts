@@ -96,6 +96,53 @@ function runtimeCommandSource(
   }
 }
 
+/**
+ * The /autocompact row under "Base actions": the built-in agent and Claude
+ * Code have a threshold to set; Codex and Antigravity compact on their own.
+ */
+function insertAutoCompactItem(
+  context: ActionCommandSlashMenuContext,
+  list: Element,
+  anchor: Element | null,
+  query: string,
+  mkAgentEl: (tag: string, className: string) => HTMLElement,
+): void {
+  const action: SlashMenuActionItem = {
+    name: "autocompact",
+    description: "Set when the context compacts on its own: 120k, 70% or off",
+    inputSchema: { type: "object", properties: {} },
+  };
+  if (
+    query &&
+    !action.name.includes(query) &&
+    !action.description.toLowerCase().includes(query) &&
+    !t(action.description).toLowerCase().includes(query)
+  )
+    return;
+  const ownerDoc = context.body.ownerDocument;
+  const button = mkAgentEl(
+    "button",
+    "llm-action-picker-item",
+  ) as HTMLButtonElement;
+  button.type = "button";
+  button.title = t(action.description);
+  const titleEl = ownerDoc.createElement("span");
+  titleEl.className = "llm-action-picker-title";
+  titleEl.textContent = "/autocompact";
+  const descEl = ownerDoc.createElement("span");
+  descEl.className = "llm-action-picker-description";
+  descEl.textContent = t(action.description);
+  button.append(titleEl, descEl);
+  button.addEventListener("click", (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    context.consumeActiveActionToken();
+    context.closeSlashMenu();
+    context.insertCommandToken(action);
+  });
+  list.insertBefore(button, anchor);
+}
+
 function firstSentence(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (!normalized) return "";
@@ -228,8 +275,14 @@ export function renderAgentActionsInSlashMenu(
       baseLabel.setAttribute("data-slash-section", "base");
       baseLabel.textContent = t("Base actions");
       list.insertBefore(baseLabel, firstBase);
+      if (context.getRuntimeConversationSystem() === "claude_code")
+        insertAutoCompactItem(context, list, firstBase, query, mkAgentEl);
       return;
     }
+    // Claude Code lists its own /autocompact, an interactive screen that
+    // cannot run here. The panel's /autocompact sets the same thing (the
+    // plugin's Claude Code auto-compact prefs), so only the panel row shows.
+    commands = commands.filter((command) => command.name !== "autocompact");
     const filtered = query
       ? commands.filter(
           (command) =>
@@ -273,6 +326,8 @@ export function renderAgentActionsInSlashMenu(
     baseLabel.setAttribute("data-slash-section", "base");
     baseLabel.textContent = t("Base actions");
     list.insertBefore(baseLabel, firstBase);
+    if (context.getRuntimeConversationSystem() === "claude_code")
+      insertAutoCompactItem(context, list, firstBase, query, mkAgentEl);
     return;
   }
   const chatMode = resolveSlashActionChatMode(
@@ -340,6 +395,8 @@ export function renderAgentActionsInSlashMenu(
     });
     list.insertBefore(button, baseAnchor);
   }
+  if (context.getRuntimeConversationSystem() !== "codex")
+    insertAutoCompactItem(context, list, baseAnchor, query, mkAgentEl);
   const agentLabel = mkAgentEl("div", "llm-slash-menu-section");
   agentLabel.setAttribute("aria-hidden", "true");
   agentLabel.textContent = t("Agent actions");

@@ -16,6 +16,7 @@ import {
   PDF_FIGURE_CROP_CACHE_VERSION,
   PDF_FIGURE_CROP_METADATA_FILE,
   buildPdfFigureCropManifestHash,
+  figureCropPathInFolder,
 } from "../pdf/pdfFigureCropCache";
 import {
   buildMineruFigureBlocks,
@@ -150,13 +151,23 @@ function splitFileName(fileName: string): { stem: string; ext: string } {
 
 function shortenPathSegment(segment: string, sourcePath: string): string {
   if (segment.length <= MAX_CACHE_PATH_SEGMENT_LENGTH) return segment;
-  const { stem, ext } = splitFileName(segment);
+  const { stem, ext: rawExt } = splitFileName(segment);
   const hash = stableHash(sourcePath).slice(0, 8);
+  // Cap ext so the shortened segment NEVER exceeds MAX_CACHE_PATH_SEGMENT_LENGTH.
+  const maxExtLength = Math.max(
+    0,
+    MAX_CACHE_PATH_SEGMENT_LENGTH - hash.length - 2,
+  );
+  const ext =
+    rawExt.length > maxExtLength ? rawExt.slice(0, maxExtLength) : rawExt;
   const maxStemLength = Math.max(
-    12,
+    1,
     MAX_CACHE_PATH_SEGMENT_LENGTH - ext.length - hash.length - 1,
   );
-  return `${stem.slice(0, maxStemLength)}-${hash}${ext}`;
+  return `${stem.slice(0, maxStemLength)}-${hash}${ext}`.slice(
+    0,
+    MAX_CACHE_PATH_SEGMENT_LENGTH,
+  );
 }
 
 function shortenTargetParts(parts: string[], sourcePath: string): string[] {
@@ -257,6 +268,8 @@ function relativeParts(fromDir: string[], toParts: string[]): string[] {
   ];
 }
 
+const ambiguousPathMapKeys = new WeakMap<Map<string, string>, Set<string>>();
+
 function addPathMapVariant(
   pathMap: Map<string, string>,
   fromPath: string,
@@ -265,11 +278,19 @@ function addPathMapVariant(
   const normalized = normalizePathKey(fromPath);
   if (!normalized || normalized === toPath) return;
 
+  let ambiguous = ambiguousPathMapKeys.get(pathMap);
+  if (ambiguous?.has(normalized)) return;
+
   const existing = pathMap.get(normalized);
   if (!existing) {
     pathMap.set(normalized, toPath);
   } else if (existing !== toPath) {
     pathMap.delete(normalized);
+    if (!ambiguous) {
+      ambiguous = new Set<string>();
+      ambiguousPathMapKeys.set(pathMap, ambiguous);
+    }
+    ambiguous.add(normalized);
   }
 }
 
@@ -537,7 +558,11 @@ export function stripMineruSourceImageEmbedsFromMarkdown(
 }
 
 function hasLocalImageEmbeds(mdContent: string): boolean {
-  return stripMineruSourceImageEmbedsFromMarkdown(mdContent) !== mdContent;
+  const normalized = mdContent
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+  return stripMineruSourceImageEmbedsFromMarkdown(mdContent) !== normalized;
 }
 
 export function isDurableMineruCacheArtifactPath(
@@ -615,23 +640,15 @@ function readManifestFigureCoverageTargets(
   return figures;
 }
 
-function resolveCropProbePath(itemDir: string, cropPath: string): string {
-  const normalized = cropPath.trim();
-  if (!normalized) return normalized;
-  if (/^(?:[A-Za-z]:|[\\/]{2}|[\\/])/.test(normalized)) return normalized;
-  const relative = normalizePathKey(normalized);
-  if (relative.startsWith(`${PDF_FIGURE_CROP_DIR}/`)) {
-    return joinLocalPath(itemDir, ...relative.split("/"));
-  }
-  return normalized;
-}
-
 async function cropFileExists(
   itemDir: string,
   cropPath: unknown,
 ): Promise<boolean> {
   if (typeof cropPath !== "string" || !cropPath.trim()) return false;
-  const probePath = resolveCropProbePath(itemDir, cropPath);
+  // Only a crop inside this paper's own folder counts: the index may have
+  // come from another computer.
+  const probePath = figureCropPathInFolder(itemDir, cropPath);
+  if (!probePath) return false;
   if (await pathExists(probePath)) return true;
   return Boolean(await readFileBytes(probePath));
 }

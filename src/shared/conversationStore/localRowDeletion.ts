@@ -28,7 +28,15 @@ import { deleteUsageEventsForConversationInTransaction } from "../../utils/usage
 import { clearOwnerAttachmentRefsInTransaction } from "../../utils/attachmentRefStore";
 import { normalizeConversationKey } from "./keyNormalization";
 import { deleteReaderRecordsInTransaction } from "./readerRecords";
+import {
+  deleteMessageRemovalsInTransaction,
+  recordUserDeletionOfRowsInTransaction,
+} from "./messageRemovals";
 import type { MessageConversationSelector } from "./messageConversationSelector";
+import {
+  deleteChatRevisionInTransaction,
+  ensureRevisionsTable,
+} from "./chatRevisions";
 
 /**
  * The deletion kernel every conversation store shares: the upstream store
@@ -197,6 +205,7 @@ export async function deleteConversationLocalRows(
   await initConversationRegistryStore();
   await initConversationSearchIndexStore();
   await initRecentlyDeletedConversationTombstones();
+  await ensureRevisionsTable();
   // The agent purge also marks the conversation's runs as deleted, outside
   // the database; a failed transaction must undo that mark with its rows.
   let agentPurge: ConversationAgentPurge | undefined;
@@ -236,6 +245,7 @@ export async function deleteConversationLocalRows(
     // ledger is scoped to conversations the user can still see.
     await deleteUsageEventsForConversationInTransaction(normalizedKey);
     await deleteReaderRecordsInTransaction(store.system, normalizedKey);
+    await deleteMessageRemovalsInTransaction(normalizedKey);
     await Zotero.DB.queryAsync(
       `DELETE FROM ${catalogTable}
        WHERE conversation_key = ?
@@ -274,6 +284,7 @@ export async function deleteConversationLocalRows(
     }
     await deletionIdentity?.onBeforeCommit?.();
     await deletionIdentity?.onCommit?.();
+    await deleteChatRevisionInTransaction(normalizedKey);
   }).catch((error: unknown) => {
     agentPurge?.rollback();
     throw error;
@@ -284,12 +295,20 @@ export async function deleteConversationLocalRows(
 }
 
 /**
+ * Why a turn's rows are deleted: the user deleted them (recorded with them,
+ * see messageRemovals.ts), or a write that failed is undone (nothing is
+ * recorded: the rows never were part of the chat).
+ */
+export type TurnDeletionReason = "user" | "rollback";
+
+/**
  * Deletes one turn (its user and assistant rows) by row id, or else by the
  * latest row of that role at the turn's timestamp, then refreshes the catalog
  * summary and drops the search-index row inside the same transaction.
  */
 export async function deleteConversationTurnMessages(
   store: ConversationLocalRowStore,
+  reason: TurnDeletionReason,
   conversationKey: number,
   userTimestamp: number,
   assistantTimestamp: number,
@@ -363,6 +382,16 @@ export async function deleteConversationTurnMessages(
     const links = onBeforeCommit
       ? await readTurnRowLinks(messagesTable, [userRow, assistantRow])
       : { agentRunIds: [], documentIds: [] };
+    if (reason === "user") {
+      await recordUserDeletionOfRowsInTransaction({
+        store: store.system,
+        conversationKey: normalizedKey,
+        messagesTable,
+        selector,
+        rowsSql: `(${userRow.sql}) OR (${assistantRow.sql})`,
+        rowsParams: [...userRow.params, ...assistantRow.params],
+      });
+    }
     if (normalizedUserMessageID > 0) {
       await Zotero.DB.queryAsync(
         `DELETE FROM ${messagesTable}

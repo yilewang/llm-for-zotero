@@ -1,7 +1,7 @@
 pref("enable", true);
 pref("logLevel", "warn");
 pref("sidebarLayout", "stacked");
-pref("standaloneSidebarWidth", 220);
+pref("standaloneSidebarWidth", 266);
 pref("standalonePinnedPapers", "");
 pref("standaloneSidebarSectionOptions", "");
 pref("standaloneSidebarPinnedCollapsed", false);
@@ -26,6 +26,11 @@ pref("systemPrompt", "");
 pref("memoryEnabled", true);
 pref("showPopupAddText", true);
 pref("showPopupInlineAsk", true);
+pref("shortcutOpenStandalone", "Accel+Shift+L");
+pref("shortcutScreenshotAsk", "Accel+Shift+X");
+pref("shortcutZoomIn", "Accel+=");
+pref("shortcutZoomOut", "Accel+-");
+pref("shortcutZoomReset", "Accel+0");
 pref("noteIncludeUserPrompt", true);
 pref("inlineAskPrompts", "");
 pref("inlineAskDeletedPrompts", "");
@@ -113,6 +118,7 @@ pref("claudeCodeReasoning", "auto");
 pref("claudeCodeBlockStreaming", false);
 pref("claudeCodeAutoCompact", false);
 pref("claudeCodeAutoCompactThreshold", 50);
+pref("agentAutoCompact", "");
 pref("obsidianVaultPath", "");
 pref("obsidianTargetFolder", "Zotero Notes");
 pref("obsidianAttachmentsFolder", "assets");
@@ -142,3 +148,23 @@ pref("codexZoteroMcpBearerToken", "");
 // literature, write, agent, or "all". Kept narrow because a catalog is paid
 // for on every request.
 pref("mcpToolGroups", "core,literature");
+// Multi-device sync (src/services/sync). All of it is this computer's own
+// state: the switch and choices, its sync ID and name, and what it last
+// wrote and read.
+pref("syncEnabled", false);
+pref("syncData", true);
+pref("syncIncludeApiKeys", false);
+pref("syncComputerId", "");
+pref("syncComputerName", "");
+pref("syncOwnFile", "");
+pref("syncOwnFilesFile", "");
+pref("syncPictures", "");
+pref("syncPeers", "");
+pref("syncPrefChangeTimes", "");
+pref("syncProviderOrderReceived", "");
+pref("syncRuntimeWanted", "");
+pref("syncSectionLocations", "");
+pref("syncPaused", "");
+pref("syncLastResult", "");
+pref("syncJoinNotice", "");
+pref("syncCloneNotice", "");

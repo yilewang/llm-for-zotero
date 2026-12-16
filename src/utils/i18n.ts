@@ -31,6 +31,7 @@ const zhCN: Record<string, string> = {
   "Open the chat in the side pane first.": "请先在侧边栏打开对话。",
   "The note editor is not open.": "笔记编辑器未打开。",
   "Not in library": "不在文献库中",
+  Web: "网页",
   "Web search provider": "网页搜索服务",
   "AnySearch API key (optional)": "AnySearch API 密钥（可选）",
   "Test search (sends a public query)": "测试搜索（发送公开查询）",
@@ -131,6 +132,8 @@ const zhCN: Record<string, string> = {
     "编写修改文库的 zotero_script，包括在文库之间复制或移动条目",
   "Compact the current Codex context.": "压缩当前 Codex 上下文。",
   "Compact the current agent context.": "压缩当前助手上下文。",
+  "Set when the context compacts on its own: 120k, 70% or off":
+    "设置上下文何时自动压缩：120k、70% 或 off",
 
   // ── Shortcut actions ────────────────────────────────────────────────────
   Summarize: "摘要",
@@ -175,7 +178,8 @@ const zhCN: Record<string, string> = {
   "Expand sidebar": "展开侧边栏",
   "Collapse sidebar": "折叠侧边栏",
   "Refresh web history": "刷新网页对话历史",
-  "Drag to resize chat sidebar": "拖动以调整对话侧边栏大小",
+  "Drag to resize. Drag farther left to hide chat history.":
+    "拖动以调整宽度。继续向左拖动可隐藏对话历史。",
   "Resize chat sidebar": "调整对话侧边栏大小",
   Orphan: "孤立对话",
   "Switch to paper chat": "切换到论文对话",
@@ -572,10 +576,9 @@ const zhCN: Record<string, string> = {
   Processing: "解析中",
 
   // ── Preferences page ───────────────────────────────────────────────────
-  "AI Providers": "AI 服务商",
-  Customization: "自定义",
+  General: "通用",
   Agent: "Agent",
-  MinerU: "MinerU",
+  "PDF Parsing": "PDF 解析",
   // Memory card (memoryPanel.ts) and the chat note (memoryChangeNote.ts)
   Memory: "记忆",
   "Read by the agent at the start of every chat": "每次对话开始时由 Agent 读取",
@@ -627,18 +630,37 @@ const zhCN: Record<string, string> = {
   "in no area": "未归入研究方向",
   "Memory updated": "记忆已更新",
   Undone: "已撤销",
-  "Changed again since; restore it from Settings › Customization › Memory › History.":
-    "此后又有更改；请在 设置 › 自定义 › 记忆 › 历史记录 中恢复。",
-  'Show "Add Text" in reader selection popup':
-    '在阅读器选区弹出菜单中显示"添加文本"',
-  "Disable this if you prefer not to show the Add Text option in Zotero's text selection popup menu.":
-    '如果你不想在 Zotero 文本选区弹出菜单中显示"添加文本"选项，请禁用此项。',
-  'Show "Inline Ask" in reader selection popup':
-    '在阅读器选区弹出菜单中显示"划词提问"',
-  "Disable this if you prefer not to show the Inline Ask option in Zotero's text selection popup menu.":
-    '如果你不想在 Zotero 文本选区弹出菜单中显示"划词提问"选项，请禁用此项。',
-  "Include your prompt when saving a response as a note":
-    "将回复保存为笔记时包含你的提问",
+  "Changed again since; restore it from Settings › General › Memory › History.":
+    "此后又有更改；请在 设置 › 通用 › 记忆 › 历史记录 中恢复。",
+  // General tab cards
+  Display: "显示",
+  "Language, where the chat sits, and how text looks":
+    "语言、聊天所在位置以及文字外观",
+  "Selection popup and notes": "选区弹出菜单与笔记",
+  "What you see when you select text in a PDF, and what a saved note keeps":
+    "在 PDF 中选中文本时显示的内容，以及保存的笔记包含哪些内容",
+  "When you select text in a PDF": "在 PDF 中选中文本时",
+  "Show “Add Text”": "显示“添加文本”",
+  "Adds the Add Text option to Zotero’s selection popup.":
+    "在 Zotero 的选区弹出菜单中加入“添加文本”选项。",
+  "Show “Inline Ask”": "显示“划词提问”",
+  "Adds Ask and the screenshot button to the same popup.":
+    "在同一弹出菜单中加入“提问”和截图按钮。",
+  "When you save a response as a note": "将回复保存为笔记时",
+  "Include your prompt": "包含你的提问",
+  "Message typography": "消息排版",
+  "Between normal message paragraphs. Tables and code blocks keep their spacing.":
+    "普通消息段落之间的间距。表格和代码块保持原有间距。",
+  "Line height inside normal message paragraphs.": "普通消息段落内的行高。",
+  "Between words in normal message text.": "普通消息文本中的词间距。",
+  "Font family": "字体",
+  "Comma-separated fallback stack. Leave empty for the plugin default.":
+    "以逗号分隔的备用字体列表。留空则使用插件默认字体。",
+  "A local full-text index, so library-wide questions skip re-reading PDFs":
+    "本地全文索引，让针对整个文献库的问题无需重新读取 PDF",
+  "{count} shortcuts · all at their defaults": "{count} 个快捷键 · 均为默认",
+  "{count} shortcuts · {changed} changed":
+    "{count} 个快捷键 · {changed} 个已更改",
   "Turn this off to save only the AI response, without the question you asked.":
     "关闭此项后，只保存 AI 回复，不包含你提出的问题。",
   "Enable Agent Mode (Beta)": "启用 Agent 模式（测试版）",
@@ -999,7 +1021,7 @@ const zhCN: Record<string, string> = {
   "Reset to detected": "恢复为检测值",
   "Text size": "文字大小",
   "Reset to 100%": "恢复为 100%",
-  "Reset to 120%": "恢复为 120%",
+  "Reset to 130%": "恢复为 130%",
   // Composer More menu: message typography
   "Some settings differ from their defaults": "部分设置与默认值不同",
   Compact: "紧凑",
@@ -1118,16 +1140,58 @@ const zhCN: Record<string, string> = {
     "通过 Sync for Zotero 浏览器扩展将问题转发到 %targets%。下载扩展：github.com/yilewang/sync-for-zotero → Releases。解压后打开 chrome://extensions，启用开发者模式，点击“加载已解压的扩展程序”，选择扩展文件夹。使用 WebChat 模式时保持对应聊天标签页打开。",
 
   // Static preference controls
-  "Plugin Font Size": "插件字体大小",
+  "Plugin font size": "插件字体大小",
   Reset: "重置",
-  "Adjusts text size in the chat panel and standalone window. You can also use Cmd/Ctrl + and Cmd/Ctrl − while a panel is focused (Cmd/Ctrl 0 to reset).":
-    "调整聊天面板和独立窗口中的文字大小。面板聚焦时，也可以使用 Cmd/Ctrl + 和 Cmd/Ctrl −（Cmd/Ctrl 0 重置）。",
+  "Text size in the chat panel and standalone window. The zoom shortcuts change it too.":
+    "聊天面板和独立窗口中的文字大小。缩放快捷键也可以调整它。",
+  // Screenshot questions and keyboard shortcuts.
+  "Ask about a screenshot": "截图提问",
+  Ask: "提问",
+  "Ask about the screenshot": "询问这张截图",
+  "Reading the screenshot…": "正在读取截图…",
+  Screenshot: "截图",
+  "Keyboard shortcuts": "键盘快捷键",
+  "This model cannot read pictures. Pick a model that can from the model menu.":
+    "此模型无法读取图片。请从模型菜单中选择支持图片的模型。",
+  "This screenshot is not on a single page, so it cannot be saved as an annotation.":
+    "这张截图不在同一页内，无法保存为注释。",
+  "Click a shortcut and press the new keys. Esc cancels, Delete turns it off.":
+    "点击快捷键后按下新的按键。Esc 取消，Delete 关闭该快捷键。",
+  "A shortcut needs ⌘, ⌃ or ⌥.": "快捷键需要包含 ⌘、⌃ 或 ⌥。",
+  "A shortcut needs Ctrl or Alt.": "快捷键需要包含 Ctrl 或 Alt。",
+  "Press keys · Esc cancels · Delete turns off":
+    "请按键 · Esc 取消 · Delete 关闭",
+  "Press keys…": "请按键…",
+  "{keys} is Zotero's “{name}”. Pick another.":
+    "{keys} 是 Zotero 的“{name}”。请换一个。",
+  "{keys} is already “{name}”. Pick another.":
+    "{keys} 已用于“{name}”。请换一个。",
+  "Open standalone window": "打开独立窗口",
+  "Anywhere in Zotero": "在 Zotero 中任意位置",
+  "In a PDF tab; opens the capture screen, then Inline Ask":
+    "在 PDF 标签页中；先截图，再打开划词提问",
+  "Zoom in": "放大",
+  "Zoom out": "缩小",
+  "Reset zoom": "重置缩放",
+  "While the chat panel or standalone window is focused":
+    "聊天面板或独立窗口聚焦时",
+  "Save to Zotero": "保存到 Zotero",
+  "New Item": "新建条目",
+  "New Note": "新建笔记",
+  "Focus Library": "聚焦文献库",
+  "Quick Search": "快速搜索",
+  "Copy Citation": "复制引文",
+  "Copy Bibliography": "复制参考文献",
+  Sync: "同步",
+  "Mark All as Read": "全部标为已读",
+  "Toggle Read": "切换已读",
+  "Show Tabs Menu": "显示标签页菜单",
   "Library index": "文献库索引",
-  "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.":
-    "在本地保存文献库的全文索引，使针对整个文献库的问题直接从索引中作答，而无需重新读取 PDF。索引会随你的提问逐步填充，并在 Zotero 空闲时于后台补全。",
-  "Index size limit": "索引大小上限",
-  "Least-recently-searched papers are dropped from the index above this size.":
-    "超过此大小时，最久未被检索的论文会从索引中移除。",
+  "Fills from the questions you ask and, while Zotero is idle, in the background.":
+    "索引会随你的提问逐步填充，并在 Zotero 空闲时于后台补全。",
+  "Size limit": "大小上限",
+  "Least-recently-searched papers are dropped above this size.":
+    "超过此大小时，最久未被检索的论文会被移除。",
   "Rebuild index": "重建索引",
   "Clear index": "清除索引",
   "Clear library index": "清除文献库索引",
@@ -1907,10 +1971,17 @@ const zhCN: Record<string, string> = {
   "Save as image": "另存为图片",
   "Copy image": "复制图片",
   "This figure's image is no longer available.": "此图的图像已不可用。",
+  "Finding this figure in the paper…": "正在论文中查找此图…",
+  "This figure appears once the paper's PDF is on this computer.":
+    "论文的 PDF 下载到这台电脑后即会显示此图。",
+  "This figure could not be found in the paper on this computer.":
+    "在这台电脑上的论文中找不到此图。",
   "Save image": "保存图片",
   "Go to page": "转到页面",
   "Copy table": "复制表格",
   "Save as CSV": "另存为 CSV",
+  "Save as HTML": "另存为 HTML",
+  "Saved to {folder}": "已保存到 {folder}",
   "Copy LaTeX": "复制 LaTeX",
   "Show the whole page": "显示整个页面",
   "Show less": "收起",
@@ -1920,6 +1991,9 @@ const zhCN: Record<string, string> = {
   "Back to History": "返回历史记录",
   "HTML page": "HTML 页面",
   Code: "代码",
+  Table: "表格",
+  Equation: "公式",
+  "Open in larger view": "在大窗口中打开",
   Plan: "计划",
   Document: "文档",
   "Paper figure": "论文图片",
@@ -1933,6 +2007,10 @@ const zhCN: Record<string, string> = {
   "Ran again": "已重新运行",
   // Files the agent saved to disk.
   File: "文件",
+  "Supported files": "支持的文件",
+  "Could not open the selected files.": "无法打开所选文件。",
+  "Open file…": "打开文件…",
+  "Cannot preview {files}": "无法预览 {files}",
   "Show in folder": "在文件夹中显示",
   "More actions": "更多操作",
   "Web page": "网页",
@@ -2043,6 +2121,140 @@ const zhCN: Record<string, string> = {
     "设置已复制。请粘贴到应用的 MCP 配置中。",
   "New token made. Copy the settings again for each app.":
     "已生成新 Token。请为每个应用重新复制设置。",
+  // Multi-device sync
+  "{title} (branch)": "{title}（分支）",
+  "just now": "刚刚",
+  "1 minute ago": "1 分钟前",
+  "minutes ago": "分钟前",
+  "1 hour ago": "1 小时前",
+  "hours ago": "小时前",
+  "Zotero sync is not set up": "Zotero 同步尚未设置",
+  Paused: "已暂停",
+  Problem: "问题",
+  "sync did not finish": "同步未完成",
+  "Waiting for Zotero to sync (automatic sync is off)":
+    "等待 Zotero 同步（自动同步已关闭）",
+  "Waiting for Zotero to upload": "等待 Zotero 上传",
+  "On: MinerU results only": "已开启：仅 MinerU 结果",
+  "On: nothing chosen to sync": "已开启：未选择同步内容",
+  Synced: "已同步",
+  synced: "已同步",
+  "Preparing MinerU results for sync": "正在准备同步 MinerU 结果",
+  checked: "已检查",
+  prepared: "已准备",
+  "MinerU results ready to sync": "MinerU 结果已可同步",
+  "already up to date": "已是最新",
+  failed: "失败",
+  "Could not prepare MinerU results": "无法准备 MinerU 结果",
+  "Synced MinerU files are Zotero attachment items next to each PDF. Syncing MinerU results will be turned off, then those files will be deleted. Zotero may show sync conflicts while it syncs these deletions. If that happens, choose the local/deleted version to remove already-uploaded files from Zotero sync. The MinerU results on this computer are kept.":
+    "已同步的 MinerU 文件是每个 PDF 旁的 Zotero 附件条目。将先关闭 MinerU 结果同步，再删除这些文件。Zotero 同步这些删除时可能出现同步冲突；如果出现，请选择本地/已删除的版本，以便从 Zotero 同步中移除已上传的文件。本机上的 MinerU 结果会保留。",
+  "Turn off and delete": "关闭并删除",
+  "Delete synced MinerU files?": "删除已同步的 MinerU 文件？",
+  "Keep your chats, skills, memory and settings the same on all your computers, using Zotero's own sync.":
+    "借助 Zotero 自带的同步，让你所有电脑上的对话、技能、记忆和设置保持一致。",
+  "Sync across computers": "跨电脑同步",
+  "Sync uses Zotero's own sync. Sign in to Zotero sync and tick":
+    "同步使用 Zotero 自带的同步。请登录 Zotero 同步并勾选",
+  "Sync attachment files in My Library": "同步“我的文库”中的附件文件",
+  ", then come back.": "，然后回到这里。",
+  "Open Zotero sync settings": "打开 Zotero 同步设置",
+  "Your chats, skills, memory and settings will then follow you to every computer where you use Zotero. Nothing is sent anywhere else.":
+    "之后，你的对话、技能、记忆和设置会出现在你使用 Zotero 的每台电脑上。不会发送到其他任何地方。",
+  "What to sync": "同步内容",
+  "Chats, skills, memory and settings": "对话、技能、记忆和设置",
+  "Includes chats about group-library papers. Only you can see them.":
+    "包括关于群组文库论文的对话。只有你能看到。",
+  "MinerU parsed papers": "MinerU 解析的论文",
+  "MinerU parsed papers (full text and figures)":
+    "MinerU 解析的论文（全文和图片）",
+  "Saved next to each PDF, so a paper parsed on one computer is ready on the others.":
+    "保存在每个 PDF 旁，一台电脑上解析的论文在其他电脑上也能直接使用。",
+  "API keys": "API 密钥",
+  "Keys are stored in your Zotero storage or WebDAV, next to your PDFs. Anyone who can open those files can read them. Turning this off stops future copies; keys already copied stay until you change them at the provider.":
+    "密钥保存在你的 Zotero 存储或 WebDAV 中，与 PDF 放在一起。能打开这些文件的人都能读取它们。关闭此项会停止之后的复制；已复制的密钥会保留，直到你在服务商处更换。",
+  "Always stays on this computer: program paths and local servers, permission modes, sign-ins (Codex, Claude Code, Copilot, web chat), caches and the search index.":
+    "始终只留在本机：程序路径和本地服务、权限模式、登录信息（Codex、Claude Code、Copilot、网页聊天）、缓存和搜索索引。",
+  'Turn on to keep chats, skills, memory and settings the same on every computer where you use Zotero. It adds one "LLM for Zotero sync" collection to My Library and changes nothing else.':
+    "开启后，你使用 Zotero 的每台电脑上的对话、技能、记忆和设置都会保持一致。它会在“我的文库”中添加一个“LLM for Zotero sync”分类，不改动其他任何内容。",
+  "This Zotero profile was copied from another computer, so it now syncs as a computer of its own":
+    "此 Zotero 配置是从另一台电脑复制来的，因此现在作为一台独立的电脑同步",
+  "This computer's sync data was moved to the Zotero trash, so sync is paused. Nothing has been deleted from your chats.":
+    "本机的同步数据被移到了 Zotero 回收站，因此同步已暂停。你的对话没有被删除任何内容。",
+  "Restore it": "恢复",
+  "Turn off sync": "关闭同步",
+  "Zotero is now signed in to a different Zotero account than when sync last ran, so sync is paused. Nothing has been changed.":
+    "Zotero 现在登录的账户与上次同步时不同，因此同步已暂停。没有改动任何内容。",
+  "Sync with this account": "使用此账户同步",
+  "This computer used a newer version of LLM for Zotero, so sync is paused. Update the plugin to keep syncing. Nothing has been changed.":
+    "这台电脑曾使用更新版本的 LLM for Zotero，因此同步已暂停。请更新插件以继续同步。没有改动任何内容。",
+  "Sync did not finish.": "同步未完成。",
+  "Nothing on this computer was lost. Press Sync now to try again.":
+    "本机没有丢失任何内容。请点击“立即同步”重试。",
+  "Sync now": "立即同步",
+  "On, last sync failed": "已开启，上次同步失败",
+  "Last sync failed": "上次同步失败",
+  "Try again": "重试",
+  "{count} computers · this one is": "{count} 台电脑 · 本机为",
+  "Nothing on this computer was lost.": "本机没有丢失任何内容。",
+  "Full text and figures, saved next to each PDF.":
+    "全文和图片，保存在每个 PDF 旁。",
+  "Off: keys stay on this computer.": "关闭：密钥只保留在本机。",
+  "More: what stays on this computer, backups, MinerU files":
+    "更多：只留在本机的内容、备份、MinerU 文件",
+  "More: what stays on this computer": "更多：只留在本机的内容",
+  "not synced for {days} days": "已有 {days} 天未同步",
+  "Restore a backup…": "恢复备份…",
+  "Delete synced MinerU files…": "删除已同步的 MinerU 文件…",
+  Computers: "电脑",
+  "This computer": "本机",
+  "can't be read": "无法读取",
+  "last synced": "上次同步于",
+  "Move the sync files of": "将",
+  "to the Zotero trash? If that computer is still in use, it will pause and offer to put them back.":
+    "的同步文件移到 Zotero 回收站？如果那台电脑仍在使用，它会暂停同步并提供恢复选项。",
+  "Move to trash": "移到回收站",
+  "was moved to the Zotero trash.": "已移到 Zotero 回收站。",
+  "Waiting for Zotero's first sync…": "正在等待 Zotero 首次同步…",
+  "Your library is still downloading. Sync starts by itself when Zotero finishes.":
+    "你的文库仍在下载。Zotero 完成后，同步会自动开始。",
+  "No other computer yet. Turn on sync in LLM for Zotero on your other computers, signed in to the same Zotero account.":
+    "还没有其他电脑。请在其他电脑的 LLM for Zotero 中开启同步，并登录同一个 Zotero 账户。",
+  "Before sync replaces anything on this computer, it keeps a copy here. Restoring one puts that content back, and keeps a copy of what it replaces.":
+    "同步替换本机任何内容之前，都会在这里保留一份副本。恢复副本会放回当时的内容，并保留被替换内容的副本。",
+  "No backups yet.": "还没有备份。",
+  Restore: "恢复",
+  "Restore this backup?": "恢复此备份？",
+  "The content saved in this backup replaces the current content on this computer, and the next sync sends it to your other computers. A copy of the current content is kept first.":
+    "此备份中保存的内容将替换本机当前的内容，下次同步时会发送到你的其他电脑。替换前会先保留当前内容的副本。",
+  "Backup restored.": "备份已恢复。",
+  "Deleting synced MinerU files…": "正在删除已同步的 MinerU 文件…",
+  "Deleted synced MinerU files": "已删除已同步的 MinerU 文件",
+  "Could not delete synced MinerU files": "无法删除已同步的 MinerU 文件",
+  "MinerU results sync with your other plugin data":
+    "MinerU 结果与插件的其他数据一起同步",
+  "MinerU results stay on this computer": "MinerU 结果只保存在本机",
+  'Data from "{name}" found': "发现来自“{name}”的数据",
+  "Chats, skills, memory and settings from your other computer are in your Zotero library. Sync this computer too?":
+    "你另一台电脑上的对话、技能、记忆和设置已在你的 Zotero 文库中。本机也要同步吗？",
+  "Sync this computer": "同步本机",
+  "Don't sync": "不同步",
+  "Also sync API keys": "同时同步 API 密钥",
+  "Stored in your Zotero storage or WebDAV, next to your PDFs.":
+    "保存在你的 Zotero 存储或 WebDAV 中，与 PDF 放在一起。",
+  "Sync is on.": "同步已开启。",
+  "API keys sync too.": "API 密钥也会同步。",
+  "API keys stay on this computer.": "API 密钥只保留在本机。",
+  "You can change what syncs in the Sync settings.":
+    "你可以在同步设置中更改同步的内容。",
+  "Sync is on. You can change what syncs in the Sync settings.":
+    "同步已开启。你可以在同步设置中更改同步内容。",
+  "Open sync settings": "打开同步设置",
+  From: "来自",
+  "another computer": "另一台电脑",
+  "Deleted on {computer}, but it was continued afterwards.":
+    "已在{computer}上删除，但之后又继续了这个对话。",
+  "this computer": "本机",
+  Keep: "保留",
 };
 
 // ── Runtime state ────────────────────────────────────────────────────────────

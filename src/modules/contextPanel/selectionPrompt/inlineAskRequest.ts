@@ -18,12 +18,21 @@ import {
   callDirectChatTurnWithRecovery,
   resolveEmptyModelOutcomeMessage,
 } from "../directChatCompletion";
+import { resolveProviderCapabilities } from "../../../providers";
 import type { InlineAskModelTarget } from "./inlineAskModel";
 import type { InlineAskTurnRunner } from "./inlineAskSession";
 
 export const INLINE_ASK_SYSTEM_MESSAGE = [
   "Inline Ask: the user selected a passage in a paper they are reading and asks a quick question about it.",
   "Answer briefly and directly about the selected passage; use the surrounding paper text only to explain it.",
+  "Reply in the language of the user's question.",
+  "Do not add citation markers, quote tokens, or source lists.",
+].join(" ");
+
+/** The system message of a card that asks about a screenshot of the page. */
+export const INLINE_ASK_SCREENSHOT_SYSTEM_MESSAGE = [
+  "Inline Ask: the user captured a region of a paper they are reading (often a formula, figure or table) and asks a quick question about it.",
+  "The captured region is attached as an image. Answer briefly and directly about what it shows; use the paper text only to explain it.",
   "Reply in the language of the user's question.",
   "Do not add citation markers, quote tokens, or source lists.",
 ].join(" ");
@@ -35,6 +44,7 @@ export const INLINE_ASK_PAGE_TEXT_MAX_CHARS = 6000;
 
 export function buildInlineAskContext(input: {
   paper: Pick<PaperContextRef, "title" | "firstCreator" | "year"> | null;
+  /** The selected passage; empty for a screenshot card. */
   selectedText: string;
   pageLabel?: string;
   surroundingText?: string;
@@ -52,7 +62,13 @@ export function buildInlineAskContext(input: {
   const where = input.pageLabel?.trim()
     ? ` (page ${input.pageLabel.trim()})`
     : "";
-  sections.push(`Selected passage${where}:\n"""\n${input.selectedText}\n"""`);
+  if (input.selectedText.trim()) {
+    sections.push(`Selected passage${where}:\n"""\n${input.selectedText}\n"""`);
+  } else if (input.pageLabel?.trim()) {
+    sections.push(
+      `The attached screenshot is from page ${input.pageLabel.trim()}.`,
+    );
+  }
   if (input.surroundingText?.trim()) {
     sections.push(
       `Surrounding text from the paper:\n"""\n${input.surroundingText.trim()}\n"""`,
@@ -106,6 +122,13 @@ export function createInlineAskTurnRunner(input: {
   noModelMessage?: string;
   /** Replaces the reader's system message (a note editor's card). */
   systemMessage?: string;
+  /**
+   * Images every turn carries (a screenshot card). The history is text, so
+   * each request attaches them again for the model to keep seeing them.
+   */
+  images?: readonly string[];
+  /** The card's answer when the model cannot read `images`. */
+  noImageMessage?: string;
   /** Test seam: the streaming call. */
   call?: typeof callLLMStream;
 }): InlineAskTurnRunner {
@@ -115,6 +138,18 @@ export function createInlineAskTurnRunner(input: {
     const model = input.getModel();
     if (!model) return { text: "", errorMessage: input.noModelMessage || "" };
     const { target } = model;
+    // The client would drop the picture and the model would answer blind.
+    if (
+      input.images?.length &&
+      !resolveProviderCapabilities({
+        model: target.model,
+        protocol: target.providerProtocol,
+        authMode: target.authMode,
+        apiBase: target.apiBase,
+        inputMode: target.advanced?.inputMode,
+      }).images
+    )
+      return { text: "", errorMessage: input.noImageMessage || "" };
     context ||= input.getContext().catch(() => "");
     const request: ChatParams = {
       prompt,
@@ -135,6 +170,7 @@ export function createInlineAskTurnRunner(input: {
         | ChatParams["profileOverride"]
         | undefined,
       systemMessages: [input.systemMessage || INLINE_ASK_SYSTEM_MESSAGE],
+      images: input.images?.length ? [...input.images] : undefined,
       requestScope,
     };
     const outcome = await callDirectChatTurnWithRecovery({

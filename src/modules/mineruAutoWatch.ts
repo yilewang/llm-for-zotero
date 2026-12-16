@@ -27,6 +27,7 @@ import {
 } from "./mineruProcessingStatus";
 import {
   cleanupMineruArtifactsForRemovedAttachment,
+  ensureMineruRuntimeCacheForAttachment,
   getMineruAvailabilityForAttachment,
   publishMineruCachePackageForAttachment,
 } from "../services/mineru/sync";
@@ -318,12 +319,27 @@ function removeDeletedAttachmentsFromQueue(ids: number[]): void {
   notifyProgress();
 }
 
+/** The library of an erased item, from Zotero's delete notification. */
+function getRemovedItemLibrary(
+  extraData: Record<string, unknown> | undefined,
+  itemId: number,
+): { libraryID?: number } | undefined {
+  const entry = extraData?.[itemId] as { libraryID?: unknown } | undefined;
+  return typeof entry?.libraryID === "number"
+    ? { libraryID: entry.libraryID }
+    : undefined;
+}
+
 async function cleanupRemovedAttachmentArtifacts(
   itemIds: number[],
+  extraData: Record<string, unknown> | undefined,
 ): Promise<void> {
   for (const itemId of itemIds) {
     await cancelMineruTaskAndWait(itemId);
-    const result = await cleanupMineruArtifactsForRemovedAttachment(itemId);
+    const result = await cleanupMineruArtifactsForRemovedAttachment(
+      itemId,
+      getRemovedItemLibrary(extraData, itemId),
+    );
     if (result.failed > 0) {
       appLogger.warn(
         "MinerU auto-parse: failed to clean removed attachment artifacts",
@@ -421,6 +437,17 @@ async function processQueue(): Promise<void> {
         }
         errorCount++;
         setItemFailed(entry.attachmentId, "No file path");
+        continue;
+      }
+
+      // A synced result made from this PDF makes the parse unnecessary. The
+      // enqueue check reads no package, so only this restore can prove one
+      // by its PDF fingerprint.
+      const restored = await ensureMineruRuntimeCacheForAttachment(pdfItem);
+      if (restored.status === "restored") {
+        setItemCached(entry.attachmentId);
+        invalidateCachedContextText(entry.attachmentId);
+        appLogger.debug(`MinerU auto-parse: restored ${entry.title}`);
         continue;
       }
 
@@ -655,6 +682,7 @@ async function handleItemNotification(
   event: string,
   type: string,
   ids: Array<string | number>,
+  extraData?: Record<string, unknown>,
 ): Promise<void> {
   if (type !== "item") return;
 
@@ -665,7 +693,7 @@ async function handleItemNotification(
   if (event === "delete" || event === "trash" || event === "remove") {
     const removedItemIds = getRemovedItemIdsForCleanup(event, itemIds);
     removeDeletedAttachmentsFromQueue(removedItemIds);
-    await cleanupRemovedAttachmentArtifacts(removedItemIds);
+    await cleanupRemovedAttachmentArtifacts(removedItemIds, extraData);
     return;
   }
 
@@ -746,12 +774,13 @@ export function startAutoWatch(): void {
             event: string,
             type: string,
             ids: unknown[],
-            _extraData: Record<string, unknown>,
+            extraData: Record<string, unknown>,
           ) {
             void handleItemNotification(
               event,
               type,
               ids as Array<string | number>,
+              extraData,
             );
           },
         },

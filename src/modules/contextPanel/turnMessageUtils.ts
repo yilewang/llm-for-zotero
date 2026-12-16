@@ -1,6 +1,4 @@
 import type { Message } from "./types";
-import { normalizeAttachmentContentHash } from "../../services/context/normalizers";
-import { extractManagedBlobHash } from "../../services/attachmentStorage";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 
 // Turns queued for deletion stay in memory and the DB until the undo window
@@ -64,24 +62,4 @@ export const findTurnPairByTimestamps = (
     }
   }
   return null;
-};
-
-export const collectAttachmentHashesFromMessages = (
-  messages: Message[],
-): string[] => {
-  const hashes = new Set<string>();
-  for (const message of messages) {
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments
-      : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const contentHash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!contentHash) continue;
-      hashes.add(contentHash);
-    }
-  }
-  return Array.from(hashes);
 };

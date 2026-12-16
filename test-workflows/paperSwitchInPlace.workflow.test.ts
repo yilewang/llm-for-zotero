@@ -135,6 +135,28 @@ describe("workflow: switching papers keeps the mounted library panel", function 
     else Zotero.Prefs.set(layoutPref, originalLayout as string, true);
   });
 
+  it("keeps the composer when Zotero requests the same pane twice during opening", async function () {
+    const itemID = fixtures[0].parentItemId;
+    await win.ZoteroPane.selectItem(itemID);
+    await openChatPane();
+    await until(
+      () => panel()?.dataset.basePaperItemId === String(itemID),
+      "the first paper is mounted",
+    );
+    // The rail and tab selection can both request a refresh before the
+    // first load finishes. Use the native section callbacks for both.
+    const pane = section() as Element & { _forceRenderAll(): Promise<void> };
+    const composer = input()!;
+    const draft = "Typing while the paper opens";
+    composer.focus();
+    typeDraft(draft);
+    await Promise.all([pane._forceRenderAll(), pane._forceRenderAll()]);
+    assert.strictEqual(input(), composer, "the focused composer stays mounted");
+    assert.strictEqual(win.document.activeElement, composer);
+    assert.equal(input()?.value, draft);
+    typeDraft("");
+  });
+
   it("moves the same panel between papers and keeps each paper's draft", async function () {
     await seedPaperChats();
     await win.ZoteroPane.selectItem(fixtures[0].parentItemId);

@@ -405,7 +405,7 @@ export function clearConversationOwnedRuntimeState(
   // is not run; releasing the references is enough.
   releaseInlineEditsForConversation(key);
 }
-export let panelFontScalePercent = 120; // FONT_SCALE_DEFAULT_PERCENT — overwritten by initFontScale()
+export let panelFontScalePercent = 130; // FONT_SCALE_DEFAULT_PERCENT — overwritten by initFontScale()
 export function setPanelFontScalePercent(value: number) {
   panelFontScalePercent = value;
   // Lazy-import to avoid circular dependency (prefHelpers imports from state).

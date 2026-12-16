@@ -1,5 +1,5 @@
 export const STANDALONE_CONTEXT_FIT_MARGIN_PX = 24;
-export const STANDALONE_SIDEBAR_DEFAULT_WIDTH_PX = 220;
+export const STANDALONE_SIDEBAR_DEFAULT_WIDTH_PX = 266;
 export const STANDALONE_SIDEBAR_MIN_WIDTH_PX = 160;
 export const STANDALONE_SIDEBAR_MAX_WIDTH_PX = 420;
 export const STANDALONE_SIDEBAR_MIN_CONTENT_WIDTH_PX = 360;
@@ -37,6 +37,9 @@ export type StandaloneSidebarWidthLayout = {
   effectiveMaxWidth: number;
 };
 
+// Require a deliberate drag past the smallest usable width before closing.
+const COLLAPSE_OVERSHOOT_PX = 32;
+
 type StandaloneSidebarResizeOptions = {
   /**
    * Which edge of the window the column sits on. A right-hand column grows
@@ -51,6 +54,8 @@ type StandaloneSidebarResizeOptions = {
   defaultWidth?: number;
   /** Width other columns take from the container, read on every layout. */
   getReservedWidth?: () => number;
+  /** A naturally sized control row that must fit when the column is open. */
+  minimumWidthElement?: HTMLElement;
   initialWidth?: number;
   minWidth?: number;
   maxWidth?: number;
@@ -58,6 +63,7 @@ type StandaloneSidebarResizeOptions = {
   separatorWidth?: number;
   keyboardStep?: number;
   onWidthCommit?: (width: number) => void;
+  onCollapse?: () => void;
 };
 
 type StandaloneWindowLike = {
@@ -191,12 +197,30 @@ export function installStandaloneColumnResizeBehavior(
   let activeDrag: {
     startScreenX: number;
     startWidth: number;
+    startPreferredWidth: number;
     moved: boolean;
   } | null = null;
   let pendingDragScreenX: number | null = null;
   let dragFrameId: number | null = null;
 
+  let effectiveMinWidth = minWidth;
   const measureLayout = (requestedWidth: number) => {
+    // Only the expanded header contains the full set of controls.
+    const controls = options.minimumWidthElement;
+    if (
+      controls &&
+      sidebarPanel.parentElement?.dataset.sidebarState === "expanded"
+    ) {
+      // The controls stretch across the header, so read their natural
+      // width with the stretch turned off for the measurement.
+      const { flex, width } = controls.style;
+      controls.style.flex = "none";
+      controls.style.width = "max-content";
+      const naturalWidth = controls.getBoundingClientRect().width;
+      controls.style.flex = flex;
+      controls.style.width = width;
+      effectiveMinWidth = Math.max(minWidth, Math.ceil(naturalWidth));
+    }
     // Negative: room the window is about to gain (a pending resize).
     const reservedWidth = finiteNumber(options.getReservedWidth?.()) ?? 0;
     const containerWidth = Math.max(
@@ -206,7 +230,7 @@ export function installStandaloneColumnResizeBehavior(
     return computeStandaloneSidebarWidthLayout({
       requestedWidth,
       containerWidth,
-      minWidth,
+      minWidth: effectiveMinWidth,
       maxWidth,
       minContentWidth: options.minContentWidth,
       separatorWidth: options.separatorWidth,
@@ -218,7 +242,7 @@ export function installStandaloneColumnResizeBehavior(
     effectiveMaxWidth = layout.effectiveMaxWidth;
     // The layout sidebar and its floating panel inherit the same saved width.
     container.style.setProperty(widthVariable, `${renderedWidth}px`);
-    separator.setAttribute("aria-valuemin", `${Math.round(minWidth)}`);
+    separator.setAttribute("aria-valuemin", `${effectiveMinWidth}`);
     separator.setAttribute("aria-valuemax", `${effectiveMaxWidth}`);
     separator.setAttribute("aria-valuenow", `${renderedWidth}`);
   };
@@ -247,12 +271,33 @@ export function installStandaloneColumnResizeBehavior(
     dragFrameId = null;
   };
 
+  const releaseDrag = () => {
+    activeDrag = null;
+    pendingDragScreenX = null;
+    container.classList.remove(resizingClass);
+    try {
+      (separator as any).releaseCapture?.();
+    } catch {
+      // Gecko can throw if capture was released during window teardown.
+    }
+  };
+
   const flushPendingDragFrame = () => {
     if (!activeDrag || pendingDragScreenX === null) return;
     const screenX = pendingDragScreenX;
     pendingDragScreenX = null;
     const requestedWidth =
       activeDrag.startWidth + direction * (screenX - activeDrag.startScreenX);
+    if (
+      options.onCollapse &&
+      requestedWidth <= effectiveMinWidth - COLLAPSE_OVERSHOOT_PX
+    ) {
+      preferredWidth = activeDrag.startPreferredWidth;
+      releaseDrag();
+      options.onCollapse();
+      renderPreferredWidth();
+      return;
+    }
     setUserPreferredWidth(requestedWidth, false);
   };
 
@@ -269,27 +314,20 @@ export function installStandaloneColumnResizeBehavior(
   };
 
   const endDrag = (event?: Event) => {
-    if (activeDrag) {
-      const finalScreenX = finiteNumber(
-        (event as MouseEvent | undefined)?.screenX,
-      );
-      if (finalScreenX !== null) {
-        pendingDragScreenX = finalScreenX;
-        if (finalScreenX !== activeDrag.startScreenX) activeDrag.moved = true;
-      }
+    if (!activeDrag) return;
+    const finalScreenX = finiteNumber(
+      (event as MouseEvent | undefined)?.screenX,
+    );
+    if (finalScreenX !== null) {
+      pendingDragScreenX = finalScreenX;
+      if (finalScreenX !== activeDrag.startScreenX) activeDrag.moved = true;
     }
     cancelScheduledDragFrame();
     flushPendingDragFrame();
     const drag = activeDrag;
-    activeDrag = null;
-    pendingDragScreenX = null;
-    container.classList.remove(resizingClass);
-    try {
-      (separator as any).releaseCapture?.();
-    } catch {
-      // Gecko can throw if capture was released during window teardown.
-    }
-    if (drag?.moved) options.onWidthCommit?.(preferredWidth);
+    if (!drag) return;
+    releaseDrag();
+    if (drag.moved) options.onWidthCommit?.(preferredWidth);
   };
 
   const onMouseDown = (event: MouseEvent) => {
@@ -300,6 +338,7 @@ export function installStandaloneColumnResizeBehavior(
     activeDrag = {
       startScreenX: event.screenX,
       startWidth: rect.width || renderedWidth,
+      startPreferredWidth: preferredWidth,
       moved: false,
     };
     container.classList.add(resizingClass);
@@ -322,12 +361,18 @@ export function installStandaloneColumnResizeBehavior(
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && options.onCollapse) {
+      event.preventDefault();
+      event.stopPropagation();
+      options.onCollapse();
+      return;
+    }
     const step = event.shiftKey ? keyboardStep * 4 : keyboardStep;
     let nextWidth: number | null = null;
     if (event.key === "ArrowLeft") nextWidth = renderedWidth - direction * step;
     if (event.key === "ArrowRight")
       nextWidth = renderedWidth + direction * step;
-    if (event.key === "Home") nextWidth = minWidth;
+    if (event.key === "Home") nextWidth = effectiveMinWidth;
     if (event.key === "End") nextWidth = effectiveMaxWidth;
     if (nextWidth === null) return;
     setUserPreferredWidth(nextWidth, true);
@@ -343,6 +388,15 @@ export function installStandaloneColumnResizeBehavior(
 
   const onWindowResize = () => renderPreferredWidth();
 
+  const ResizeObserverCtor = (win as Window & typeof globalThis).ResizeObserver;
+  const widthObserver =
+    options.minimumWidthElement && ResizeObserverCtor
+      ? new ResizeObserverCtor(renderPreferredWidth)
+      : null;
+  // The controls stretch with the pane; their own items change size only
+  // with the font, so those are what to watch.
+  for (const item of Array.from(options.minimumWidthElement?.children || []))
+    widthObserver?.observe(item);
   renderPreferredWidth();
   separator.addEventListener("mousedown", onMouseDown);
   separator.addEventListener("keydown", onKeyDown);
@@ -353,6 +407,7 @@ export function installStandaloneColumnResizeBehavior(
   win.addEventListener("resize", onWindowResize);
 
   const dispose = () => {
+    widthObserver?.disconnect();
     endDrag();
     cancelScheduledDragFrame();
     separator.removeEventListener("mousedown", onMouseDown);

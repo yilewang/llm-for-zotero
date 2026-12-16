@@ -79,6 +79,13 @@ export function normalizeGeneratedChatImages(
     }
     if (!path && !src) continue;
     seen.add(id);
+    const contentHash =
+      typeof record.contentHash === "string" &&
+      /^[a-f0-9]{64}$/.test(record.contentHash)
+        ? record.contentHash
+        : undefined;
+    const sizeBytes = Math.floor(Number(record.sizeBytes));
+    const mimeType = cleanGeneratedImageText(record.mimeType, 200);
     images.push({
       id,
       ...(cleanGeneratedImageText(record.label, 240)
@@ -86,6 +93,12 @@ export function normalizeGeneratedChatImages(
         : {}),
       ...(path ? { path } : {}),
       ...(src ? { src } : {}),
+      ...(contentHash ? { contentHash } : {}),
+      ...(sizeBytes > 0 ? { sizeBytes } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(cleanGeneratedImageText(record.fileName, 240)
+        ? { fileName: cleanGeneratedImageText(record.fileName, 240) }
+        : {}),
       ...(cleanGeneratedImageText(record.revisedPrompt, 8000)
         ? { revisedPrompt: cleanGeneratedImageText(record.revisedPrompt, 8000) }
         : {}),

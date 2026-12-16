@@ -417,6 +417,41 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
     });
   });
 
+  it("rejects a match from another profile without losing its local neighbour", async function () {
+    const { panelId } = await libraryPanel("Profile scoped search");
+    const word = uniqueWord("profilematch");
+    const local = await seed({
+      system: "upstream",
+      kind: "global",
+      userText: word,
+    });
+    const other = await seed({
+      system: "upstream",
+      kind: "global",
+      userText: word,
+    });
+    const keys = async () =>
+      (await api.searchPanelHistory(panelId, word)).entries.map(
+        (entry) => entry.conversationKey,
+      );
+    assert.sameMembers(await keys(), [
+      local.conversationKey,
+      other.conversationKey,
+    ]);
+    // Only this disposable chat's index row comes from another profile.
+    // Its numeric key, library and registered conversation are still valid.
+    await Zotero.DB.queryAsync(
+      `UPDATE llm_for_zotero_conversation_search_index
+       SET conversation_id = ?
+       WHERE system = 'upstream' AND legacy_conversation_key = ?`,
+      [
+        `lfz:other-profile:upstream:global:lib-${other.libraryID}:paper-0:legacy-${other.conversationKey}`,
+        other.conversationKey,
+      ],
+    );
+    assert.deepEqual(await keys(), [local.conversationKey]);
+  });
+
   it("6: finds a word only a Codex chat holds from Agent, and opens it in Codex", async function () {
     await withPrefs(ALL_RUNTIME_PREFS, async () => {
       const { panelId } = await libraryPanel("Unified History Search");
@@ -550,7 +585,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       try {
         (
           doc.querySelector(
-            ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+            "#llm-standalone-mode-switch > button[data-tab='paper']",
           ) as HTMLElement
         ).click();
         const deadline = Date.now() + 5000;

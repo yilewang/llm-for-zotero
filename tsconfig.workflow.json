@@ -10,6 +10,7 @@
     "test-workflows",
     "test-live",
     "test-isolated",
+    "test-property",
     "test/helpers/acp"
   ]
 }

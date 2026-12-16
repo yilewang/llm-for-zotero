@@ -46,6 +46,10 @@ export function installPersistentLibraryChatPane(doc: Document) {
   let section: NativeChatSection | null = null;
   let lastEmpty = false;
   let wasChat = false;
+  // Startup can show the library item count before the first paper. Keep
+  // the saved rail choice only until a selection or reader can use it.
+  const root = doc.documentElement;
+  let restoreInitialChat = root.getAttribute("data-llm-pane-view") === "chat";
   const reconcile = () => {
     details.renderCustomSections();
     section = details.querySelector(".llm-dedicated-chat-pane");
@@ -55,10 +59,9 @@ export function installPersistentLibraryChatPane(doc: Document) {
       nav.querySelectorAll("[data-pane]") as NodeListOf<Element>,
     ).find((node) => node.getAttribute("data-pane") === paneID);
     button?.parentElement?.classList.add("llm-persistent-rail-entry");
-    const root = doc.documentElement;
     // Zotero shows a selected note (standalone or child) in its own editor.
-    const noteView =
-      isLibraryTab() && pane.getAttribute("view-type") === "note";
+    const libraryTab = isLibraryTab();
+    const noteView = libraryTab && pane.getAttribute("view-type") === "note";
     if (root.hasAttribute(LIBRARY_NOTE_VIEW_ATTR) !== noteView) {
       root.toggleAttribute(LIBRARY_NOTE_VIEW_ATTR, noteView);
     }
@@ -78,7 +81,17 @@ export function installPersistentLibraryChatPane(doc: Document) {
     if (button && button.getAttribute("data-l10n-id") !== tooltip) {
       doc.l10n?.setAttributes(button, tooltip);
     }
-    if (!isLibraryTab()) return;
+    if (restoreInitialChat && (!libraryTab || available || noteView)) {
+      restoreInitialChat = false;
+      if (
+        root.getAttribute("data-llm-sidebar-layout") === "independent" &&
+        root.getAttribute("data-llm-pane-view") === "details"
+      ) {
+        root.setAttribute("data-llm-pane-view", "chat");
+        syncSidebarSectionLayout(doc);
+      }
+    }
+    if (!libraryTab) return;
     if (noteView) {
       // The chat keeps its view and conversation behind the note.
       lastEmpty = false;

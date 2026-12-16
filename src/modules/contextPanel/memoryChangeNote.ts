@@ -163,7 +163,7 @@ export function renderMemoryChangeNote(
     }
     status.textContent = blocked
       ? t(
-          "Changed again since; restore it from Settings › Customization › Memory › History.",
+          "Changed again since; restore it from Settings › General › Memory › History.",
         )
       : t("Undone");
     undoButton.hidden = !blocked;

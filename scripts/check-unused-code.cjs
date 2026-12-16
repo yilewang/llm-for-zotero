@@ -26,6 +26,7 @@ const SOURCE_DIRS = [
   "test-behavior",
   "test-isolated",
   "test-live",
+  "test-property",
   "scripts",
 ];
 const EXTRA_FILES = ["zotero-plugin.config.ts"];

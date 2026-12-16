@@ -1,3 +1,4 @@
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
 import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
 import {
@@ -89,7 +90,6 @@ import { canSteerTurn } from "../../agent/steering/turnSteering";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatFileCountLabel,
@@ -103,7 +103,10 @@ import {
   isChatViewportVisible,
   navigateChatToMessage,
 } from "./chatScrollSnapshots";
-import { flushPendingChatRender } from "./progressiveChatRender";
+import {
+  flushPendingChatRender,
+  getPendingChatRender,
+} from "./progressiveChatRender";
 import { bindChatLatestButton } from "./chatLatestButton";
 import { bindFloatingComposer } from "./chatFloatingComposer";
 import {
@@ -165,7 +168,6 @@ import {
   addAutoLockedGlobalConversationKey,
   removeAutoLockedGlobalConversationKey,
   isAutoLockedGlobalConversation,
-  getConversationWriteGeneration,
 } from "./state";
 import { paperTextStore } from "../../services/paperContent/paperTextStore";
 import {
@@ -204,6 +206,7 @@ import {
 import type { ModelProfileOverride } from "../../modelCapabilities";
 import {
   sendQuestion,
+  runAutoCompactCommandInChat,
   refreshChat,
   syncUserContextAlignmentWidths,
   getConversationKey,
@@ -226,6 +229,8 @@ import {
   findLatestRetryPair,
   registerContextPanelModelSync,
   type EditLatestTurnMarker,
+  loadEarlierConversationMessages,
+  loadWholeConversationHistory,
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
@@ -263,7 +268,6 @@ import {
 import {
   buildSeededConversationHandover,
   buildSeededConversationMessages,
-  buildSeededConversationTitleSeed,
   normalizeSeededTurns,
   seededConversationNeedsHandover,
   seedConversationRefusal,
@@ -360,10 +364,6 @@ import {
 } from "../../services/attachmentStorage";
 import { conversationRepository } from "../../core/conversations/repository";
 import {
-  touchPaperConversationTitle,
-  touchGlobalConversationTitle,
-} from "../../utils/chatStore";
-import {
   ATTACHMENT_GC_MIN_AGE_MS,
   collectAndDeleteUnreferencedBlobs,
 } from "../../utils/attachmentRefStore";
@@ -402,12 +402,8 @@ import {
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import { resolveSidebarChatModeToggleState } from "./sidebarChatModeToggle";
 import {
-  resolveSidebarChatModeToggleState,
-  type SidebarChatModeTab,
-} from "./sidebarChatModeToggle";
-import {
-  playSidebarModeChangeFade,
   removeSidebarModeSwitchDot,
   showSidebarModeSwitchDot,
   syncSidebarModeSwitch,
@@ -455,7 +451,6 @@ import {
   isScreenshotUnsupportedModel,
   getModelPdfSupport,
 } from "./setupHandlers/controllers/modelReasoningController";
-import { normalizeConversationTitleSeed } from "./setupHandlers/controllers/conversationHistoryController";
 import { createHistorySearchDocument } from "./setupHandlers/controllers/historySearchController";
 import {
   createWebChatModeController,
@@ -597,30 +592,12 @@ import {
   retainClaudeRuntimeForBody,
   releaseClaudeRuntimeForBody,
 } from "../../claudeCode/runtimeRetention";
-import { touchClaudeConversationTitle } from "../../claudeCode/store";
-import { antigravityConversationStore } from "../../antigravity/store";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
-import { touchCodexConversationTitle } from "../../codexAppServer/store";
 import { installChatShellResizeBehavior } from "./chatShellResize";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
 } from "./setupHandlers/controllers/codexDirectModelReasoningController";
-
-/** Where each runtime's conversation title is stamped on its first send. */
-const RUNTIME_CONVERSATION_TITLE_TOUCHERS: Record<
-  RuntimeConversationSystem,
-  (conversationKey: number, title: string, generation?: number) => Promise<void>
-> = {
-  claude_code: touchClaudeConversationTitle,
-  codex: touchCodexConversationTitle,
-  antigravity: (conversationKey, title, generation) =>
-    antigravityConversationStore.touchConversationTitle(
-      conversationKey,
-      title,
-      generation,
-    ),
-};
 
 type ActionMenuTrigger = "/" | "$";
 type ActiveActionToken = PaperSearchSlashToken & {
@@ -1871,36 +1848,10 @@ export function setupHandlers(
         }
         return loaded;
       }
-      const rawBaseItem = target.paperItem || resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) {
-        restorePreviousSystem();
-        return false;
-      }
-      const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
-        conversationSystem: nextSystem,
-        surface: selectionSurface(),
-      });
-      const nextItem = resolvedState.item || item;
-      const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
-      if (
-        !isPanelOperationLeaseCurrent(ownershipLease) ||
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-provider-system-commit",
-          ownershipLease,
-        ) ||
-        (nextBasePaperItem &&
-          !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
-      ) {
-        restorePreviousSystem();
-        return false;
-      }
-      item = nextItem;
-      basePaperItem = nextBasePaperItem;
-      syncConversationIdentity();
+      // History saves the mounted draft before committing the destination.
+      // Binding the target here would save the old text under the new key.
       const loaded = await switchPaperConversation(target.conversationKey, {
-        paperItem: target.paperItem || nextBasePaperItem,
+        paperItem: target.paperItem,
         allowedCatalogPaperItemID: target.allowedCatalogPaperItemID,
       });
       if (loaded) return true;
@@ -1908,11 +1859,14 @@ export function setupHandlers(
       // caller restores the remembered keys, so they agree with the panel.
       return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
+    if (forceFresh) {
+      const opened = isGlobalMode()
+        ? await createAndSwitchGlobalConversation(true)
+        : await createAndSwitchPaperConversation(true);
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
+    }
     if (isGlobalMode()) {
-      if (forceFresh) {
-        if (await createAndSwitchGlobalConversation(true)) return true;
-        return restorePreviousConversation(previousItem, previousBasePaperItem);
-      }
       const surface = selectionSurface();
       const nextConversationKey = isRuntimeSystem(nextSystem)
         ? recall({ system: nextSystem, libraryID, kind: "global", surface })
@@ -1940,38 +1894,6 @@ export function setupHandlers(
           ? await switchGlobalConversation(nextConversationKey)
           : await createAndSwitchGlobalConversation();
       if (opened) return true;
-      return restorePreviousConversation(previousItem, previousBasePaperItem);
-    }
-    if (forceFresh) {
-      const rawBaseItem = resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) {
-        restorePreviousSystem();
-        return false;
-      }
-      const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
-        conversationSystem: nextSystem,
-        surface: selectionSurface(),
-      });
-      const nextItem = resolvedState.item || item;
-      const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
-      if (
-        !isPanelOperationLeaseCurrent(ownershipLease) ||
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-provider-system-commit",
-          ownershipLease,
-        ) ||
-        (nextBasePaperItem &&
-          !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
-      ) {
-        restorePreviousSystem();
-        return false;
-      }
-      item = nextItem;
-      basePaperItem = nextBasePaperItem;
-      syncConversationIdentity();
-      if (await createAndSwitchPaperConversation(true)) return true;
       return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     const rawBaseItem = resolveCurrentPaperBaseItem();
@@ -2063,7 +1985,6 @@ export function setupHandlers(
   // chip shows its site there.
   let webChatModeTabTitle = "";
   let webChatModeChipLabel = "";
-  let lastSyncedModeTab: SidebarChatModeTab | null = null;
   // One sync for both mode controls, the Independent tabs and the Stacked
   // chip, so whichever the layout shows always matches the panel's mode.
   const syncChatModeTabs = () => {
@@ -2074,18 +1995,15 @@ export function setupHandlers(
     const paperLabel = t(state.paperTabLabel);
     if (chatModeTabs && paperChatTabBtn && libraryChatTabBtn) {
       chatModeTabs.dataset.mode = state.activeTab;
-      const paperLabelEl = paperChatTabBtn.querySelector(
-        ".llm-header-mode-tab-label",
+      syncSegmentedChatModeTabs(
+        paperChatTabBtn,
+        libraryChatTabBtn,
+        state.activeTab === "paper",
+        state.showWebChatDot,
       );
-      if (paperLabelEl) paperLabelEl.textContent = paperLabel;
-      paperChatTabBtn.title =
-        state.showWebChatDot && webChatModeTabTitle
-          ? webChatModeTabTitle
-          : paperLabel;
+      if (state.showWebChatDot && webChatModeTabTitle)
+        paperChatTabBtn.title = webChatModeTabTitle;
       for (const tab of [paperChatTabBtn, libraryChatTabBtn]) {
-        const active = tab.dataset.tab === state.activeTab;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-pressed", active ? "true" : "false");
         tab.disabled = state.disabled;
         if (state.disabled) tab.setAttribute("aria-disabled", "true");
         else tab.removeAttribute("aria-disabled");
@@ -2101,11 +2019,6 @@ export function setupHandlers(
         paperTitle: webChatSite ? webChatModeTabTitle : "",
       });
     }
-    // The chat settles in on a mode change (CSS plays it in Stacked only).
-    if (chatBox && lastSyncedModeTab && lastSyncedModeTab !== state.activeTab) {
-      playSidebarModeChangeFade(chatBox);
-    }
-    lastSyncedModeTab = state.activeTab;
     // The Task progress row follows the conversation and mode shown.
     syncTaskProgressPanel(body);
   };
@@ -2480,6 +2393,21 @@ export function setupHandlers(
       )
     : () => {};
 
+  // A reader within one viewport of the top of a long conversation gets the
+  // window of messages before it. Messages still waiting to be drawn come
+  // first: the top of the box is not yet the top of the loaded list.
+  if (chatBox) {
+    const loadEarlierNearTop = () => {
+      if (!item || chatBox.scrollTop > chatBox.clientHeight) return;
+      if (getPendingChatRender(chatBox)) return;
+      void loadEarlierConversationMessages(body, item);
+    };
+    chatBox.addEventListener("scroll", loadEarlierNearTop, { passive: true });
+    panelLifecycle.add(() =>
+      chatBox.removeEventListener("scroll", loadEarlierNearTop),
+    );
+  }
+
   const latestButton =
     body.querySelector<HTMLButtonElement>("#llm-chat-latest");
   if (chatBox && latestButton) {
@@ -2693,6 +2621,8 @@ export function setupHandlers(
       ensureConversationLoaded(targetItem, { body }),
     getConversationKey,
     getHistory: (conversationKey) => chatHistory.get(conversationKey) || [],
+    getWholeHistory: (conversationKey) =>
+      loadWholeConversationHistory(conversationKey, getConversationSystem()),
     captureOwnership: (operation, targetConversationKey) => {
       const ownedItem = item;
       if (
@@ -3026,16 +2956,16 @@ export function setupHandlers(
     currentItem: Zotero.Item,
     selectedPaperContexts?: PaperContextRef[],
   ): PaperContextRef[] => {
-    return getAllEffectivePaperContexts(currentItem, selectedPaperContexts)
-      .filter(
-        (paperContext) =>
-          resolvePaperContentSourceMode(currentItem.id, paperContext) !==
-            "pdf" &&
-          isPaperContextFullTextMode(
-            resolvePaperContextNextSendMode(currentItem.id, paperContext),
-          ),
-      )
-      .slice(0, MAX_FULL_TEXT_PAPER_CONTEXTS);
+    return getAllEffectivePaperContexts(
+      currentItem,
+      selectedPaperContexts,
+    ).filter(
+      (paperContext) =>
+        resolvePaperContentSourceMode(currentItem.id, paperContext) !== "pdf" &&
+        isPaperContextFullTextMode(
+          resolvePaperContextNextSendMode(currentItem.id, paperContext),
+        ),
+    );
   };
 
   const getEffectivePdfModePaperContexts = (
@@ -7860,6 +7790,10 @@ export function setupHandlers(
       await executeSend();
       return true;
     },
+    deleteCurrentConversation: async () => {
+      if (setupHandlersCleaned || !item) return false;
+      return historyLifecycleController.queueCurrentConversationDeletion();
+    },
     startConversationWithTurns: async (input) => {
       const refusal = seedConversationRefusal({
         panelAlive: !setupHandlersCleaned && Boolean(item),
@@ -7878,7 +7812,6 @@ export function setupHandlers(
             { ...input, turns },
             Date.now(),
           ),
-          titleSeed: buildSeededConversationTitleSeed(turns),
           forkSourceConversationKey: input.forkSourceConversationKey,
         },
       );
@@ -7898,6 +7831,21 @@ export function setupHandlers(
         });
       } else if (shown) {
         inputBox.focus({ preventScroll: true });
+      }
+      if (shown && item && input.images?.length) {
+        // The next message sends the picture again: no runtime replays an
+        // earlier message's images.
+        const itemId = item.id;
+        const nextImages = [
+          ...composeContextStore.images.list(itemId),
+          ...input.images,
+        ].slice(0, MAX_SELECTED_IMAGES);
+        composeContextStore.images.set(itemId, nextImages);
+        composeContextStore.imagePreviewActiveIndex.set(
+          itemId,
+          nextImages.length - 1,
+        );
+        updateImagePreviewPreservingScroll();
       }
       return { ok: true, conversationKey: created.conversationKey, handover };
     },
@@ -8807,13 +8755,7 @@ export function setupHandlers(
         conversationKey,
         storageSystem: system,
       }),
-    normalizeConversationTitleSeed,
     getConversationKey,
-    getConversationWriteGeneration,
-    touchRuntimeConversationTitle: (system, key, title, generation) =>
-      RUNTIME_CONVERSATION_TITLE_TOUCHERS[system](key, title, generation),
-    touchGlobalConversationTitle,
-    touchPaperConversationTitle,
     getSelectedProfile,
     getCurrentModelName: () => getSelectedModelInfo().currentModel,
     isScreenshotUnsupportedModel,
@@ -8825,6 +8767,19 @@ export function setupHandlers(
     },
     getLatestEditablePair,
     editLatestUserMessageAndRetry,
+    runAutoCompactCommand: ({ item: commandItem, text, profile, advanced }) =>
+      runAutoCompactCommandInChat({
+        body,
+        item: commandItem,
+        text,
+        model: profile?.model,
+        apiBase: profile?.apiBase,
+        authMode: profile?.authMode,
+        providerProtocol: profile?.providerProtocol,
+        modelEntryId: profile?.entryId,
+        modelProviderLabel: profile?.providerLabel,
+        advanced,
+      }),
     sendQuestion: async (opts) => {
       const workflowTestSendInterceptor = getWorkflowTestSendInterceptor();
       if (workflowTestSendInterceptor) {
@@ -9588,7 +9543,7 @@ export function setupHandlers(
     }
   });
 
-  attachFontScaleShortcutController(panelDoc);
+  const releaseFontScaleShortcut = attachFontScaleShortcutController(panelDoc);
   attachComposerTextSizeController({
     panelDoc,
     button: textSizeBtn,
@@ -9798,7 +9753,7 @@ export function setupHandlers(
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, true);
   };
 
-  attachFloatingMenuInteractionController({
+  const releaseFloatingMenuDismiss = attachFloatingMenuInteractionController({
     body,
     panelDoc,
     chatBox,
@@ -10058,6 +10013,8 @@ export function setupHandlers(
   const cleanupSetupHandlers = () => {
     if (setupHandlersCleaned) return;
     setupHandlersCleaned = true;
+    releaseFontScaleShortcut();
+    releaseFloatingMenuDismiss();
     // WebChat first, exactly where its undo used to sit: the connection-check
     // interval and preload token outlive the detached body otherwise.
     disposeWebChatFeature();

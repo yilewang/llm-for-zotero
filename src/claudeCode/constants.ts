@@ -1,3 +1,4 @@
+import { RECENT_MESSAGE_WINDOW } from "../shared/conversationMessageSql";
 import { getClaudeProfileSignature } from "./projectSkills";
 import {
   buildDefaultConversationKey,
@@ -6,7 +7,7 @@ import {
   isConversationKeyFor,
 } from "../shared/conversationKeySpace";
 
-export const CLAUDE_HISTORY_LIMIT = 200;
+export const CLAUDE_HISTORY_LIMIT = RECENT_MESSAGE_WINDOW;
 export const CLAUDE_RUNTIME_RELEASE_GRACE_MS = 30_000;
 
 export const DEFAULT_CLAUDE_RUNTIME_MODEL = "sonnet";

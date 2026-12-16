@@ -4,6 +4,7 @@ import {
   clearPlanDocumentConversationRowsInTransaction,
   clearPlanDocumentTurnRowsInTransaction,
 } from "../documents/store";
+import { deleteAgentBatchRowsInTransaction } from "./batchItemStore";
 import {
   deleteJournalRowsForRunsInTransaction,
   deleteJournalRowsInTransaction,
@@ -70,7 +71,8 @@ const NOTHING_TO_ROLL_BACK: AgentConversationPurge = { rollback() {} };
  * Task progress first; the trace run IDs are read and remembered (and their
  * trace files queued) before any row goes; then the trace, memory,
  * transcript, tool-result handle, evidence and coverage rows, the dormant
- * plan and research rows, the plan documents, and the change journal.
+ * plan and research rows, the plan documents, the change journal, and the
+ * batch jobs with their items.
  *
  * The remembered run IDs mark the conversation's runs as deleted, so a late
  * run is dropped until the post-commit cleanup clears the mark.  That mark
@@ -101,6 +103,7 @@ export async function purgeAgentConversation(
     queueJournalBlobCleanup: () =>
       queueJournalRecoveryBlobCleanupInTransaction(key),
     deleteJournalRows: () => deleteJournalRowsInTransaction(db, key),
+    deleteBatchRows: () => deleteAgentBatchRowsInTransaction(db, key),
   });
 }
 
@@ -139,6 +142,9 @@ export async function purgeAgentConversationTurn(
       queueJournalRecoveryBlobCleanupForRunsInTransaction(key, runIds),
     deleteJournalRows: () =>
       deleteJournalRowsForRunsInTransaction(db, key, runIds),
+    // A batch job belongs to the conversation, not to one turn: it stays so
+    // an interrupted job can still resume after a turn is deleted.
+    deleteBatchRows: async () => {},
   });
 }
 
@@ -155,7 +161,8 @@ function uniqueIds(ids: readonly string[]): string[] {
 /**
  * The shared body of both purges: remember and queue `traceRunIds`, then
  * delete the agent rows in the fixed order. The trace, the plan documents and
- * the change journal are deleted as `scoped` scopes them; every other row is
+ * the change journal are deleted as `scoped` scopes them, the batch jobs only
+ * with the whole conversation; every other row is
  * deleted for the whole conversation.
  */
 async function purgeAgentRows(
@@ -167,6 +174,7 @@ async function purgeAgentRows(
     deletePlanDocuments: () => Promise<void>;
     queueJournalBlobCleanup: () => Promise<void>;
     deleteJournalRows: () => Promise<void>;
+    deleteBatchRows: () => Promise<void>;
   },
 ): Promise<AgentConversationPurge> {
   const forgetDeletedRuns = rememberAgentTraceRunIDsForDeletedConversation(
@@ -186,6 +194,7 @@ async function purgeAgentRows(
     await ignoringMissingTable(scoped.deletePlanDocuments());
     await ignoringMissingTable(scoped.queueJournalBlobCleanup());
     await scoped.deleteJournalRows();
+    await scoped.deleteBatchRows();
   } catch (error) {
     forgetDeletedRuns();
     throw error;

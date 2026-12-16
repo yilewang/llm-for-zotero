@@ -233,7 +233,15 @@ export async function buildResponsesInitialInput(
     }
     if (message.role === "system") {
       const text = stringifyMessageContent(message.content);
-      if (text) instructionsParts.push(text);
+      if (!text) continue;
+      // `instructions` is one string capped at 1,048,576 characters, so
+      // source material (many papers' text can pass that) goes in as input,
+      // ahead of the turn, the way plain chat sends its document context.
+      if (message.sourceData) {
+        input.push({ type: "message", role: "user", content: text });
+      } else {
+        instructionsParts.push(text);
+      }
       continue;
     }
     if (

@@ -250,7 +250,10 @@ function mergeLegacyCandidates(
   return [...merged.values()];
 }
 
-function eligibleRegistryScanSql(system: ConversationSystem): string {
+function eligibleRegistryScanSql(
+  system: ConversationSystem,
+  targetsOnly: boolean,
+): string {
   const upstreamJoin =
     system === "upstream"
       ? `JOIN ${UPSTREAM_PAPER_CATALOG_TABLE} pc
@@ -277,10 +280,11 @@ function eligibleRegistryScanSql(system: ConversationSystem): string {
             AND r.kind = 'paper'
             AND r.valid = 1
             AND r.paper_item_id IS NOT NULL
-            AND di.itemID IS NULL`;
+            AND di.itemID IS NULL
+            ${targetsOnly ? "AND r.is_paper_restore_target = 1" : ""}`;
 }
 
-function staleMarkerClearSql(system: ConversationSystem): string {
+function staleMarkerWhereSql(system: ConversationSystem): string {
   const upstreamPredicate =
     system === "upstream"
       ? `OR NOT EXISTS (
@@ -292,9 +296,7 @@ function staleMarkerClearSql(system: ConversationSystem): string {
              AND COALESCE(pc.webchat_session, 0) = 0
          )`
       : "";
-  return `UPDATE ${REGISTRY_TABLE}
-          SET is_paper_restore_target = 0
-          WHERE profile_signature = ?
+  return `WHERE profile_signature = ?
             AND system = ?
             AND is_paper_restore_target = 1
             AND (
@@ -367,6 +369,7 @@ function selectValidatedLegacyCandidates(
   candidates: LegacyCandidate[],
   rows: EligibleRegistryRow[],
 ): EligibleRegistryRow[] {
+  if (!candidates.length) return [];
   const rowsByKey = new Map<number, EligibleRegistryRow>();
   for (const row of rows) rowsByKey.set(row.conversationKey, row);
   const selected: EligibleRegistryRow[] = [];
@@ -402,21 +405,25 @@ async function initializeRuntime(
   const migrationApplied = await hasConversationSchemaMigration(
     runtime.migrationID,
   );
-  const legacyRaw = migrationApplied ? "" : readLegacyPreference(system);
-  const legacyCandidates = mergeLegacyCandidates(
-    parseLegacyPreference(system, legacyRaw, profileSignature),
-    migrationApplied
-      ? []
-      : getStagedStartupCandidates(system, profileSignature),
-  );
+  const legacyCandidates = migrationApplied
+    ? []
+    : mergeLegacyCandidates(
+        parseLegacyPreference(
+          system,
+          readLegacyPreference(system),
+          profileSignature,
+        ),
+        getStagedStartupCandidates(system, profileSignature),
+      );
+  const scope = [profileSignature, system];
 
   let eligibleRows: EligibleRegistryRow[];
   try {
     eligibleRows = normalizeEligibleRows(
-      await db.queryAsync(eligibleRegistryScanSql(system), [
-        profileSignature,
-        system,
-      ]),
+      await db.queryAsync(
+        eligibleRegistryScanSql(system, migrationApplied),
+        scope,
+      ),
     );
   } catch (error) {
     initializedSystems.add(system);
@@ -434,25 +441,35 @@ async function initializeRuntime(
     eligibleRows,
   );
   try {
-    await db.executeTransaction(async () => {
-      await db.queryAsync?.(staleMarkerClearSql(system), [
-        profileSignature,
-        system,
-      ]);
-      if (!migrationApplied) {
-        for (const row of validatedLegacy) {
-          await db.queryAsync?.(
-            `UPDATE ${REGISTRY_TABLE}
+    const where = staleMarkerWhereSql(system);
+    // Most launches only read existing targets. Avoid waiting on Zotero's
+    // writer for an empty repair. Recheck the predicate inside any write.
+    const stale = migrationApplied
+      ? await db.queryAsync(
+          `SELECT 1 FROM ${REGISTRY_TABLE} ${where} LIMIT 1`,
+          scope,
+        )
+      : null;
+    if (!Array.isArray(stale) || stale.length) {
+      await db.executeTransaction(async () => {
+        await db.queryAsync(
+          `UPDATE ${REGISTRY_TABLE} SET is_paper_restore_target = 0 ${where}`,
+          scope,
+        );
+        if (!migrationApplied) {
+          for (const row of validatedLegacy) {
+            await db.queryAsync?.(
+              `UPDATE ${REGISTRY_TABLE}
              SET is_paper_restore_target = 0
              WHERE profile_signature = ?
                AND system = ?
                AND library_id = ?
                AND paper_item_id = ?
                AND kind = 'paper'`,
-            [profileSignature, system, row.libraryID, row.paperItemID],
-          );
-          await db.queryAsync?.(
-            `UPDATE ${REGISTRY_TABLE}
+              [profileSignature, system, row.libraryID, row.paperItemID],
+            );
+            await db.queryAsync?.(
+              `UPDATE ${REGISTRY_TABLE}
              SET is_paper_restore_target = 1
              WHERE legacy_conversation_key = ?
                AND instance_id = ?
@@ -462,23 +479,24 @@ async function initializeRuntime(
                AND paper_item_id = ?
                AND kind = 'paper'
                AND valid = 1`,
-            [
-              row.conversationKey,
-              row.instanceID,
-              profileSignature,
-              system,
-              row.libraryID,
-              row.paperItemID,
-            ],
+              [
+                row.conversationKey,
+                row.instanceID,
+                profileSignature,
+                system,
+                row.libraryID,
+                row.paperItemID,
+              ],
+            );
+            await requireExactlyOneChangedRow(db.queryAsync!.bind(db));
+          }
+          await markConversationSchemaMigrationApplied(
+            runtime.migrationID,
+            runtime.description,
           );
-          await requireExactlyOneChangedRow(db.queryAsync!.bind(db));
         }
-        await markConversationSchemaMigrationApplied(
-          runtime.migrationID,
-          runtime.description,
-        );
-      }
-    });
+      });
+    }
   } catch (error) {
     installCacheEntries(eligibleRows.filter((row) => row.isPaperRestoreTarget));
     installCacheEntries(validatedLegacy);

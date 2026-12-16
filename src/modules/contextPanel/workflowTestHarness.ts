@@ -27,6 +27,8 @@ import { latestTaskPaperDecision } from "../../agent/context/taskPaperLedger";
 import { createProviderRequestScope } from "../../utils/providerTransport";
 import { waitForElementGeometrySettled } from "./workflowLayout";
 import { getChatScrollSnapshot } from "./chatScrollSnapshots";
+import { flushPendingChatRender } from "./progressiveChatRender";
+import { getEarlierMessagesState } from "./earlierMessages";
 import { exerciseNativeQuestionReview } from "./nativePlanReviewReplay";
 import { exerciseCodexApprovalFailClosed } from "./codexApprovalReplay";
 import { exerciseCodexLivePermissionMode } from "./codexLiveModeReplay";
@@ -91,6 +93,7 @@ import {
   startNoteBatchUntilQuit,
 } from "./noteBatchRestartReplay";
 import { exerciseAgentStopRules } from "./stopRulesReplay";
+import { exerciseAgentCompaction } from "./compactionReplay";
 import { registerScopedZoteroMcpScope } from "../../agent/mcp/server";
 import { buildMcpToolActivityEvent } from "../../agent/externalRuntimeTurnHost";
 import { buildCodexMcpToolActivityEvent } from "../../codexAppServer/nativeClient";
@@ -245,7 +248,10 @@ import {
   retryLatestAssistantResponse,
   setAgentRunTraceLoaderForTests,
   updateContextUsageSnapshotFromProvider,
+  loadWholeConversationHistory,
+  persistSeededConversationMessages,
 } from "./chat";
+import { buildChatHistoryNotePayload } from "./notes";
 import { getAdvancedModelParamsForEntry } from "./prefHelpers";
 import { loadUsageEventsForConversation } from "../../utils/usageStore";
 import {
@@ -2731,6 +2737,69 @@ async function measurePanelFooterLayout(
   }
 }
 
+/**
+ * Types `text` into the composer and sends it, as the reader does, for a
+ * command the panel runs itself (/autocompact). Reads whether a send reached
+ * the model boundary, the chat's dividers, and what stayed in the composer.
+ */
+async function runComposerCommandInPanel(
+  panelId: string,
+  text: string,
+): Promise<{
+  reachedModel: boolean;
+  dividers: Array<{ label: string; hint: string }>;
+  composer: string;
+  statusText: string;
+}> {
+  assertWorkflowTestEnabled();
+  lastSend = null;
+  const panel = getPanel(panelId);
+  const input = panel.body.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  if (!input) throw new Error("Workflow test input box was not rendered");
+  const settledBefore = getWorkflowTestSendSettledSequence();
+  input.value = text;
+  const eventCtor = panel.body.ownerDocument.defaultView?.Event ?? Event;
+  input.dispatchEvent(new eventCtor("input", { bubbles: true }));
+  (panel.body.querySelector("#llm-send") as HTMLButtonElement | null)?.click();
+  const startedAt = Date.now();
+  while (
+    getWorkflowTestSendSettledSequence() <= settledBefore &&
+    Date.now() - startedAt <= 5000
+  ) {
+    await Zotero.Promise.delay(10);
+  }
+  if (getWorkflowTestSendSettledSequence() <= settledBefore)
+    throw new Error(`The composer did not settle after sending ${text}`);
+  await Zotero.Promise.delay(100);
+  return {
+    reachedModel: lastSend !== null,
+    dividers: readChatDividers(panel.body),
+    composer: input.value,
+    statusText:
+      (panel.body.querySelector("#llm-status") as HTMLElement | null)
+        ?.textContent || "",
+  };
+}
+
+function readChatDividers(
+  body: Element,
+): Array<{ label: string; hint: string }> {
+  return (
+    Array.from(
+      body.querySelectorAll(".llm-bubble.llm-compact-marker"),
+    ) as HTMLElement[]
+  ).map((bubble) => ({
+    label: (
+      bubble.querySelector(".llm-compact-marker-label")?.textContent || ""
+    ).trim(),
+    hint: (
+      bubble.querySelector(".llm-compact-marker-hint")?.textContent || ""
+    ).trim(),
+  }));
+}
+
 async function ask(
   panelId: string,
   text: string,
@@ -3816,7 +3885,7 @@ async function waitForStandaloneReady(): Promise<Document> {
     const doc = win?.document;
     const root = doc?.getElementById("llmforzotero-standalone-chat-root");
     const paperTab = doc?.querySelector(
-      ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+      "#llm-standalone-mode-switch > button[data-tab='paper']",
     );
     const panelRoot = doc?.querySelector(".llm-standalone-content #llm-main");
     if (doc && root && paperTab && panelRoot) {
@@ -3831,13 +3900,13 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
   const win = getStandaloneWindowForTest();
   const doc = win?.document || null;
   const activeTab = doc?.querySelector(
-    ".llm-standalone-tab-row .llm-standalone-tab.active",
+    "#llm-standalone-mode-switch > button.active",
   ) as HTMLElement | null;
   const paperTab = doc?.querySelector(
-    ".llm-standalone-tab-row .llm-standalone-tab[data-tab='paper']",
+    "#llm-standalone-mode-switch > button[data-tab='paper']",
   ) as HTMLElement | null;
   const openTab = doc?.querySelector(
-    ".llm-standalone-tab-row .llm-standalone-tab[data-tab='open']",
+    "#llm-standalone-mode-switch > button[data-tab='open']",
   ) as HTMLElement | null;
   const contentArea = doc?.querySelector(
     ".llm-standalone-content",
@@ -3876,7 +3945,7 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
     ".llm-standalone-nav-label",
   ) as HTMLElement | null;
   const contentTitleRow = doc?.querySelector(
-    ".llm-standalone-content-title",
+    ".llm-standalone-content-wrapper > .llm-standalone-content-title",
   ) as HTMLElement | null;
   const chatBox = contentArea?.querySelector(
     "#llm-chat-box",
@@ -3906,6 +3975,7 @@ function readStandaloneDiagnostics(): WorkflowTestStandaloneDiagnostics {
     return rect.height > 0 ? rect.top + rect.height / 2 : centerY(element);
   };
   const toolbarCenters = [centerY(sidebarHeader), centerY(tabRow)];
+  // The chat's title row lines up with New chat in the History pane.
   const titleCenters = [centerY(newChatAction), centerY(contentTitleRow)];
   // The header carries no text of its own any more, so the collapse toggle is
   // what has to share a centreline with the tabs beside it.
@@ -4108,7 +4178,7 @@ async function clickStandaloneTab(
   assertWorkflowTestEnabled();
   const doc = await waitForStandaloneReady();
   const button = doc.querySelector(
-    `.llm-standalone-tab-row .llm-standalone-tab[data-tab='${tab}']`,
+    `#llm-standalone-mode-switch > button[data-tab='${tab}']`,
   ) as HTMLButtonElement | null;
   if (!button) throw new Error(`Standalone ${tab} tab was not rendered`);
   button.click();
@@ -5140,7 +5210,7 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
         sideFontScales: queryAll(column, "#llm-main").map(mainScale),
         mainTabs: segmentedMetrics(
           win,
-          query(doc, ".llm-standalone-tab-row .llm-standalone-tab-group"),
+          query(doc, "#llm-standalone-mode-switch"),
         ),
         browserTabs: (() => {
           const strip = query(column, ".llm-standalone-side-panel-tabs");
@@ -5176,17 +5246,16 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
               query(
                 doc,
                 ".llm-standalone-tab-row .llm-standalone-tab-group",
-              )?.getBoundingClientRect().top ?? 0,
+              )?.getBoundingClientRect().top ?? null,
             centres: {
               tabRow: middle(query(doc, ".llm-standalone-tab-row")) ?? 0,
               toggle: middle(toggle) ?? 0,
-              mainSwitch:
-                middle(
-                  query(
-                    doc,
-                    ".llm-standalone-tab-row .llm-standalone-tab-group",
-                  ),
-                ) ?? 0,
+              mainSwitch: middle(
+                query(
+                  doc,
+                  ".llm-standalone-tab-row > #llm-standalone-mode-switch",
+                ),
+              ),
               strip: middle(bar) ?? 0,
               newTabButton:
                 middle(
@@ -6168,6 +6237,7 @@ async function openSlashMenuInPanel(
   open: boolean;
   skillIds: string[];
   rows: string[];
+  titles: string[];
   commandChip: string;
 }> {
   assertWorkflowTestEnabled();
@@ -6203,6 +6273,15 @@ async function openSlashMenuInPanel(
       if (row.hasAttribute("data-slash-base-item")) return "base";
       return "item";
     });
+  const titles = (
+    Array.from(
+      list?.querySelectorAll("button.llm-action-picker-item") || [],
+    ) as HTMLElement[]
+  )
+    .filter((row) => win?.getComputedStyle(row)?.display !== "none")
+    .map((row) =>
+      (row.querySelector(".llm-action-picker-title")?.textContent || "").trim(),
+    );
   let commandChip = "";
   if (input.pickSkillId) {
     const row = skillRows.find(
@@ -6219,7 +6298,7 @@ async function openSlashMenuInPanel(
       ? (body.querySelector("#llm-command-row-badge")?.textContent || "").trim()
       : "";
   }
-  return { open, skillIds, rows, commandChip };
+  return { open, skillIds, rows, titles, commandChip };
 }
 
 async function closeAtPickerInPanel(panelId: string): Promise<void> {
@@ -7886,6 +7965,15 @@ async function dispatchWorkflowReaderSelectionPopup(input: {
   };
 }
 
+/** A popup button's words, or its aria-label when it is icon-only. */
+function workflowButtonLabel(button: Element): string {
+  return (
+    button.textContent?.trim() ||
+    button.getAttribute("aria-label")?.trim() ||
+    ""
+  );
+}
+
 function readWorkflowPopupButtons(popupHost: HTMLElement): HTMLButtonElement[] {
   return Array.from(
     popupHost.querySelectorAll("button"),
@@ -7913,13 +8001,15 @@ async function readReaderPopupActionRow(input: {
     popupHost = popup.popupHost;
     selectionDoc = popup.selectionDoc;
     const buttons = readWorkflowPopupButtons(popupHost);
-    const row = buttons[0]?.parentElement || null;
+    // Ask and the screenshot button sit inside one pill in the row.
+    const ROW = "[data-llm-reader-popup-actions]";
+    const row = buttons[0]?.closest(ROW) || null;
     return {
       appendCalls: popup.appendCalls,
-      buttonLabels: buttons.map((button) => button.textContent?.trim() || ""),
+      buttonLabels: buttons.map(workflowButtonLabel),
       sharedRow:
         buttons.length > 0 &&
-        buttons.every((button) => button.parentElement === row),
+        buttons.every((button) => button.closest(ROW) === row),
       rowDisplay: row
         ? popup.popupDoc.defaultView?.getComputedStyle(row)?.display || ""
         : "",
@@ -7969,8 +8059,9 @@ async function readNativeReaderPopupGeometry(input: {
     const measure = (popup: Element): WorkflowTestNativePopupGeometry => {
       const rowNode = popup.querySelector(ROW);
       const toggleNode = popup.querySelector(".tool-toggle");
+      // The row's items: Add Text, and the Ask pill (Ask + screenshot).
       const buttonNodes: Element[] = rowNode
-        ? (Array.from(rowNode.querySelectorAll("button")) as Element[])
+        ? (Array.from(rowNode.children) as Element[])
         : [];
       return {
         colors: box(popup.querySelector(".colors")),
@@ -8616,9 +8707,7 @@ async function openReaderInlineAsk(
   );
   const editor = await waitForWorkflowInlineAskEditor(popupDoc);
   const card = popupDoc.querySelector(INLINE_ASK_CARD_SELECTOR);
-  const popupButtonLabels = buttons.map(
-    (button) => button.textContent?.trim() || "",
-  );
+  const popupButtonLabels = buttons.map(workflowButtonLabel);
   if (!editor || !card) {
     return {
       draft: popup.draft,
@@ -9484,6 +9573,10 @@ async function removeReaderInlineAskComposerQuote(
 
 /** The clipboard's plain text. */
 function readReaderInlineAskClipboard(): string {
+  return readClipboardFlavor("text/plain");
+}
+
+function readClipboardFlavor(flavor: "text/plain" | "text/html"): string {
   assertWorkflowTestEnabled();
   const cc = Components as unknown as {
     classes: Record<string, { createInstance(iface: unknown): any }>;
@@ -9493,7 +9586,7 @@ function readReaderInlineAskClipboard(): string {
     "@mozilla.org/widget/transferable;1"
   ].createInstance(cc.interfaces.nsITransferable);
   transferable.init(null);
-  transferable.addDataFlavor("text/plain");
+  transferable.addDataFlavor(flavor);
   const clipboard = Services.clipboard as unknown as {
     getData(transferable: unknown, which: number, context?: unknown): void;
     kGlobalClipboard: number;
@@ -9501,7 +9594,7 @@ function readReaderInlineAskClipboard(): string {
   clipboard.getData(transferable, clipboard.kGlobalClipboard, null);
   const data: { value?: any } = {};
   try {
-    transferable.getTransferData("text/plain", data);
+    transferable.getTransferData(flavor, data);
   } catch {
     return "";
   }
@@ -10210,6 +10303,93 @@ function textPointAtOffset(
   }
   if (!last) throw new Error("No text to select");
   return { node: last, offset: (last.nodeValue || "").length };
+}
+
+async function exerciseAssistantSelectionKeyboardCopy(input: {
+  panelId: string;
+  assistantText: string;
+}): ReturnType<WorkflowTestApi["exerciseAssistantSelectionKeyboardCopy"]> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(input.panelId);
+  const doc = panel.body.ownerDocument;
+  const win = doc.defaultView;
+  if (!win) throw new Error("Workflow panel window is unavailable");
+  await seedPanelStoredTurn(
+    input.panelId,
+    "Explain the formula.",
+    input.assistantText,
+  );
+  const findBubble = () =>
+    panel.body.querySelector(
+      "#llm-chat-box .llm-bubble.assistant",
+    ) as HTMLElement | null;
+  const startedAt = Date.now();
+  let bubble = findBubble();
+  while (
+    (!bubble || !bubble.querySelector(".katex")) &&
+    Date.now() - startedAt < 10000
+  ) {
+    await Zotero.Promise.delay(100);
+    bubble = findBubble();
+  }
+  if (!bubble?.querySelector(".katex")) {
+    throw new Error("The answer's math was not rendered");
+  }
+  const paragraphs = Array.from(bubble.querySelectorAll("p"));
+  const first = paragraphs[0];
+  const last = paragraphs[paragraphs.length - 1];
+  if (!first || !last) throw new Error("The answer has no paragraphs");
+  const selection = win.getSelection();
+  if (!selection) throw new Error("Workflow panel selection is unavailable");
+  // A press in the answer takes the focus out of any text field, so the copy
+  // goes to the selection rather than to that field.
+  const select = () => {
+    (doc.activeElement as HTMLElement | null)?.blur?.();
+    const range = doc.createRange();
+    range.setStartBefore(first);
+    range.setEndAfter(last);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+  const clipboardHelper = (Components.classes as Record<string, any>)[
+    "@mozilla.org/widget/clipboardhelper;1"
+  ].getService(Components.interfaces.nsIClipboardHelper);
+
+  select();
+  clipboardHelper.copyString("clipboard-before-keyboard-copy");
+  const commandRan = Boolean(doc.execCommand("copy"));
+  await Zotero.Promise.delay(100);
+  const keyboardText = readClipboardFlavor("text/plain");
+  const keyboardHtml = readClipboardFlavor("text/html");
+
+  select();
+  clipboardHelper.copyString("clipboard-before-menu-copy");
+  first.dispatchEvent(
+    new win.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 40,
+    }),
+  );
+  await Zotero.Promise.delay(50);
+  const copyButton = panel.body.querySelector(
+    "#llm-response-menu-copy",
+  ) as HTMLButtonElement | null;
+  if (!copyButton) throw new Error("Response menu copy button not found");
+  copyButton.dispatchEvent(
+    new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+  );
+  let menuText = "";
+  const menuStartedAt = Date.now();
+  while (Date.now() - menuStartedAt < 5000) {
+    await Zotero.Promise.delay(100);
+    menuText = readClipboardFlavor("text/plain");
+    if (menuText !== "clipboard-before-menu-copy") break;
+  }
+  selection.removeAllRanges();
+  return { commandRan, keyboardText, keyboardHtml, menuText };
 }
 
 async function exerciseAssistantSelectionNoteSave(input: {
@@ -11301,6 +11481,150 @@ async function waitForPanelDiagnostics(
     diagnostics = await getDiagnostics(panelId);
   }
   return diagnostics;
+}
+
+async function saveSeededHistoryMessages(input: {
+  seeded: WorkflowTestSeededHistoryConversation;
+  count: number;
+  textPrefix: string;
+  attachmentAt?: number;
+  attachmentHash?: string;
+}): Promise<void> {
+  assertWorkflowTestEnabled();
+  const start = Date.now();
+  const messages = Array.from({ length: input.count }, (_, index) => ({
+    role: index % 2 ? ("assistant" as const) : ("user" as const),
+    text: `${input.textPrefix} ${index}`,
+    timestamp: start + index,
+    ...(index === input.attachmentAt && input.attachmentHash
+      ? {
+          attachments: [
+            {
+              id: `seeded-attachment-${index}`,
+              name: "seeded.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 1,
+              category: "pdf" as const,
+              contentHash: input.attachmentHash,
+            },
+          ],
+        }
+      : {}),
+  }));
+  await persistSeededConversationMessages(
+    input.seeded.conversationKey,
+    messages,
+    input.seeded.system,
+  );
+}
+
+async function readPanelWholeChatExport(panelId: string) {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  const item = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(item);
+  const conversationSystem =
+    (panel.body.querySelector("#llm-main") as HTMLElement | null)?.dataset
+      .conversationSystem || "upstream";
+  const history = await loadWholeConversationHistory(
+    conversationKey,
+    isRuntimeConversationSystem(conversationSystem)
+      ? conversationSystem
+      : "upstream",
+  );
+  return {
+    loadedMessages: (chatHistory.get(conversationKey) || []).length,
+    messages: history.length,
+    text: buildChatHistoryNotePayload(history).noteText,
+  };
+}
+
+async function scrollPanelChatToTop(panelId: string) {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(panelId);
+  const item = activeContextPanels.get(panel.body)?.() || panel.item;
+  const conversationKey = getConversationKey(item);
+  const chatBox = panel.body.querySelector(
+    "#llm-chat-box",
+  ) as HTMLDivElement | null;
+  if (!chatBox) throw new Error("The panel has no chat box");
+  const history = () => chatHistory.get(conversationKey) || [];
+  const line = () =>
+    chatBox.querySelector(
+      ":scope > .llm-earlier-messages",
+    ) as HTMLElement | null;
+  const wrappers = () =>
+    Array.from(
+      chatBox.querySelectorAll(
+        ":scope > .llm-message-wrapper[data-message-index]",
+      ),
+    ) as HTMLElement[];
+  const offsetOf = (element: Element) =>
+    element.getBoundingClientRect().top - chatBox.getBoundingClientRect().top;
+  // As a reader who keeps scrolling up: every message still waiting to be
+  // drawn is drawn before the box's top is the top of the loaded list.
+  const settle = async () => {
+    flushPendingChatRender(chatBox);
+    await Zotero.Promise.delay(20);
+  };
+  await settle();
+  const loadedBefore = history().length;
+  chatBox.scrollTop = 0;
+  await settle();
+  const anchor = wrappers()[0];
+  const anchorKey = anchor
+    ? `${anchor.dataset.messageRole}|${anchor.dataset.messageTimestamp}`
+    : "";
+  const anchorTopBefore = anchor ? offsetOf(anchor) : 0;
+  let sawLoadingLine = false;
+  let quiet = 0;
+  for (let waited = 0; waited < 500 && quiet < 25; waited++) {
+    // The scroll event is delivered on a later frame; one more does no harm.
+    if (waited === 2) {
+      const EventCtor = chatBox.ownerDocument?.defaultView?.Event;
+      if (EventCtor) chatBox.dispatchEvent(new EventCtor("scroll"));
+    }
+    const state = getEarlierMessagesState(history());
+    if (state === "loading") {
+      sawLoadingLine = sawLoadingLine || line()?.dataset.state === "loading";
+      quiet = 0;
+    } else {
+      quiet += 1;
+    }
+    await Zotero.Promise.delay(20);
+  }
+  await settle();
+  await Zotero.Promise.delay(100);
+  const anchorAfter = wrappers().find(
+    (wrapper) =>
+      `${wrapper.dataset.messageRole}|${wrapper.dataset.messageTimestamp}` ===
+      anchorKey,
+  );
+  const drawn = wrappers();
+  return {
+    loadedBefore,
+    loadedAfter: history().length,
+    drawnMessages: drawn.length,
+    firstDrawnText: (drawn[0]?.textContent || "").trim().slice(0, 200),
+    sawLoadingLine,
+    lineState: line()?.dataset.state || "",
+    lineText: (line()?.textContent || "").trim(),
+    lineIsFirst: line() !== null && line() === chatBox.firstElementChild,
+    lineRule: (() => {
+      const rule = line()?.querySelector(".llm-earlier-messages-rule");
+      const view = chatBox.ownerDocument?.defaultView;
+      if (!rule || !view) return "";
+      const style = view.getComputedStyle(rule);
+      if (!style) return "";
+      const rect = rule.getBoundingClientRect();
+      return `${Math.round(rect.width)}x${rect.height} ${style.backgroundColor} ${style.display}`;
+    })(),
+    anchorShiftPx: anchorAfter
+      ? Math.round(offsetOf(anchorAfter) - anchorTopBefore)
+      : null,
+    scrollTop: Math.round(chatBox.scrollTop),
+    viewportHeight: chatBox.clientHeight,
+  };
 }
 
 async function seedHistoryConversation(input: {
@@ -12963,6 +13287,48 @@ export function installWorkflowTestHarness(targetAddon: {
       }
       return { text: step.text, textDeltas, reasoning };
     },
+    async renderAgentResponsesRequest(input) {
+      assertWorkflowTestEnabled();
+      const [
+        { preparePaperPromptContext },
+        { buildAgentResourceContextPlan },
+        { composeAgentModelInput, renderAgentPromptEnvelope },
+        { buildResponsesInitialInput },
+      ] = await Promise.all([
+        import("../../agent/context/paperPromptContext"),
+        import("../../agent/context/resourceContextPlan"),
+        import("../../agent/model/messageBuilder"),
+        import("../../agent/model/responsesShared"),
+      ]);
+      const request = resolveAgentRuntimeRequest({
+        conversationKey: 9_000_000_000_002,
+        mode: "agent",
+        userText: input.userText,
+        libraryID: Zotero.Libraries.userLibraryID,
+        model: input.model,
+        authMode: "codex_auth",
+        providerProtocol: "codex_responses",
+        selectedPaperContexts: input.papers,
+        fullTextPaperContexts: input.papers,
+        advanced: {
+          temperature: 0.3,
+          outputTokenLimit: { mode: "auto" },
+          inputTokenCap: input.inputTokenCap,
+        },
+      });
+      const plan = buildAgentResourceContextPlan(request);
+      plan.paperContext = await preparePaperPromptContext(request);
+      const rendered = await renderAgentPromptEnvelope(request, [], [], plan);
+      const { instructions, input: items } = await buildResponsesInitialInput(
+        composeAgentModelInput(rendered.envelope),
+        { resolveFilePart: async () => [] },
+      );
+      return {
+        instructions: instructions || "",
+        inputText: JSON.stringify(items),
+        paperBlocks: plan.paperContext.blocks,
+      };
+    },
     async renderRuntimePromptParity(input) {
       assertWorkflowTestEnabled();
       const [
@@ -13613,6 +13979,10 @@ export function installWorkflowTestHarness(targetAddon: {
       workflowMcpScopes.get(token)?.();
       workflowMcpScopes.delete(token);
     },
+    exerciseAgentCompaction: (input) =>
+      exerciseAgentCompaction(getPanel(input.panelId), {
+        scenario: input.scenario,
+      }),
     exerciseAgentStopRules: (input) =>
       exerciseAgentStopRules(getPanel(input.panelId), {
         scenario: input.scenario,
@@ -13774,7 +14144,6 @@ export function installWorkflowTestHarness(targetAddon: {
               lastActivityAt: at,
               createdAt: at,
             }),
-            loadMessages: async () => [],
             loadMessageTexts: async () =>
               messages.map((message, index) => ({
                 ...message,
@@ -13812,6 +14181,19 @@ export function installWorkflowTestHarness(targetAddon: {
     selectNoteEditorText,
     seedPanelTextContexts,
     ask,
+    runComposerCommandInPanel,
+    readChatDividersInPanel: (panelId: string) =>
+      readChatDividers(getPanel(panelId).body),
+    reloadPanelChatFromStore: async (panelId: string) => {
+      const panel = getPanel(panelId);
+      const key = getConversationKey(panel.item);
+      chatHistory.delete(key);
+      loadedConversationKeys.delete(key);
+      await ensureConversationLoaded(panel.item);
+      refreshChat(panel.body, panel.item);
+      await Zotero.Promise.delay(100);
+      return readChatDividers(panel.body);
+    },
     renderAssistantForPanel,
     clickStandaloneReasoningOption: async (label) => {
       assertWorkflowTestEnabled();
@@ -14151,11 +14533,15 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseModelQuoteChipShowInAnswer,
     exerciseAssistantSelectionShowInAnswer,
     exerciseAssistantSelectionNoteSave,
+    exerciseAssistantSelectionKeyboardCopy,
     exerciseAssistantSelectionPromptDismissal,
     cleanupFixture,
     listPanelHistory,
     listPanelHistorySearchPopup,
     seedHistoryConversation,
+    saveSeededHistoryMessages,
+    readPanelWholeChatExport,
+    scrollPanelChatToTop,
     deleteSeededHistoryConversation,
     clickPanelHistoryRow,
     clickPanelHistoryRowWithForcedOpenFailure,

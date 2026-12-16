@@ -74,13 +74,16 @@ export function canonicalNoteHtml(
   html: string,
   options: { registryWorksOnly?: boolean } = {},
 ): string {
+  const cmpCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   function children(
-    nodes: Node[],
+    rawNodes: Node[],
     preserve: boolean,
     block: boolean,
   ): unknown[] {
+    // Drop #comment nodes BEFORE computing adjacent siblings so
+    // `<p><!-- c --> hello</p>` canonicalizes identically to `<p>hello</p>`.
+    const nodes = rawNodes.filter((n) => n.nodeName !== "#comment");
     return nodes.flatMap((node, index): unknown[] => {
-      if (node.nodeName === "#comment") return [];
       if (node.nodeName === "#text") {
         let value = (node as DefaultTreeAdapterTypes.TextNode).value;
         if (!preserve) {
@@ -97,7 +100,7 @@ export function canonicalNoteHtml(
       if (!("tagName" in node)) return [];
       const attrs = node.attrs
         .map(({ name, value, namespace }) => [namespace || "", name, value])
-        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        .sort((a, b) => cmpCodeUnits(JSON.stringify(a), JSON.stringify(b)));
       const verbatim =
         preserve ||
         node.tagName === "pre" ||
@@ -147,7 +150,10 @@ export function canonicalNoteHtml(
     );
     nodes = root.childNodes;
   }
-  return JSON.stringify([metadata.sort(), children(nodes, false, true)]);
+  const sortedMetadata = metadata.sort((a, b) =>
+    cmpCodeUnits(JSON.stringify(a), JSON.stringify(b)),
+  );
+  return JSON.stringify([sortedMetadata, children(nodes, false, true)]);
 }
 
 export function noteHtmlMatches(actual: string, expected: string): boolean {

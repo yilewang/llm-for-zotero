@@ -4,10 +4,13 @@ import {
   AMBIGUOUS_PAPER_CONTEXT_INVALID_REASON,
   canMigrateLegacyAmbiguousPaperRegistryScope,
   getConversationScopeValidationDetails,
+  getCurrentProfileSignature,
   getPaperContextOwnershipEvidenceFromRows,
   getRegisteredConversationScope,
+  getRegisteredConversationScopesBatch,
   registerConversationScope,
   repairRegisteredConversationScope,
+  validateConversationScopeAgainstRegistered,
 } from "../../shared/conversationRegistry";
 import { logConversationStoreWarning } from "../../shared/conversationStore/diagnostics";
 import { messageJoinCondition } from "../../shared/conversationStore/messageConversationSelector";
@@ -138,16 +141,35 @@ export async function filterValidStoreConversationSummaries<
   summaries: T[],
   expectedPaperItemID?: number | null,
 ): Promise<T[]> {
+  if (!summaries.length) return [];
+  const normalizedExpectedPaperItemID = normalizePaperItemID(
+    Number(expectedPaperItemID),
+  );
+  // Batch-load the latest registry row for every summary in chunks of 400
+  // instead of issuing one sequential SQL query + random UUID per chat.
+  const registeredByKey = await getRegisteredConversationScopesBatch(
+    summaries.map((summary) => summary.conversationKey),
+  );
+  const hasDb = Boolean(Zotero?.DB?.queryAsync);
+  const profileSignature = getCurrentProfileSignature();
   const filtered: T[] = [];
   for (const summary of summaries) {
-    const validSummary = await validateOrRepairStoreConversationSummary(
-      config,
-      summary,
+    const fastValidation = validateConversationScopeAgainstRegistered(
+      {
+        conversationID: summary.conversationID,
+        conversationKey: summary.conversationKey,
+        system: config.system,
+        kind: summary.kind,
+        libraryID: summary.libraryID,
+        paperItemID: summary.paperItemID,
+      },
+      registeredByKey.get(summary.conversationKey) || null,
+      { hasDb, profileSignature },
     );
+    const validSummary = fastValidation.valid
+      ? summary
+      : await validateOrRepairStoreConversationSummary(config, summary);
     if (!validSummary) continue;
-    const normalizedExpectedPaperItemID = normalizePaperItemID(
-      Number(expectedPaperItemID),
-    );
     if (
       normalizedExpectedPaperItemID &&
       validSummary.kind === "paper" &&

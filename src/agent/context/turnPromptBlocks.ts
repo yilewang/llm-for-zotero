@@ -130,12 +130,6 @@ export type TransportDelivery = { kind: "transport"; how: string };
 export type ReplacedDelivery = { kind: "replaced"; by: string };
 export type NotApplicableDelivery = { kind: "notApplicable"; reason: string };
 
-export type BlockDelivery =
-  | SendDelivery
-  | TransportDelivery
-  | ReplacedDelivery
-  | NotApplicableDelivery;
-
 /** A text block may be sent; a transport block may only be carried. */
 type DeliveryFor<Id extends TurnPromptBlockId> = Id extends TextPromptBlockId
   ? SendDelivery | ReplacedDelivery | NotApplicableDelivery

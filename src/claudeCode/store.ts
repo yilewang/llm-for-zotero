@@ -92,6 +92,18 @@ export async function appendClaudeMessage(
   return store.appendMessage(...args);
 }
 
+export async function writeClaudeSyncedMessages(
+  ...args: Parameters<typeof store.writeSyncedMessages>
+) {
+  return store.writeSyncedMessages(...args);
+}
+
+export async function loadClaudeConversationFilesJson(
+  ...args: Parameters<typeof store.loadConversationFilesJson>
+) {
+  return store.loadConversationFilesJson(...args);
+}
+
 export async function loadClaudeConversation(
   ...args: Parameters<typeof store.loadConversation>
 ) {
@@ -108,12 +120,6 @@ export async function deleteClaudeTurnMessages(
   ...args: Parameters<typeof store.deleteTurnMessages>
 ) {
   return store.deleteTurnMessages(...args);
-}
-
-export async function pruneClaudeConversation(
-  ...args: Parameters<typeof store.pruneConversation>
-) {
-  return store.pruneConversation(...args);
 }
 
 export async function updateLatestClaudeUserMessage(
@@ -200,6 +206,12 @@ export async function touchClaudeConversationTitle(
   return store.touchConversationTitle(...args);
 }
 
+export async function hasClaudeStoredConversationTitle(
+  ...args: Parameters<typeof store.hasStoredConversationTitle>
+) {
+  return store.hasStoredConversationTitle(...args);
+}
+
 export async function clearClaudeConversationSessionMetadata(
   ...args: Parameters<typeof store.clearConversationSessionMetadata>
 ) {
@@ -210,6 +222,12 @@ export async function setClaudeConversationTitle(
   ...args: Parameters<typeof store.setConversationTitle>
 ) {
   return store.setConversationTitle(...args);
+}
+
+export async function getClaudeConversationTitleAt(
+  ...args: Parameters<typeof store.getTitleAt>
+) {
+  return store.getTitleAt(...args);
 }
 
 export async function deleteClaudeConversation(

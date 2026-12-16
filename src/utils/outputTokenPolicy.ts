@@ -162,7 +162,9 @@ export function resolveContextAllocation(params: {
   contextWindow: number;
   policy: OutputRequestPolicy;
 }): ContextAllocation {
-  const contextWindow = Math.max(1, Math.floor(Number(params.contextWindow)));
+  const rawWindow = Number(params.contextWindow);
+  const contextWindow =
+    Number.isFinite(rawWindow) && rawWindow >= 1 ? Math.floor(rawWindow) : 1;
   const usableTokens = Math.max(
     1,
     Math.floor(contextWindow * CONTEXT_USABLE_RATIO),
@@ -170,17 +172,30 @@ export function resolveContextAllocation(params: {
   // A user-chosen cap is reserved in full so the prompt planner leaves room
   // for it; an Auto capability limit is the model's ceiling, not a request,
   // and only the default answer window is held back for it.
+  const rawPolicyTokens =
+    params.policy.mode === "numeric" && Number.isFinite(params.policy.tokens)
+      ? Math.max(1, Math.floor(params.policy.tokens))
+      : DEFAULT_OUTPUT_RESERVE_TOKENS;
   const requestedReserve =
     params.policy.mode === "numeric"
       ? params.policy.source === "custom"
-        ? params.policy.tokens
-        : Math.min(params.policy.tokens, DEFAULT_OUTPUT_RESERVE_TOKENS)
+        ? rawPolicyTokens
+        : Math.min(rawPolicyTokens, DEFAULT_OUTPUT_RESERVE_TOKENS)
       : DEFAULT_OUTPUT_RESERVE_TOKENS;
+  if (usableTokens <= 1) {
+    return {
+      contextWindow,
+      usableTokens,
+      answerReserveTokens: 0,
+      inputBudgetTokens: usableTokens,
+    };
+  }
   const answerReserveTokens = Math.max(
     1,
     Math.min(
       requestedReserve,
-      Math.floor(usableTokens * MAX_ANSWER_RESERVE_RATIO),
+      Math.max(1, Math.floor(usableTokens * MAX_ANSWER_RESERVE_RATIO)),
+      usableTokens - 1,
     ),
   );
   return {
@@ -193,8 +208,9 @@ export function resolveContextAllocation(params: {
 
 /**
  * The cap actually sent on the wire for one request. A numeric cap shrinks to
- * the room left beside the estimated input (never below the answer reserve);
- * every other policy is passed through unchanged.
+ * the room left beside the guarded input estimate so `guardedInput + tokens`
+ * never overflows `contextWindow` (while keeping at least 1 token when room
+ * exists, and never exceeding the requested policy cap).
  */
 export function resolveTransmittedOutputPolicy(params: {
   policy: OutputRequestPolicy;
@@ -202,19 +218,20 @@ export function resolveTransmittedOutputPolicy(params: {
   estimatedInputTokens: number;
 }): OutputRequestPolicy {
   if (params.policy.mode !== "numeric") return params.policy;
+  const requestedTokens = Number.isFinite(params.policy.tokens)
+    ? Math.max(1, Math.floor(params.policy.tokens))
+    : 1;
   const allocation = resolveContextAllocation({
     contextWindow: params.contextWindow,
-    policy: params.policy,
+    policy: { ...params.policy, tokens: requestedTokens },
   });
+  const rawInput = Number(params.estimatedInputTokens);
   const guardedInput = Math.ceil(
-    Math.max(0, Number(params.estimatedInputTokens) || 0) *
+    (Number.isFinite(rawInput) && rawInput > 0 ? rawInput : 0) *
       INPUT_ESTIMATE_SAFETY_RATIO,
   );
-  const roomLeft = allocation.contextWindow - guardedInput;
-  const tokens = Math.max(
-    allocation.answerReserveTokens,
-    Math.min(params.policy.tokens, roomLeft),
-  );
+  const roomLeft = Math.max(1, allocation.contextWindow - guardedInput);
+  const tokens = Math.min(requestedTokens, roomLeft);
   return tokens === params.policy.tokens
     ? params.policy
     : { ...params.policy, tokens };

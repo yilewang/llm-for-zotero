@@ -1,4 +1,5 @@
 import type { ContextCachePlan } from "../contextCache/manager";
+import type { FigureCropRegion } from "../shared/answerFigureRecipes";
 import type { ZoteroTurnMetadataContext } from "../services/zoteroMetadata/types";
 import type {
   ChatMessage,
@@ -869,6 +870,12 @@ export type AgentSystemMessage = {
   role: "system";
   content: string | AgentModelContentPart[];
   cachePolicy?: "stable-prefix";
+  /**
+   * Source material (preloaded paper text, a side chat's background), not
+   * instructions. A transport whose instruction field is size-limited sends
+   * it as input instead.
+   */
+  sourceData?: true;
 };
 
 export type AgentUserMessage = {
@@ -883,6 +890,12 @@ export type AgentUserMessage = {
     category?: AgentWorkCategory;
     workingDirectory?: string;
   };
+  /**
+   * Marks the model-written summary of the older turns, stored in the
+   * transcript right after the last message it covers
+   * (context/conversationCompaction.ts). Prompts start from the newest one.
+   */
+  compaction?: { createdAt: number; model?: string };
   /**
    * Host state the model should see this turn and never again.
    *
@@ -1231,6 +1244,10 @@ export type AgentToolArtifact =
       pageIndex?: number;
       pageLabel?: string;
       paperContext?: PaperContextRef;
+      /** A figure crop's region of its PDF page (see ExtractedPdfFigure). */
+      crop?: FigureCropRegion;
+      /** A figure crop's source PDF, by content ("sha256:…"). */
+      sourceHash?: string;
     }
   | {
       kind: "file_ref";

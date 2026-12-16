@@ -15,15 +15,14 @@ const CONVERSATION_TURN_NAVIGATOR_OVERFLOW_TOLERANCE_PX = 1;
 const RAIL_BROWSE_IDLE_MS = 750;
 const PREVIEW_TEXT_MAX_LENGTH = 600;
 
-export type ConversationTurnProjection = {
+type ConversationTurnProjection = {
   key: string;
   userKey: string;
   assistantKey?: string;
   userMessageIndex: number;
   assistantMessageIndex?: number;
   queryText: string;
-  answerText: string;
-  answerStatus?: string;
+  assistantMessage?: Message;
 };
 
 export type SyncConversationTurnNavigatorOptions = {
@@ -33,6 +32,7 @@ export type SyncConversationTurnNavigatorOptions = {
 
 type DirtyFlags = {
   reconcile: boolean;
+  preview: boolean;
   geometry: boolean;
   active: boolean;
   eligibility: boolean;
@@ -141,7 +141,7 @@ export function getConversationMessageAnchorKey(
   return `${message.role}:${Number.isFinite(timestamp) ? timestamp : 0}:${renderedIndex}`;
 }
 
-export function buildConversationTurnProjection(
+function buildConversationTurnProjection(
   messages: readonly Message[],
 ): ConversationTurnProjection[] {
   const turns: ConversationTurnProjection[] = [];
@@ -164,7 +164,6 @@ export function buildConversationTurnProjection(
     const assistantMessage =
       assistantIndex === undefined ? undefined : messages[assistantIndex];
     const userKey = getConversationMessageAnchorKey(userMessage, userIndex);
-    const answer = projectAnswerPreview(assistantMessage);
     turns.push({
       key: userKey,
       userKey,
@@ -175,8 +174,7 @@ export function buildConversationTurnProjection(
       userMessageIndex: userIndex,
       assistantMessageIndex: assistantIndex,
       queryText: projectQueryPreview(userMessage),
-      answerText: answer.text,
-      answerStatus: answer.status,
+      assistantMessage,
     });
   }
   return turns;
@@ -184,10 +182,10 @@ export function buildConversationTurnProjection(
 
 export function getConversationTurnDashWidth(queryText: string): number {
   const length = Array.from(queryText.trim()).length;
-  if (length <= 40) return 7;
-  if (length <= 120) return 9;
-  if (length <= 240) return 11;
-  return 13;
+  if (length <= 40) return 5;
+  if (length <= 120) return 6;
+  if (length <= 240) return 7;
+  return 8;
 }
 
 export function isConversationTurnNavigatorEligible(params: {
@@ -284,10 +282,7 @@ export function createConversationTurnNavigator(params: {
   let visible = false;
   let entries: ConversationTurnProjection[] = [];
   let geometryFrom = 0;
-  const assistantEntries = new Map<Message, ConversationTurnProjection>();
   let structureSignature = "";
-  let contentSignature = "";
-  let contentMagnitude = 0;
   let markerOrderDirty = false;
   const dirtyMarkerKeys = new Set<string>();
   let activeIndex = -1;
@@ -298,6 +293,7 @@ export function createConversationTurnNavigator(params: {
   let railBrowseUntil = 0;
   const dirty: DirtyFlags = {
     reconcile: false,
+    preview: false,
     geometry: false,
     active: false,
     eligibility: false,
@@ -414,9 +410,12 @@ export function createConversationTurnNavigator(params: {
       total: entries.length,
     });
     previewQuery.textContent = entry.queryText;
-    previewAnswer.textContent = entry.answerText;
-    previewStatus.textContent = entry.answerStatus || "";
-    previewStatus.hidden = !entry.answerStatus;
+    // Only the displayed preview needs an answer. Projecting every answer
+    // on each sync parses a long history twice during progressive rendering.
+    const answer = projectAnswerPreview(entry.assistantMessage);
+    previewAnswer.textContent = answer.text;
+    previewStatus.textContent = answer.status || "";
+    previewStatus.hidden = !answer.status;
     preview.hidden = false;
     markers.get(entry.key)?.button.setAttribute("aria-describedby", preview.id);
     positionPreview();
@@ -532,7 +531,6 @@ export function createConversationTurnNavigator(params: {
     dirtyMarkerKeys.clear();
     if (activeIndex >= entries.length) activeIndex = entries.length - 1;
     updateRovingTabIndex();
-    if (previewIndex >= 0) showPreview(previewIndex);
   };
 
   const applyEligibility = () => {
@@ -572,6 +570,11 @@ export function createConversationTurnNavigator(params: {
     if (dirty.reconcile) {
       dirty.reconcile = false;
       reconcileMarkers();
+    }
+    if (dirty.preview) {
+      dirty.preview = false;
+      if (previewIndex >= entries.length) hidePreview();
+      else if (previewIndex >= 0) showPreview(previewIndex);
     }
     if (dirty.eligibility) {
       dirty.eligibility = false;
@@ -750,18 +753,9 @@ export function createConversationTurnNavigator(params: {
 
   const controller: ConversationTurnNavigatorController = {
     updateAssistant(message) {
-      if (disposed) return;
-      const entry = assistantEntries.get(message);
-      if (!entry) return;
-      const answer = projectAnswerPreview(message);
-      if (
-        entry.answerText === answer.text &&
-        entry.answerStatus === answer.status
-      )
-        return;
-      entry.answerText = answer.text;
-      entry.answerStatus = answer.status;
-      if (entries[previewIndex] === entry) schedule({ reconcile: true });
+      if (!disposed && entries[previewIndex]?.assistantMessage === message) {
+        schedule({ preview: true });
+      }
     },
     sync(messages, options) {
       if (disposed) return;
@@ -775,19 +769,7 @@ export function createConversationTurnNavigator(params: {
       const nextStructureSignature = nextEntries
         .map((entry) => `${entry.userKey}:${entry.assistantKey || ""}`)
         .join("|");
-      const nextContentSignature = nextEntries
-        .map(
-          (entry) =>
-            `${entry.key}:${entry.queryText}:${entry.answerText}:${entry.answerStatus || ""}`,
-        )
-        .join("|");
-      const nextMagnitude = nextEntries.reduce(
-        (sum, entry) => sum + entry.queryText.length + entry.answerText.length,
-        0,
-      );
       const structureChanged = nextStructureSignature !== structureSignature;
-      const contentChanged = nextContentSignature !== contentSignature;
-      const contentShrank = nextMagnitude < contentMagnitude;
       for (const entry of nextEntries) {
         const previousEntry = previousEntriesByKey.get(entry.key);
         if (!previousEntry || previousEntry.queryText !== entry.queryText) {
@@ -795,18 +777,8 @@ export function createConversationTurnNavigator(params: {
         }
       }
       structureSignature = nextStructureSignature;
-      contentSignature = nextContentSignature;
-      contentMagnitude = nextMagnitude;
       entries = nextEntries;
       geometryFrom = 0;
-      assistantEntries.clear();
-      for (const entry of entries) {
-        const assistant =
-          entry.assistantMessageIndex === undefined
-            ? undefined
-            : messages[entry.assistantMessageIndex];
-        if (assistant) assistantEntries.set(assistant, entry);
-      }
       markerOrderDirty = markerOrderDirty || structureChanged;
 
       const wrappers = Array.from(
@@ -843,13 +815,12 @@ export function createConversationTurnNavigator(params: {
       refreshObservedWrappers(nextObservedWrappers);
 
       schedule({
-        reconcile:
-          structureChanged ||
-          dirtyMarkerKeys.size > 0 ||
-          (contentChanged && previewIndex >= 0),
+        reconcile: structureChanged || dirtyMarkerKeys.size > 0,
+        preview: previewIndex >= 0,
         geometry: true,
         active: true,
-        eligibility: structureChanged || contentShrank || !visible,
+        // A shorter answer can remove overflow without changing the turn list.
+        eligibility: true,
       });
     },
     dispose() {

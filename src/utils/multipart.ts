@@ -38,7 +38,7 @@ export function toSafeMultipartToken(
   value: string | undefined,
   fallback = "field",
 ): string {
-  return (value || "").replace(/[\r\n"]/g, "_").trim() || fallback;
+  return (value || "").replace(/[\r\n"\\]/g, "_").trim() || fallback;
 }
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {

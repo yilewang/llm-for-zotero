@@ -164,7 +164,13 @@ export function renderNoteMarkdownWithEmbeds(
   const unknown: string[] = [];
   const ids: string[] = [];
   let nonce = 0;
-  while (markdown.includes(`ZQ${nonce}E`)) nonce++;
+  const decodedForNonce = decodeNoteHtmlEntities(markdown);
+  while (
+    markdown.includes(`ZQ${nonce}E`) ||
+    decodedForNonce.includes(`ZQ${nonce}E`)
+  ) {
+    nonce++;
+  }
   const text = markdown.replace(
     NOTE_EMBED_TOKEN_PATTERN,
     (token, _kind, id) => {
@@ -181,7 +187,11 @@ export function renderNoteMarkdownWithEmbeds(
   return {
     html: html.replace(
       new RegExp(`ZQ${nonce}E(\\d+)QZ`, "g"),
-      (_match, index) => registry.get(ids[Number(index)])!.html,
+      (match, index) => {
+        const id = ids[Number(index)];
+        const embed = id !== undefined ? registry.get(id) : undefined;
+        return embed ? embed.html : match;
+      },
     ),
     unknown,
   };

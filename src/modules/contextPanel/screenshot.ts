@@ -93,10 +93,18 @@ async function optimizeImageDataUrl(
   }
 }
 
+/** A captured region: the picture and the box drawn, in `win`'s viewport. */
+type ScreenshotCapture = {
+  dataUrl: string;
+  rect: { left: number; top: number; width: number; height: number };
+};
+
 /**
  * Screenshot selection overlay for capturing regions from the PDF reader
  */
-async function captureScreenshotSelection(win: Window): Promise<string | null> {
+async function captureScreenshotSelection(
+  win: Window,
+): Promise<ScreenshotCapture | null> {
   return new Promise((resolve) => {
     const doc = win.document;
 
@@ -205,7 +213,7 @@ async function captureScreenshotSelection(win: Window): Promise<string | null> {
       doc.removeEventListener("keydown", onKeyDown);
     };
 
-    const safeResolve = (value: string | null, reason: string) => {
+    const safeResolve = (value: ScreenshotCapture | null, reason: string) => {
       if (resolved) return;
       resolved = true;
       appLogger.debug(
@@ -323,7 +331,10 @@ async function captureScreenshotSelection(win: Window): Promise<string | null> {
 
       try {
         const dataUrl = await captureRegion(win, left, top, width, height);
-        safeResolve(dataUrl, "Capture complete");
+        safeResolve(
+          dataUrl ? { dataUrl, rect: { left, top, width, height } } : null,
+          "Capture complete",
+        );
       } catch (err) {
         appLogger.warn("Screenshot capture failed:", err);
         safeResolve(null, "Capture error");
@@ -438,3 +449,4 @@ async function captureRegion(
 }
 
 export { optimizeImageDataUrl, captureScreenshotSelection, captureRegion };
+export type { ScreenshotCapture };

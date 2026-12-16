@@ -216,12 +216,15 @@ export type LivePermissionModeRegistration = {
   close(): void;
 };
 
-const handles = new Map<number, LivePermissionModeHandle>();
+const handles = new Map<
+  number,
+  { token: symbol; handle: LivePermissionModeHandle }
+>();
 
 /**
  * Lets a running turn take permission mode changes. A later registration for
  * the same conversation replaces this one; closing a replaced registration
- * does nothing.
+ * does nothing (even when re-registering the same handle object).
  */
 export function openLivePermissionMode(
   conversationKey: number,
@@ -229,13 +232,14 @@ export function openLivePermissionMode(
 ): LivePermissionModeRegistration {
   const key = normalizeConversationKey(conversationKey);
   if (key === null) return { close: () => undefined };
-  handles.set(key, handle);
+  const token = Symbol("livePermissionMode");
+  handles.set(key, { token, handle });
   let closed = false;
   return {
     close() {
       if (closed) return;
       closed = true;
-      if (handles.get(key) !== handle) return;
+      if (handles.get(key)?.token !== token) return;
       handles.delete(key);
     },
   };
@@ -249,9 +253,9 @@ export function openLivePermissionMode(
 export async function applySavedPermissionModeToRunningTurns(
   conversationSystem: RuntimeConversationSystem,
 ): Promise<{ applied: number; deferred: number }> {
-  const targets = Array.from(handles.values()).filter(
-    (handle) => handle.conversationSystem === conversationSystem,
-  );
+  const targets = Array.from(handles.values())
+    .map((entry) => entry.handle)
+    .filter((handle) => handle.conversationSystem === conversationSystem);
   const results = await Promise.all(
     targets.map(async (handle): Promise<LivePermissionModeResult> => {
       try {
@@ -268,7 +272,14 @@ export async function applySavedPermissionModeToRunningTurns(
   return { applied, deferred: results.length - applied };
 }
 
-const pendingNotes = new Set<number>();
+const pendingNotes = new Map<
+  number,
+  {
+    timer: ReturnType<typeof setTimeout>;
+    token: symbol | undefined;
+    modeLabel: string;
+  }
+>();
 
 /**
  * Called by the code that answers a runtime once it has answered a withdrawn
@@ -281,19 +292,39 @@ export function reportWithdrawnRequestAnswered(
   modeLabel: string,
 ): void {
   const key = normalizeConversationKey(conversationKey);
-  if (key === null || pendingNotes.has(key)) return;
-  pendingNotes.add(key);
-  setTimeout(() => {
-    pendingNotes.delete(key);
-    const handle = handles.get(key);
-    void handle
-      ?.sendRetryNote?.(buildPermissionModeRetryMessage(modeLabel))
-      .catch(() => undefined);
-  }, 0);
+  if (key === null) return;
+  const activeToken = handles.get(key)?.token;
+  const existing = pendingNotes.get(key);
+  if (existing && existing.token === activeToken) {
+    // Keep the latest modeLabel if multiple changes happen in the same tick.
+    existing.modeLabel = modeLabel;
+    return;
+  }
+  if (existing) clearTimeout(existing.timer);
+  const entry = {
+    token: activeToken,
+    modeLabel,
+    timer: setTimeout(() => {
+      const current = pendingNotes.get(key);
+      if (current !== entry) return;
+      pendingNotes.delete(key);
+      const active = handles.get(key);
+      // Never steer an old turn's retry note into a brand-new turn.
+      if (!active || active.token !== entry.token) return;
+      void active.handle
+        .sendRetryNote?.(buildPermissionModeRetryMessage(entry.modeLabel))
+        .catch(() => undefined);
+    }, 0),
+  };
+  pendingNotes.set(key, entry);
 }
 
 /** Shutdown: no turn takes mode changes and no card is tracked. */
 export function clearLivePermissionModeState(): void {
+  for (const pending of pendingNotes.values()) {
+    clearTimeout(pending.timer);
+  }
+  pendingNotes.clear();
   handles.clear();
   withdrawable.clear();
   pendingNotes.clear();

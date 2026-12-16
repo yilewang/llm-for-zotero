@@ -27,6 +27,10 @@ import {
   resetShortcutsToDefault,
 } from "./prefHelpers";
 import { setStatus } from "./textUtils";
+import {
+  recordShortcutEditsClearedByUser,
+  recordShortcutsDeletedByUser,
+} from "./shortcutSync";
 import { showShortcutEditDialog } from "./shortcutEditDialog";
 import { showStandaloneConfirmationDialog } from "./standaloneConfirmationDialog";
 import { isChineseLocale, t } from "../../utils/i18n";
@@ -218,6 +222,7 @@ export async function renderShortcuts(
         (shortcut) => shortcut.id !== shortcutId,
       );
       setCustomShortcuts(nextCustomShortcuts);
+      recordShortcutsDeletedByUser([shortcutId]);
     } else {
       const nextDeletedIds = new Set(getDeletedShortcutIds());
       nextDeletedIds.add(shortcutId);
@@ -230,6 +235,7 @@ export async function renderShortcuts(
       const nextLabelOverrides = getShortcutLabelOverrides();
       delete nextLabelOverrides[shortcutId];
       setShortcutLabelOverrides(nextLabelOverrides);
+      recordShortcutEditsClearedByUser(shortcutId, ["prompt", "label"]);
     }
 
     const nextOrder = getShortcutOrder().filter((id) => id !== shortcutId);
@@ -417,8 +423,9 @@ export async function renderShortcuts(
   }
 
   // With every shortcut deleted, the row has no button to carry the menu and
-  // its empty space lets the pointer through. A "+" button keeps Add and
-  // Reset reachable.
+  // its empty space lets the pointer through. An invisible button across the
+  // row keeps Add and Reset reachable by right click while the row looks
+  // empty, for people who want no shortcuts.
   if (!editableShortcuts.length) {
     const btn = body.ownerDocument!.createElementNS(
       "http://www.w3.org/1999/xhtml",
@@ -427,8 +434,6 @@ export async function renderShortcuts(
     btn.className = "llm-shortcut-btn llm-shortcut-empty-menu";
     btn.type = "button";
     btn.dataset.shortcutAction = "menu";
-    btn.textContent = "+";
-    btn.title = t("Add Shortcut");
     btn.setAttribute("aria-label", t("Add Shortcut"));
     container.appendChild(btn);
   }
@@ -458,11 +463,9 @@ export async function renderShortcuts(
     if (!btn) return;
     mouseEvent.preventDefault();
     mouseEvent.stopPropagation();
-    if (btn.dataset.shortcutAction === "menu") {
-      const box = btn.getBoundingClientRect();
-      openMenuForPanel({ clientX: box.left, clientY: box.top });
-      return;
-    }
+    // The empty row's strip opens its menu on a right click only, so a
+    // left click on a row the user chose to leave empty does nothing.
+    if (btn.dataset.shortcutAction === "menu") return;
     const shortcutId = btn.dataset.shortcutId || "";
     if (!shortcutId || moveMode || !item) return;
     const nextPrompt = (btn.dataset.prompt || "").trim();
@@ -646,6 +649,7 @@ export async function renderShortcuts(
           nextLabelOverrides[shortcutId] = nextLabel;
         } else {
           delete nextLabelOverrides[shortcutId];
+          recordShortcutEditsClearedByUser(shortcutId, ["label"]);
         }
         setShortcutLabelOverrides(nextLabelOverrides);
       }
@@ -713,7 +717,12 @@ export async function renderShortcuts(
         menu.dataset.shortcutKind = "";
         return;
       }
+      const resetIds = [
+        ...BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id),
+        ...getCustomShortcuts().map((shortcut) => shortcut.id),
+      ];
       resetShortcutsToDefault();
+      recordShortcutsDeletedByUser(resetIds);
       shortcutTextCache.clear();
       shortcutMoveModeState.set(body, false);
       menu.style.display = "none";

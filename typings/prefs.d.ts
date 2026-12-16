@@ -35,6 +35,11 @@ declare namespace _ZoteroTypes {
       "memoryEnabled": boolean;
       "showPopupAddText": boolean;
       "showPopupInlineAsk": boolean;
+      "shortcutOpenStandalone": string;
+      "shortcutScreenshotAsk": string;
+      "shortcutZoomIn": string;
+      "shortcutZoomOut": string;
+      "shortcutZoomReset": string;
       "noteIncludeUserPrompt": boolean;
       "inlineAskPrompts": string;
       "inlineAskDeletedPrompts": string;
@@ -116,6 +121,7 @@ declare namespace _ZoteroTypes {
       "claudeCodeBlockStreaming": boolean;
       "claudeCodeAutoCompact": boolean;
       "claudeCodeAutoCompactThreshold": number;
+      "agentAutoCompact": string;
       "obsidianVaultPath": string;
       "obsidianTargetFolder": string;
       "obsidianAttachmentsFolder": string;
@@ -142,6 +148,23 @@ declare namespace _ZoteroTypes {
       "lastSeenVersion": string;
       "codexZoteroMcpBearerToken": string;
       "mcpToolGroups": string;
+      "syncEnabled": boolean;
+      "syncData": boolean;
+      "syncIncludeApiKeys": boolean;
+      "syncComputerId": string;
+      "syncComputerName": string;
+      "syncOwnFile": string;
+      "syncOwnFilesFile": string;
+      "syncPictures": string;
+      "syncPeers": string;
+      "syncPrefChangeTimes": string;
+      "syncProviderOrderReceived": string;
+      "syncRuntimeWanted": string;
+      "syncSectionLocations": string;
+      "syncPaused": string;
+      "syncLastResult": string;
+      "syncJoinNotice": string;
+      "syncCloneNotice": string;
     };
   }
 }

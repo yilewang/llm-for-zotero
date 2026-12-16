@@ -168,56 +168,70 @@ export async function searchLibraryTextIndex(
     const lookupTerms = (await params.store.isTokenizerVersionCurrent())
       ? indexTerms
       : [...new Set([...indexTerms, ...queryTerms])];
+    const indexedScope = [...coverageRaw.indexed];
     return Promise.all([
-      params.store.getPostings(lookupTerms),
+      params.store.getPostings(lookupTerms, indexedScope),
       params.store.getDocumentFrequencies(lookupTerms),
       params.store.getCorpusStats(),
     ]);
   });
-  const byChunk = new Map<string, ChunkAccumulator>();
+  const byAttachment = new Map<number, Map<number, ChunkAccumulator>>();
   await mark("score", async () => {
+    const avgTokens = stats.avgTokens || 1;
     for (const posting of postings) {
       if (!scope.has(posting.attachmentId)) continue;
       const termDf = df.get(posting.term) || 0;
+      let chunkMap = byAttachment.get(posting.attachmentId);
+      if (!chunkMap) {
+        chunkMap = new Map<number, ChunkAccumulator>();
+        byAttachment.set(posting.attachmentId, chunkMap);
+      }
       for (const [chunkIndex, tf, tokenCount] of posting.hits) {
-        const key = `${posting.attachmentId}:${chunkIndex}`;
-        const acc = byChunk.get(key) || {
-          score: 0,
-          tokenCount,
-          terms: new Set<string>(),
-        };
+        let acc = chunkMap.get(chunkIndex);
+        if (!acc) {
+          acc = {
+            score: 0,
+            tokenCount,
+            terms: new Set<string>(),
+          };
+          chunkMap.set(chunkIndex, acc);
+        }
         acc.score += scoreBm25(
           tf,
           tokenCount,
           termDf,
           stats.chunkCount,
-          stats.avgTokens || 1,
+          avgTokens,
         );
         acc.terms.add(posting.term);
-        byChunk.set(key, acc);
       }
     }
   });
   const byPaper = new Map<number, PaperAccumulator>();
-  for (const [key, acc] of byChunk) {
-    if (acc.score <= 0) continue;
-    const [attachmentId, chunkIndex] = key.split(":").map(Number);
-    const paper = byPaper.get(attachmentId) || {
-      best: 0,
-      bestChunk: chunkIndex,
-      count: 0,
-      chunks: [],
-    };
-    paper.count += 1;
-    if (
-      acc.score > paper.best ||
-      (acc.score === paper.best && chunkIndex < paper.bestChunk)
-    ) {
-      paper.best = acc.score;
-      paper.bestChunk = chunkIndex;
+  for (const [attachmentId, chunkMap] of byAttachment) {
+    for (const [chunkIndex, acc] of chunkMap) {
+      if (acc.score <= 0) continue;
+      const paper = byPaper.get(attachmentId) || {
+        best: 0,
+        bestChunk: chunkIndex,
+        count: 0,
+        chunks: [],
+      };
+      paper.count += 1;
+      if (
+        acc.score > paper.best ||
+        (acc.score === paper.best && chunkIndex < paper.bestChunk)
+      ) {
+        paper.best = acc.score;
+        paper.bestChunk = chunkIndex;
+      }
+      paper.chunks.push({
+        chunkIndex,
+        score: acc.score,
+        terms: [...acc.terms],
+      });
+      byPaper.set(attachmentId, paper);
     }
-    paper.chunks.push({ chunkIndex, score: acc.score, terms: [...acc.terms] });
-    byPaper.set(attachmentId, paper);
   }
   const papers: IndexedPaperHit[] = [...byPaper.entries()]
     .map(([attachmentId, p]) => ({

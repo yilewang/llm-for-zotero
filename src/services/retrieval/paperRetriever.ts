@@ -15,6 +15,7 @@
 import { buildPaperRetrievalCandidates } from "../paperContent/pdfContext";
 import type { PaperContextCandidate, PdfContext } from "../paperContent/types";
 import type { PaperContextRef } from "../../shared/types";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 
 export type PaperCandidateBuilder = typeof buildPaperRetrievalCandidates;
 
@@ -61,6 +62,8 @@ export async function retrievePerPaper<
     params.candidateBuilder || buildPaperRetrievalCandidates;
   const entries: Entry[] = [];
   for (const target of params.targets) {
+    // Scoring many papers in one go would hold Zotero's window.
+    await yieldWhenBusy();
     const cacheKey = params.cache.keyFor(target);
     const cached =
       cacheKey === undefined ? undefined : params.cache.get(cacheKey);

@@ -85,7 +85,7 @@ describe("workflow: library index settings", function () {
     }
   });
 
-  it("renders after the message font settings in the tab's typography, clears the files, and rebuilds", async function () {
+  it("renders as a Customization card with its switch in the head, clears the files, and rebuilds", async function () {
     Zotero.Prefs.set(
       `extensions.zotero.${REF}.libraryTextIndexEnabled`,
       true,
@@ -132,18 +132,22 @@ describe("workflow: library index settings", function () {
       );
     }
     const section = doc.querySelector(`${PREFIX}-section`) as HTMLElement;
+    assert.isTrue(
+      section.classList.contains("llm-pref-row"),
+      "the index is a card on the Customization tab",
+    );
     assert.strictEqual(
-      section.previousElementSibling?.localName,
-      "details",
-      "the block moved up to follow the message font settings",
+      section.getAttribute("data-open"),
+      "true",
+      "the Library index card starts open",
     );
 
-    // The Customization tab's heading typography: a 12px semibold label over
-    // an 11px hint.
+    // The switch sits in the card's head; the hint is the tab's 11px text.
     const indexToggle = doc.querySelector(`${PREFIX}-enabled`) as HTMLElement;
-    const indexLabel = win.getComputedStyle(indexToggle.closest("label")!)!;
-    assert.equal(indexLabel.fontSize, "12px");
-    assert.equal(indexLabel.fontWeight, "600");
+    assert.isOk(
+      indexToggle.closest(".llm-pref-row-head"),
+      "the index switch is in the card's head",
+    );
     const indexHint = win.getComputedStyle(
       doc.querySelector(`${PREFIX}-hint`)!,
     )!;

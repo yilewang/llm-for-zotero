@@ -137,7 +137,6 @@ import {
   type BuildAgentRuntimeRequestParams,
   type EffectiveRequestConfig,
 } from "../requestContext";
-import type { UsageStats } from "../../../shared/llm";
 import type { ReasoningConfig as LLMReasoningConfig } from "../../../utils/llmClient";
 import type { ChatMessage } from "../../../utils/llmClient";
 import type { StoredChatMessage } from "../../../utils/chatStore";
@@ -148,7 +147,6 @@ import {
   isRuntimeProviderLabel,
   sendsLocalPdfFiles,
 } from "../../../core/conversations/conversationSystems";
-import { recordContextCacheTelemetry } from "../../../contextCache/manager";
 import {
   buildSelectedTextQuoteCitations,
   extractQuoteCitationsFromToolContent,
@@ -159,62 +157,6 @@ import { synthesizeSelectedTextContexts } from "../../../services/context/normal
 import { resolveSelectedTextAnchors } from "../selectedTextAnchors";
 import { getPanelHandle } from "../panelHandle";
 import { flushPendingChatRender } from "../progressiveChatRender";
-
-function readUsageNumber(record: Record<string, unknown>, key: string): number {
-  const value = record[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.max(0, value)
-    : 0;
-}
-
-function normalizeAgentUsageForCacheTelemetry(
-  event: Extract<AgentEvent, { type: "usage" }>,
-): UsageStats {
-  const record = event as unknown as Record<string, unknown>;
-  const promptTokens =
-    readUsageNumber(record, "promptTokens") ||
-    readUsageNumber(record, "inputTokens") ||
-    readUsageNumber(record, "contextTokens");
-  const completionTokens =
-    readUsageNumber(record, "completionTokens") ||
-    readUsageNumber(record, "outputTokens");
-  const totalTokens =
-    readUsageNumber(record, "totalTokens") || promptTokens + completionTokens;
-  return {
-    promptTokens,
-    completionTokens,
-    totalTokens,
-    cacheReadTokens:
-      typeof record.cacheReadTokens === "number"
-        ? Math.max(0, record.cacheReadTokens)
-        : undefined,
-    cacheWriteTokens:
-      typeof record.cacheWriteTokens === "number"
-        ? Math.max(0, record.cacheWriteTokens)
-        : undefined,
-    cacheMissTokens:
-      typeof record.cacheMissTokens === "number"
-        ? Math.max(0, record.cacheMissTokens)
-        : undefined,
-    cacheHitRatio:
-      typeof record.cacheHitRatio === "number"
-        ? Math.max(0, Math.min(1, record.cacheHitRatio))
-        : undefined,
-    cacheProvider:
-      typeof record.cacheProvider === "string"
-        ? record.cacheProvider
-        : undefined,
-    contextTokens:
-      typeof record.contextTokens === "number"
-        ? Math.max(0, record.contextTokens)
-        : undefined,
-    contextWindow:
-      typeof record.contextWindow === "number"
-        ? Math.max(0, record.contextWindow)
-        : undefined,
-    contextWindowIsAuthoritative: record.contextWindowIsAuthoritative === true,
-  };
-}
 
 function shouldSyncVisibleRollbackText(message: Message): boolean {
   return (
@@ -406,10 +348,6 @@ export function createAgentTurnEventHandler(
         break;
       case "usage": {
         const usageEvent = event as Extract<AgentEvent, { type: "usage" }>;
-        recordContextCacheTelemetry(
-          runtimeRequest.contextCache,
-          normalizeAgentUsageForCacheTelemetry(usageEvent),
-        );
         if (ui.tokenUsageEl) {
           const previous = deps.getContextUsageSnapshot?.(conversationKey);
           const usageRecord = usageEvent as unknown as Record<string, unknown>;

@@ -97,7 +97,9 @@ for (let run = 1; run <= Number(count); run++) {
 const summary = {};
 for (const key of [
   "selectMs",
+  "latestMs",
   "visibleMs",
+  "drawnMessages",
   "settledMs",
   "panelRebuilds",
   "chatDraws",
