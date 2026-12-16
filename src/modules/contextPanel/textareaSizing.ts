@@ -81,6 +81,18 @@ export function resizeTextareaToContent(
       ? (parseCssPixels(computed.borderTopWidth) ?? 0) +
         (parseCssPixels(computed.borderBottomWidth) ?? 0)
       : 0;
+  // Measuring needs the box at its natural height for a moment. Hold the
+  // box's container at its current height meanwhile: where the chat above
+  // lays out against the composer (the window), a composer that shrank for
+  // the measurement would let the chat grow for that layout, and the browser
+  // would pull a reader at the end of the chat up to the new, smaller end.
+  const holder = textarea.parentElement;
+  const heldMinHeight = holder?.style.minHeight ?? "";
+  if (holder) {
+    holder.style.minHeight = formatCssPixels(
+      holder.getBoundingClientRect().height,
+    );
+  }
   textarea.style.height = "auto";
   const result = calculateAdaptiveTextareaHeight({
     scrollHeight: textarea.scrollHeight,
@@ -90,6 +102,7 @@ export function resizeTextareaToContent(
   });
 
   textarea.style.height = formatCssPixels(result.height);
+  if (holder) holder.style.minHeight = heldMinHeight;
   textarea.style.overflowY = result.overflowY;
   return result;
 }
