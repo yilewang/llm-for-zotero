@@ -46,6 +46,8 @@ export type UsageStats = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** True when these counters are increments rather than a cumulative snapshot. */
+  tokenCountsAreDelta?: true;
   /** Input tokens served from a provider-side prompt/context cache. */
   cacheReadTokens?: number;
   /** Input tokens written to a provider-side prompt/context cache. */
