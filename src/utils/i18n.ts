@@ -569,10 +569,9 @@ const zhCN: Record<string, string> = {
   Processing: "解析中",
 
   // ── Preferences page ───────────────────────────────────────────────────
-  "AI Providers": "AI 服务商",
-  Customization: "自定义",
+  General: "通用",
   Agent: "Agent",
-  MinerU: "MinerU",
+  "PDF Parsing": "PDF 解析",
   // Memory card (memoryPanel.ts) and the chat note (memoryChangeNote.ts)
   Memory: "记忆",
   "Read by the agent at the start of every chat": "每次对话开始时由 Agent 读取",
@@ -624,9 +623,9 @@ const zhCN: Record<string, string> = {
   "in no area": "未归入研究方向",
   "Memory updated": "记忆已更新",
   Undone: "已撤销",
-  "Changed again since; restore it from Settings › Customization › Memory › History.":
-    "此后又有更改；请在 设置 › 自定义 › 记忆 › 历史记录 中恢复。",
-  // Customization tab cards
+  "Changed again since; restore it from Settings › General › Memory › History.":
+    "此后又有更改；请在 设置 › 通用 › 记忆 › 历史记录 中恢复。",
+  // General tab cards
   Display: "显示",
   "Language, where the chat sits, and how text looks":
     "语言、聊天所在位置以及文字外观",
@@ -2170,10 +2169,6 @@ const zhCN: Record<string, string> = {
     "始终只留在本机：程序路径和本地服务、权限模式、登录信息（Codex、Claude Code、Copilot、网页聊天）、缓存和搜索索引。",
   'Turn on to keep chats, skills, memory and settings the same on every computer where you use Zotero. It adds one "LLM for Zotero sync" collection to My Library and changes nothing else.':
     "开启后，你使用 Zotero 的每台电脑上的对话、技能、记忆和设置都会保持一致。它会在“我的文库”中添加一个“LLM for Zotero sync”分类，不改动其他任何内容。",
-  "Turn on sync": "开启同步",
-  'This adds an "LLM for Zotero sync" collection to My Library with one file for this computer. Your other items are not touched.':
-    "这会在“我的文库”中添加一个“LLM for Zotero sync”分类，其中有一个属于本机的文件。你的其他条目不受影响。",
-  "Turn on": "开启",
   "This Zotero profile was copied from another computer, so it now syncs as a computer of its own":
     "此 Zotero 配置是从另一台电脑复制来的，因此现在作为一台独立的电脑同步",
   "This computer's sync data was moved to the Zotero trash, so sync is paused. Nothing has been deleted from your chats.":
@@ -2189,6 +2184,18 @@ const zhCN: Record<string, string> = {
   "Nothing on this computer was lost. Press Sync now to try again.":
     "本机没有丢失任何内容。请点击“立即同步”重试。",
   "Sync now": "立即同步",
+  "On, last sync failed": "已开启，上次同步失败",
+  "Last sync failed": "上次同步失败",
+  "Try again": "重试",
+  "{count} computers · this one is": "{count} 台电脑 · 本机为",
+  "Nothing on this computer was lost.": "本机没有丢失任何内容。",
+  "Full text and figures, saved next to each PDF.":
+    "全文和图片，保存在每个 PDF 旁。",
+  "Off: keys stay on this computer.": "关闭：密钥只保留在本机。",
+  "More: what stays on this computer, backups, MinerU files":
+    "更多：只留在本机的内容、备份、MinerU 文件",
+  "More: what stays on this computer": "更多：只留在本机的内容",
+  "not synced for {days} days": "已有 {days} 天未同步",
   "Restore a backup…": "恢复备份…",
   "Delete synced MinerU files…": "删除已同步的 MinerU 文件…",
   Computers: "电脑",

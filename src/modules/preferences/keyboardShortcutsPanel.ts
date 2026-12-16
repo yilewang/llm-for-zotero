@@ -17,7 +17,7 @@ import {
 } from "../keyboardShortcuts";
 
 /**
- * The body of the Keyboard shortcuts card on the Customization tab
+ * The body of the Keyboard shortcuts card on the General tab
  * (approved prototype): one row per shortcut with its label, where it
  * works, the key box and a Reset link when it differs from the default.
  * The card's head shows how many shortcuts differ from their defaults and

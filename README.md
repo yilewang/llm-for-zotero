@@ -567,7 +567,7 @@ the active context size.
 
 Existing users can keep the legacy direct backend configuration:
 
-- Open the **AI Providers** tab.
+- Open the **Models** tab.
 - Choose **Auth Mode** -> `Codex Auth (Legacy)`.
 - Keep API URL `https://chatgpt.com/backend-api/codex/responses`.
 - Keep your Codex model name, for example `gpt-5.5`.
@@ -828,7 +828,7 @@ restart the `mineru-api` process yourself.
 
 ### Managing MinerU caches
 
-The **MinerU** preferences tab includes a **Manage Files** panel for maintaining
+The **PDF Parsing** preferences tab includes a **Manage Files** panel for maintaining
 parsed PDF caches:
 
 - Browse cached and uncached PDFs by collection, tag, title, author, year, and
@@ -850,7 +850,7 @@ Advanced parsing filters can skip files before automatic or bulk parsing:
 If **Sync MinerU cache with Zotero file sync** is enabled, the plugin can create
 companion ZIP attachments containing `full.md`, `manifest.json`,
 `content_list.json`, and extracted assets. Existing local caches sync only when
-you request it from the MinerU tab, and synced packages can restore a missing
+you request it from the PDF Parsing tab, and synced packages can restore a missing
 local cache when needed.
 
 </details>

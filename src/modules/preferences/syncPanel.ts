@@ -1,6 +1,6 @@
 /**
  * The Sync tab of the preferences window, and the short Sync row on the
- * MinerU tab that points to it.
+ * PDF Parsing tab that points to it.
  *
  * One switch, "Sync across computers", covers everything: chats, skills,
  * memory and settings (the plugin's own sync file in My Library) and MinerU
@@ -9,10 +9,13 @@
  *
  *   - Zotero sync not set up: an explanation and a button to Zotero's sync
  *     settings; the switch cannot be turned on.
- *   - Off: what sync does and what to sync. Turning the switch on opens a
- *     short setup box; nothing changes until "Turn on" is pressed.
- *   - On: any problem or pause first, then what to sync, the computers, and
- *     Sync now / Restore a backup / Delete synced MinerU files.
+ *   - Off: what sync does and what to sync. Turning the switch on turns
+ *     sync on with the choices shown (prototype option A, 2026-12-14);
+ *     turning it off again is the undo.
+ *   - On: any problem or pause first, then the last sync in large type with
+ *     Sync now beside it, what to sync (switches), the computers, and a
+ *     folded "More" line holding what stays local, Restore a backup and
+ *     Delete synced MinerU files (prototype option 3, chosen 2026-12-13).
  *
  * The panel only shows and asks; the sync engine owns every action.
  */
@@ -157,8 +160,8 @@ function alertBox(doc: Document, tone: "warn" | "bad" | "plain"): HTMLElement {
   return node;
 }
 
-/** A checkbox line with an optional hint under its label. */
-function check(
+/** An on/off switch line with an optional hint under its label. */
+function toggle(
   doc: Document,
   label: string,
   checked: boolean,
@@ -166,15 +169,15 @@ function check(
   note?: string,
 ): HTMLElement {
   const row = el(doc, "label");
-  row.className = "llm-pref-check";
+  row.className = "llm-pref-toggle";
   const input = el(doc, "input");
   input.type = "checkbox";
+  input.className = "llm-pref-switch";
+  input.setAttribute("aria-label", label);
   input.checked = checked;
   input.addEventListener("change", () => onChange(input.checked));
-  const text = el(doc, "span", "display: flex; flex-direction: column;");
-  text.appendChild(el(doc, "span", "", label));
-  if (note) text.appendChild(hint(doc, note));
-  row.append(input, text);
+  row.append(el(doc, "span", "", label), input);
+  if (note) row.appendChild(hint(doc, note));
   return row;
 }
 
@@ -239,6 +242,23 @@ function describeStatus(status: SyncStatus): StatusView {
         colour: GREEN,
         on: true,
       };
+  }
+}
+
+/**
+ * The short line under the card's title. While sync runs, the body's large
+ * status line carries the detail, so the title only says on, off or why not.
+ */
+function describeHeadSummary(status: SyncStatus, view: StatusView): string {
+  switch (status.state) {
+    case "off":
+    case "not-ready":
+    case "paused":
+      return view.text;
+    case "problem":
+      return t("On, last sync failed");
+    default:
+      return t("On");
   }
 }
 
@@ -308,13 +328,13 @@ type PanelState = {
   win: Window;
   doc: Document;
   root: HTMLElement;
-  /** The switch was flipped on: show the setup box. */
-  settingUp: boolean;
-  /** Choices in the off state and the setup box, before "Turn on". */
+  /** Choices shown while sync is off, used when the switch turns it on. */
   pending: SyncChoices;
   busy: boolean;
-  /** One line under the footer: the result of the last action. */
+  /** One line under the status line: the result of the last action. */
   message: string;
+  /** The folded "More" line is open; kept across re-renders. */
+  moreOpen: boolean;
   cloneNotice: boolean;
   backups: SyncBackupInfo[] | null;
   /** The computer whose Remove asks for confirmation, inline in its list. */
@@ -337,7 +357,6 @@ function render(state: PanelState): void {
   const status = getSyncStatus();
   const view = describeStatus(status);
   if (status.state !== "off") {
-    state.settingUp = false;
     // While sync is on the stored choices are shown; once it is turned off,
     // the choices offered for turning it on again start from them.
     state.pending = initialChoices();
@@ -364,11 +383,8 @@ function render(state: PanelState): void {
     "grid-template-columns: 18px minmax(0, 1fr) auto;",
   );
   head.className = "llm-pref-row-head";
-  const icon = el(
-    doc,
-    "span",
-    `width: 14px; height: 14px; margin: 2px; border-radius: 50%; background: ${view.colour};`,
-  );
+  const icon = el(doc, "span");
+  icon.className = "llm-pref-row-icon llm-pref-row-icon--sync";
   const titles = el(doc, "div", "display: grid; gap: 1px; min-width: 0;");
   const name = el(doc, "span", "", t("Sync across computers"));
   name.className = "llm-pref-row-name";
@@ -376,7 +392,7 @@ function render(state: PanelState): void {
   sub.className = "llm-pref-row-sub";
   const dot = el(doc, "span", `background: ${view.colour};`);
   dot.className = "llm-pref-row-dot";
-  const summary = el(doc, "span", "", view.text);
+  const summary = el(doc, "span", "", describeHeadSummary(status, view));
   summary.className = "llm-pref-row-summary";
   sub.append(dot, summary);
   titles.append(name, sub);
@@ -390,23 +406,23 @@ function render(state: PanelState): void {
       ),
     );
   }
-  const toggle = el(doc, "input");
-  toggle.type = "checkbox";
-  toggle.className = "llm-pref-switch";
-  toggle.setAttribute("aria-label", t("Sync across computers"));
-  toggle.checked = view.on || state.settingUp;
-  toggle.disabled =
+  const syncSwitch = el(doc, "input");
+  syncSwitch.type = "checkbox";
+  syncSwitch.className = "llm-pref-switch";
+  syncSwitch.setAttribute("aria-label", t("Sync across computers"));
+  syncSwitch.checked = view.on;
+  syncSwitch.disabled =
     state.busy || (status.state === "not-ready" && !isSyncEnabled());
-  toggle.addEventListener("change", () => {
+  syncSwitch.addEventListener("change", () => {
     if (isSyncEnabled()) {
       turnSyncOff();
       state.message = "";
+      render(state);
     } else {
-      state.settingUp = toggle.checked;
+      turnOn(state);
     }
-    render(state);
   });
-  head.append(icon, titles, toggle);
+  head.append(icon, titles, syncSwitch);
   row.appendChild(head);
 
   const body = el(doc, "div");
@@ -417,8 +433,7 @@ function render(state: PanelState): void {
   if (status.state === "not-ready") {
     renderNotReady(state, body);
   } else if (status.state === "off") {
-    if (state.settingUp) renderSetup(state, body);
-    else renderOff(state, body);
+    renderOff(state, body);
   } else {
     renderOn(state, body, status);
   }
@@ -451,11 +466,7 @@ function renderNotReady(state: PanelState, body: HTMLElement): void {
   body.appendChild(more);
 }
 
-function whatToSync(
-  state: PanelState,
-  live: boolean,
-  compact = false,
-): HTMLElement {
+function whatToSync(state: PanelState, live: boolean): HTMLElement {
   const { doc } = state;
   const choices: SyncChoices = live
     ? {
@@ -467,6 +478,7 @@ function whatToSync(
   const set = (choice: keyof SyncChoices, value: boolean) => {
     if (!live) {
       state.pending[choice] = value;
+      if (choice === "apiKeys") render(state);
       return;
     }
     setSyncChoice(choice, value);
@@ -475,49 +487,35 @@ function whatToSync(
     }
     render(state);
   };
-  const box = compact
-    ? el(doc, "div", "display: contents;")
-    : section(doc, t("What to sync"));
+  const box = section(doc, t("What to sync"));
+  // The key warning only matters once keys are copied; before that, one line
+  // says where they stay.
+  const keysNote = choices.apiKeys
+    ? t(KEYS_NOTE)
+    : t("Off: keys stay on this computer.");
   box.append(
-    check(
+    toggle(
       doc,
       t("Chats, skills, memory and settings"),
       choices.data,
       (value) => set("data", value),
-      compact
-        ? undefined
-        : t(
-            "Includes chats about group-library papers. Only you can see them.",
-          ),
+      t("Includes chats about group-library papers. Only you can see them."),
     ),
-    check(
+    toggle(
       doc,
-      compact
-        ? t("MinerU parsed papers")
-        : t("MinerU parsed papers (full text and figures)"),
+      t("MinerU parsed papers"),
       choices.mineru,
       (value) => set("mineru", value),
-      compact
-        ? undefined
-        : t(
-            "Saved next to each PDF, so a paper parsed on one computer is ready on the others.",
-          ),
+      t("Full text and figures, saved next to each PDF."),
     ),
-    check(doc, t("API keys"), choices.apiKeys, (value) =>
-      set("apiKeys", value),
+    toggle(
+      doc,
+      t("API keys"),
+      choices.apiKeys,
+      (value) => set("apiKeys", value),
+      keysNote,
     ),
-    hint(doc, t(KEYS_NOTE)),
   );
-  if (!compact) {
-    box.appendChild(
-      hint(
-        doc,
-        t(
-          "Always stays on this computer: program paths and local servers, permission modes, sign-ins (Codex, Claude Code, Copilot, web chat), caches and the search index.",
-        ),
-      ),
-    );
-  }
   return box;
 }
 
@@ -532,53 +530,23 @@ function renderOff(state: PanelState, body: HTMLElement): void {
       ),
     ),
   );
-  body.append(intro, whatToSync(state, false));
+  body.append(intro, whatToSync(state, false), renderMore(state, false));
 }
 
-function renderSetup(state: PanelState, body: HTMLElement): void {
-  const { doc } = state;
-  const box = alertBox(doc, "plain");
-  box.append(
-    el(doc, "b", "", t("Turn on sync")),
-    el(
-      doc,
-      "span",
-      "",
-      t(
-        'This adds an "LLM for Zotero sync" collection to My Library with one file for this computer. Your other items are not touched.',
-      ),
-    ),
-    whatToSync(state, false, true),
-  );
-  const actions = line(doc);
-  actions.append(
-    button(
-      doc,
-      t("Turn on"),
-      () => {
-        const choices = { ...state.pending };
-        state.busy = true;
-        state.settingUp = false;
-        render(state);
-        void turnSyncOn(choices)
-          .catch((err) => appLogger.error("LLM sync: turning on failed", err))
-          .finally(() => {
-            state.busy = false;
-            render(state);
-          });
-        if (choices.mineru) {
-          prepareExistingMineruResults((text) => showMessage(state, text));
-        }
-      },
-      true,
-    ),
-    button(doc, t("Cancel"), () => {
-      state.settingUp = false;
+/** Turns sync on with the choices shown while it was off. */
+function turnOn(state: PanelState): void {
+  const choices = { ...state.pending };
+  state.busy = true;
+  render(state);
+  void turnSyncOn(choices)
+    .catch((err) => appLogger.error("LLM sync: turning on failed", err))
+    .finally(() => {
+      state.busy = false;
       render(state);
-    }),
-  );
-  box.appendChild(actions);
-  body.appendChild(box);
+    });
+  if (choices.mineru) {
+    prepareExistingMineruResults((text) => showMessage(state, text));
+  }
 }
 
 function renderOn(
@@ -681,34 +649,124 @@ function renderOn(
         doc,
         "span",
         "",
-        `${status.message || t("Sync did not finish.")} ${t("Nothing on this computer was lost. Press Sync now to try again.")}`,
+        `${status.message || t("Sync did not finish.")} ${t("Nothing on this computer was lost.")}`,
       ),
     );
     body.appendChild(box);
   }
 
+  const computers = getSyncComputers();
+  body.appendChild(renderStatusLine(state, status, computers));
   body.appendChild(whatToSync(state, true));
-  body.appendChild(renderComputers(state, getSyncComputers()));
+  body.appendChild(renderComputers(state, computers));
+  body.appendChild(renderMore(state, true));
+}
 
-  const foot = section(doc);
-  const actions = line(doc);
-  const syncButton = button(doc, t("Sync now"), () =>
-    runAction(state, () => syncNowWithZotero()),
+/**
+ * The answer to "is it working?": the last sync in large type, the button
+ * that runs one beside it, and which computer this is.
+ */
+function renderStatusLine(
+  state: PanelState,
+  status: SyncStatus,
+  computers: SyncComputer[],
+): HTMLElement {
+  const { doc } = state;
+  const failed = status.state === "problem";
+  const view = describeStatus(status);
+  const box = section(doc);
+  const grid = el(
+    doc,
+    "div",
+    "display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center;",
+  );
+  const big = el(
+    doc,
+    "span",
+    `font-size: 15px; font-weight: 600; color: ${failed ? RED : "FieldText"};`,
+    failed ? t("Last sync failed") : view.text,
+  );
+  const syncButton = button(
+    doc,
+    failed ? t("Try again") : t("Sync now"),
+    () => runAction(state, () => syncNowWithZotero()),
+    failed,
   );
   syncButton.disabled = state.busy || status.state === "paused";
-  actions.append(
-    syncButton,
-    link(doc, t("Restore a backup…"), () => void toggleBackups(state)),
-    link(
+  grid.append(big, syncButton);
+  const self = computers.find((computer) => computer.self);
+  if (self) {
+    const where = hint(doc, "");
+    where.append(
+      `${t("{count} computers · this one is").replace("{count}", String(computers.length))} `,
+      el(doc, "b", "", self.name),
+    );
+    grid.appendChild(where);
+  }
+  box.appendChild(grid);
+  if (state.message) box.appendChild(hint(doc, state.message));
+  return box;
+}
+
+/**
+ * Rarely needed things, folded: what never leaves this computer and, while
+ * sync is on, backups and deleting the synced MinerU files.
+ */
+function renderMore(state: PanelState, on: boolean): HTMLElement {
+  const { doc } = state;
+  const box = section(doc);
+  const details = el(doc, "details") as HTMLDetailsElement;
+  details.open = state.moreOpen;
+  details.addEventListener("toggle", () => {
+    state.moreOpen = details.open;
+  });
+  const summary = el(
+    doc,
+    "summary",
+    "cursor: pointer;",
+    on
+      ? t("More: what stays on this computer, backups, MinerU files")
+      : t("More: what stays on this computer"),
+  );
+  summary.className = "llm-pref-hint";
+  const inner = el(doc, "div", "margin-top: 8px;");
+  inner.className = "llm-pref-section";
+  inner.appendChild(
+    hint(
+      doc,
+      t(
+        "Always stays on this computer: program paths and local servers, permission modes, sign-ins (Codex, Claude Code, Copilot, web chat), caches and the search index.",
+      ),
+    ),
+  );
+  if (on) {
+    const actions = line(doc);
+    const remove = button(
       doc,
       t("Delete synced MinerU files…"),
       () => void deleteMineruFiles(state),
-    ),
-  );
-  foot.appendChild(actions);
-  if (state.backups) foot.appendChild(renderBackups(state, state.backups));
-  if (state.message) foot.appendChild(hint(doc, state.message));
-  body.appendChild(foot);
+    );
+    remove.style.color = RED;
+    actions.append(
+      button(doc, t("Restore a backup…"), () => void toggleBackups(state)),
+      remove,
+    );
+    inner.appendChild(actions);
+    if (state.backups) inner.appendChild(renderBackups(state, state.backups));
+  }
+  details.append(summary, inner);
+  box.appendChild(details);
+  return box;
+}
+
+/** Another computer silent for longer than this is shown as stale. */
+const STALE_COMPUTER_DAYS = 7;
+
+/** Whole days since another computer last wrote, once it counts as stale. */
+function staleDays(computer: SyncComputer, now = Date.now()): number {
+  if (computer.self || computer.problem || !computer.writtenAt) return 0;
+  const days = Math.floor((now - computer.writtenAt) / 86400000);
+  return days > STALE_COMPUTER_DAYS ? days : 0;
 }
 
 /** "last synced 3 minutes ago", or why the computer's file can't be read. */
@@ -717,6 +775,9 @@ function describeComputer(computer: SyncComputer): string {
   if (computer.self) {
     return computer.sizeBytes ? formatSize(computer.sizeBytes) : "";
   }
+  const stale = staleDays(computer);
+  if (stale)
+    return t("not synced for {days} days").replace("{days}", String(stale));
   return computer.writtenAt
     ? `${t("last synced")} ${formatSyncAgo(computer.writtenAt)}`
     : "";
@@ -737,34 +798,38 @@ function renderComputers(
     const entry = el(
       doc,
       "div",
-      "display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12px; color: FieldText;",
+      "display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; font-size: 12px; color: FieldText;",
     );
-    const label = el(doc, "span", "flex: none;");
+    const icon = el(doc, "span", "width: 14px; height: 14px;");
+    icon.className = "llm-pref-row-icon llm-pref-row-icon--display";
+    const label = el(doc, "span", "min-width: 0;", computer.name);
     if (computer.self) {
-      label.append(`${t("This computer")}: `, el(doc, "b", "", computer.name));
-    } else {
-      label.textContent = computer.name;
+      label.append(" ", hint(doc, `(${t("this computer")})`));
     }
-    const right = el(doc, "span", "display: flex; gap: 10px; min-width: 0;");
+    const noteColour = computer.problem
+      ? RED
+      : staleDays(computer)
+        ? AMBER
+        : "var(--fill-secondary, #888)";
     const note = el(
       doc,
       "span",
-      `color: ${computer.problem ? RED : "var(--fill-secondary, #888)"}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;`,
+      `font-size: 11px; color: ${noteColour}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;`,
       describeComputer(computer),
     );
     if (computer.problem) note.title = computer.problem;
-    right.appendChild(note);
-    if (!computer.self) {
+    entry.append(icon, label, note);
+    if (computer.self) {
+      entry.appendChild(el(doc, "span"));
+    } else {
       const remove = link(doc, t("Remove"), () => {
         state.removing = computer;
         render(state);
       });
       remove.style.fontSize = "11px";
-      remove.style.flex = "none";
       remove.setAttribute("aria-label", `${t("Remove")} ${computer.name}`);
-      right.appendChild(remove);
+      entry.appendChild(remove);
     }
-    entry.append(label, right);
     list.appendChild(entry);
     if (state.removing?.id === computer.id) {
       list.appendChild(renderRemoveConfirm(state, computer));
@@ -967,10 +1032,10 @@ export function registerSyncPreferencePanel(win: Window): void {
     win,
     doc,
     root,
-    settingUp: false,
     pending: initialChoices(),
     busy: false,
     message: "",
+    moreOpen: false,
     cloneNotice: takeCloneNotice(),
     backups: null,
     removing: null,
@@ -997,7 +1062,7 @@ export function registerSyncPreferencePanel(win: Window): void {
   });
 }
 
-/** The Sync row on the MinerU tab: whether MinerU results sync, and a link. */
+/** The Sync row on the PDF Parsing tab: whether MinerU results sync, and a link. */
 export function registerMineruSyncPointer(win: Window): void {
   const doc = win.document;
   const dot = doc.getElementById(`${config.addonRef}-mineru-sync-dot`);
