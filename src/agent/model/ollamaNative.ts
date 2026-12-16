@@ -291,10 +291,7 @@ export class OllamaNativeAgentAdapter implements AgentModelAdapter {
                   request.advanced?.temperature,
                 ),
               }),
-          numPredict: resolveOllamaNumPredict(
-            outputPolicy,
-            request.model || "",
-          ),
+          numPredict: resolveOllamaNumPredict(outputPolicy),
           numCtx,
           tools,
           reasoningExtra: reasoningPayload.extra,

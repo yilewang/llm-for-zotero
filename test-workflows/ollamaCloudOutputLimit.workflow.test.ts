@@ -5,11 +5,11 @@ import {
 } from "../src/utils/llmClient";
 
 /**
- * Ollama's cloud models ("gemma4:31b-cloud", "<name>:cloud") are served
- * through the local daemon but reject num_predict: -1 with
- * "400 max_tokens must be positive, got: -1". Local models accept it.
+ * Ollama's cloud models reject num_predict: -1 with
+ * "400 max_tokens must be positive, got: -1". -1 is already Ollama's default,
+ * so no model needs it in the request.
  */
-describe("workflow: Ollama cloud models get no negative output limit", function () {
+describe("workflow: Ollama requests carry num_predict only for a set limit", function () {
   function options(model: string, tokens?: number) {
     return buildOllamaChatPayload({
       model,
@@ -19,23 +19,24 @@ describe("workflow: Ollama cloud models get no negative output limit", function 
         tokens
           ? { mode: "numeric", tokens, source: "custom" }
           : { mode: "unlimited", source: "auto_provider" },
-        model,
       ),
       numCtx: 8192,
     }).options;
   }
 
-  it("omits num_predict for cloud models with no user limit", function () {
-    for (const model of ["gemma4:31b-cloud", "glm-4.6:cloud"]) {
+  it("omits num_predict for every model with no user limit", function () {
+    for (const model of ["gemma4:31b-cloud", "gemma4:31b", "qwen3:8b"]) {
       assert.deepEqual(options(model), { num_ctx: 8192 }, model);
     }
   });
 
-  it("keeps -1 for local models and a limit the user set", function () {
-    assert.deepEqual(options("qwen3:8b"), { num_predict: -1, num_ctx: 8192 });
-    assert.deepEqual(options("gemma4:31b-cloud", 512), {
-      num_predict: 512,
-      num_ctx: 8192,
-    });
+  it("sends a limit the user set unchanged", function () {
+    for (const model of ["gemma4:31b-cloud", "qwen3:8b"]) {
+      assert.deepEqual(
+        options(model, 512),
+        { num_predict: 512, num_ctx: 8192 },
+        model,
+      );
+    }
   });
 });
