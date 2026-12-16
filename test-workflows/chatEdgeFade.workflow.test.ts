@@ -362,10 +362,12 @@ describe("workflow: soft fade at the chat edges", function () {
         box.contains(hit),
         `standalone ${theme}: ${hit?.className}`,
       );
-      // The chat runs up under the lower 5 px of the title row.
+      // The title row is as tall as the title; the chat starts after the
+      // row's bottom margin, under the rule.
       assert.closeTo(
         boxTop,
-        title.getBoundingClientRect().bottom - 5,
+        title.getBoundingClientRect().bottom +
+          parseFloat(win.getComputedStyle(title).marginBottom),
         1,
         `standalone ${theme}: the chat starts under the title row`,
       );

@@ -124,11 +124,21 @@ describe("workflow: standalone Task progress alignment", function () {
         ).getBoundingClientRect();
         const mid = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
 
+        // The title sits right under the switch's row, a little above New
+        // chat, so the space around it is even.
+        const switchRow = doc
+          .querySelector(".llm-standalone-tab-row")!
+          .getBoundingClientRect();
         assert.closeTo(
+          title.top,
+          switchRow.bottom,
+          0.5,
+          "the title row starts under the switch's row",
+        );
+        assert.isBelow(
           mid(title),
           mid(newChat),
-          0.5,
-          "the title row is centred on New chat",
+          "the title sits a little above New chat",
         );
         assert.closeTo(
           mid(row),
@@ -302,11 +312,23 @@ describe("workflow: standalone Task progress alignment", function () {
         0.5,
         "|← is centred on the chat's title",
       );
+      // The chat's title row is as tall as the title; its rule sits 5px
+      // above the chat, where a full row would end.
+      const titleRowEnd =
+        title.bottom +
+        parseFloat(
+          doc.defaultView!.getComputedStyle(
+            doc.querySelector(
+              ".llm-standalone-content-wrapper > .llm-standalone-content-title",
+            )!,
+          ).marginBottom,
+        ) +
+        5;
       assert.closeTo(
         question.top,
-        title.bottom,
+        titleRowEnd,
         0.5,
-        "the first question starts where the chat's title row ends",
+        "the first question starts where a full title row would end",
       );
     });
   });

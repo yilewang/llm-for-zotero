@@ -1746,18 +1746,24 @@ function openChatWindowInstance(
       // actions at the right.
       let followerKindRow: HTMLDivElement | null = null;
       let followerActions: HTMLDivElement | null = null;
-      // The main window's second row: the chat's title.
+      // The main window's second row: the chat's title, a button that opens
+      // the chat's menu (the follower's More menu, plus Rename).
       let contentTitleBar: HTMLDivElement | null = null;
+      let titleTrigger: HTMLSpanElement | null = null;
       if (linkedToReader) {
-        contentTitleBarSpacer.append(
-          iconPin,
-          iconTaskProgress,
-          iconExport,
-          moreButton,
-        );
+        contentTitleBarSpacer.append(iconPin, iconTaskProgress, iconExport);
         contentTitleBar = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
         contentTitleBar.className = "llm-standalone-content-title";
-        contentTitleBar.append(titleIcon, contentTitleText);
+        // A span, not a button: the title inside it is also the drag source
+        // that tears the chat off, and a button never starts a drag.
+        titleTrigger = doc.createElementNS(HTML_NS, "span") as HTMLSpanElement;
+        titleTrigger.className = "llm-standalone-title-trigger";
+        titleTrigger.tabIndex = 0;
+        titleTrigger.setAttribute("role", "button");
+        titleTrigger.setAttribute("aria-haspopup", "menu");
+        titleTrigger.setAttribute("aria-expanded", "false");
+        titleTrigger.append(titleIcon, contentTitleText);
+        contentTitleBar.append(titleTrigger);
         // The chat's actions share the top row's right end with the side
         // panel toggle (added below, once the side panel exists).
         tabRowTrailing.append(contentTitleBarSpacer);
@@ -1808,6 +1814,10 @@ function openChatWindowInstance(
         followerKindRow.append(followerKindLine, followerActions);
         tabRowLeading.append(titleLine);
       }
+
+      // The chat's menu opens from the title in the main window and from
+      // More in a follower.
+      const headerMenuAnchor: HTMLElement = titleTrigger || moreButton;
 
       const contentArea = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
       contentArea.className = "llm-standalone-content";
@@ -2778,10 +2788,9 @@ function openChatWindowInstance(
       // meanwhile), and its kind line names the paper or the library.
       let followerTitleSeq = 0;
       let followerKindPaperID = 0;
-      // Shows the chat's own paper in the main window's library tab, not the
-      // paper the reader has open.
-      const showFollowerPaperInLibrary = async () => {
-        const itemID = followerKindPaperID;
+      // Shows a chat's own paper (a follower's, or the paper chat on screen)
+      // in the main window's library tab.
+      const showPaperInLibrary = async (itemID: number) => {
         if (itemID <= 0 || cancelled || newWin.closed) return;
         try {
           const mainTabs = (Zotero.getMainWindow() as any)?.Zotero_Tabs;
@@ -2796,13 +2805,13 @@ function openChatWindowInstance(
             mainTabs.select("zotero-pane");
           }
         } catch (err) {
-          appLogger.warn("LLM: follower show in library failed", err);
+          appLogger.warn("LLM: show paper in library failed", err);
         }
       };
       followerKindLine?.addEventListener("click", (event: Event) => {
         const target = event.target as Element | null;
         if (!target?.closest?.(".llm-follower-kind-link")) return;
-        void showFollowerPaperInLibrary();
+        void showPaperInLibrary(followerKindPaperID);
       });
       const followerChatTitles = new Map<number, string>();
       const syncFollowerTitle = () => {
@@ -2899,10 +2908,9 @@ function openChatWindowInstance(
           }
           titleIcon.dataset.kind =
             standaloneMode === "paper" ? "paper" : "library";
-          titleIcon.hidden = !title;
           contentTitleText.textContent = title;
           contentTitleText.title = title;
-          contentTitleText.hidden = !title;
+          if (titleTrigger) titleTrigger.hidden = !title;
         }
         syncTitleTearOff();
         syncPinButton();
@@ -5001,7 +5009,7 @@ function openChatWindowInstance(
           if (
             !exportPopup.contains(target) &&
             !iconExport.contains(target) &&
-            !moreButton.contains(target)
+            !headerMenuAnchor.contains(target)
           ) {
             exportPopup.style.display = "none";
           }
@@ -5862,15 +5870,21 @@ function openChatWindowInstance(
         ) as HTMLElement | null;
         if (btn) btn.click();
       });
-      // The export popup opens under `anchor`, flush with its right edge.
+      // The export popup opens under `anchor`, flush with its right edge, or
+      // with its left edge under the title.
       const openExportPopup = (anchor: HTMLElement) => {
         const iconRect = anchor.getBoundingClientRect();
         exportPopup.style.position = "fixed";
-        exportPopup.style.left = "auto";
-        exportPopup.style.right = `${Math.max(
-          8,
-          Math.round(newWin.innerWidth - iconRect.right),
-        )}px`;
+        if (anchor === titleTrigger) {
+          exportPopup.style.left = `${Math.round(iconRect.left)}px`;
+          exportPopup.style.right = "auto";
+        } else {
+          exportPopup.style.left = "auto";
+          exportPopup.style.right = `${Math.max(
+            8,
+            Math.round(newWin.innerWidth - iconRect.right),
+          )}px`;
+        }
         exportPopup.style.top = `${Math.round(iconRect.bottom + 4)}px`;
         exportPopup.style.display = "flex";
       };
@@ -5898,12 +5912,30 @@ function openChatWindowInstance(
       });
       bindStandaloneHeaderMenu({
         root,
-        button: moreButton,
+        button: headerMenuAnchor,
         leader: linkedToReader,
         pin: iconPin,
         progress: iconTaskProgress,
         exportButton: iconExport,
-        chatTitle: contentTitleText,
+        // The main window's title names the chat on screen: a library chat
+        // renames, a paper chat shows its paper in the library. A follower
+        // keeps its own kind line for that.
+        rename: () => {
+          if (!linkedToReader) return null;
+          const entry =
+            standaloneMode === "open"
+              ? standaloneSidebarEntriesByKey.get(activeConversationKey)
+              : undefined;
+          return entry ? () => void renameStandaloneHistoryEntry(entry) : null;
+        },
+        showInLibrary: () => {
+          if (!linkedToReader) return null;
+          const paperID =
+            standaloneMode === "paper"
+              ? Number(currentBasePaperItem?.id || 0)
+              : 0;
+          return paperID > 0 ? () => void showPaperInLibrary(paperID) : null;
+        },
         canOpenWindow: () => Boolean(tearOffIdentityForTitle()),
         openWindow: () => {
           const identity = tearOffIdentityForTitle();
@@ -5912,7 +5944,7 @@ function openChatWindowInstance(
         closeExport: () => {
           exportPopup.style.display = "none";
         },
-        exportChat: () => openExportPopup(moreButton),
+        exportChat: () => openExportPopup(headerMenuAnchor),
         deleteLabel: () =>
           isInWebChatMode
             ? t("Exit webchat and return to previous model")

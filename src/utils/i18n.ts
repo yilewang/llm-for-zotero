@@ -2020,6 +2020,7 @@ const zhCN: Record<string, string> = {
   "Cannot preview {files}": "无法预览 {files}",
   "Show in folder": "在文件夹中显示",
   "More actions": "更多操作",
+  "Chat options": "对话选项",
   "Web page": "网页",
   "Markdown note": "Markdown 笔记",
   Picture: "图片",
