@@ -3248,6 +3248,18 @@
   color: #fff;
 }
 
+/* An optional beta: a soft chip, so it does not read as an update due. */
+.llm-standalone-update-btn[data-state="beta"] {
+  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+.llm-standalone-update-btn[data-state="beta"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 24%, transparent);
+  color: var(--color-accent);
+}
+
 .llm-standalone-update-btn[data-state="updating"] {
   width: 24px;
   padding: 0;
@@ -3467,6 +3479,57 @@
   padding: 18px 0 22px;
 }
 
+/* "Get beta versions" under the release list. */
+.llm-standalone-release-notes-footer {
+  flex: none;
+  padding: 10px 16px;
+  border-top: 1px solid var(--stroke-secondary);
+  background: color-mix(in srgb, var(--fill-primary) 3%, transparent);
+}
+
+.llm-standalone-beta-row {
+  appearance: none;
+  -moz-appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fill-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.llm-standalone-beta-row:hover {
+  background: var(--fill-quinary);
+}
+
+.llm-standalone-beta-row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.llm-standalone-beta-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.llm-standalone-beta-name {
+  font-size: var(--llm-fs-13, 13px);
+  font-weight: 600;
+}
+
+.llm-standalone-beta-description {
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-12, 12px);
+}
+
 .llm-standalone-release-notes-release + .llm-standalone-release-notes-release {
   border-top: 1px solid var(--stroke-secondary);
 }
@@ -3644,6 +3707,12 @@
 
 .llm-standalone-update-link:hover {
   text-decoration: underline;
+}
+
+.llm-standalone-update-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
 }
 
 .llm-standalone-update-actions {
@@ -18449,7 +18518,8 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--accent-orange, #b25000);
 }
 
-.llm-reasoning-toggle-switch {
+.llm-reasoning-toggle-switch,
+.llm-standalone-beta-switch {
   position: relative;
   flex: 0 0 auto;
   width: 26px;
@@ -18458,7 +18528,8 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-reasoning-toggle-switch::after {
+.llm-reasoning-toggle-switch::after,
+.llm-standalone-beta-switch::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -18469,11 +18540,13 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: #fff;
 }
 
-.llm-reasoning-toggle-switch-on {
+.llm-reasoning-toggle-switch-on,
+.llm-standalone-beta-switch-on {
   background: var(--color-accent, #3584e4);
 }
 
-.llm-reasoning-toggle-switch-on::after {
+.llm-reasoning-toggle-switch-on::after,
+.llm-standalone-beta-switch-on::after {
   left: 13px;
 }
 

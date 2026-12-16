@@ -1550,6 +1550,7 @@ function openChatWindowInstance(
       // windows close on an update.
       if (linkedToReader) {
         const lastSeenKey = `${config.prefsPrefix}.lastSeenVersion`;
+        const betaUpdatesKey = `${config.prefsPrefix}.betaUpdates`;
         const updateController = createPluginUpdateController({
           getDeps: getPluginUpdateDeps,
           readLastSeen: () => {
@@ -1557,6 +1558,12 @@ function openChatWindowInstance(
             return typeof value === "string" ? value : "";
           },
           writeLastSeen: (value) => Zotero.Prefs.set(lastSeenKey, value, true),
+          readBetaEnabled: () => {
+            const value = Zotero.Prefs.get(betaUpdatesKey, true);
+            return value === "on" ? true : value === "off" ? false : null;
+          },
+          writeBetaEnabled: (enabled) =>
+            Zotero.Prefs.set(betaUpdatesKey, enabled ? "on" : "off", true),
           isReplyInFlight: isAnyRequestPending,
           setInterval: (fn, ms) => newWin.setInterval(fn, ms),
           clearInterval: (handle) => newWin.clearInterval(handle as number),

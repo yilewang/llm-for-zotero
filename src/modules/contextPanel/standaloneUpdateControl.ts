@@ -1,9 +1,11 @@
 import { HTML_NS } from "../../utils/domHelpers";
 import { isChineseLocale } from "../../utils/i18n";
-import type {
-  PluginUpdateController,
-  PluginUpdateState,
-  ReleaseNotes,
+import {
+  pluginRepoSlug,
+  releasePageUrl,
+  type PluginUpdateController,
+  type PluginUpdateState,
+  type ReleaseNotes,
 } from "../pluginUpdate";
 import { tidyReleaseNotesMarkdown } from "../releaseNotesFormat";
 import { renderRenderedMarkdownInto } from "./renderedMarkdown";
@@ -112,9 +114,12 @@ export function createStandaloneUpdateControl(args: {
   let popoverKind: PopoverKind | null = null;
   let renderedKey = "";
   let notesToken = 0;
+  /** Set while "What's new" is open, to keep its beta switch current. */
+  let syncBetaSwitch: ((on: boolean) => void) | null = null;
 
   const closePopover = () => {
     notesToken++;
+    syncBetaSwitch = null;
     const hadNotes = popoverKind === "notes";
     popover?.remove();
     popover = null;
@@ -125,6 +130,7 @@ export function createStandaloneUpdateControl(args: {
 
   const render = (state: PluginUpdateState) => {
     const next = state.nextVersion || "";
+    syncBetaSwitch?.(state.betaEnabled);
     const key = `${state.kind}|${state.runningVersion}|${next}|${state.installFailed}`;
     if (key === renderedKey) return;
     renderedKey = key;
@@ -137,6 +143,14 @@ export function createStandaloneUpdateControl(args: {
       title = state.installFailed
         ? translate("Update failed. Try again.")
         : fill(translate("Update to v{version}"), next);
+    } else if (state.kind === "beta") {
+      button.append(
+        downloadIcon(doc),
+        el(doc, "span", "llm-standalone-update-beta-label", translate("Beta")),
+      );
+      title = state.installFailed
+        ? translate("Update failed. Try again.")
+        : fill(translate("Try beta v{version}"), next);
     } else if (state.kind === "updating") {
       button.append(el(doc, "span", "llm-standalone-update-spinner"));
       title = fill(translate("Updating to v{version}…"), next);
@@ -175,7 +189,9 @@ export function createStandaloneUpdateControl(args: {
     button.setAttribute("aria-label", title);
     // A popover for a state that no longer exists would mislead.
     if (
-      (popoverKind === "confirm" && state.kind !== "available") ||
+      (popoverKind === "confirm" &&
+        state.kind !== "available" &&
+        state.kind !== "beta") ||
       (popoverKind === "notes" && state.kind === "updating")
     ) {
       closePopover();
@@ -254,7 +270,43 @@ export function createStandaloneUpdateControl(args: {
     more.type = "button";
     more.hidden = true;
     scroller.append(list, status, more);
-    panel.append(header, scroller);
+
+    // "Get beta versions": the pill then offers each new beta.
+    const betaRow = el(doc, "button", "llm-standalone-beta-row");
+    betaRow.type = "button";
+    betaRow.setAttribute("role", "switch");
+    betaRow.dataset.releaseNotesAction = "beta";
+    const betaText = el(doc, "span", "llm-standalone-beta-text");
+    betaText.append(
+      el(
+        doc,
+        "span",
+        "llm-standalone-beta-name",
+        translate("Get beta versions"),
+      ),
+      el(
+        doc,
+        "span",
+        "llm-standalone-beta-description",
+        translate("Try new features early. Betas may have bugs."),
+      ),
+    );
+    const betaTrack = el(doc, "span", "llm-standalone-beta-switch");
+    betaTrack.setAttribute("aria-hidden", "true");
+    betaRow.append(betaText, betaTrack);
+    const footer = el(doc, "div", "llm-standalone-release-notes-footer");
+    footer.append(betaRow);
+    syncBetaSwitch = (on: boolean) => {
+      betaRow.setAttribute("aria-checked", on ? "true" : "false");
+      betaTrack.classList.toggle("llm-standalone-beta-switch-on", on);
+    };
+    syncBetaSwitch(controller.getState().betaEnabled);
+    betaRow.addEventListener("click", () => {
+      controller.setBetaEnabled(!controller.getState().betaEnabled);
+      syncBetaSwitch?.(controller.getState().betaEnabled);
+    });
+
+    panel.append(header, scroller, footer);
 
     closeButton.addEventListener("click", closePopover);
     scrim.addEventListener("mousedown", (event: Event) => {
@@ -386,22 +438,73 @@ export function createStandaloneUpdateControl(args: {
 
   const openConfirm = (state: PluginUpdateState) => {
     const card = openPopover("confirm");
+    const next = state.nextVersion || "";
+    const beta = state.kind === "beta";
     card.append(
       el(
         doc,
         "div",
         "llm-standalone-update-card-title",
-        fill(translate("Update to v{version}?"), state.nextVersion || ""),
+        fill(
+          translate(beta ? "Try beta v{version}?" : "Update to v{version}?"),
+          next,
+        ),
       ),
       el(
         doc,
         "div",
         "llm-standalone-update-text",
         translate(
-          "The plugin reloads. This window closes and opens again on the same chat.",
+          beta
+            ? "Betas get new features first and may have bugs. The plugin reloads and this window opens again on the same chat."
+            : "The plugin reloads. This window closes and opens again on the same chat.",
         ),
       ),
     );
+    if (beta) {
+      card.append(
+        el(
+          doc,
+          "div",
+          "llm-standalone-update-muted",
+          translate(
+            "You stay on betas until you turn them off. Then you go back to stable when the next stable version comes out.",
+          ),
+        ),
+      );
+      const linkRow = el(doc, "div", "llm-standalone-update-link-row");
+      const slug = pluginRepoSlug();
+      if (slug) {
+        const notesLink = el(
+          doc,
+          "button",
+          "llm-standalone-update-link",
+          `${translate("What's in this beta")} ↗`,
+        );
+        notesLink.type = "button";
+        notesLink.dataset.updateAction = "beta-notes";
+        notesLink.addEventListener("click", () =>
+          openUrl(releasePageUrl(slug, next)),
+        );
+        linkRow.append(notesLink);
+      }
+      // While a beta is offered the pill opens this card, not "What's new",
+      // so the switch must be reachable from here too.
+      const offLink = el(
+        doc,
+        "button",
+        "llm-standalone-update-link",
+        translate("Turn off betas"),
+      );
+      offLink.type = "button";
+      offLink.dataset.updateAction = "beta-off";
+      offLink.addEventListener("click", () => {
+        closePopover();
+        controller.setBetaEnabled(false);
+      });
+      linkRow.append(offLink);
+      card.append(linkRow);
+    }
     if (controller.isReplyInFlight()) {
       card.append(
         el(
@@ -426,7 +529,7 @@ export function createStandaloneUpdateControl(args: {
       doc,
       "button",
       "llm-standalone-update-primary",
-      translate("Update"),
+      translate(beta ? "Install beta" : "Update"),
     );
     confirm.type = "button";
     confirm.dataset.updateAction = "confirm";
@@ -449,7 +552,7 @@ export function createStandaloneUpdateControl(args: {
       closePopover();
       return;
     }
-    if (state.kind === "available") {
+    if (state.kind === "available" || state.kind === "beta") {
       openConfirm(state);
       return;
     }

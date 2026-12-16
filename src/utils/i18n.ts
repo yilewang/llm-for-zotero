@@ -1629,6 +1629,19 @@ const zhCN: Record<string, string> = {
   "Could not load the release notes. Check your connection, or open them on GitHub.":
     "无法加载更新说明。请检查网络连接，或在 GitHub 上打开。",
   "Update to v{version}?": "更新到 v{version}？",
+  Beta: "测试版",
+  "Try beta v{version}": "试用测试版 v{version}",
+  "Try beta v{version}?": "试用测试版 v{version}？",
+  "Betas get new features first and may have bugs. The plugin reloads and this window opens again on the same chat.":
+    "测试版会先获得新功能，但可能有问题。插件会重新加载，此窗口将在同一对话上重新打开。",
+  "You stay on betas until you turn them off. Then you go back to stable when the next stable version comes out.":
+    "在关闭测试版之前，你会一直收到测试版。关闭后，下一个正式版发布时会回到正式版。",
+  "What's in this beta": "此测试版的内容",
+  "Install beta": "安装测试版",
+  "Turn off betas": "关闭测试版",
+  "Get beta versions": "获取测试版",
+  "Try new features early. Betas may have bugs.":
+    "抢先试用新功能。测试版可能有问题。",
   "The plugin reloads. This window closes and opens again on the same chat.":
     "插件会重新加载。此窗口将关闭，并在同一对话上重新打开。",
   "The reply being written now will stop.": "正在生成的回复将会中止。",

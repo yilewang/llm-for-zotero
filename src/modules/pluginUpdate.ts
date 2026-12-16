@@ -7,7 +7,12 @@ import packageJson from "../../package.json";
  * (see pluginUpdateAdapters.ts), so this file runs anywhere.
  */
 
-export type PluginUpdateKind = "current" | "available" | "updating" | "updated";
+export type PluginUpdateKind =
+  | "current"
+  | "available"
+  | "beta"
+  | "updating"
+  | "updated";
 
 export type PluginUpdateState = {
   kind: PluginUpdateKind;
@@ -16,9 +21,16 @@ export type PluginUpdateState = {
   nextVersion: string | null;
   /** True when the last install attempt failed and the user can retry. */
   installFailed: boolean;
+  /** The user asked to be offered beta versions. */
+  betaEnabled: boolean;
 };
 
-export type AvailableUpdate = { version: string; handle?: unknown };
+export type AvailableUpdate = {
+  version: string;
+  /** Offered from the beta list, not by Zotero's own update check. */
+  beta?: boolean;
+  handle?: unknown;
+};
 
 export type ReleaseNotes = {
   version: string;
@@ -32,6 +44,12 @@ export type ReleaseNotes = {
 export type PluginUpdateDeps = {
   /** Resolves null when no update exists. Rejects on any error. */
   checkForUpdate: () => Promise<AvailableUpdate | null>;
+  /**
+   * The newest version in the beta list that is newer than
+   * `runningVersion` and runs on this Zotero; null when there is none.
+   * Rejects on any error.
+   */
+  checkForBeta: (runningVersion: string) => Promise<AvailableUpdate | null>;
   /**
    * Starts the install. `onFailed` runs when the download or install fails,
    * reported by listeners only (never by the install promise).
@@ -52,6 +70,7 @@ export type DecideStateInput = {
   runningVersion: string;
   lastSeenVersion: string;
   availableVersion: string | null;
+  availableIsBeta?: boolean;
   updating: boolean;
 };
 
@@ -64,7 +83,7 @@ export function decidePluginUpdateKind(
 ): PluginUpdateKind {
   if (input.updating) return "updating";
   if (input.availableVersion && input.availableVersion !== input.runningVersion)
-    return "available";
+    return input.availableIsBeta ? "beta" : "available";
   if (input.lastSeenVersion && input.lastSeenVersion !== input.runningVersion)
     return "updated";
   return "current";
@@ -87,6 +106,14 @@ export function releaseListApiUrl(
   perPage: number,
 ): string {
   return `https://api.github.com/repos/${slug.owner}/${slug.repo}/releases?per_page=${perPage}&page=${page}`;
+}
+
+/**
+ * The update list the release tool writes for every release, betas
+ * included; stable builds read the other list, update.json.
+ */
+export function betaUpdateListUrl(slug: RepoSlug): string {
+  return `https://github.com/${slug.owner}/${slug.repo}/releases/download/release/update-beta.json`;
 }
 
 /** The releases page on GitHub, for when the list cannot be loaded. */
@@ -122,6 +149,9 @@ type ControllerOptions = {
   getDeps: () => PluginUpdateDeps;
   readLastSeen: () => string;
   writeLastSeen: (version: string) => void;
+  /** null when the user never chose. */
+  readBetaEnabled: () => boolean | null;
+  writeBetaEnabled: (enabled: boolean) => void;
   isReplyInFlight: () => boolean;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
@@ -135,6 +165,12 @@ export type PluginUpdateController = {
   subscribe: (listener: (state: PluginUpdateState) => void) => () => void;
   check: () => Promise<void>;
   applyUpdate: () => void;
+  /**
+   * Turns beta offers on or off. On looks for a beta at once; off drops a
+   * beta offer but never goes back to an older version: the next stable
+   * release, which is newer than its betas, arrives by the normal check.
+   */
+  setBetaEnabled: (enabled: boolean) => void;
   /** Stores the running version as seen; clears the "updated" badge. */
   acknowledgeUpdated: () => void;
   /** One page of releases, newest first; page counts from 1. */
@@ -158,10 +194,14 @@ export function createPluginUpdateController(
   const runningVersion = options.runningVersion ?? bundledVersion;
   const listeners = new Set<(state: PluginUpdateState) => void>();
   let lastSeen = "";
+  // Someone who installed a beta by hand and never touched the switch keeps
+  // getting betas, as before the switch existed.
+  let betaEnabled = options.readBetaEnabled() ?? runningVersion.includes("-");
   let available: AvailableUpdate | null = null;
   let updating = false;
   let installFailed = false;
   let checkInFlight = false;
+  let checkAgain = false;
   let timer: unknown = null;
   let removeInstallListeners: (() => void) | null = null;
   let disposed = false;
@@ -171,11 +211,13 @@ export function createPluginUpdateController(
       runningVersion,
       lastSeenVersion: lastSeen,
       availableVersion: available?.version ?? null,
+      availableIsBeta: available?.beta === true,
       updating,
     }),
     runningVersion,
     nextVersion: available?.version ?? null,
     installFailed,
+    betaEnabled,
   });
   const emit = () => {
     const state = snapshot();
@@ -183,11 +225,26 @@ export function createPluginUpdateController(
   };
 
   const check = async () => {
-    if (checkInFlight || updating || disposed) return;
+    if (updating || disposed) return;
+    if (checkInFlight) {
+      // Turning betas on during a check must not wait six hours.
+      checkAgain = true;
+      return;
+    }
     checkInFlight = true;
     try {
-      const found = await options.getDeps().checkForUpdate();
+      const deps = options.getDeps();
+      // A stable update always wins; a beta is offered only when there is
+      // none and the user asked for betas.
+      let found = await deps.checkForUpdate();
+      if (found) found = { ...found, beta: false };
+      else if (betaEnabled) {
+        const beta = await deps.checkForBeta(runningVersion);
+        if (beta) found = { ...beta, beta: true };
+      }
       if (disposed || updating) return;
+      // Betas may have been turned off while the check ran.
+      if (found?.beta && !betaEnabled) found = null;
       available = found && found.version !== runningVersion ? found : null;
       // A failed install stays flagged while the re-check finds the update
       // again; with no update left there is nothing to retry.
@@ -197,6 +254,10 @@ export function createPluginUpdateController(
       // Any error leaves the indicator in its current state, silently.
     } finally {
       checkInFlight = false;
+      if (checkAgain) {
+        checkAgain = false;
+        void check();
+      }
     }
   };
 
@@ -258,6 +319,17 @@ export function createPluginUpdateController(
         onFailed();
       }
       // On success Zotero shuts this version down; nothing more to do here.
+    },
+    setBetaEnabled(enabled) {
+      if (disposed || enabled === betaEnabled) return;
+      betaEnabled = enabled;
+      options.writeBetaEnabled(enabled);
+      if (!enabled && available?.beta && !updating) {
+        available = null;
+        installFailed = false;
+      }
+      emit();
+      if (enabled) void check();
     },
     acknowledgeUpdated() {
       if (lastSeen === runningVersion) return;
