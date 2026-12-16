@@ -438,9 +438,12 @@ function notifyStatus(): void {
 }
 
 export function getSyncStatus(): SyncStatus {
-  if (!isSyncEnabled()) return { state: "off" };
+  // Readiness comes first: while Zotero sync is not set up, sync cannot be
+  // turned on, so the panel shows how to set it up with the switch disabled
+  // rather than a switch that turns on into a warning.
   const readiness = getZoteroSyncReadiness();
   if (!readiness.ready) return { state: "not-ready", reason: readiness.reason };
+  if (!isSyncEnabled()) return { state: "off" };
   if (newerSyncDataVersionRanHere()) {
     return { state: "paused", reason: "newer-data" };
   }
