@@ -1,5 +1,45 @@
 /* LLM Panel Styles */
 
+/* These measurements change while typing and scrolling. Let only their
+   consumers inherit them so a line wrap or an edge fade does not restyle
+   every formula, table and code block in the conversation. */
+@property --llm-shortcuts-overlay {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-composer-overlay {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-composer-growth {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-floating-composer {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-floating-shortcuts {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-chat-growth {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-chat-floor {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-edge-fade-top {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-edge-fade-bottom {
+  syntax: "*";
+  inherits: false;
+}
+
 :root:not([data-llm-pane-view="stacked"]) .llm-dedicated-chat-pane .llm-header {
   padding: 0 8px 4px;
   gap: 10px;
@@ -5664,6 +5704,9 @@
    that edge, as in Claude's desktop app. The text keeps the panel's column:
    the overhang comes back as padding inside the chat (.llm-messages). */
 .llm-chat-shell {
+  --llm-chat-floor: inherit;
+  --llm-floating-composer: inherit;
+  --llm-chat-growth: inherit;
   position: relative;
   flex: 1 1 auto;
   width: calc(100% + var(--llm-shell-overhang, 0px));
@@ -5681,7 +5724,12 @@
   margin-bottom: calc(-10px - var(--llm-chat-floor, 0px));
 }
 
+.llm-chat-shell > :is(.llm-messages, .llm-turn-navigator, .llm-chat-latest) {
+  --llm-chat-floor: inherit;
+}
+
 .llm-messages {
+  --llm-floating-composer: inherit;
   width: 100%;
   max-width: 100%;
   min-width: 0;

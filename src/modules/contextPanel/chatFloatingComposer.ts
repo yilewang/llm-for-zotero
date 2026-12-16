@@ -24,9 +24,7 @@ export function bindFloatingComposer({
     if (panel.style.getPropertyValue(name) !== value)
       panel.style.setProperty(name, value);
   };
-  // Every value is read before any is written: a read after a write forces
-  // the write's restyle at once, and these properties are inherited by the
-  // whole chat, so each forced restyle redoes every message.
+  // Measure everything before writing so each read can reuse the same layout.
   const sync = () => {
     // An empty shortcuts row is hidden and measures 0. Inline editing moves
     // the composer into a message; then nothing floats over the chat.
