@@ -5,7 +5,6 @@ import {
   resolveConversationBaseItem,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
-  resolvePreferredConversationSystem,
 } from "./portalScope";
 import { COMPOSER_BOUND_KEYS } from "./composerKeyBindings";
 import { getConversationKey } from "./conversationIdentity";
@@ -297,9 +296,9 @@ function resolveScopeForItem(
   const libraryID = positiveIntOrZero(item.libraryID);
   if (!conversationKey || !libraryID) return null;
   return {
-    system:
-      resolveConversationSystemForItem(item) ||
-      resolvePreferredConversationSystem({ item }),
+    // A raw paper is the built-in chat. A runtime preference can already
+    // name the destination while this conversation is still mounted.
+    system: resolveConversationSystemForItem(item) || "upstream",
     conversationKey,
     kind,
     libraryID,

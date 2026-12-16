@@ -21,7 +21,9 @@ import { assert } from "chai";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
+  WorkflowTestSeededHistoryConversation,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { CONVERSATION_SYSTEMS } from "../src/core/conversations/conversationSystems";
 import { isConversationKeyForKind } from "../src/shared/conversationKeySpace";
 
 const PREF_PREFIX = "extensions.zotero.llmforzotero";
@@ -541,6 +543,69 @@ describe("workflow: runtime mode switch", function () {
     );
     return diagnostics;
   }
+
+  it("keeps input working on a paper when another panel changes the runtime", async function () {
+    await withPrefs(AGENT_AND_CODEX_PREFS, async () => {
+      const first = await createPaper("First open paper");
+      const second = await createPaper("Second open paper");
+      const original = await api.renderPanelForItem(first.parentItemId);
+      const other = await api.renderPanelForItem(second.parentItemId);
+      const switched = await api.pickPanelRuntime(other.panelId, "codex");
+      assert.equal(switched.conversationSystem, "codex");
+      const unchanged = await api.getDiagnostics(original.panelId);
+      assert.equal(unchanged.conversationSystem, "upstream");
+      assert.equal(unchanged.conversationKey, first.parentItemId);
+      await assertComposerAcceptsInput(original.panelId, api, "first paper");
+    });
+  });
+
+  it("keeps each paper draft with its own history row across runtimes", async function () {
+    await withPrefs(
+      { ...ALL_RUNTIME_PREFS, enableClaudeCodeMode: true },
+      async () => {
+        const paper = await createPaper(
+          "Draft ownership on paper chat switches",
+        );
+        const { panelId } = await api.renderPanelForItem(paper.parentItemId);
+        const chats: WorkflowTestSeededHistoryConversation[] = [];
+        try {
+          for (const system of CONVERSATION_SYSTEMS) {
+            const chat = await api.seedHistoryConversation({
+              system,
+              kind: "paper",
+              paperItemId: paper.parentItemId,
+              userText: `Finished chat on ${system}`,
+              assistantText: `Answer on ${system}`,
+            });
+            chats.push(chat);
+            const opened = await api.clickPanelHistoryRow(
+              panelId,
+              chat.conversationKey,
+            );
+            assert.equal(opened.conversationSystem, system);
+            assert.equal(opened.inputValue, "", `new draft on ${system}`);
+            const draft = `unsent ${system}`;
+            assert.equal((await typeIntoComposer(panelId, draft)).value, draft);
+          }
+          // A fresh chat must not replace the draft in the remembered chat.
+          const fresh = await api.pickPanelRuntime(panelId, "upstream");
+          assert.equal(fresh.conversationSystem, "upstream");
+          assert.equal(fresh.inputValue, "");
+          for (const chat of chats.reverse()) {
+            const reopened = await api.clickPanelHistoryRow(
+              panelId,
+              chat.conversationKey,
+            );
+            assert.equal(reopened.conversationKey, chat.conversationKey);
+            assert.equal(reopened.inputValue, `unsent ${chat.system}`);
+          }
+        } finally {
+          for (const chat of chats)
+            await api.deleteSeededHistoryConversation(chat);
+        }
+      },
+    );
+  });
 
   it("stays responsive returning to Agent mode from an empty Codex conversation", async function () {
     await withPrefs(AGENT_AND_CODEX_PREFS, async () => {

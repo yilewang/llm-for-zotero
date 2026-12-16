@@ -1848,36 +1848,10 @@ export function setupHandlers(
         }
         return loaded;
       }
-      const rawBaseItem = target.paperItem || resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) {
-        restorePreviousSystem();
-        return false;
-      }
-      const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
-        conversationSystem: nextSystem,
-        surface: selectionSurface(),
-      });
-      const nextItem = resolvedState.item || item;
-      const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
-      if (
-        !isPanelOperationLeaseCurrent(ownershipLease) ||
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-provider-system-commit",
-          ownershipLease,
-        ) ||
-        (nextBasePaperItem &&
-          !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
-      ) {
-        restorePreviousSystem();
-        return false;
-      }
-      item = nextItem;
-      basePaperItem = nextBasePaperItem;
-      syncConversationIdentity();
+      // History saves the mounted draft before committing the destination.
+      // Binding the target here would save the old text under the new key.
       const loaded = await switchPaperConversation(target.conversationKey, {
-        paperItem: target.paperItem || nextBasePaperItem,
+        paperItem: target.paperItem,
         allowedCatalogPaperItemID: target.allowedCatalogPaperItemID,
       });
       if (loaded) return true;
@@ -1885,11 +1859,14 @@ export function setupHandlers(
       // caller restores the remembered keys, so they agree with the panel.
       return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
+    if (forceFresh) {
+      const opened = isGlobalMode()
+        ? await createAndSwitchGlobalConversation(true)
+        : await createAndSwitchPaperConversation(true);
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
+    }
     if (isGlobalMode()) {
-      if (forceFresh) {
-        if (await createAndSwitchGlobalConversation(true)) return true;
-        return restorePreviousConversation(previousItem, previousBasePaperItem);
-      }
       const surface = selectionSurface();
       const nextConversationKey = isRuntimeSystem(nextSystem)
         ? recall({ system: nextSystem, libraryID, kind: "global", surface })
@@ -1917,38 +1894,6 @@ export function setupHandlers(
           ? await switchGlobalConversation(nextConversationKey)
           : await createAndSwitchGlobalConversation();
       if (opened) return true;
-      return restorePreviousConversation(previousItem, previousBasePaperItem);
-    }
-    if (forceFresh) {
-      const rawBaseItem = resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) {
-        restorePreviousSystem();
-        return false;
-      }
-      const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
-        conversationSystem: nextSystem,
-        surface: selectionSurface(),
-      });
-      const nextItem = resolvedState.item || item;
-      const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
-      if (
-        !isPanelOperationLeaseCurrent(ownershipLease) ||
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-provider-system-commit",
-          ownershipLease,
-        ) ||
-        (nextBasePaperItem &&
-          !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
-      ) {
-        restorePreviousSystem();
-        return false;
-      }
-      item = nextItem;
-      basePaperItem = nextBasePaperItem;
-      syncConversationIdentity();
-      if (await createAndSwitchPaperConversation(true)) return true;
       return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     const rawBaseItem = resolveCurrentPaperBaseItem();

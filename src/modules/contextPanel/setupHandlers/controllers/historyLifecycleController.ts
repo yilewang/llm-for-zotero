@@ -91,6 +91,7 @@ import {
   createPaperPortalItem,
   resolveConversationBaseItem,
   resolveDisplayConversationKind,
+  resolvePaperConversationKeyForBaseItem,
   resolveShortcutMode,
 } from "../../portalScope";
 import { reconcileConversationAttachmentRefs } from "../../conversationAttachmentRefs";
@@ -3716,7 +3717,7 @@ export function createHistoryLifecycleController(
       }
       return false;
     }
-    setBasePaperItem(paperItem);
+    if (!setBasePaperItem(paperItem)) return false;
     const libraryID = getCurrentLibraryID();
     const paperItemID = Number(paperItem.id || 0);
     if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
@@ -3736,7 +3737,19 @@ export function createHistoryLifecycleController(
       kind: "paper",
       libraryID,
       paperItemID,
-      currentConversationKey: currentKey,
+      // A runtime switch keeps the outgoing chat mounted until commit.
+      // Only the destination runtime can supply its reusable draft.
+      currentConversationKey: isConversationKeyForKind(
+        system,
+        "paper",
+        currentKey,
+      )
+        ? currentKey
+        : resolvePaperConversationKeyForBaseItem(
+            paperItem,
+            system,
+            selectionSurface(),
+          ),
       excludeConversationKey,
     });
     if (
@@ -4019,7 +4032,7 @@ export function createHistoryLifecycleController(
       }
       return false;
     }
-    setBasePaperItem(paperItem);
+    if (!setBasePaperItem(paperItem)) return false;
     const libraryID = getCurrentLibraryID();
     const paperItemID = Number(paperItem.id || 0);
     if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
