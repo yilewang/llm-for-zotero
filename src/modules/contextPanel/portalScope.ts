@@ -49,6 +49,7 @@ import {
 } from "../../core/conversations/conversationSystems";
 import { isRuntimeConversationSystemEnabled } from "../../shared/conversationSystemPrefs";
 import { resolveNoteEditingParentItem } from "../../services/notes/scope";
+import { isPluginSyncItem } from "../../services/sync/zoteroSyncFiles";
 import {
   isGlobalPortalItem,
   isPaperChatBaseItem,
@@ -171,6 +172,50 @@ export function resolveConversationBaseItem(
     return resolveNoteEditingParentItem(targetItem);
   }
   return resolvePaperChatSourceItem(targetItem);
+}
+
+/**
+ * The paper whose chats a library selection opens, or null when it has none.
+ * A note or a file belongs to its parent paper; a standalone file is its own
+ * paper only when the plugin can read it. The plugin's own sync items are
+ * storage, never a paper. Both the panel's host and the conversation it
+ * mounts take the paper from here, so they always agree.
+ */
+export function resolveSelectionPaperItem(
+  item: Zotero.Item | null | undefined,
+): Zotero.Item | null {
+  if (!item) return null;
+  if (isPluginSyncItem(item)) return null;
+  if ((item as any).isNote?.()) return resolveNoteEditingParentItem(item);
+  if (item.isAttachment?.()) {
+    if (!item.parentID) return isSupportedContextAttachment(item) ? item : null;
+    const parent = Zotero.Items.get(item.parentID) || null;
+    return parent?.isRegularItem?.() ? parent : null;
+  }
+  return resolveConversationBaseItem(item);
+}
+
+/**
+ * Whether a library selection has no paper and so opens Library chat by
+ * itself: a standalone note, a standalone file the plugin cannot read, or
+ * one of the plugin's own sync items.
+ */
+export function isPaperlessSelection(
+  item: Zotero.Item | null | undefined,
+): boolean {
+  return (
+    isPaperlessCandidateSelection(item) && !resolveSelectionPaperItem(item)
+  );
+}
+
+/** A raw selection that may stand for its parent paper or for no paper. */
+function isPaperlessCandidateSelection(
+  item: Zotero.Item | null | undefined,
+): boolean {
+  if (!item) return false;
+  return Boolean(
+    (item as any).isNote?.() || item.isAttachment?.() || isPluginSyncItem(item),
+  );
 }
 
 export function resolvePaperChatSourceItem(
@@ -410,14 +455,15 @@ export function resolveInitialPanelItemState(
 } {
   const surface = options?.surface;
   let item = initialItem || null;
-  // An open note joins the chat of what it belongs to: a child note opens
-  // its parent paper's chats; a standalone note has no paper, so it opens
-  // its library's chat.
-  let noteLibraryID = 0;
-  if ((item as any)?.isNote?.()) {
-    const parent = resolveNoteEditingParentItem(item);
-    if (!parent) noteLibraryID = resolveLibraryIdFromItem(item);
-    item = parent;
+  // A note or a file joins the chat of what it belongs to: a child opens its
+  // parent paper's chats. A standalone note, a standalone file the plugin
+  // cannot read and the plugin's own sync items have no paper, so they open
+  // the library's chat.
+  let paperlessLibraryID = 0;
+  if (isPaperlessCandidateSelection(item)) {
+    const paper = resolveSelectionPaperItem(item);
+    if (!paper) paperlessLibraryID = resolveLibraryIdFromItem(item);
+    item = paper;
   }
   if (
     RUNTIME_CONVERSATION_SYSTEMS.some(
@@ -430,13 +476,13 @@ export function resolveInitialPanelItemState(
   }
   const basePaperItem = resolveConversationBaseItem(item);
   if (!basePaperItem) {
-    const libraryID = noteLibraryID || resolveLibraryIdFromItem(item);
+    const libraryID = paperlessLibraryID || resolveLibraryIdFromItem(item);
     const system = resolvePreferredConversationSystem({
       item,
       preferredSystem: options?.conversationSystem,
       surface,
     });
-    const mode = noteLibraryID
+    const mode = paperlessLibraryID
       ? "global"
       : options?.conversationMode ||
         resolvePreferredConversationMode(libraryID, system, surface);
@@ -447,14 +493,6 @@ export function resolveInitialPanelItemState(
           : item,
       basePaperItem: null,
     };
-  }
-
-  if (
-    item?.isAttachment?.() &&
-    item.parentID &&
-    basePaperItem.isRegularItem?.()
-  ) {
-    item = basePaperItem;
   }
 
   if (
