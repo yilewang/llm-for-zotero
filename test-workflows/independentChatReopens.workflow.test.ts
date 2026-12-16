@@ -20,7 +20,7 @@ declare const ChromeUtils: any;
 
 const PREF_PREFIX = "extensions.zotero.llmforzotero";
 const LAYOUT_PREF = `${PREF_PREFIX}.sidebarLayout`;
-const VIEW_PREF = `${PREF_PREFIX}.sidebarPaneView`;
+const VIEW_PREF = `${PREF_PREFIX}.sidebarChatViewOpen`;
 
 describe("workflow: Independent chat reopens", function () {
   this.timeout(120_000);
@@ -67,6 +67,23 @@ describe("workflow: Independent chat reopens", function () {
         pluginGlobal()?.data?.initialized === true,
       "the plugin starts again",
     );
+  }
+
+  // An ordinary Zotero launch can show only the library item count until
+  // the user selects a paper. A plugin restart with a paper selected misses it.
+  async function clearSelectionAndRestart(open: boolean): Promise<void> {
+    assert.equal(Zotero.Prefs.get(VIEW_PREF, true), open);
+    win.ZoteroPane.itemsView.selection.clearSelection();
+    await until(
+      () => view() === "details" && !win.ZoteroPane.getSelectedItems().length,
+      "the empty library shows its item count",
+    );
+    await restartPlugin();
+    await until(
+      () => view() === "details",
+      "the empty library still shows its item count after launch",
+    );
+    assert.equal(Zotero.Prefs.get(VIEW_PREF, true), open);
   }
 
   function libraryDetails(): any {
@@ -152,13 +169,29 @@ describe("workflow: Independent chat reopens", function () {
 
   it("shows the chat again after a start when it was left open", async function () {
     let details = await selectPaper(0);
-    if (view() !== "chat" || details.sidenav._collapsed) clickRailIcon(details);
+    // Switching from Stacked can show chat without a saved rail choice.
+    // Exercise an actual open click even if another workflow left it showing.
+    if (view() === "chat" && !details.sidenav._collapsed) {
+      clickRailIcon(details);
+      await until(() => view() === "details", "the rail starts closed");
+    }
+    clickRailIcon(details);
+    assert.isTrue(
+      Zotero.Prefs.get(VIEW_PREF, true),
+      "the open choice was saved",
+    );
     await until(
       () => view() === "chat" && chatShown(details),
       "the chat opens from the rail icon",
     );
 
     await restartPlugin();
+    details = await selectPaper(1);
+    await until(
+      () => view() === "chat" && chatShown(details),
+      "the chat shows after a restart with a paper selected",
+    );
+    await clearSelectionAndRestart(true);
     details = await selectPaper(1);
     await until(
       () => view() === "chat" && chatShown(details),
@@ -182,12 +215,24 @@ describe("workflow: Independent chat reopens", function () {
 
   it("keeps Zotero's item details after a start when the chat was closed", async function () {
     let details = await selectPaper(0);
-    if (view() === "chat" && !details.sidenav._collapsed) {
-      clickRailIcon(details);
-    }
+    if (view() !== "chat" || details.sidenav._collapsed) clickRailIcon(details);
+    await until(
+      () => view() === "chat" && chatShown(details),
+      "the chat opens",
+    );
+    clickRailIcon(details);
     await until(() => view() === "details", "the chat closes");
 
     await restartPlugin();
+    details = await selectPaper(1);
+    await Zotero.Promise.delay(500);
+    assert.equal(
+      view(),
+      "details",
+      "a closed chat stays closed with a paper selected",
+    );
+    assert.isFalse(chatShown(details));
+    await clearSelectionAndRestart(false);
     details = await selectPaper(1);
     await Zotero.Promise.delay(500);
     assert.equal(view(), "details", "the item details show after the start");

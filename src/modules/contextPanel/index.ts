@@ -695,8 +695,10 @@ export function registerReaderContextPanel() {
         item || null,
         resolvedItem,
       );
+      const mountedRoot = body.querySelector<HTMLElement>("#llm-main");
+      const initialized = isPanelRootInitialized(mountedRoot);
       if (
-        isPanelBodyInitialized(body) &&
+        initialized &&
         hasCompletedPanelLifecycleSignature(body, lifecycleSignature, {
           conversationLoaded: isPanelConversationLoaded(resolvedItem),
         })
@@ -719,26 +721,33 @@ export function registerReaderContextPanel() {
 
       const hostLease = capturePanelOperationLease(body);
       if (!hostLease) {
-        if (isPanelBodyInitialized(body)) {
+        if (initialized) {
           renderPanelOwnershipBlocked(body, "onAsyncRender", "unresolved");
         }
         return;
       }
 
       const thisGeneration = ++renderGeneration;
-      // If onRender already did the synchronous buildUI + setupHandlers for
-      // this render cycle, skip the duplicate work.  We still run the
-      // async-only steps: ensureConversationLoaded (properly awaited),
-      // renderShortcuts, refreshChat (after data ready), and content caching.
-      const syncAlreadyRendered = renderClaim.outcome === "sync-rendered";
+      // The rail and tab selection can request the same pane while the first
+      // load is awaiting history. The first request took the one-shot claim.
+      // Keep its live composer only for the same item and conversation.
+      const syncAlreadyRendered =
+        renderClaim.outcome === "sync-rendered" ||
+        (renderClaim.outcome === "none" &&
+          initialized &&
+          !mountedRoot?.dataset.ownershipBlocked &&
+          activeContextPanels.has(body) &&
+          Boolean(resolvedItem) &&
+          mountedRoot?.dataset.rawContextItemId ===
+            getPanelItemIdKey(item || resolvedItem) &&
+          evaluatePanelOwnership(body, resolvedItem) === "match");
       // The cycle travels inside the claim, so it is exactly the cycle begun
       // by the onRender that left it; claiming is affine to this cycle so a
       // stale async render cannot steal a newer cycle's claim.
       const sharedChatRenderCycle =
         renderClaim.outcome === "sync-rendered" ? renderClaim.cycle : null;
       const contextRefreshOnly =
-        renderClaim.outcome === "context-refresh" &&
-        Boolean(body.querySelector("#llm-main"));
+        renderClaim.outcome === "context-refresh" && Boolean(mountedRoot);
       if (
         !canLifecycleCommitPanelConversation(
           body,

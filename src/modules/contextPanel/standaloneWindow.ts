@@ -1496,7 +1496,7 @@ function openChatWindowInstance(
       katexCSS.href = pluginStylesheetHref("vendor/katex/katex.min.css");
       doc.documentElement?.appendChild(katexCSS);
 
-      const rerenderStandaloneShellAfterStylesReady = () => {
+      const syncStandaloneShellAfterStylesReady = () => {
         if (cancelled || newWin.closed) return;
         const mountedItem = activeItem;
         if (!mountedItem) return;
@@ -1506,16 +1506,13 @@ function openChatWindowInstance(
         applyPanelFontScale(llmMain);
         applyPanelFontScale(root);
         const shortcutMode = standaloneMode === "open" ? "library" : "paper";
+        // The viewport resize observer reconciles layout. Redrawing the
+        // transcript here would restart an in-progress history render.
         void renderShortcuts(contentArea, mountedItem, shortcutMode);
-        refreshChat(contentArea, mountedItem);
       };
-      mainCSS.addEventListener(
-        "load",
-        rerenderStandaloneShellAfterStylesReady,
-        {
-          once: true,
-        },
-      );
+      mainCSS.addEventListener("load", syncStandaloneShellAfterStylesReady, {
+        once: true,
+      });
 
       // Mount into the root div
       const root = doc.getElementById(
@@ -3193,7 +3190,6 @@ function openChatWindowInstance(
           // Store hooks reference so webchat load handlers can call clearWebChatNewChatIntent
           currentChatHooks = chatHooks;
 
-          refreshChat(contentArea, mountedItem);
           setNoteBesideChat(contentArea, sourceNote);
           syncNoteBesideChat(contentArea);
           applyPanelFontScale(llmMain);
@@ -3218,6 +3214,7 @@ function openChatWindowInstance(
               body: contentArea,
             });
             if (!isCurrentMount()) return;
+            // Draw once, after provisioning has settled the conversation key.
             refreshChat(contentArea, mountedItem);
             // Refresh sidebar after conversation is confirmed loaded
             scheduleStandaloneSidebarRender();
