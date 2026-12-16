@@ -2935,6 +2935,21 @@ export type WorkflowTestApi = {
     /** HTML of the child note that "Save as note" created, read from Zotero. */
     noteHtml: string;
   }>;
+  /**
+   * Selects an answer from its first to its last paragraph, presses Copy
+   * (Cmd/Ctrl+C), then right-clicks it and uses the menu's Copy.
+   */
+  exerciseAssistantSelectionKeyboardCopy: (input: {
+    panelId: string;
+    assistantText: string;
+  }) => Promise<{
+    /** Whether the copy command ran. */
+    commandRan: boolean;
+    keyboardText: string;
+    keyboardHtml: string;
+    /** What the response menu's Copy put on the clipboard for the same selection. */
+    menuText: string;
+  }>;
   exerciseAssistantSelectionPromptDismissal: (input: {
     panelId: string;
     assistantText: string;

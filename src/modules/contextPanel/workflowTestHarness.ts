@@ -9573,6 +9573,10 @@ async function removeReaderInlineAskComposerQuote(
 
 /** The clipboard's plain text. */
 function readReaderInlineAskClipboard(): string {
+  return readClipboardFlavor("text/plain");
+}
+
+function readClipboardFlavor(flavor: "text/plain" | "text/html"): string {
   assertWorkflowTestEnabled();
   const cc = Components as unknown as {
     classes: Record<string, { createInstance(iface: unknown): any }>;
@@ -9582,7 +9586,7 @@ function readReaderInlineAskClipboard(): string {
     "@mozilla.org/widget/transferable;1"
   ].createInstance(cc.interfaces.nsITransferable);
   transferable.init(null);
-  transferable.addDataFlavor("text/plain");
+  transferable.addDataFlavor(flavor);
   const clipboard = Services.clipboard as unknown as {
     getData(transferable: unknown, which: number, context?: unknown): void;
     kGlobalClipboard: number;
@@ -9590,7 +9594,7 @@ function readReaderInlineAskClipboard(): string {
   clipboard.getData(transferable, clipboard.kGlobalClipboard, null);
   const data: { value?: any } = {};
   try {
-    transferable.getTransferData("text/plain", data);
+    transferable.getTransferData(flavor, data);
   } catch {
     return "";
   }
@@ -10299,6 +10303,93 @@ function textPointAtOffset(
   }
   if (!last) throw new Error("No text to select");
   return { node: last, offset: (last.nodeValue || "").length };
+}
+
+async function exerciseAssistantSelectionKeyboardCopy(input: {
+  panelId: string;
+  assistantText: string;
+}): ReturnType<WorkflowTestApi["exerciseAssistantSelectionKeyboardCopy"]> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(input.panelId);
+  const doc = panel.body.ownerDocument;
+  const win = doc.defaultView;
+  if (!win) throw new Error("Workflow panel window is unavailable");
+  await seedPanelStoredTurn(
+    input.panelId,
+    "Explain the formula.",
+    input.assistantText,
+  );
+  const findBubble = () =>
+    panel.body.querySelector(
+      "#llm-chat-box .llm-bubble.assistant",
+    ) as HTMLElement | null;
+  const startedAt = Date.now();
+  let bubble = findBubble();
+  while (
+    (!bubble || !bubble.querySelector(".katex")) &&
+    Date.now() - startedAt < 10000
+  ) {
+    await Zotero.Promise.delay(100);
+    bubble = findBubble();
+  }
+  if (!bubble?.querySelector(".katex")) {
+    throw new Error("The answer's math was not rendered");
+  }
+  const paragraphs = Array.from(bubble.querySelectorAll("p"));
+  const first = paragraphs[0];
+  const last = paragraphs[paragraphs.length - 1];
+  if (!first || !last) throw new Error("The answer has no paragraphs");
+  const selection = win.getSelection();
+  if (!selection) throw new Error("Workflow panel selection is unavailable");
+  // A press in the answer takes the focus out of any text field, so the copy
+  // goes to the selection rather than to that field.
+  const select = () => {
+    (doc.activeElement as HTMLElement | null)?.blur?.();
+    const range = doc.createRange();
+    range.setStartBefore(first);
+    range.setEndAfter(last);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+  const clipboardHelper = Components.classes[
+    "@mozilla.org/widget/clipboardhelper;1"
+  ].getService(Components.interfaces.nsIClipboardHelper);
+
+  select();
+  clipboardHelper.copyString("clipboard-before-keyboard-copy");
+  const commandRan = Boolean(doc.execCommand("copy"));
+  await Zotero.Promise.delay(100);
+  const keyboardText = readClipboardFlavor("text/plain");
+  const keyboardHtml = readClipboardFlavor("text/html");
+
+  select();
+  clipboardHelper.copyString("clipboard-before-menu-copy");
+  first.dispatchEvent(
+    new win.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 40,
+    }),
+  );
+  await Zotero.Promise.delay(50);
+  const copyButton = panel.body.querySelector(
+    "#llm-response-menu-copy",
+  ) as HTMLButtonElement | null;
+  if (!copyButton) throw new Error("Response menu copy button not found");
+  copyButton.dispatchEvent(
+    new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+  );
+  let menuText = "";
+  const menuStartedAt = Date.now();
+  while (Date.now() - menuStartedAt < 5000) {
+    await Zotero.Promise.delay(100);
+    menuText = readClipboardFlavor("text/plain");
+    if (menuText !== "clipboard-before-menu-copy") break;
+  }
+  selection.removeAllRanges();
+  return { commandRan, keyboardText, keyboardHtml, menuText };
 }
 
 async function exerciseAssistantSelectionNoteSave(input: {
@@ -14445,6 +14536,7 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseModelQuoteChipShowInAnswer,
     exerciseAssistantSelectionShowInAnswer,
     exerciseAssistantSelectionNoteSave,
+    exerciseAssistantSelectionKeyboardCopy,
     exerciseAssistantSelectionPromptDismissal,
     cleanupFixture,
     listPanelHistory,

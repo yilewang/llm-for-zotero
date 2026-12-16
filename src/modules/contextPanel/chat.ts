@@ -16,7 +16,10 @@ import {
   taskTurnIndexFor,
 } from "./taskProgress/store";
 import { createProviderRequestScope } from "../../utils/providerTransport";
-import { renderMarkdownForNote } from "../../utils/markdown";
+import {
+  attachResponseSelectionCopy,
+  buildRenderedMarkdownClipboardPayload,
+} from "./responseClipboard";
 import { HTML_NS } from "../../utils/domHelpers";
 import { wireStartPageTipActions } from "./startPageTipActions";
 import { mountSyncJoinNotice } from "./syncJoinNotice";
@@ -441,7 +444,6 @@ import {
 import {
   answerFigureRecipesForText,
   answerFigureTokenIds,
-  expandAnswerFigureTokens,
   type AnswerFigure,
   type AnswerFigureIndex,
 } from "../../agent/figures/answerFigures";
@@ -468,7 +470,6 @@ import {
   type QuoteLocationWriteRequest,
 } from "./quoteValidation/locationWriteBack";
 import { applyStableAnimationPhase } from "./stableAnimationPhase";
-import { stripReceiptStatusForDisplay } from "../../agent/contracts/actionEvaluation";
 import {
   openHtmlPreviewViewer,
   renderRenderedMarkdownInto,
@@ -505,10 +506,7 @@ import {
   buildSelectedTextQuoteCitations,
   mergeQuoteCitations,
 } from "../../services/quotes/quoteCitations";
-import {
-  buildQuoteExpandedMarkdown,
-  getMessageQuoteDisplay,
-} from "./quoteRenderPlan";
+import { getMessageQuoteDisplay } from "./quoteRenderPlan";
 import { getCoreAgentRuntime, initAgentSubsystem } from "../../agent/index";
 import {
   appendAgentRunEventAfterLatest,
@@ -1506,6 +1504,21 @@ export function buildAssistantResponseActionTarget(params: {
         }
       : {}),
   };
+}
+
+/** Cmd/Ctrl+C on part of an answer copies what the response menu's Copy does. */
+function attachAssistantResponseCopy(params: {
+  bubble: HTMLElement;
+  item: Zotero.Item;
+  message: Message;
+  pairedUserMessage: Message | null;
+  conversationKey: number;
+}): void {
+  const { bubble, ...turn } = params;
+  if (!shouldAttachAssistantResponseContextMenu(turn.message)) return;
+  attachResponseSelectionCopy(bubble, (selectedText) =>
+    buildAssistantResponseActionTarget({ ...turn, selectedText }),
+  );
 }
 
 function buildAssistantResponseDeleteTarget(params: {
@@ -3979,52 +3992,6 @@ export function getReasoningOptions(
 }
 
 /**
- * The copied form of a response, which is what the reader saw and no more.
- *
- * The clipboard is a display surface: what leaves it is the answer as rendered,
- * so the action-status block the runtime appends for the model is removed here
- * exactly as the bubble removes it. Saving a response as a note keeps the
- * stored text as it stands, because that writes durable content of the user's
- * own rather than presenting the turn.
- */
-export function buildPlainMarkdownClipboardText(
-  markdownText: string,
-  quoteCitations?: QuoteCitation[],
-): string | null {
-  const safeText = buildQuoteExpandedMarkdown(
-    {
-      markdown: stripReceiptStatusForDisplay(sanitizeText(markdownText)).trim(),
-      quoteCitations,
-    },
-    { paragraphCitations: "line-labels" },
-  );
-  return safeText || null;
-}
-
-/**
- * Prepare both clipboard forms from markdown. Quote anchors are expanded before
- * rendering so structural citation tokens never leak into copied responses.
- */
-export function buildRenderedMarkdownClipboardPayload(
-  markdownText: string,
-  quoteCitations?: QuoteCitation[],
-): { plainText: string; renderedHtml: string } | null {
-  const safeText = buildPlainMarkdownClipboardText(
-    markdownText,
-    quoteCitations,
-  );
-  if (!safeText) return null;
-
-  let renderedHtml = "";
-  try {
-    renderedHtml = renderMarkdownForNote(safeText);
-  } catch (err) {
-    appLogger.warn("LLM: Copy markdown render error:", err);
-  }
-  return { plainText: safeText, renderedHtml };
-}
-
-/**
  * Render markdown text through renderMarkdownForNote and copy the result
  * to the clipboard as both text/html and text/plain.  When pasted into a
  * Zotero note, the HTML version is used — producing the same rendering as
@@ -4044,10 +4011,10 @@ export async function copyRenderedMarkdownToClipboard(
   ) {
     return;
   }
-  // A placed figure is copied as a Markdown image of its crop.
   const payload = buildRenderedMarkdownClipboardPayload(
-    expandAnswerFigureTokens(markdownText, answerFigures || new Map()),
+    markdownText,
     quoteCitations,
+    answerFigures,
   );
   if (!payload) return;
   const { plainText: safeText, renderedHtml } = payload;
@@ -13026,6 +12993,15 @@ function renderChatForPanel(
         bubble.appendChild(typing);
       }
 
+      if (!msg.compactMarker && !agentTraceReplacesAssistantTurn) {
+        attachAssistantResponseCopy({
+          bubble,
+          item,
+          message: msg,
+          pairedUserMessage: previousUserMessage,
+          conversationKey,
+        });
+      }
       if (!msg.compactMarker && !agentTraceReplacesAssistantTurn && !readOnly) {
         attachAssistantResponseContextMenu({
           body,
