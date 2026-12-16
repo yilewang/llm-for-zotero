@@ -196,7 +196,6 @@ import { resizeTextareaToContent } from "./textareaSizing";
 import {
   PROGRESSIVE_CHAT_RENDER_FILL_STEP,
   PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS,
-  cancelPendingChatRender,
   clearPendingChatRender,
   getPendingChatRender,
   planProgressiveChatRenderRange,
@@ -287,6 +286,13 @@ import type {
   ResolvedContextSource,
 } from "./types";
 import { resolveTargetedAssistantRerenders } from "./targetedRerender";
+import {
+  disposeChatMessageViews,
+  mountedAssistantViews,
+  type MountedAssistantView,
+  type MountedReasoningPanel,
+  type ReasoningPart,
+} from "./chatMessageViews";
 import {
   getChatPanelExtensions,
   isChatPanelReadOnly,
@@ -5615,9 +5621,7 @@ export function disposeChatRendering(body: Element): void {
   const box = body.querySelector<HTMLDivElement>("#llm-chat-box");
   if (!box) return;
   disposeChatScrollViewport(box);
-  for (const view of mountedAssistantViews.get(box)?.values() || [])
-    disposeMountedAssistantView(view);
-  mountedAssistantViews.delete(box);
+  disposeChatMessageViews(box);
 }
 
 function waitForUiStep(): Promise<void> {
@@ -11078,50 +11082,6 @@ export function renderForkSourceMarkerInto(
   bubble.append(leftRule, button, rightRule);
 }
 
-type MountedAssistantView = {
-  wrapper: HTMLElement;
-  bubble: HTMLElement;
-  trace: HTMLElement | null;
-  reasoningSummary?: string;
-  reasoningDetails?: string;
-  runMode?: Message["runMode"];
-  modelName?: string;
-  modelProviderLabel?: string;
-  actionSummaryHost: HTMLElement;
-  user: Message | null;
-  runId?: string;
-  text: string;
-  quoteCitations?: Message["quoteCitations"];
-  quoteOverride?: Message["quoteDisplayOverride"];
-  /** The web markers the answer was drawn with (see webSourceAnchorsKey). */
-  webSourceAnchorsKey: string;
-  /** The figures the answer was drawn with (see answerFigureIndexKey). */
-  answerFiguresKey: string;
-  answer?: HTMLElement;
-  streaming?: boolean;
-  documentId?: string;
-  reasoning?: MountedReasoningPanel;
-};
-const mountedAssistantViews = new WeakMap<
-  HTMLElement,
-  Map<Message, MountedAssistantView>
->();
-
-type ReasoningPart = "summary" | "details";
-type MountedReasoningPanel = {
-  panel: HTMLDetailsElement;
-  bodyWrap: HTMLElement;
-  text: Partial<Record<ReasoningPart, HTMLElement>>;
-};
-
-function disposeMountedAssistantView(view: MountedAssistantView): void {
-  if (view.trace) disposeAgentTrace(view.trace);
-  if (view.answer) disposeStreamingMarkdown(view.answer);
-  for (const text of Object.values(view.reasoning?.text || {})) {
-    if (text) disposeStreamingMarkdown(text);
-  }
-}
-
 function createReasoningPanel(
   doc: Document,
   msg: Message,
@@ -11441,12 +11401,7 @@ function keepUnchangedDrawnMessages(
     node = node!.nextSibling;
   }
   const keptMessages = new Set<Message>(history.slice(first, first + kept));
-  const mounted = mountedAssistantViews.get(chatBox);
-  for (const [message, view] of mounted || []) {
-    if (keptMessages.has(message)) continue;
-    disposeMountedAssistantView(view);
-    mounted!.delete(message);
-  }
+  disposeChatMessageViews(chatBox, keptMessages);
   while (node) {
     const next: ChildNode | null = node.nextSibling;
     node.remove();
@@ -11553,7 +11508,7 @@ function renderChatForPanel(
 
   wireStartPageTipActions(chatBox, body);
   if (!item) {
-    cancelPendingChatRender(chatBox);
+    disposeChatMessageViews(chatBox);
     setChatBoxConversation(chatBox, null);
     chatBox.innerHTML = getPaperChatStartPageHtml();
     mountSyncJoinNotice(chatBox);
@@ -11685,12 +11640,10 @@ function renderChatForPanel(
   }
 
   if (!useTargetedRerender) {
-    // A full rebuild replaces whatever an earlier render still had to draw,
-    // and from here the box shows this conversation.
-    cancelPendingChatRender(chatBox);
     setChatBoxConversation(chatBox, conversationKey);
   }
   if (history.length === 0) {
+    disposeChatMessageViews(chatBox);
     // [webchat] Show webchat-specific welcome instead of generic instructions
     const effectiveRequestConfig = resolveEffectiveRequestConfig({
       item,
@@ -11831,9 +11784,7 @@ function renderChatForPanel(
     if (kept.wrappers.length) {
       syncKeptPromptEditButtons(kept.wrappers);
     } else {
-      for (const view of mountedAssistantViews.get(chatBox)?.values() || [])
-        disposeMountedAssistantView(view);
-      mountedAssistantViews.delete(chatBox);
+      disposeChatMessageViews(chatBox);
       chatBox.innerHTML = "";
     }
   }
@@ -13079,6 +13030,13 @@ function renderChatForPanel(
           mountedAssistantViews.set(chatBox, views);
         }
         views.set(msg, {
+          dispose() {
+            if (this.trace) disposeAgentTrace(this.trace);
+            if (this.answer) disposeStreamingMarkdown(this.answer);
+            for (const text of Object.values(this.reasoning?.text || {})) {
+              if (text) disposeStreamingMarkdown(text);
+            }
+          },
           wrapper,
           bubble,
           trace: agentTraceEl,

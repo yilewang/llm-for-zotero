@@ -7,6 +7,7 @@ import {
   resolveDisplayConversationKind,
 } from "./portalScope";
 import { COMPOSER_BOUND_KEYS } from "./composerKeyBindings";
+import { disposeChatMessageViews } from "./chatMessageViews";
 import { getConversationKey } from "./conversationIdentity";
 import type { ConversationSystem } from "../../shared/types";
 import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
@@ -489,6 +490,7 @@ export function renderPanelOwnershipBlocked(
   root.setAttribute("aria-busy", "true");
   const chatBox = body.querySelector("#llm-chat-box") as HTMLElement | null;
   if (chatBox) {
+    disposeChatMessageViews(chatBox);
     chatBox.replaceChildren();
     const state = body.ownerDocument?.createElement?.("div");
     if (state) {

@@ -224,9 +224,9 @@ describe("workflow: long chat draws the reading position first", function () {
     await switchTo(keyB, "B", turns - 1);
     const firstMarker = () =>
       content().querySelector<HTMLButtonElement>(
-        '.llm-turn-navigator-marker[data-turn-index="0"]',
+        '.llm-turn-navigator-marker[data-turn-index="0"][aria-label*="B question 0"]',
       );
-    await waitUntil(() => Boolean(firstMarker()), "turn markers");
+    await waitUntil(() => Boolean(firstMarker()), "the first marker of chat B");
     assert.isNull(
       wrapperAt(0),
       "the first turn is still waiting when the rail is used",
@@ -238,5 +238,90 @@ describe("workflow: long chat draws the reading position first", function () {
       () => Math.abs(offsetInView(wrapperAt(0)!)) <= 16,
       "the jump reaches the first turn",
     );
+  });
+
+  it("keeps a turn preview current during streaming and on focus", async function () {
+    // Replay changes only the in-memory history. Use the existing, saved chat.
+    await api.resizeStandaloneWindow(1200, 760);
+    const marker = (turn: number) =>
+      content().querySelector<HTMLButtonElement>(
+        `.llm-turn-navigator-marker[data-turn-index="${turn}"]`,
+      );
+    const preview = () =>
+      content().querySelector<HTMLElement>(".llm-turn-navigator-preview")!;
+    const status = () =>
+      preview().querySelector<HTMLElement>(
+        ".llm-turn-navigator-preview-status",
+      )!;
+    const streaming = api.exerciseNativeStreamingReplay({
+      surface: "standalone",
+      historyTurns: 6,
+      chunks: 20,
+      runMode: "chat",
+    });
+    try {
+      await waitUntil(
+        () =>
+          Boolean(marker(6)?.getBoundingClientRect().height) &&
+          Boolean(
+            marker(6)
+              ?.getAttribute("aria-label")
+              ?.includes("Review the corpus"),
+          ),
+        "the streaming turn marker appears",
+      );
+      marker(6)!.dispatchEvent(new win.Event("pointerover", { bubbles: true }));
+      assert.isFalse(preview().hidden);
+      assert.include(preview().textContent, "Review the corpus");
+      assert.isFalse(status().hidden);
+      await waitUntil(
+        () => Boolean(preview().textContent?.includes("Paragraph 1")),
+        "the open preview updates with new text",
+      );
+      assert.isFalse(status().hidden);
+    } finally {
+      await streaming;
+    }
+    await nextFrame();
+    assert.isTrue(status().hidden, "completion removes the streaming label");
+    marker(6)!.dispatchEvent(new win.Event("pointerout", { bubbles: true }));
+    marker(0)!.dispatchEvent(new win.FocusEvent("focusin", { bubbles: true }));
+    assert.isFalse(preview().hidden);
+    assert.include(preview().textContent, "Earlier question 0");
+    assert.include(preview().textContent, "A completed answer.");
+    assert.notInclude(preview().textContent, "Review the corpus");
+    marker(0)!.dispatchEvent(new win.FocusEvent("focusout", { bubbles: true }));
+  });
+
+  it("releases an agent answer when the same panel opens a blank chat", async function () {
+    await startNewChat();
+    const text = "Answer with a completed trace";
+    await api.seedStandaloneConversation([
+      { role: "user", text: "Question" },
+      {
+        role: "assistant",
+        runMode: "agent",
+        text,
+        pendingAgentTraceEvents: [
+          {
+            runId: "release-on-new-chat",
+            seq: 1,
+            eventType: "final",
+            payload: { type: "final", text },
+            createdAt: Date.now(),
+          },
+        ],
+      },
+    ]);
+    const root = panelRoot();
+    assert.exists(wrapperAt(1)?.querySelector(".llm-agent-activity"));
+    const answer = new WeakRef(wrapperAt(1)!);
+    await startNewChat();
+    await waitUntil(() => wrappers().length === 0, "the blank chat opens");
+    assert.strictEqual(panelRoot(), root, "the panel stayed mounted");
+    // The live panel used to keep its previous trace and answer until a
+    // non-empty chat replaced them. Force native collection before checking.
+    await api.memoryProbeInspect({ label: "blank-chat", gc: true });
+    assert.isUndefined(answer.deref(), "the retired answer was released");
   });
 });
