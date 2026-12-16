@@ -995,8 +995,9 @@ export function createHistoryLifecycleController(
 
   const createHistorySearchEntryFromIndexMatch = (
     match: ConversationSearchIndexMatch,
+    activeSystem: ConversationSystem,
   ): ConversationHistoryEntry | null => {
-    return createHistorySearchEntry({
+    const entry = createHistorySearchEntry({
       system: match.system,
       kind: match.kind,
       conversationID: match.conversationID,
@@ -1008,19 +1009,11 @@ export function createHistoryLifecycleController(
       userTurnCount: match.userTurnCount,
       paperItemID: match.paperItemID,
     });
-  };
-
-  const cacheHistorySearchDocument = (
-    entry: ConversationHistoryEntry,
-    document: HistorySearchDocument,
-  ): void => {
-    const fingerprint = getHistorySearchDocumentFingerprint(entry);
-    historySearchDocumentCache.set(entry.conversationKey, {
-      fingerprint,
-      document,
-    });
-    historySearchDocumentTasks.delete(entry.conversationKey);
-    pruneHistorySearchDocumentCache();
+    return entry &&
+      !entry.isPendingDelete &&
+      isUnifiedHistoryRowListed(entry, activeSystem)
+      ? entry
+      : null;
   };
 
   // Searches the chat index of every listed runtime. Each runtime keeps the
@@ -1047,16 +1040,8 @@ export function createHistoryLifecycleController(
     const fallbackSystems: ConversationSystem[] = [];
     const truncatedSystems: ConversationSystem[] = [];
     const addIndexedMatch = (match: ConversationSearchIndexMatch): void => {
-      const entry = createHistorySearchEntryFromIndexMatch(match);
-      if (
-        !entry ||
-        !isUnifiedHistoryRowListed(entry, activeSystem) ||
-        pendingDeletionStore.isConversationPendingDeletion(
-          entry.conversationKey,
-        )
-      ) {
-        return;
-      }
+      const entry = createHistorySearchEntryFromIndexMatch(match, activeSystem);
+      if (!entry) return;
       entryByKey.set(entry.conversationKey, entry);
       if (
         pendingDeletionStore.getPendingTurnsForConversation(
@@ -1073,18 +1058,31 @@ export function createHistoryLifecycleController(
       const document = createHistorySearchDocument(entry, [
         { text: match.bodyText },
       ]);
-      cacheHistorySearchDocument(entry, document);
+      historySearchDocumentCache.set(entry.conversationKey, {
+        fingerprint: getHistorySearchDocumentFingerprint(entry),
+        document,
+      });
+      historySearchDocumentTasks.delete(entry.conversationKey);
       documents.set(entry.conversationKey, document);
     };
-    for (const { system, result } of perSystem) {
-      if (!result || shouldFallbackToLoadedConversationHistorySearch(result)) {
-        fallbackSystems.push(system);
-        continue;
+    // Pruning walks the cached keys and the visible page. Do that once for
+    // the whole synchronous batch, before yielding to any fallback loads.
+    try {
+      for (const { system, result } of perSystem) {
+        if (
+          !result ||
+          shouldFallbackToLoadedConversationHistorySearch(result)
+        ) {
+          fallbackSystems.push(system);
+          continue;
+        }
+        for (const match of result.matches) {
+          addIndexedMatch(match);
+        }
+        if (result.status === "truncated") truncatedSystems.push(system);
       }
-      for (const match of result.matches) {
-        addIndexedMatch(match);
-      }
-      if (result.status === "truncated") truncatedSystems.push(system);
+    } finally {
+      pruneHistorySearchDocumentCache();
     }
     if (entriesNeedingVisibleRebuild.length) {
       await runHistorySearchDocumentLoads(
@@ -1099,16 +1097,11 @@ export function createHistoryLifecycleController(
       });
       const truncatedEntries: ConversationHistoryEntry[] = [];
       for (const match of truncatedMatches) {
-        const entry = createHistorySearchEntryFromIndexMatch(match);
-        if (
-          !entry ||
-          !isUnifiedHistoryRowListed(entry, activeSystem) ||
-          pendingDeletionStore.isConversationPendingDeletion(
-            entry.conversationKey,
-          )
-        ) {
-          continue;
-        }
+        const entry = createHistorySearchEntryFromIndexMatch(
+          match,
+          activeSystem,
+        );
+        if (!entry) continue;
         entryByKey.set(entry.conversationKey, entry);
         truncatedEntries.push(entry);
       }
@@ -1240,7 +1233,7 @@ export function createHistoryLifecycleController(
         .slice(0, historySearchDocumentCacheLimit)
         .map((entry) => entry.conversationKey),
     );
-    for (const key of Array.from(historySearchDocumentCache.keys())) {
+    for (const key of historySearchDocumentCache.keys()) {
       if (historySearchDocumentCache.size <= historySearchDocumentCacheLimit) {
         return;
       }
@@ -1248,7 +1241,7 @@ export function createHistoryLifecycleController(
         historySearchDocumentCache.delete(key);
       }
     }
-    for (const key of Array.from(historySearchDocumentCache.keys())) {
+    for (const key of historySearchDocumentCache.keys()) {
       if (historySearchDocumentCache.size <= historySearchDocumentCacheLimit) {
         return;
       }

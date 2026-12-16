@@ -193,6 +193,7 @@ function parseCanonicalConversationID(
 
 function canonicalConversationIDConflictsWithScope(params: {
   conversationID: string;
+  profileSignature: string;
   system: ConversationSystem;
   kind: "global" | "paper";
   libraryID: number;
@@ -202,7 +203,7 @@ function canonicalConversationIDConflictsWithScope(params: {
   const parsed = parseCanonicalConversationID(params.conversationID);
   if (!parsed) return false;
   return (
-    parsed.profileSignature !== getCurrentProfileSignature() ||
+    parsed.profileSignature !== params.profileSignature ||
     parsed.system !== params.system ||
     parsed.kind !== params.kind ||
     parsed.libraryID !== params.libraryID ||
@@ -1085,6 +1086,7 @@ function normalizeMatch(
   if (
     canonicalConversationIDConflictsWithScope({
       conversationID,
+      profileSignature,
       conversationKey,
       system,
       kind,

@@ -90,6 +90,18 @@ describe("perf: history search as stored chats grow", function () {
         const seedMs = Math.round(Cu.now() - seedStart);
         // The first search brings the index up to date; it is not timed.
         const first = await api.searchPanelHistory(panel.panelId, "protein");
+        const keys = new Set(
+          first.entries.map((entry) => entry.conversationKey),
+        );
+        assert.lengthOf(first.entries, size, "all matching rows are returned");
+        assert.isTrue(
+          seeded.every((row) => keys.has(row.conversationKey)),
+          "the cache limit does not truncate the results",
+        );
+        assert.isEmpty(
+          (await api.searchPanelHistory(panel.panelId, "zebrafish")).entries,
+          "a new query drops the previous matches",
+        );
         // Zotero.DB.queryAsync returns rows only for SELECT, so the plan is
         // read through the connection underneath it.
         let plan: string[] = [];
