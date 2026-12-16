@@ -5,6 +5,8 @@ import { resolveRequestContentInputs } from "../agent/model/messageBuilder";
 import { resolveSharedCodexAppServerPath } from "./binaryPath";
 import { createAbortController } from "../utils/apiHelpers";
 import { readNativeQuestions } from "./nativeQuestions";
+import { JsonRpcResponseError } from "../utils/stdioJsonRpcConnection";
+import { t } from "../utils/i18n";
 import type {
   ChatMessage,
   MessageContent,
@@ -2481,6 +2483,56 @@ async function ensureCodexThreadCleanup(params: {
   }
 }
 
+// Only a response about this exact thread is a reason to replace it without
+// asking. A timeout, an empty response or a missing tool is not such evidence.
+function missingStoredThread(error: unknown, threadId: string) {
+  if (!(error instanceof JsonRpcResponseError)) return false;
+  const message = error.message.trim();
+  return [
+    "no rollout found for thread id " + threadId,
+    "thread not found: " + threadId,
+    "thread " + threadId + " not found",
+  ].includes(message);
+}
+
+class ResumeInterrupted extends Error {
+  constructor(readonly threadId: string) {
+    super(
+      t("Could not resume the Codex thread. The original thread was kept."),
+    );
+  }
+}
+
+function resumeDecision(): AgentPendingAction {
+  const retry = t("Retry original thread");
+  const cancel = t("Cancel");
+  return {
+    toolName: "thread/resume",
+    interaction: "user_input",
+    title: t("Codex could not resume this chat"),
+    description: t(
+      "Retry to keep the original thread. Starting a new thread keeps Zotero messages but replaces the Codex session. Cancel leaves it unchanged.",
+    ),
+    mode: "review",
+    confirmLabel: retry,
+    cancelLabel: cancel,
+    fields: [],
+    actions: [
+      { id: "retry", label: retry, approved: true },
+      {
+        id: "replace",
+        label: t("Start a new thread"),
+        approved: true,
+        footer: true,
+        style: "secondary",
+      },
+      { id: "cancel", label: cancel, approved: false },
+    ],
+    defaultActionId: "retry",
+    cancelActionId: "cancel",
+  };
+}
+
 async function resolveNativeThread(params: {
   proc: CodexAppServerProcess;
   scope: CodexNativeConversationScope;
@@ -2580,20 +2632,24 @@ async function resolveNativeThread(params: {
         }
         throw error;
       }
-      appLogger.warn(
-        "Codex app-server native: thread/resume failed; starting a new persistent thread",
-        error,
-      );
       if (replacementThreadId) {
         await ensureCodexThreadCleanup({
           proc: params.proc,
           scope: params.scope,
           threadId: replacementThreadId,
         });
+        // The resume worked but saving its changed ID failed.
+        throw error;
       }
-      // A resume failure does not prove that the remote thread is gone. Keep
-      // its exact ID durable before moving to a new thread so a transient
-      // provider outage cannot orphan the old history forever.
+      if (!missingStoredThread(error, storedThreadId)) {
+        appLogger.warn(
+          "Codex app-server native: keeping the thread after a resume error",
+          error,
+        );
+        throw new ResumeInterrupted(storedThreadId);
+      }
+      // The provider explicitly reports this thread missing. Keep the
+      // existing cleanup and replacement path for that case.
       const recoveryQueued = await enqueueCodexArchiveRecovery({
         scope: params.scope,
         threadId: storedThreadId,
@@ -3290,6 +3346,7 @@ type CodexAppServerNativeTurnInput = {
   skillContext?: CodexNativeSkillContext;
   onHostInteraction?: (
     action: import("../agent/types").AgentPendingAction,
+    signal?: AbortSignal,
   ) => Promise<import("../agent/types").AgentConfirmationResolution>;
   onApprovalRequest?: (
     request: CodexNativeApprovalRequest,
@@ -3312,18 +3369,19 @@ async function runRegisteredCodexAppServerNativeTurn(
   const expectedGeneration = Number.isFinite(params.conversationGeneration)
     ? Number(params.conversationGeneration)
     : getConversationWriteGeneration(params.scope.conversationKey);
-  if (
-    params.signal?.aborted ||
-    areConversationWritesFrozen(params.scope.conversationKey) ||
-    !isConversationWriteGenerationCurrent(
-      params.scope.conversationKey,
-      expectedGeneration,
-    )
-  ) {
-    throw params.signal?.aborted
-      ? createNativeClientAbortError()
-      : new Error("Conversation write generation changed");
-  }
+  const assertTurnStillLive = () => {
+    if (params.signal?.aborted) throw createNativeClientAbortError();
+    if (
+      areConversationWritesFrozen(params.scope.conversationKey) ||
+      !isConversationWriteGenerationCurrent(
+        params.scope.conversationKey,
+        expectedGeneration,
+      )
+    ) {
+      throw new Error("Conversation write generation changed");
+    }
+  };
+  assertTurnStillLive();
   const originalLocalDocuments = params.skillContext?.localDocuments || [];
   validateLocalPdfDocumentBatch({
     pdfPaperContexts: params.skillContext?.pdfPaperContexts,
@@ -3355,13 +3413,19 @@ async function runRegisteredCodexAppServerNativeTurn(
       options: { codexPath },
       turnKey: `conversation:${params.scope.conversationKey}`,
     };
-    return await runCodexAppServerTurnOnCachedProcess(target, async (proc) => {
+    let decision: { threadId: string; replace: boolean } | undefined;
+    const run = async (proc: CodexAppServerProcess) => {
+      assertTurnStillLive();
       const codexNativeRuntimeCwd = resolveCodexNativeRuntimeCwd();
       const storedSession = await loadResumableProviderSession({
         conversationKey: params.scope.conversationKey,
         hooks: params.hooks,
       });
       const storedThreadId = storedSession.threadId;
+      if (decision && decision.threadId !== storedThreadId)
+        throw new Error(
+          t("The Codex thread changed. Open the chat again before sending."),
+        );
       const currentTurnHasLocalPdfs = Boolean(
         params.skillContext?.localDocuments?.length,
       );
@@ -3372,18 +3436,6 @@ async function runRegisteredCodexAppServerNativeTurn(
         hasExistingThread: Boolean(storedThreadId) && !currentTurnHasLocalPdfs,
         appliedState: storedSession.appliedPermissionState,
       });
-      const assertApprovalTurnStillLive = () => {
-        if (params.signal?.aborted) throw createNativeClientAbortError();
-        if (
-          areConversationWritesFrozen(params.scope.conversationKey) ||
-          !isConversationWriteGenerationCurrent(
-            params.scope.conversationKey,
-            expectedGeneration,
-          )
-        ) {
-          throw new Error("Conversation write generation changed");
-        }
-      };
       // Declared before the approval handlers are registered: a decision can
       // arrive as soon as they are, and it must have somewhere to record itself.
       const hostReceipts: import("../agent/contracts/types").AgentActionReceipt[] =
@@ -3406,7 +3458,7 @@ async function runRegisteredCodexAppServerNativeTurn(
               })
           : undefined,
         redactText,
-        isTurnStillLive: assertApprovalTurnStillLive,
+        isTurnStillLive: assertTurnStillLive,
         signal: params.signal,
         retireProcessAfterInterruptFailure: () =>
           retireCodexAppServerProcessAfterTurnFailure({
@@ -3462,7 +3514,7 @@ async function runRegisteredCodexAppServerNativeTurn(
       const publishHost = async (
         event: import("../agent/types").AgentEvent,
       ) => {
-        assertApprovalTurnStillLive();
+        assertTurnStillLive();
         const safeEvent = redactTerminalValue(
           JSON.parse(JSON.stringify(event)),
         );
@@ -3591,20 +3643,6 @@ async function runRegisteredCodexAppServerNativeTurn(
           params.reasoning,
           params.model,
         );
-        const assertTurnStillLive = () => {
-          if (params.signal?.aborted) {
-            throw createNativeClientAbortError();
-          }
-          if (
-            areConversationWritesFrozen(params.scope.conversationKey) ||
-            !isConversationWriteGenerationCurrent(
-              params.scope.conversationKey,
-              expectedGeneration,
-            )
-          ) {
-            throw new Error("Conversation write generation changed");
-          }
-        };
         const executePreparedThread = async (args: {
           thread: NativeThreadResolution;
           input: unknown;
@@ -4115,7 +4153,8 @@ async function runRegisteredCodexAppServerNativeTurn(
               };
             })()
           : await resolvePersistentThread(
-              permissionExecution.requiresProviderThreadReplacement ||
+              decision?.replace ||
+                permissionExecution.requiresProviderThreadReplacement ||
                 mcpWriteApprovalStale,
             );
         if (rawPdfMode) {
@@ -4377,13 +4416,40 @@ async function runRegisteredCodexAppServerNativeTurn(
         scopedMcp?.clear();
         unregisterApprovalHandlers();
       }
-    });
+    };
+    // Ask outside both the server setup lock and the process lease. A timed
+    // out process may have closed. Re-enter setup on the current process only
+    // when the user explicitly decides to proceed, before any turn/start.
+    for (;;) {
+      try {
+        return await runCodexAppServerTurnOnCachedProcess(target, run);
+      } catch (error) {
+        if (!(error instanceof ResumeInterrupted) || !params.onHostInteraction)
+          throw error;
+        assertTurnStillLive();
+        const answer = await params.onHostInteraction(
+          resumeDecision(),
+          params.signal,
+        );
+        assertTurnStillLive();
+        if (!answer.approved) throw createNativeClientAbortError();
+        if (answer.actionId !== "retry" && answer.actionId !== "replace")
+          throw error;
+        decision = {
+          threadId: error.threadId,
+          replace: answer.actionId === "replace",
+        };
+      }
+    }
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
     const redactedMessage = redactTerminalText(rawMessage);
     try {
       await params.eventJournal.finish(
-        params.signal?.aborted ? "cancelled" : "failed",
+        params.signal?.aborted ||
+          (error instanceof Error && error.name === "AbortError")
+          ? "cancelled"
+          : "failed",
         redactedMessage,
       );
     } catch {

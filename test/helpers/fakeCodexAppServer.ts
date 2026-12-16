@@ -54,6 +54,8 @@ const USER_AGENT = "codex_cli_rs/0.164.0 (Mac OS 15.0.0; arm64) workflow-test";
 export function createFakeCodexAppServer(script: {
   /** The answers of successive turns; the last repeats. */
   answers: string[];
+  /** The default remains a missing thread. Script recoverable failures separately. */
+  resume?: ("timeout" | "disconnect" | "empty" | "ok")[];
 }): FakeCodexAppServer {
   const requests: FakeCodexRequest[] = [];
   // Each live thread and the child (app-server process) that writes it.
@@ -65,6 +67,7 @@ export function createFakeCodexAppServer(script: {
   let archiveDelayMs = 0;
   let holdTurns = false;
   let failingThreadStarts = 0;
+  const resumes = [...(script.resume || [])];
   let interruptDelayMs = 0;
   let interruptFails = false;
   const heldTurns: Array<{ threadId: string; finish: () => void }> = [];
@@ -103,6 +106,38 @@ export function createFakeCodexAppServer(script: {
         });
         return;
       }
+      case "thread/resume": {
+        const threadId = String(params.threadId || "");
+        switch (resumes.shift()) {
+          case "timeout":
+            return fail("temporary timeout");
+          case "disconnect":
+            void child.kill();
+            return;
+          case "empty":
+            return respond({});
+          case "ok":
+            writers.set(threadId, child);
+            return respond({
+              thread: { id: threadId, path: null },
+              model: params.model,
+            });
+          default:
+            return fail(`no rollout found for thread id ${threadId}`);
+        }
+      }
+      case "thread/settings/update":
+        respond({});
+        child.emit({
+          method: "thread/settings/updated",
+          params: {
+            threadId: params.threadId,
+            approvalPolicy: params.approvalPolicy,
+            approvalsReviewer: params.approvalsReviewer,
+            activePermissionProfile: { id: params.permissions },
+          },
+        });
+        return;
       case "turn/start": {
         const threadId = String(params.threadId || "");
         const turnId = `fake-turn-${++turns}`;
