@@ -4,7 +4,9 @@
  * after a short hover or on keyboard focus, sits under the icon inside the
  * window, and closes on leave (with a grace so the pointer can reach the
  * card), blur, Escape or when the window loses focus. Rows that are drawn
- * again keep working, since the host listens, not the icons.
+ * again keep working, since the host listens, not the icons. The host
+ * listens in the capture phase, so it hears mouseenter, mouseleave, focus
+ * and blur, which do not bubble up from the icon.
  */
 import { HTML_NS } from "../../utils/domHelpers";
 
@@ -101,22 +103,22 @@ export function bindHoverCard(
     if (hideTimer !== undefined) win.clearTimeout(hideTimer);
     hideTimer = undefined;
   };
-  const onOver = (event: Event) => {
+  const onEnter = (event: Event) => {
     const target = anchorOf(event.target);
     if (target) scheduleShow(target);
   };
-  const onOut = (event: Event) => {
+  const onLeave = (event: Event) => {
     const from = anchorOf(event.target);
     if (!from) return;
     const to = (event as MouseEvent).relatedTarget as Node | null;
     if (to && (from.contains(to) || card.contains(to))) return;
     scheduleHide();
   };
-  const onFocusIn = (event: Event) => {
+  const onFocus = (event: Event) => {
     const target = anchorOf(event.target);
     if (target) show(target);
   };
-  const onFocusOut = (event: Event) => {
+  const onBlur = (event: Event) => {
     if (anchorOf(event.target)) hide();
   };
   const onKey = (event: KeyboardEvent) => {
@@ -125,18 +127,18 @@ export function bindHoverCard(
 
   card.addEventListener("mouseenter", keepOpen);
   card.addEventListener("mouseleave", scheduleHide);
-  host.addEventListener("mouseover", onOver);
-  host.addEventListener("mouseout", onOut);
-  host.addEventListener("focusin", onFocusIn);
-  host.addEventListener("focusout", onFocusOut);
+  host.addEventListener("mouseenter", onEnter, true);
+  host.addEventListener("mouseleave", onLeave, true);
+  host.addEventListener("focus", onFocus, true);
+  host.addEventListener("blur", onBlur, true);
   doc.addEventListener("keydown", onKey);
   win.addEventListener("blur", hide);
   return () => {
     hide();
-    host.removeEventListener("mouseover", onOver);
-    host.removeEventListener("mouseout", onOut);
-    host.removeEventListener("focusin", onFocusIn);
-    host.removeEventListener("focusout", onFocusOut);
+    host.removeEventListener("mouseenter", onEnter, true);
+    host.removeEventListener("mouseleave", onLeave, true);
+    host.removeEventListener("focus", onFocus, true);
+    host.removeEventListener("blur", onBlur, true);
     doc.removeEventListener("keydown", onKey);
     win.removeEventListener("blur", hide);
     card.remove();
