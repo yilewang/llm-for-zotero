@@ -1,5 +1,5 @@
 /**
- * The Usage tab of the preferences window.
+ * The Usage section of the preferences window (bottom of the Models tab).
  *
  * Zotero's preferences window is a Gecko/XUL chrome document with no network
  * access and no bundler reach, so there is no chart library here and there
@@ -1480,7 +1480,7 @@ function render(state: PanelState): void {
 }
 
 /**
- * What activating the Usage tab has to do.
+ * What returning to the Usage section has to do.
  *
  * The snapshots are cached for the life of the preferences window, which is
  * right while the user is working the range and sub-tab controls and wrong the
@@ -1515,10 +1515,11 @@ function resolveWindowLocale(win: Window): string | undefined {
 }
 
 /**
- * Wire the Usage tab.
+ * Wire the Usage section at the bottom of the Models tab.
  *
- * Nothing is queried here: the panel loads the first time its tab is opened,
- * so the preferences window opens at the same speed it always has.
+ * Nothing is queried here: the panel loads the first time it scrolls into
+ * view, so the preferences window and the Models tab open at the same speed
+ * they always have. Coming back to the Models tab later refreshes it.
  */
 export function registerUsagePreferencePanel(win: Window): void {
   const doc = win.document;
@@ -1549,18 +1550,27 @@ export function registerUsagePreferencePanel(win: Window): void {
     render(state);
     void reload(state);
   };
+  // The first load waits until the section is on screen. A hidden tab and a
+  // section still below the fold both report no intersection.
+  const IntersectionObserverCtor = (
+    win as unknown as { IntersectionObserver: typeof IntersectionObserver }
+  ).IntersectionObserver;
+  const visibility = new IntersectionObserverCtor((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    visibility.disconnect();
+    start();
+  });
+  visibility.observe(root);
   const tabButton = doc.querySelector(
-    '[data-pref-tab="usage"]',
+    '[data-pref-tab="models"]',
   ) as HTMLElement | null;
   tabButton?.addEventListener("click", () => {
+    // Before the first load, the visibility watch above owns starting.
+    if (!state.started) return;
     const plan = planUsageTabActivation({
       started: state.started,
       loading: Boolean(state.loading),
     });
-    if (plan.start) {
-      start();
-      return;
-    }
     if (!plan.refresh) return;
     // The cache is dropped but the pane is NOT repainted: what is on screen
     // is last visit's answer, which is better than a flash of "Loading usage…"
@@ -1570,7 +1580,7 @@ export function registerUsagePreferencePanel(win: Window): void {
     void reload(state);
   });
   // The data colours are fixed hexes chosen per scheme, so a theme switch
-  // while the tab is open has to repaint; the CSS variables around them
+  // while the section is open has to repaint; the CSS variables around them
   // already follow it on their own.
   try {
     const media = win.matchMedia?.("(prefers-color-scheme: dark)");
@@ -1580,6 +1590,4 @@ export function registerUsagePreferencePanel(win: Window): void {
   } catch (error) {
     log("Usage panel could not watch the colour scheme", error);
   }
-  // A build that somehow opens straight onto the tab must still load.
-  if (root.getBoundingClientRect().height > 0) start();
 }

@@ -24,7 +24,7 @@
     defines --stroke-secondary, so the borders those tabs used to draw fell back
     to a light #c8c8c8 on a dark pane. */ #__addonRef__-prefs {
     --llm-pref-surface: #f4f4f4; --llm-pref-head: #ffffff; --llm-pref-field:
-    #ffffff; --llm-pref-stroke: #dadada; } /* The Usage tab's one subtle
+    #ffffff; --llm-pref-stroke: #dadada; } /* The Usage section's one subtle
     surface: metric cards, active segmented-control segments, list tracks and
     the heatmap's empty-day cells all share it, so a day with no activity reads
     as background rather than as the lightest ramp stop. currentColor against
@@ -214,8 +214,8 @@
     .llm-pref-advanced > summary { font-size: 11.5px; font-weight: 600; color:
     var(--fill-secondary, #888); cursor: pointer; } .llm-pref-panel
     .llm-pref-advanced-body { display: flex; flex-direction: column; gap: 9px;
-    padding-top: 10px; } /* Customization tab row icons: stroke icons painted in
-    the text colour, like the Notes row. */ .llm-pref-panel
+    padding-top: 10px; } /* General tab row icons: stroke icons painted in the
+    text colour, like the Notes row. */ .llm-pref-panel
     .llm-pref-row-icon--display { background-color: FieldText; mask:
     url("chrome://__addonRef__/content/icons/pref-display.svg") center / contain
     no-repeat; -webkit-mask:
@@ -230,12 +230,17 @@
     url("chrome://__addonRef__/content/icons/pref-library-index.svg") center /
     contain no-repeat; -webkit-mask:
     url("chrome://__addonRef__/content/icons/pref-library-index.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--keyboard {
+    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--sync {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-sync.svg") center / contain
+    no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-sync.svg") center / contain
+    no-repeat; } .llm-pref-panel .llm-pref-row-icon--keyboard {
     background-color: FieldText; mask:
     url("chrome://__addonRef__/content/icons/pref-keyboard.svg") center /
     contain no-repeat; -webkit-mask:
     url("chrome://__addonRef__/content/icons/pref-keyboard.svg") center /
-    contain no-repeat; } /* ── Provider rows (AI Providers tab)
+    contain no-repeat; } /* ── Provider rows (Models tab)
     ────────────────────────────────── A provider is the same collapsible row as
     a runtime, so every rule above applies unchanged. Only the pieces a provider
     has and a runtime does not are defined here: a head with no on/off switch, a
@@ -376,10 +381,10 @@
     var(--llm-pref-stroke); -moz-user-select: none; user-select: none; }
     .llm-pref-panel .llm-pref-advanced-rule { border-top: 1px solid
     var(--llm-pref-stroke); opacity: 0.6; margin: 2px 0; } /* ── Add-provider
-    row (AI Providers tab) ─────────────────────────────── An empty slot shaped
-    like a collapsed provider row — full width, the same 42px head height —
-    rather than a full-width button. Hovering fills it with the card surface it
-    is about to become (panel colours only, no accent) and lifts it slightly. */
+    row (Models tab) ─────────────────────────────── An empty slot shaped like a
+    collapsed provider row — full width, the same 42px head height — rather than
+    a full-width button. Hovering fills it with the card surface it is about to
+    become (panel colours only, no accent) and lifts it slightly. */
     .llm-pref-panel .llm-pref-add-card { display: grid; min-height: 42px;
     border-style: dashed; background: var(--llm-pref-head); transition:
     transform 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
@@ -585,7 +590,7 @@
             align-items: center;
             justify-content: center;
           "
-          >AI Providers</html:button
+          >Models</html:button
         >
         <html:button
           data-pref-tab="customization"
@@ -604,7 +609,7 @@
             align-items: center;
             justify-content: center;
           "
-          >Customization</html:button
+          >General</html:button
         >
         <html:button
           data-pref-tab="agent"
@@ -642,7 +647,7 @@
             align-items: center;
             justify-content: center;
           "
-          >MinerU</html:button
+          >PDF Parsing</html:button
         >
         <html:button
           data-pref-tab="sync"
@@ -663,41 +668,37 @@
           "
           >Sync</html:button
         >
-        <html:button
-          data-pref-tab="usage"
-          type="button"
-          style="
-            flex: 1;
-            padding: 6px 0;
-            font-size: 12px;
-            font-weight: 500;
-            border: none;
-            border-radius: 6px;
-            background: transparent;
-            color: var(--fill-secondary, #888);
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-          "
-          >Usage</html:button
-        >
       </html:div>
 
-      <!-- ═══ Tab 1: AI Providers ═══ -->
+      <!-- ═══ Tab 1: Models ═══
+           Providers and their models, then Usage at the bottom: what those
+           models were used for. Usage loads the first time it scrolls into
+           view (usagePanel.ts), so the tab opens as fast as before. -->
       <html:div
         id="__addonRef__-pref-panel-models"
         class="llm-pref-panel"
         data-pref-panel="models"
-        style="display: flex; flex-direction: column"
+        style="display: flex; flex-direction: column; gap: 22px"
       >
         <html:div
           id="__addonRef__-model-sections"
           style="display: flex; flex-direction: column; gap: 14px"
         ></html:div>
+
+        <!-- ── Usage ── -->
+        <html:div
+          id="__addonRef__-usage-section"
+          class="llm-pref-group llm-pref-fields"
+        >
+          <html:span class="llm-pref-group-title">Usage</html:span>
+          <html:div
+            id="__addonRef__-usage-root"
+            style="display: flex; flex-direction: column; gap: 10px"
+          ></html:div>
+        </html:div>
       </html:div>
 
-      <!-- ═══ Tab 2: Customization ═══
+      <!-- ═══ Tab 2: General ═══
            One card per subject, in the Agent tab's row style: Display, Memory,
            Selection popup and notes, Library index, Keyboard shortcuts. A row
            opens and closes from its head (the same wiring as the Agent tab);
@@ -2844,7 +2845,7 @@
         </html:div>
       </html:div>
 
-      <!-- ═══ Tab 4: MinerU ═══ -->
+      <!-- ═══ Tab 4: PDF Parsing (MinerU) ═══ -->
       <html:div
         id="__addonRef__-pref-panel-mineru"
         class="llm-pref-fields"
@@ -3970,24 +3971,6 @@
         <html:div
           id="__addonRef__-sync-root"
           style="display: flex; flex-direction: column; gap: 14px"
-        ></html:div>
-      </html:div>
-
-      <!-- ═══ Tab 6: Usage ═══ -->
-      <html:div
-        id="__addonRef__-pref-panel-usage"
-        class="llm-pref-fields llm-pref-panel"
-        data-pref-panel="usage"
-        style="display: none; flex-direction: column; gap: 18px"
-      >
-        <html:div
-          id="__addonRef__-usage-root"
-          style="
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            padding: 10px 12px;
-          "
         ></html:div>
       </html:div>
     </html:div>

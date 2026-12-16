@@ -1221,7 +1221,7 @@ function normalizeAuthMode(value: unknown): ModelProviderAuthMode {
 
 // ── Style tokens ───────────────────────────────────────────────────
 
-// The AI Providers tab renders from the shared `.llm-pref-*` stylesheet in
+// The Models tab renders from the shared `.llm-pref-*` stylesheet in
 // preferences.xhtml. This inline token is what is left for the one surface
 // that stylesheet does not reach: the GitHub device-code dialog, which mounts
 // on document.body outside any panel.
@@ -1310,7 +1310,7 @@ async function confirmCodexFullAccess(): Promise<boolean> {
   return (dialogData as { _lastButtonId?: string })._lastButtonId === "enable";
 }
 
-// ── Library index section (Customization tab) ─────────────────────
+// ── Library index section (General tab) ─────────────────────
 
 const LIBRARY_TEXT_INDEX_REFRESH_MS = 5000;
 /** How long a failed action's message outlives the periodic refresh. */
@@ -4245,7 +4245,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     ]);
   };
 
-  // Collapsible rows on the Agent and Customization tabs: the head's toggle
+  // Collapsible rows on the Agent and General tabs: the head's toggle
   // opens and closes the body it controls.
   for (const row of Array.from(
     doc.querySelectorAll(
@@ -5843,7 +5843,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     });
   }
 
-  // MinerU results sync with the rest of the plugin data; the MinerU tab
+  // MinerU results sync with the rest of the plugin data; the PDF Parsing tab
   // only says whether they do and points to the Sync tab.
   if (_window) registerMineruSyncPointer(_window);
 
@@ -6254,9 +6254,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     void registerMineruManagerScript(_window, config.addonRef);
   }
 
-  // ── Usage tab ────────────────────────────────────────────────────
-  // Registration only wires the tab; the ledger is read the first time the
-  // tab is opened, so the preferences window still opens immediately.
+  // ── Usage (bottom of the Models tab) ─────────────────────────
+  // Registration only wires the section; the ledger is read the first time
+  // it scrolls into view, so the preferences window still opens immediately.
   if (_window) {
     registerUsagePreferencePanel(_window);
   }
@@ -6266,12 +6266,12 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     registerSyncPreferencePanel(_window);
   }
 
-  // ── Memory card (Customization tab) ─────────────────────────────
+  // ── Memory card (General tab) ─────────────────────────────
   if (_window) {
     registerMemoryPreferencePanel(_window);
   }
 
-  // ── Keyboard shortcuts (Customization tab) ──────────────────────
+  // ── Keyboard shortcuts (General tab) ──────────────────────
   if (_window) {
     registerKeyboardShortcutsPreferencePanel(_window);
   }

@@ -474,7 +474,7 @@ export const NOTE_INCLUDE_USER_PROMPT_PREF = "noteIncludeUserPrompt";
 
 /**
  * Whether a response saved as a note carries the question that asked for it
- * (Settings › Customization). On by default; off saves the response alone.
+ * (Settings › General). On by default; off saves the response alone.
  */
 export function includeUserPromptInSavedNotes(): boolean {
   const value = Zotero.Prefs.get(
