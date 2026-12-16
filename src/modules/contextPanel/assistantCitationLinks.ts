@@ -4051,6 +4051,9 @@ function renderQuoteCitationPlaceholdersNow(params: {
   pairedUserMessage?: Message | null;
   webSourceAnchors?: readonly WebSourceAnchor[];
 }): void {
+  const hasTokens = containsCitationToken(params.bubble.textContent || "");
+  // Diagnostics can refer to a missing token, so keep the plan in debug logs.
+  if (!hasTokens && !appLogger.isEnabled("debug")) return;
   // The same text and records the answer's tokens were built from.
   const display = getAssistantRenderDisplay(params.assistantMessage, {
     hasWebSources: Boolean(params.webSourceAnchors?.length),
@@ -4068,21 +4071,7 @@ function renderQuoteCitationPlaceholdersNow(params: {
       })),
     });
   }
-  const hasParagraphCitation = HAS_PARAGRAPH_CITATION_TOKEN.test(
-    params.bubble.textContent || "",
-  );
-  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-  const hasQuoteOccurrence = QUOTE_RENDER_OCCURRENCE_PATTERN.test(
-    params.bubble.textContent || "",
-  );
-  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-  if (
-    !hasParagraphCitation &&
-    !hasQuoteOccurrence &&
-    !textContainsQuoteCitationPlaceholder(params.bubble.textContent || "")
-  ) {
-    return;
-  }
+  if (!hasTokens) return;
   const occurrencesById = new Map(
     plan.occurrences.map((occurrence) => [occurrence.occurrenceId, occurrence]),
   );
@@ -4107,31 +4096,7 @@ function renderQuoteCitationPlaceholdersNow(params: {
   const scopeCollectionIds = collectCitationScopeCollectionIds(
     params.pairedUserMessage,
   );
-  const targets: Text[] = [];
-  const shouldSkipInlineCitationNode = createInlineCitationSkipCheck();
-  const walk = (node: Node): void => {
-    if (node.nodeType === 3) {
-      const textNode = node as Text;
-      const parent = textNode.parentElement;
-      if (!parent || shouldSkipInlineCitationNode(parent)) return;
-      const text = textNode.nodeValue || "";
-      QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-      const hasOccurrence = QUOTE_RENDER_OCCURRENCE_PATTERN.test(text);
-      QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-      if (
-        hasOccurrence ||
-        HAS_PARAGRAPH_CITATION_TOKEN.test(text) ||
-        textContainsQuoteCitationPlaceholder(text)
-      ) {
-        targets.push(textNode);
-      }
-      return;
-    }
-    for (let child = node.firstChild; child; child = child.nextSibling) {
-      walk(child);
-    }
-  };
-  walk(params.bubble);
+  const targets = citationTextNodes(params.bubble, containsCitationToken);
 
   // A token resolves against the plan it was made from: a rendered element
   // may carry its own (a trace segment), else the answer's plan applies.
@@ -4316,29 +4281,40 @@ function renderQuoteCitationPlaceholdersNow(params: {
   }
 }
 
-/**
- * A skip check for one walk over an unchanging tree: an element is skipped
- * when it or an ancestor matches the skip selector (as `closest` would say),
- * but each element is matched once instead of once per text node below it.
- */
-function createInlineCitationSkipCheck(): (element: Element | null) => boolean {
-  const skippedByAncestry = new Map<Element, boolean>();
-  const isSkippedByAncestry = (element: Element): boolean => {
-    const known = skippedByAncestry.get(element);
-    if (known !== undefined) return known;
-    const parent = element.parentElement;
-    const skipped =
-      element.matches(INLINE_CITATION_SKIP_SELECTOR) ||
-      (parent ? isSkippedByAncestry(parent) : false);
-    skippedByAncestry.set(element, skipped);
-    return skipped;
-  };
-  return (element) => {
-    if (!element) return true;
-    if (isSkippedByAncestry(element)) return true;
-    const tag = element.tagName.toLowerCase();
-    return tag === "script" || tag === "style";
-  };
+function containsCitationToken(text: string): boolean {
+  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
+  const occurrence = QUOTE_RENDER_OCCURRENCE_PATTERN.test(text);
+  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
+  return (
+    occurrence ||
+    HAS_PARAGRAPH_CITATION_TOKEN.test(text) ||
+    textContainsQuoteCitationPlaceholder(text)
+  );
+}
+
+// Inspect ancestry only for candidate text, especially in large math trees.
+// Collect first because decorating a citation replaces its text node.
+function citationTextNodes(
+  bubble: HTMLElement,
+  matches: (text: string) => boolean,
+): Text[] {
+  const walker = bubble.ownerDocument.createTreeWalker(
+    bubble,
+    4 /* SHOW_TEXT */,
+  );
+  const targets: Text[] = [];
+  while (walker.nextNode()) {
+    const text = walker.currentNode as Text;
+    if (!matches(text.data)) continue;
+    const parent = text.parentElement;
+    if (
+      parent &&
+      !parent.closest(`${INLINE_CITATION_SKIP_SELECTOR}, script, style`)
+    ) {
+      targets.push(text);
+    }
+  }
+  return targets;
 }
 
 function decorateInlineCitationNodes(params: {
@@ -4348,41 +4324,19 @@ function decorateInlineCitationNodes(params: {
   panelItem: Zotero.Item;
   candidates: AssistantCitationPaperCandidate[];
 }): void {
-  const targets: Text[] = [];
-  const shouldSkipInlineCitationNode = createInlineCitationSkipCheck();
-  const walk = (node: Node): void => {
-    if (node.nodeType === 3) {
-      const textNode = node as Text;
-      const parent = textNode.parentElement;
-      if (!parent || shouldSkipInlineCitationNode(parent)) return;
-      const text = textNode.nodeValue || "";
-      if (text.length < 8) return;
-      const trimmedText = stripCitationControlChars(sanitizeText(text)).trim();
-      if (extractStandalonePaperSourceLabel(trimmedText)) return;
-      const mentions = extractInlineCitationMentions(text);
-      if (mentions.length) targets.push(textNode);
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    const element = node as Element;
-    if (shouldSkipInlineCitationNode(element)) return;
-    let child: Node | null = node.firstChild;
-    while (child) {
-      const next: Node | null = child.nextSibling;
-      walk(child);
-      child = next;
-    }
-  };
-  walk(params.bubble);
-  appLogger.debug(
-    "LLM citation decoration: inline text targets =",
-    targets.length,
+  if (!params.candidates.length) return;
+  // Parenthesized and narrative citations each need "(" or ",". Removing
+  // invisible direction marks cannot introduce either delimiter.
+  const targets = citationTextNodes(
+    params.bubble,
+    (text) => text.length >= 8 && (text.includes("(") || text.includes(",")),
   );
-
   for (const textNode of targets) {
-    const text = textNode.nodeValue || "";
+    const text = textNode.data;
     const mentions = extractInlineCitationMentions(text);
     if (!mentions.length) continue;
+    const trimmedText = stripCitationControlChars(sanitizeText(text)).trim();
+    if (extractStandalonePaperSourceLabel(trimmedText)) continue;
     const frag = params.ownerDoc.createDocumentFragment();
     let cursor = 0;
     let decoratedCount = 0;
@@ -4569,8 +4523,9 @@ function decorateAssistantCitationLinksNow(params: {
   const blockquotes = Array.from(
     params.bubble.querySelectorAll("blockquote"),
   ) as Element[];
-  const rawBlockquoteTexts =
-    extractMarkdownBlockquoteTextsForCitationDecoration(display.markdown);
+  const rawBlockquoteTexts = blockquotes.length
+    ? extractMarkdownBlockquoteTextsForCitationDecoration(display.markdown)
+    : [];
   // Serializing the bubble is expensive; build the argument only when the
   // debug level is on.
   if (appLogger.isEnabled("debug")) {

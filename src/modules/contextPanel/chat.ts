@@ -12958,10 +12958,10 @@ function renderChatForPanel(
       // the whole-bubble pass below is only needed for other content.
       let answerCitationsDecorated = false;
       if (hasAnswerText && !agentUsesInterleavedText) {
-        const safeText = buildAssistantDisplayMarkdownForRender(
-          msg,
-          webSourceAnchors,
-        );
+        // The rich renderer prepares its own display text. Only compact
+        // markers and the plain-text fallback need to prepare it here.
+        const fallbackText = () =>
+          buildAssistantDisplayMarkdownForRender(msg, webSourceAnchors);
         answerHost = doc.createElement("div");
         answerHost.className = `llm-assistant-answer ${CONTENT_FLAT_SCOPE_CLASS}`;
         // Task progress's "Show in answer" finds the run's answer by it.
@@ -12970,7 +12970,7 @@ function renderChatForPanel(
         if (msg.streaming) bubble.classList.add("streaming");
         if (msg.compactMarker) {
           const [label, ...hint] = (
-            safeText ||
+            fallbackText() ||
             (msg.streaming ? "Compacting context..." : "Context compacted")
           ).split("\n");
           renderCompactMarkerInto(
@@ -12997,9 +12997,11 @@ function renderChatForPanel(
             answerCitationsDecorated = true;
           } catch (err) {
             appLogger.warn("LLM render error:", err);
-            answerHost.textContent = safeText;
+            answerHost.textContent = fallbackText();
           }
-        decorateWebSourceIndicators(answerHost, doc, webSourceAnchors);
+        if (!answerCitationsDecorated) {
+          decorateWebSourceIndicators(answerHost, doc, webSourceAnchors);
+        }
       }
 
       const bubbleHeaderNodes: HTMLElement[] = [];

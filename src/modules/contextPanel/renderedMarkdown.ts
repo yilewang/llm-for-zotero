@@ -703,20 +703,6 @@ function hasRenderedMarkdownAncestorClass(
   return false;
 }
 
-function isSafeKatexSvgElement(element: Element): boolean {
-  return (
-    KATEX_SVG_TAGS.has(getRenderedMarkdownTagName(element)) &&
-    hasRenderedMarkdownAncestorClass(element, "katex")
-  );
-}
-
-function isSafeRenderedMarkdownElement(element: Element): boolean {
-  const tagName = getRenderedMarkdownTagName(element);
-  return (
-    SAFE_RENDERED_MARKDOWN_TAGS.has(tagName) || isSafeKatexSvgElement(element)
-  );
-}
-
 function isKatexSvgNumber(value: string): boolean {
   return /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value);
 }
@@ -771,13 +757,13 @@ function isSafeKatexSvgAttribute(
 }
 
 function isSafeRenderedMarkdownAttribute(
-  element: Element,
+  tagName: string,
+  katexSvg: boolean,
   attrName: string,
   attrValue: string,
 ): boolean {
-  const tagName = getRenderedMarkdownTagName(element);
   if (!attrName || attrName.startsWith("on")) return false;
-  if (isSafeKatexSvgElement(element)) {
+  if (katexSvg) {
     return isSafeKatexSvgAttribute(tagName, attrName, attrValue);
   }
   if (SAFE_GLOBAL_MARKDOWN_ATTRS.has(attrName)) return true;
@@ -807,12 +793,15 @@ export function sanitizeRenderedMarkdownFragment(
   fragment: ParentNode,
   doc: Document,
 ): void {
-  const elements = Array.from(
-    fragment.querySelectorAll("*") as any,
-  ) as Element[];
+  // querySelectorAll returns a snapshot. Check the element and its SVG
+  // ancestry once, even for math nodes with several attributes.
+  const elements = fragment.querySelectorAll("*") as Iterable<Element>;
   for (const element of elements) {
     const tagName = getRenderedMarkdownTagName(element);
-    if (!isSafeRenderedMarkdownElement(element)) {
+    const katexSvg =
+      KATEX_SVG_TAGS.has(tagName) &&
+      hasRenderedMarkdownAncestorClass(element, "katex");
+    if (!SAFE_RENDERED_MARKDOWN_TAGS.has(tagName) && !katexSvg) {
       element.parentNode?.replaceChild(
         doc.createTextNode(element.textContent || ""),
         element,
@@ -820,9 +809,19 @@ export function sanitizeRenderedMarkdownFragment(
       continue;
     }
 
-    for (const attr of Array.from(element.attributes)) {
-      const attrName = attr.name.toLowerCase();
-      if (!isSafeRenderedMarkdownAttribute(element, attrName, attr.value)) {
+    // Attribute collections are live. Walk backwards so removing one never
+    // skips its neighbour or requires a separate array for every element.
+    const attributes = element.attributes;
+    for (let i = attributes.length - 1; i >= 0; i--) {
+      const attr = attributes[i];
+      if (
+        !isSafeRenderedMarkdownAttribute(
+          tagName,
+          katexSvg,
+          attr.name.toLowerCase(),
+          attr.value,
+        )
+      ) {
         element.removeAttribute(attr.name);
       }
     }

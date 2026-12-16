@@ -1,32 +1,11 @@
+// In Unicode mode a valid surrogate pair is one code point outside this
+// range. Only an unpaired surrogate needs a replacement character.
+const INVALID_TEXT = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF]/gu;
+
 export function sanitizeText(text: string): string {
-  let out = "";
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (
-      code <= 0x08 ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f)
-    ) {
-      continue;
-    }
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += text[index] + text[index + 1];
-        index += 1;
-      } else {
-        out += "\uFFFD";
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      out += "\uFFFD";
-      continue;
-    }
-    out += text[index];
-  }
-  return out;
+  return text.replace(INVALID_TEXT, (char) =>
+    char.charCodeAt(0) >= 0xd800 ? "\uFFFD" : "",
+  );
 }
 
 export function escapeNoteHtml(text: string): string {
