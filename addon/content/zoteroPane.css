@@ -1802,10 +1802,11 @@
    *       action sits (title row, answer text, message actions, Task
    *       progress row, status line). The composer keeps the side panel's
    *       inner padding instead.
-   * The strip between B and L (--llm-standalone-text-inset) is the gutter
-   * the turn navigator lives in. The floating boxes (Task progress, chips,
-   * composer) stand --llm-standalone-box-inset in from B, clear of the
-   * navigator's strip, and still reach past L so they read as panels.
+   * The strip between B and L (--llm-standalone-text-inset) keeps the text
+   * clear of the turn navigator, which stands 12px in from the container's
+   * left edge (on B when the chat is not centred). The floating boxes
+   * (Task progress, chips, composer) stand --llm-standalone-box-inset in
+   * from B, clear of the navigator's strip, and still reach past L so they read as panels.
    * Indents inside an answer (quotes, lists) all use one step,
    * --llm-standalone-content-indent. cqw and em resolve where a descendant
    * reads the value, so each chat measures from its own container and font
@@ -5437,9 +5438,27 @@
   padding-inline: var(--llm-standalone-text-inset);
 }
 
-/* The navigator sits at the start of the B–L gutter and draws a track
-   behind its marks, so the marks read as one control rather than loose
-   dashes. */
+/* The navigator keeps to the chat's left edge: 12px in from its container
+   (the divider), not on B. In a narrow chat B is 12px in anyway; in a wide
+   one the centred column leaves the navigator at the divider rather than
+   beside the text. The shell clips with a margin wide enough to show it
+   there, and its preview opens beside it. */
+[data-standalone="true"] .llm-chat-shell {
+  --llm-turn-navigator-shift: calc(var(--llm-standalone-box-edge) - 12px);
+  overflow: clip;
+  overflow-clip-margin: var(--llm-turn-navigator-shift);
+}
+
+[data-standalone="true"] .llm-turn-navigator {
+  left: calc(-1 * var(--llm-turn-navigator-shift));
+}
+
+[data-standalone="true"] .llm-turn-navigator-preview {
+  left: calc(24px - var(--llm-turn-navigator-shift));
+}
+
+/* The navigator draws a track behind its marks, so the marks read as one
+   control rather than loose dashes. */
 [data-standalone="true"] .llm-turn-navigator-list {
   position: relative;
 }
@@ -19887,10 +19906,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
    it paint past the shell's edges instead of being cut off. */
 :root:not([data-llm-pane-view="stacked"])
   .llm-dedicated-chat-pane
-  .llm-chat-shell.llm-task-progress-present,
-[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
+  .llm-chat-shell.llm-task-progress-present {
   overflow: clip;
   overflow-clip-margin: 24px;
+}
+
+/* In the chat window the margin also keeps the turn navigator showing. */
+[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
+  overflow-clip-margin: max(24px, var(--llm-turn-navigator-shift));
 }
 
 .llm-chat-shell.llm-task-progress-present > .llm-messages {
