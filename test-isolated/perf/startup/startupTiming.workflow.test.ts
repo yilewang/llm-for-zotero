@@ -19,11 +19,13 @@ describe("measurement: plugin startup", function () {
       this.skip();
       return;
     }
+    assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
+    assert.isTrue(Zotero.Debug.storing, "the startup log is being recorded");
     const debugText: string = await Zotero.Debug.get();
     const lines = debugText.split("\n");
     const phases: { label: string; ms: number }[] = [];
     for (const line of lines) {
-      const match = line.match(/LLM startup: (.+) completed in (\d+)ms/);
+      const match = line.match(/LLM startup: (.+) finished in (\d+)ms/);
       if (match) phases.push({ label: match[1], ms: Number(match[2]) });
     }
     const url = "chrome://llmforzotero/content/scripts/llmforzotero.js";
@@ -33,7 +35,11 @@ describe("measurement: plugin startup", function () {
       await ChromeUtils.compileScript(url);
       compileMs.push(Math.round((performance.now() - start) * 10) / 10);
     }
-    assert.isNotEmpty(phases, "no startup phase lines in the debug log");
+    assert.includeMembers(
+      phases.map(({ label }) => label),
+      ["Zotero readiness", "main window panel registration"],
+      "the trace spans plugin startup",
+    );
     const report = {
       phases,
       phaseTotalMs: phases.reduce((sum, phase) => sum + phase.ms, 0),

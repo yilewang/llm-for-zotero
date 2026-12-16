@@ -81,6 +81,11 @@ export default defineConfig({
     esbuildOptions: [
       {
         entryPoints: ["src/index.ts"],
+        // Zotero loads the main script synchronously during bootstrap. Keep
+        // release builds small and retain function names for error reports.
+        ...(process.env.NODE_ENV === "production"
+          ? { minify: true, keepNames: true, lineLimit: 1000 }
+          : {}),
         define: {
           __env__: `"${process.env.NODE_ENV}"`,
           __behaviorSuiteRequest__: JSON.stringify(
@@ -135,6 +140,10 @@ export default defineConfig({
     prefs: {
       "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonCheck": false,
       "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonNoticeShown": true,
+      // The startup benchmark reads the early lifecycle trace from Debug.get().
+      ...(process.env.LLM_FOR_ZOTERO_STARTUP_BENCH === "1"
+        ? { "extensions.zotero.debug.store": true }
+        : {}),
       // The scaffold gives every test Zotero the same HTTP port (23124), so
       // two runs at once would clash. The workflow runner picks a free one.
       ...(testHttpPort
