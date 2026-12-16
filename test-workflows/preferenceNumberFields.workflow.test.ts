@@ -106,7 +106,7 @@ describe("workflow: number fields in Settings", function () {
     );
   };
 
-  it("shows Index size limit and Idle shutdown timeout as value-and-unit boxes", async function () {
+  it("shows the index Size limit and Idle shutdown timeout as value-and-unit boxes", async function () {
     win = (Zotero.Utilities.Internal as any).openPreferences(
       `${REF}-preferences`,
     ) as Window;
@@ -125,7 +125,7 @@ describe("workflow: number fields in Settings", function () {
     assert.equal(
       win.document.getElementById(`${REF}-library-text-index-budget-label`)
         ?.textContent,
-      "Index size limit",
+      "Size limit",
     );
     checkField(budgetId, "MB");
 

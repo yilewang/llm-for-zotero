@@ -271,13 +271,13 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
       /** Bottom of the 32px ⇤ sidebar toggle; null when it is hidden. */
       navToggleBottomPx: number | null;
       /** Top of Paper chat | Library chat; the tabs start on this line. */
-      mainSwitchTopPx: number;
+      mainSwitchTopPx: number | null;
       /** Middle lines (y of the box's centre) of the strip and its parts. */
       centres: {
         /** The main tab row, the →| toggle and Paper chat | Library chat. */
         tabRow: number;
         toggle: number;
-        mainSwitch: number;
+        mainSwitch: number | null;
         strip: number;
         /** The "+" button and the panel's close button. */
         newTabButton: number;
@@ -1423,6 +1423,21 @@ export type WorkflowTestApi = {
     params: RuntimePromptParityInput,
   ) => Promise<RuntimePromptParityResult>;
   /**
+   * Builds the original agent's first Responses request (Codex Direct and
+   * the OpenAI Responses API) for papers attached in full, through the
+   * runtime's own paper preload, prompt envelope and Responses input builder.
+   */
+  renderAgentResponsesRequest: (params: {
+    papers: import("../../shared/types").PaperContextRef[];
+    model: string;
+    inputTokenCap: number;
+    userText: string;
+  }) => Promise<{
+    instructions: string;
+    inputText: string;
+    paperBlocks: string[];
+  }>;
+  /**
    * Sends one plain-chat request that carries document context, the way a
    * paper chat does, once through callLLM and once through callLLMStream.
    */
@@ -1719,6 +1734,11 @@ export type WorkflowTestApi = {
     scope: import("../../agent/mcp/server").ZoteroMcpActiveScope,
   ) => { token: string };
   clearScopedMcpScope: (token: string) => void;
+  /** Multi-turn compaction scenarios with a scripted model (compactionReplay.ts). */
+  exerciseAgentCompaction: (input: {
+    panelId: string;
+    scenario: import("./compactionReplay").CompactionScenario;
+  }) => ReturnType<typeof import("./compactionReplay").exerciseAgentCompaction>;
   exerciseAgentStopRules: (input: {
     panelId: string;
     scenario: import("./stopRulesReplay").StopRuleScenario;
@@ -2097,6 +2117,8 @@ export type WorkflowTestApi = {
      * any other row as "item".
      */
     rows: string[];
+    /** Every shown command or action row's title, such as "/compact". */
+    titles: string[];
     /** After a pick: the command chip's label, or "" when none shows. */
     commandChip: string;
   }>;
@@ -2154,6 +2176,32 @@ export type WorkflowTestApi = {
   /** Adds reader text chips to the panel's composer, as Add Text does. */
   seedPanelTextContexts: (panelId: string, texts: string[]) => Promise<void>;
   ask: (panelId: string, text: string) => Promise<SendQuestionOptions>;
+  /**
+   * Sends `text` from the composer for a command the panel runs itself
+   * (/autocompact): whether a send reached the model boundary, the chat's
+   * divider lines, and the composer's text afterwards.
+   */
+  runComposerCommandInPanel: (
+    panelId: string,
+    text: string,
+  ) => Promise<{
+    reachedModel: boolean;
+    dividers: Array<{ label: string; hint: string }>;
+    composer: string;
+    /** The status line under the composer once the command settled. */
+    statusText: string;
+  }>;
+  /**
+   * Drops the panel chat's in-memory history and loads it again from its
+   * store, as reopening the chat does; returns its divider lines.
+   */
+  reloadPanelChatFromStore: (
+    panelId: string,
+  ) => Promise<Array<{ label: string; hint: string }>>;
+  /** The chat's divider lines (/compact, /autocompact), top to bottom. */
+  readChatDividersInPanel: (
+    panelId: string,
+  ) => Array<{ label: string; hint: string }>;
   renderAssistantForPanel: (
     panelId: string,
     input: {
@@ -2887,6 +2935,21 @@ export type WorkflowTestApi = {
     /** HTML of the child note that "Save as note" created, read from Zotero. */
     noteHtml: string;
   }>;
+  /**
+   * Selects an answer from its first to its last paragraph, presses Copy
+   * (Cmd/Ctrl+C), then right-clicks it and uses the menu's Copy.
+   */
+  exerciseAssistantSelectionKeyboardCopy: (input: {
+    panelId: string;
+    assistantText: string;
+  }) => Promise<{
+    /** Whether the copy command ran. */
+    commandRan: boolean;
+    keyboardText: string;
+    keyboardHtml: string;
+    /** What the response menu's Copy put on the clipboard for the same selection. */
+    menuText: string;
+  }>;
   exerciseAssistantSelectionPromptDismissal: (input: {
     panelId: string;
     assistantText: string;
@@ -2945,6 +3008,43 @@ export type WorkflowTestApi = {
     userText: string;
     assistantText?: string;
   }) => Promise<WorkflowTestSeededHistoryConversation>;
+  /**
+   * Saves `count` more messages to a seeded chat through the save path a
+   * finished turn uses, so the upkeep that runs after every save runs too.
+   * Message `i` reads `<textPrefix> <i>`; `attachmentAt` gives that one a
+   * file attachment with `attachmentHash`.
+   */
+  saveSeededHistoryMessages: (input: {
+    seeded: WorkflowTestSeededHistoryConversation;
+    count: number;
+    textPrefix: string;
+    attachmentAt?: number;
+    attachmentHash?: string;
+  }) => Promise<void>;
+  /** The text the panel's "copy chat" export produces, and its message count. */
+  readPanelWholeChatExport: (
+    panelId: string,
+  ) => Promise<{ loadedMessages: number; messages: number; text: string }>;
+  /**
+   * Scrolls the panel's chat to the top, as a reader would, and waits for
+   * any read of older messages to end. `anchorShiftPx` is how far the message
+   * that was at the top moved on screen (0 when the reader's place held).
+   */
+  scrollPanelChatToTop: (panelId: string) => Promise<{
+    loadedBefore: number;
+    loadedAfter: number;
+    drawnMessages: number;
+    firstDrawnText: string;
+    sawLoadingLine: boolean;
+    lineState: string;
+    lineText: string;
+    lineIsFirst: boolean;
+    /** Size, colour and display of the line's left rule, or "". */
+    lineRule: string;
+    anchorShiftPx: number | null;
+    scrollTop: number;
+    viewportHeight: number;
+  }>;
   /** Removes a seeded chat's local rows (catalog, messages, index). */
   deleteSeededHistoryConversation: (
     seeded: WorkflowTestSeededHistoryConversation,

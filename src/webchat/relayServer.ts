@@ -7,19 +7,24 @@
  * The Chrome extension polls these endpoints to pick up queries,
  * post streaming partials, and submit final responses.
  *
- * Endpoints:
- *   POST /llm-for-zotero/webchat/submit_query
+ * Endpoints (extension-facing only; plugin calls relay* in-process):
+ *   GET  /llm-for-zotero/webchat/heartbeat
+ *   POST /llm-for-zotero/webchat/extension_status
+ *   GET  /llm-for-zotero/webchat/debug
  *   GET  /llm-for-zotero/webchat/poll_query
+ *   POST /llm-for-zotero/webchat/claim_query
+ *   POST /llm-for-zotero/webchat/ack_query_phase
+ *   POST /llm-for-zotero/webchat/release_query
  *   GET  /llm-for-zotero/webchat/poll_response
+ *   POST /llm-for-zotero/webchat/update_turn_state
  *   POST /llm-for-zotero/webchat/update_partial
  *   POST /llm-for-zotero/webchat/submit_response
  *   GET  /llm-for-zotero/webchat/poll_command
- *   POST /llm-for-zotero/webchat/new_chat
- *   GET  /llm-for-zotero/webchat/chat_history
+ *   GET  /llm-for-zotero/webchat/poll_stop
  *   POST /llm-for-zotero/webchat/chat_history
  *   POST /llm-for-zotero/webchat/update_chat_history
  *   POST /llm-for-zotero/webchat/update_chat_url
- *   POST /llm-for-zotero/webchat/load_chat
+ *   POST /llm-for-zotero/webchat/update_mode
  */
 
 import { appLogger } from "../core/logging";
@@ -1264,6 +1269,30 @@ function expireRunningPipelineIfNeeded(): boolean {
 // Endpoint definitions
 // ---------------------------------------------------------------------------
 
+const ALLOWED_EXTENSION_ORIGIN_RE = /^(?:chrome|moz)-extension:\/\/[^/\s]+$/i;
+
+/**
+ * Validate the HTTP Origin header for WebChat relay endpoints.
+ * Allows requests with no Origin header (e.g. MV3 service-worker GETs or
+ * non-browser callers) and browser extension origins (`chrome-extension://`,
+ * `moz-extension://`), while rejecting arbitrary web pages (`http://`,
+ * `https://`, `null`, etc.) to block cross-site localhost attacks.
+ */
+export function isAllowedRelayOrigin(
+  headers: Record<string, string> | undefined | null,
+): boolean {
+  if (!headers || typeof headers !== "object") return true;
+  let origin: string | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "origin") {
+      origin = value;
+      break;
+    }
+  }
+  if (origin === undefined || origin.trim() === "") return true;
+  return ALLOWED_EXTENSION_ORIGIN_RE.test(origin.trim());
+}
+
 function createEndpoint(
   methods: string[],
   handler: (
@@ -1275,6 +1304,9 @@ function createEndpoint(
     supportedDataTypes = ["application/json"];
     init = async (opts: EndpointOptions): Promise<EndpointResponse> => {
       try {
+        if (!isAllowedRelayOrigin(opts?.headers)) {
+          return jsonReply({ error: "forbidden_origin" }, 403);
+        }
         return await handler(opts);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1283,96 +1315,6 @@ function createEndpoint(
     };
   };
 }
-
-// POST /submit_query
-const SubmitQueryEndpoint = createEndpoint(["POST"], (opts) => {
-  const body = parseBody(opts.data);
-  expireStaleClaimIfNeeded();
-
-  if (S().status === "pending" || S().status === "running") {
-    if (S().status === "running" && isRunningExpired()) {
-      expireRunningPipelineIfNeeded();
-    } else {
-      return jsonReply({ error: "pipeline_busy", status: S().status });
-    }
-  }
-
-  const requestedDeliveryContractVersion = Math.max(
-    0,
-    Math.floor(Number(body.delivery_contract_version) || 0),
-  );
-  const requestedTarget =
-    typeof body.target === "string" ? body.target : S().active_target || null;
-  const compatibilityError = validateDeliveryContractForDispatch(
-    requestedDeliveryContractVersion,
-    requestedTarget,
-  );
-  if (compatibilityError) {
-    return jsonReply(
-      { error: compatibilityError, reason: "incompatible_extension" },
-      409,
-    );
-  }
-
-  const forceNewChat = body.force_new_chat === true;
-  const clearRemoteBinding =
-    forceNewChat ||
-    Boolean(
-      requestedTarget &&
-      S().remote_chat_url &&
-      !isWebChatUrlForTarget(S().remote_chat_url, requestedTarget),
-    );
-  const expectedBinding = resolveExpectedChatBinding(
-    body,
-    requestedTarget,
-    forceNewChat,
-  );
-  if (expectedBinding.error) {
-    return jsonReply(
-      { error: expectedBinding.error, reason: "invalid_conversation_binding" },
-      409,
-    );
-  }
-
-  // Clear stale state
-  S().responses = [];
-  S().active_seq = 0;
-  S().partial_text = null;
-  S().partial_thinking = null;
-  resetPerTurnTracking();
-
-  S().query.seq += 1;
-  S().query.prompt = (body.prompt as string) || "";
-  S().query.pdf_base64 = (body.pdf_base64 as string) || null;
-  S().query.pdf_filename = (body.pdf_filename as string) || null;
-  S().query.images = (body.images as string[]) || null;
-  S().query.chatgpt_mode = (body.chatgpt_mode as string) || null;
-  S().query.target = requestedTarget;
-  S().query.expected_chat_url = expectedBinding.expectedChatUrl;
-  S().query.expected_chat_id = expectedBinding.expectedChatId;
-  if (body.target) {
-    S().active_target = body.target as string;
-  }
-  S().query.force_new_chat = forceNewChat;
-  S().query.delivery_contract_version = requestedDeliveryContractVersion;
-  S().query.attempt = 0;
-  S().query.phase = "pending";
-  S().status = "pending";
-
-  // If this query requests a new chat, clear any pending NEW_CHAT command
-  // to prevent the extension from double-navigating (the query's force_new_chat
-  // flag will handle navigation in runPipeline).
-  if (body.force_new_chat && S().pendingCommand?.type === "NEW_CHAT") {
-    S().pendingCommand = null;
-  }
-  if (clearRemoteBinding) {
-    S().remote_chat_url = null;
-    S().remote_chat_id = null;
-    S().turn_status = forceNewChat ? "navigating" : null;
-  }
-
-  return jsonReply({ ok: true, seq: S().query.seq });
-});
 
 // GET /poll_query
 const PollQueryEndpoint = createEndpoint(["GET"], () => {
@@ -1823,46 +1765,14 @@ const PollStopEndpoint = createEndpoint(["GET"], () => {
   return jsonReply({ stop: requested, seq, attempt });
 });
 
-// POST /new_chat
-const NewChatEndpoint = createEndpoint(["POST"], () => {
-  resetState();
-  S().turn_status = "navigating";
-  S().pendingCommand = { type: "NEW_CHAT" };
-  return jsonReply({ ok: true });
-});
-
-// GET + POST /chat_history
-const ChatHistoryEndpoint = createEndpoint(["GET", "POST"], (opts) => {
-  if (opts.method === "POST") {
-    const body = parseBody(opts.data);
-    if (body.action === "submit_scraped") {
-      setScrapedTranscript(normalizeScrapedTranscriptSnapshot(body));
-      return jsonReply({ ok: true });
-    }
-    return jsonReply({ error: "Unknown action" }, 400);
+// POST /chat_history (extension pushes scraped transcripts; plugin reads in-process)
+const ChatHistoryEndpoint = createEndpoint(["POST"], (opts) => {
+  const body = parseBody(opts.data);
+  if (body.action === "submit_scraped") {
+    setScrapedTranscript(normalizeScrapedTranscriptSnapshot(body));
+    return jsonReply({ ok: true });
   }
-
-  // GET
-  if (opts.query?.action === "get_scraped") {
-    const snapshot = cloneScrapedTranscriptSnapshot(getScrapedTranscript());
-    return jsonReply({
-      messages: snapshot?.messages || [],
-      chatUrl: snapshot?.chatUrl || null,
-      chatId: snapshot?.chatId || null,
-      siteHostname: snapshot?.siteHostname || null,
-      capturedAt: snapshot?.capturedAt || 0,
-      source: snapshot?.source || null,
-    });
-  }
-
-  return jsonReply({
-    sessions: getMirroredHistory().map((s) => ({
-      id: s.id,
-      title: s.title,
-      chatUrl: s.chatUrl,
-    })),
-    site_sync: cloneHistorySiteSync(),
-  });
+  return jsonReply({ error: "Unknown action" }, 400);
 });
 
 // POST /update_chat_history
@@ -1924,40 +1834,6 @@ const UpdateModeEndpoint = createEndpoint(["POST"], (opts) => {
   return jsonReply({ ok: true });
 });
 
-// POST /load_chat
-const LoadChatEndpoint = createEndpoint(["POST"], (opts) => {
-  const body = parseBody(opts.data);
-  const sessionId = body.sessionId as string;
-
-  // Look up in mirrored history
-  const session = getMirroredHistory().find((s) => s.id === sessionId);
-
-  resetState();
-
-  if (session?.chatUrl) {
-    S().remote_chat_url = session.chatUrl;
-    S().remote_chat_id = session.id;
-    S().turn_status = "navigating";
-    S().pendingCommand = {
-      type: "LOAD_CHAT",
-      chatUrl: session.chatUrl,
-      chatId: session.id,
-    };
-  }
-
-  return jsonReply({
-    ok: true,
-    session: session
-      ? {
-          id: session.id,
-          title: session.title,
-          chatUrl: session.chatUrl,
-          messages: [],
-        }
-      : { id: sessionId, title: "Unknown", chatUrl: null, messages: [] },
-  });
-});
-
 // POST /extension_status — extension reports its tab status
 const ExtensionStatusEndpoint = createEndpoint(["POST"], (opts) => {
   const body = parseBody(opts.data);
@@ -2006,7 +1882,6 @@ const ENDPOINTS: Record<string, ReturnType<typeof createEndpoint>> = {
   [`${PREFIX}/extension_status`]: ExtensionStatusEndpoint,
   [`${PREFIX}/debug`]: DebugEndpoint,
 
-  [`${PREFIX}/submit_query`]: SubmitQueryEndpoint,
   [`${PREFIX}/poll_query`]: PollQueryEndpoint,
   [`${PREFIX}/claim_query`]: ClaimQueryEndpoint,
   [`${PREFIX}/ack_query_phase`]: AckQueryPhaseEndpoint,
@@ -2017,12 +1892,10 @@ const ENDPOINTS: Record<string, ReturnType<typeof createEndpoint>> = {
   [`${PREFIX}/submit_response`]: SubmitResponseEndpoint,
   [`${PREFIX}/poll_command`]: PollCommandEndpoint,
   [`${PREFIX}/poll_stop`]: PollStopEndpoint,
-  [`${PREFIX}/new_chat`]: NewChatEndpoint,
   [`${PREFIX}/chat_history`]: ChatHistoryEndpoint,
   [`${PREFIX}/update_chat_history`]: UpdateChatHistoryEndpoint,
   [`${PREFIX}/update_chat_url`]: UpdateChatUrlEndpoint,
   [`${PREFIX}/update_mode`]: UpdateModeEndpoint,
-  [`${PREFIX}/load_chat`]: LoadChatEndpoint,
 };
 
 // ---------------------------------------------------------------------------
@@ -2502,11 +2375,18 @@ export function relayResetForTests(): void {
   _store().extensionStatus = null;
 }
 
+export function isWebChatRelayRegistered(): boolean {
+  const endpoints = Zotero.Server?.Endpoints;
+  if (!endpoints) return false;
+  return Object.keys(ENDPOINTS).every((path) => Boolean(endpoints[path]));
+}
+
 /**
  * Register all webchat relay endpoints on Zotero's built-in HTTP server.
- * Call during plugin startup.
+ * Idempotent; call when a WebChat provider is configured.
  */
 export function registerWebChatRelay(): void {
+  if (!Zotero.Server?.Endpoints || isWebChatRelayRegistered()) return;
   for (const [path, EndpointClass] of Object.entries(ENDPOINTS)) {
     Zotero.Server.Endpoints[path] = EndpointClass;
   }
@@ -2518,10 +2398,19 @@ export function registerWebChatRelay(): void {
 
 /**
  * Remove all webchat relay endpoints from Zotero's server.
- * Call during plugin shutdown.
+ * Idempotent; call when WebChat is disabled or during plugin shutdown.
  */
 export function unregisterWebChatRelay(): void {
+  const endpoints = Zotero.Server?.Endpoints;
+  if (!endpoints) return;
+  let removed = 0;
   for (const path of Object.keys(ENDPOINTS)) {
-    delete Zotero.Server.Endpoints[path];
+    if (path in endpoints) {
+      delete endpoints[path];
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    appLogger.info(`[webchat] Relay unregistered: ${removed} endpoints`);
   }
 }

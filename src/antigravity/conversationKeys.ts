@@ -1,3 +1,4 @@
+import { RECENT_MESSAGE_WINDOW } from "../shared/conversationMessageSql";
 import { getClaudeProfileSignature } from "../claudeCode/projectSkills";
 import {
   buildDefaultConversationKey,
@@ -11,7 +12,7 @@ import {
  * like the other runtimes.
  */
 
-export const ANTIGRAVITY_HISTORY_LIMIT = 200;
+export const ANTIGRAVITY_HISTORY_LIMIT = RECENT_MESSAGE_WINDOW;
 
 type KeyRange = { start: number; endExclusive: number };
 type Kind = "global" | "paper";

@@ -5,11 +5,6 @@ export type PdfFigureRect = {
   height: number;
 };
 
-export type PdfFigureBox = PdfFigureRect & {
-  role?: "image" | "ink" | "text" | "path" | "form";
-  text?: string;
-};
-
 export type PdfFigureCandidateSource =
   | "pdf-image-object"
   | "caption-bounded-region"

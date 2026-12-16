@@ -15,6 +15,7 @@ import {
 } from "./chat";
 import { chatHistory, activeContextPanels } from "./state";
 import { agentRunTraceCache } from "./agentState";
+import { flushPendingChatRender } from "./progressiveChatRender";
 import { getConversationWriteGeneration } from "../../shared/conversationWriteFence";
 import type { Message } from "./types";
 
@@ -236,9 +237,15 @@ export async function exercisePlanHistoryReplay(
       const start = win.performance.now();
       win.requestAnimationFrame(() => resolve(win.performance.now() - start));
     });
+  // A long chat draws older turns as the reader scrolls up to them, and only
+  // a drawn turn loads its plan or document. Every wait here reads the whole
+  // history, so it draws whatever waits first, as a reader scrolling to the
+  // top would.
   const waitFor = async (check: () => boolean) => {
     const deadline = Date.now() + 10000;
-    while (!check()) {
+    for (;;) {
+      flushPendingChatRender(box);
+      if (check()) return;
       if (Date.now() > deadline)
         throw new Error(
           `History fixture timed out: ${JSON.stringify({ traceReads, cached: [...traces.keys()].map((id) => agentRunTraceCache.has(id)), text: box.textContent?.slice(-1600), plans: box.querySelectorAll(".llm-plan-container:not(.llm-plan-document-card) > .llm-plan-markdown").length })}`,

@@ -1,4 +1,5 @@
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
+import type { AnswerFigureRecipe } from "../../shared/answerFigureRecipes";
 import type { ContextAttachmentSupport } from "../../services/paperContent/contextAttachmentTypes";
 import type {
   SelectedTextSource,
@@ -46,6 +47,10 @@ export type QuoteDisplayOverride = {
 export interface Message {
   /** Immutable database row identity when this message came from persistence. */
   id?: number;
+  /** The stored message's permanent ID (messageSyncFields.ts). */
+  syncId?: string;
+  /** The stored message's fixed order key (messageSyncFields.ts). */
+  orderAt?: number;
   /** Internal lifecycle witness; never persisted as conversation content. */
   conversationGeneration?: number;
   role: "user" | "assistant";
@@ -91,6 +96,11 @@ export interface Message {
   attachments?: ChatAttachment[];
   modelAttachments?: ChatAttachment[];
   generatedImages?: GeneratedChatImage[];
+  /**
+   * The figures the answer places with `[[figure:ID]]`, recorded when it was
+   * written, so any computer can show them (answerFigureResolver.ts).
+   */
+  figureRecipes?: AnswerFigureRecipe[];
   attachmentsExpanded?: boolean;
   attachmentActiveIndex?: number;
   screenshotExpanded?: boolean;

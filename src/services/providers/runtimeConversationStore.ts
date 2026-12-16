@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
+import { normalizeAnswerFigureRecipes } from "../../shared/answerFigureRecipes";
 import {
   synthesizeSelectedTextContexts,
   normalizePaperContextRefs,
@@ -28,6 +29,10 @@ import {
   buildStoredMessageTextsQuery,
   readStoredMessageTexts,
   type StoredMessageText,
+  buildStoredMessageFilesQuery,
+  readStoredMessageFilesJson,
+  type StoredMessageFilesJson,
+  type StoredMessagePage,
 } from "../../shared/conversationMessageSql";
 import {
   copyConversationMessagesThroughAssistantAnchor,
@@ -95,6 +100,14 @@ import {
 } from "../../shared/conversationSearchIndex";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import { notifyConversationCatalogChanged } from "../../core/conversations/conversationCatalogEvents";
+import {
+  AUTO_TITLE_AT_SQL,
+  loadTitleAt,
+  TITLE_AT_COLUMN,
+  TITLE_AT_DEFINITION,
+  titleAtAssignment,
+} from "../../shared/conversationStore/titleTime";
+import { ensureCatalogRevisionTrigger } from "../../shared/conversationStore/chatRevisions";
 import { logConversationStoreWarning } from "../../shared/conversationStore/diagnostics";
 import {
   normalizeCatalogTimestamp,
@@ -134,6 +147,22 @@ import {
 } from "./conversationStoreCatalogSummary";
 import { loadStoredConversationMessages } from "./conversationStoreMessageMapping";
 import {
+  EDIT_STAMP_SET_SQL,
+  ensureMessageSyncColumns,
+  MESSAGE_SYNC_SELECT_SQL,
+  deleteMessagesBySyncIdInTransaction,
+  messageSyncFieldsForAppend,
+  type MessageSyncFields,
+} from "../../shared/conversationStore/messageSyncFields";
+import {
+  ensureMessageRemovalsTable,
+  recordUserDeletionOfRowsInTransaction,
+} from "../../shared/conversationStore/messageRemovals";
+import {
+  recordSyncedRemovalsInTransaction,
+  type SyncedMessagesBatch,
+} from "../../shared/conversationStore/syncedMessageWrites";
+import {
   deleteConversationLocalRows as deleteSharedConversationLocalRows,
   deleteConversationTurnMessages,
   preflightDeleteConversationLocalRows as preflightDeleteSharedConversationLocalRows,
@@ -141,6 +170,7 @@ import {
   type ConversationLocalRowDeletionIdentity,
   type ConversationLocalRowStore,
   type TurnDeletionBeforeCommit,
+  type TurnDeletionReason,
 } from "../../shared/conversationStore/localRowDeletion";
 import { type RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 
@@ -296,6 +326,7 @@ export const RUNTIME_MESSAGE_SELECT_COLUMNS_SQL = `id,
             screenshot_images AS screenshotImages,
             attachments_json AS attachmentsJson,
             generated_images_json AS generatedImagesJson,
+            figure_recipes_json AS figureRecipesJson,
             model_name AS modelName,
             model_entry_id AS modelEntryId,
             model_provider_label AS modelProviderLabel,
@@ -306,7 +337,8 @@ export const RUNTIME_MESSAGE_SELECT_COLUMNS_SQL = `id,
             reasoning_details AS reasoningDetails,
             compact_marker AS compactMarker,
             context_tokens AS contextTokens,
-            context_window AS contextWindow`;
+            context_window AS contextWindow,
+            ${MESSAGE_SYNC_SELECT_SQL}`;
 
 export function normalizeConversationTitleSeed(value: string): string {
   if (typeof value !== "string") return "";
@@ -654,6 +686,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function loadConversation(
     conversationKey: number,
     limit = historyLimit,
+    page?: StoredMessagePage,
   ): Promise<StoredChatMessage[]> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
@@ -666,7 +699,26 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       whereSql: selector.whereSql,
       params: selector.params,
       limit: normalizedLimit,
+      page,
     });
+  }
+
+  /** The attachment and generated-image lists of every message naming files. */
+  async function loadConversationFilesJson(
+    conversationKey: number,
+  ): Promise<StoredMessageFilesJson[]> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
+    const selector =
+      await resolveRepairingMessageConversationSelector(normalizedKey);
+    const rows = (await Zotero.DB.queryAsync(
+      buildStoredMessageFilesQuery({
+        tableName: tables.messages,
+        whereSql: selector.whereSql,
+      }),
+      selector.params,
+    )) as Array<Record<string, unknown>> | undefined;
+    return readStoredMessageFilesJson(rows);
   }
 
   function toSummary(
@@ -1059,7 +1111,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         return;
       await Zotero.DB.queryAsync(
         `UPDATE ${tables.catalog}
-     SET title = ?
+     SET title = ?, ${AUTO_TITLE_AT_SQL}
      WHERE conversation_key = ?
        AND (title IS NULL OR TRIM(title) = '')`,
         [title, normalizedKey],
@@ -1069,6 +1121,26 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     notifyConversationCatalogChanged("renamed", normalizedKey);
   }
 
+  /**
+   * Whether the conversation has a title of its own (a generated or typed
+   * one). Without one, the catalog shows the first user message instead.
+   */
+  async function hasStoredConversationTitle(
+    conversationKey: number,
+  ): Promise<boolean> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return false;
+    const rows = (await Zotero.DB.queryAsync(
+      `SELECT 1 AS found
+     FROM ${tables.catalog}
+     WHERE conversation_key = ?
+       AND TRIM(COALESCE(title, '')) <> ''
+     LIMIT 1`,
+      [normalizedKey],
+    )) as unknown[] | undefined;
+    return Boolean(rows?.length);
+  }
+
   async function clearConversationSessionMetadata(
     conversationKey: number,
     expectedProviderSessionId?: string,
@@ -1076,6 +1148,24 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   ): Promise<void> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
+    await clearSessionMetadataInTransaction(
+      normalizedKey,
+      expectedProviderSessionId,
+      expectedInstanceID,
+    );
+    await refreshSearchIndex(normalizedKey);
+  }
+
+  /**
+   * The statement of clearConversationSessionMetadata, for a caller's own
+   * transaction (sync's write of another computer's messages detaches the
+   * session in the same commit, so a stop in between cannot keep it).
+   */
+  async function clearSessionMetadataInTransaction(
+    normalizedKey: number,
+    expectedProviderSessionId?: string,
+    expectedInstanceID?: string,
+  ): Promise<void> {
     const normalizedSessionId = String(expectedProviderSessionId || "").trim();
     const sessionPredicate = normalizedSessionId
       ? "AND provider_session_id = ?"
@@ -1102,9 +1192,13 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         ...(expectedInstanceID?.trim() ? [expectedInstanceID.trim()] : []),
       ],
     );
-    await refreshSearchIndex(normalizedKey);
   }
 
+  /**
+   * Sets (or, with an empty title, removes) a chat's title. `titleAt` is the
+   * title's time as sync carries it; without it this is a user's rename,
+   * stamped now (titleTime.ts).
+   */
   async function setConversationTitle(
     conversationKey: number,
     titleSeed: string,
@@ -1112,6 +1206,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       instanceID?: string;
       conversationID?: string;
       inTransaction?: boolean;
+      titleAt?: number;
     },
   ): Promise<void> {
     const normalizedKey = normalizeConversationKey(conversationKey);
@@ -1120,13 +1215,15 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       ? `AND conversation_instance_id = ?`
       : "";
     const identityParams = identity?.instanceID ? [identity.instanceID] : [];
+    const stamp = titleAtAssignment(identity?.titleAt);
     await Zotero.DB.queryAsync(
       `UPDATE ${tables.catalog}
-     SET title = ?
+     SET title = ?, ${stamp.sql}
      WHERE conversation_key = ?
        ${identityClause}`,
       [
         normalizeConversationTitleSeed(titleSeed) || null,
+        ...stamp.params,
         normalizedKey,
         ...identityParams,
       ],
@@ -1135,6 +1232,13 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       await refreshSearchIndex(normalizedKey);
     }
     notifyConversationCatalogChanged("renamed", normalizedKey);
+  }
+
+  /** When a chat's title was set (titleTime.ts); 0 when unknown. */
+  async function getTitleAt(conversationKey: number): Promise<number> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return 0;
+    return loadTitleAt(tables.catalog, normalizedKey);
   }
 
   async function deleteConversation(conversationKey: number): Promise<void> {
@@ -1152,19 +1256,15 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     notifyConversationCatalogChanged("deleted", normalizedKey);
   }
 
-  async function appendMessage(
-    conversationKey: number,
-    message: StoredChatMessage,
-    instanceID?: string,
-  ): Promise<void> {
-    const normalizedKey = normalizeConversationKey(conversationKey);
-    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    if (pendingDeletionStore.isConversationPendingDeletion(normalizedKey)) {
-      throw new Error(
-        `Conversation ${normalizedKey} is frozen by a pending deletion`,
-      );
-    }
+  type AppendIdentity = Awaited<ReturnType<typeof resolveAppendIdentity>>;
 
+  /** Inserts one message row; runs inside the caller's transaction. */
+  async function insertMessageRowInTransaction(
+    normalizedKey: number,
+    message: StoredChatMessage,
+    appendIdentity: AppendIdentity,
+    fields: MessageSyncFields,
+  ): Promise<void> {
     const selectedTextContexts = synthesizeSelectedTextContexts({
       selectedTextContexts: message.selectedTextContexts,
       selectedTexts: message.selectedTexts,
@@ -1217,6 +1317,121 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const generatedImages = normalizeGeneratedChatImages(
       message.generatedImages,
     );
+    const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
+    const messageTimestamp = Number.isFinite(message.timestamp)
+      ? Math.floor(message.timestamp)
+      : Date.now();
+    const conversationID = appendIdentity.conversationID;
+    if (appendIdentity.ledgerAvailable) {
+      const catalogRows = (await Zotero.DB.queryAsync(
+        `SELECT conversation_id AS conversationID
+         FROM ${tables.catalog}
+         WHERE conversation_key = ?
+           AND conversation_instance_id = ?
+         LIMIT 1`,
+        [normalizedKey, appendIdentity.instanceID],
+      )) as Array<{ conversationID?: unknown }> | undefined;
+      if (!catalogRows?.length) {
+        throw new ConversationRetiredError(
+          normalizedKey,
+          appendIdentity.instanceID || "",
+        );
+      }
+    }
+    const identityAvailable =
+      appendIdentity.ledgerAvailable || Boolean(appendIdentity.instanceID);
+    const identityColumn = identityAvailable
+      ? ", conversation_instance_id"
+      : "";
+    const identityPlaceholder = identityAvailable ? ", ?" : "";
+    await Zotero.DB.queryAsync(
+      `INSERT INTO ${tables.messages}
+        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
+      [
+        conversationID,
+        normalizedKey,
+        message.role,
+        message.text || "",
+        messageTimestamp,
+        message.runMode || null,
+        message.agentRunId || null,
+        selectedTexts[0] || message.selectedText || null,
+        selectedTextContexts.length
+          ? JSON.stringify(selectedTextContexts)
+          : null,
+        selectedTexts.length ? JSON.stringify(selectedTexts) : null,
+        selectedTextSources.length ? JSON.stringify(selectedTextSources) : null,
+        selectedTextPaperContexts.some((entry) => Boolean(entry))
+          ? JSON.stringify(selectedTextPaperContexts)
+          : null,
+        selectedTextNoteContexts.some((entry) => Boolean(entry))
+          ? JSON.stringify(selectedTextNoteContexts)
+          : null,
+        message.role === "user"
+          ? serializeForcedSkillIds(message.forcedSkillIds)
+          : null,
+        paperContexts.length ? JSON.stringify(paperContexts) : null,
+        pdfPaperContexts.length ? JSON.stringify(pdfPaperContexts) : null,
+        fullTextPaperContexts.length
+          ? JSON.stringify(fullTextPaperContexts)
+          : null,
+        citationPaperContexts.length
+          ? JSON.stringify(citationPaperContexts)
+          : null,
+        quoteCitations.length ? JSON.stringify(quoteCitations) : null,
+        selectedCollectionContexts.length
+          ? JSON.stringify(selectedCollectionContexts)
+          : null,
+        selectedTagContexts.length ? JSON.stringify(selectedTagContexts) : null,
+        attachedConversations.length
+          ? JSON.stringify(attachedConversations)
+          : null,
+        screenshotImages.length ? JSON.stringify(screenshotImages) : null,
+        attachments.length ? JSON.stringify(attachments) : null,
+        generatedImages.length ? JSON.stringify(generatedImages) : null,
+        figureRecipes.length ? JSON.stringify(figureRecipes) : null,
+        message.modelName || null,
+        message.modelEntryId || null,
+        message.modelProviderLabel || null,
+        message.interrupted ? 1 : null,
+        message.webchatRunState || null,
+        message.webchatCompletionReason || null,
+        message.reasoningSummary || null,
+        message.reasoningDetails || null,
+        message.compactMarker ? 1 : 0,
+        Number.isFinite(Number(message.contextTokens))
+          ? Math.floor(Number(message.contextTokens))
+          : null,
+        Number.isFinite(Number(message.contextWindow))
+          ? Math.floor(Number(message.contextWindow))
+          : null,
+        message.documentId || message.planDocumentId || null,
+        fields.syncId,
+        fields.parentSyncId || null,
+        fields.orderAt,
+        fields.editStamp,
+        ...(identityAvailable ? [appendIdentity.instanceID] : []),
+      ],
+    );
+    await config.hooks?.afterMessageWriteInTransaction?.(
+      normalizedKey,
+      messageTimestamp,
+    );
+  }
+
+  async function appendMessage(
+    conversationKey: number,
+    message: StoredChatMessage,
+    instanceID?: string,
+  ): Promise<void> {
+    const normalizedKey = normalizeConversationKey(conversationKey);
+    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
+    if (pendingDeletionStore.isConversationPendingDeletion(normalizedKey)) {
+      throw new Error(
+        `Conversation ${normalizedKey} is frozen by a pending deletion`,
+      );
+    }
     const messageTimestamp = Number.isFinite(message.timestamp)
       ? Math.floor(message.timestamp)
       : Date.now();
@@ -1224,7 +1439,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       normalizedKey,
       instanceID,
     );
-    const conversationID = appendIdentity.conversationID;
+    const selector =
+      await resolveRepairingMessageConversationSelector(normalizedKey);
 
     // The database fence is the authority on retirement; translate its abort
     // so callers keep the typed error the removed pre-check used to raise.
@@ -1233,101 +1449,16 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       appendIdentity.instanceID || "",
       () =>
         Zotero.DB.executeTransaction(async () => {
-          if (appendIdentity.ledgerAvailable) {
-            const catalogRows = (await Zotero.DB.queryAsync(
-              `SELECT conversation_id AS conversationID
-         FROM ${tables.catalog}
-         WHERE conversation_key = ?
-           AND conversation_instance_id = ?
-         LIMIT 1`,
-              [normalizedKey, appendIdentity.instanceID],
-            )) as Array<{ conversationID?: unknown }> | undefined;
-            if (!catalogRows?.length) {
-              throw new ConversationRetiredError(
-                normalizedKey,
-                appendIdentity.instanceID || "",
-              );
-            }
-          }
-          const identityAvailable =
-            appendIdentity.ledgerAvailable ||
-            Boolean(appendIdentity.instanceID);
-          const identityColumn = identityAvailable
-            ? ", conversation_instance_id"
-            : "";
-          const identityPlaceholder = identityAvailable ? ", ?" : "";
-          await Zotero.DB.queryAsync(
-            `INSERT INTO ${tables.messages}
-        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id${identityColumn})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
-            [
-              conversationID,
-              normalizedKey,
-              message.role,
-              message.text || "",
-              messageTimestamp,
-              message.runMode || null,
-              message.agentRunId || null,
-              selectedTexts[0] || message.selectedText || null,
-              selectedTextContexts.length
-                ? JSON.stringify(selectedTextContexts)
-                : null,
-              selectedTexts.length ? JSON.stringify(selectedTexts) : null,
-              selectedTextSources.length
-                ? JSON.stringify(selectedTextSources)
-                : null,
-              selectedTextPaperContexts.some((entry) => Boolean(entry))
-                ? JSON.stringify(selectedTextPaperContexts)
-                : null,
-              selectedTextNoteContexts.some((entry) => Boolean(entry))
-                ? JSON.stringify(selectedTextNoteContexts)
-                : null,
-              message.role === "user"
-                ? serializeForcedSkillIds(message.forcedSkillIds)
-                : null,
-              paperContexts.length ? JSON.stringify(paperContexts) : null,
-              pdfPaperContexts.length ? JSON.stringify(pdfPaperContexts) : null,
-              fullTextPaperContexts.length
-                ? JSON.stringify(fullTextPaperContexts)
-                : null,
-              citationPaperContexts.length
-                ? JSON.stringify(citationPaperContexts)
-                : null,
-              quoteCitations.length ? JSON.stringify(quoteCitations) : null,
-              selectedCollectionContexts.length
-                ? JSON.stringify(selectedCollectionContexts)
-                : null,
-              selectedTagContexts.length
-                ? JSON.stringify(selectedTagContexts)
-                : null,
-              attachedConversations.length
-                ? JSON.stringify(attachedConversations)
-                : null,
-              screenshotImages.length ? JSON.stringify(screenshotImages) : null,
-              attachments.length ? JSON.stringify(attachments) : null,
-              generatedImages.length ? JSON.stringify(generatedImages) : null,
-              message.modelName || null,
-              message.modelEntryId || null,
-              message.modelProviderLabel || null,
-              message.interrupted ? 1 : null,
-              message.webchatRunState || null,
-              message.webchatCompletionReason || null,
-              message.reasoningSummary || null,
-              message.reasoningDetails || null,
-              message.compactMarker ? 1 : 0,
-              Number.isFinite(Number(message.contextTokens))
-                ? Math.floor(Number(message.contextTokens))
-                : null,
-              Number.isFinite(Number(message.contextWindow))
-                ? Math.floor(Number(message.contextWindow))
-                : null,
-              message.documentId || message.planDocumentId || null,
-              ...(identityAvailable ? [appendIdentity.instanceID] : []),
-            ],
-          );
-          await config.hooks?.afterMessageWriteInTransaction?.(
+          const fields = await messageSyncFieldsForAppend({
+            tableName: tables.messages,
+            selector,
+            timestamp: messageTimestamp,
+          });
+          await insertMessageRowInTransaction(
             normalizedKey,
-            messageTimestamp,
+            message,
+            appendIdentity,
+            fields,
           );
           await refreshCatalogSummary(normalizedKey);
         }),
@@ -1336,96 +1467,72 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     notifyConversationCatalogChanged("turns", normalizedKey);
   }
 
-  async function clearConversation(
+  /**
+   * Writes messages of another computer into a chat as sync decided, in one
+   * transaction (see the plugin store's writeSyncedMessages).
+   */
+  async function writeSyncedMessages(
     conversationKey: number,
-    identity?: { instanceID?: string; conversationID?: string },
-    onBeforeCommit?: () => Promise<void>,
+    params: SyncedMessagesBatch<StoredChatMessage>,
   ): Promise<void> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    const catalogIdentityClause = identity?.instanceID
-      ? `AND conversation_instance_id = ?`
-      : "";
-    const catalogIdentityParams = identity?.instanceID
-      ? [identity.instanceID]
-      : [];
-    const messageIdentityClause = identity?.instanceID
-      ? `AND EXISTS (
-         SELECT 1
-         FROM ${tables.catalog} c
-         WHERE c.conversation_key = ?
-           ${catalogIdentityClause.replaceAll(
-             "conversation_instance_id",
-             "c.conversation_instance_id",
-           )}
-       )`
-      : "";
-    const messageIdentityParams = identity?.instanceID
-      ? [normalizedKey, ...catalogIdentityParams]
-      : [];
+    if (pendingDeletionStore.isConversationPendingDeletion(normalizedKey)) {
+      throw new Error(
+        `Conversation ${normalizedKey} is frozen by a pending deletion`,
+      );
+    }
+    const appendIdentity = await resolveAppendIdentity(
+      normalizedKey,
+      params.instanceID,
+    );
     const selector = await resolveRepairingMessageConversationSelector(
       normalizedKey,
-      {
-        destructive: true,
-      },
+      { destructive: true },
     );
-    // Remove the old indexed body in the same transaction as the clear.  The
-    // post-commit refresh is best-effort, but it must never leave cleared text
-    // searchable if that refresh is interrupted or the database is transiently
-    // unavailable.
-    const searchIndexReady = await initConversationSearchIndexStore();
-    await Zotero.DB.executeTransaction(async () => {
-      if (identity?.instanceID) {
-        const witnessRows = (await Zotero.DB.queryAsync(
-          `SELECT 1 AS present
-         FROM ${tables.catalog}
-         WHERE conversation_key = ?
-           ${catalogIdentityClause}
-         LIMIT 1`,
-          [normalizedKey, ...catalogIdentityParams],
-        )) as Array<{ present?: unknown }> | undefined;
-        if (!witnessRows?.length) {
-          throw new Error(
-            `Refused to clear ${storeLabel} conversation ${normalizedKey}: catalog identity changed`,
+    await withRetiredKeyErrorMapping(
+      normalizedKey,
+      appendIdentity.instanceID || "",
+      () =>
+        Zotero.DB.executeTransaction(async () => {
+          await deleteMessagesBySyncIdInTransaction(
+            tables.messages,
+            selector,
+            params.removeSyncIds,
           );
-        }
-      }
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${tables.messages}
-       WHERE ${selector.whereSql}
-         ${messageIdentityClause}`,
-        [...selector.params, ...messageIdentityParams],
-      );
-      await refreshCatalogSummary(normalizedKey);
-      if (searchIndexReady) {
-        await deleteConversationSearchIndexRowInTransaction({
-          system,
-          conversationKey: normalizedKey,
-        });
-      }
-      // Clear is content-authoritative.  Detach the exact native session in the
-      // same transaction so a provider-resume path cannot reintroduce the
-      // cleared turns if the adapter is unavailable after commit.
-      await Zotero.DB.queryAsync(
-        `UPDATE ${tables.catalog}
-       SET provider_session_id = NULL,${sessionResetSql("           ")}
-           scoped_conversation_key = NULL,
-           scope_type = NULL,
-           scope_id = NULL,
-           scope_label = NULL,
-           cwd = NULL,
-           updated_at = ?
-       WHERE conversation_key = ?
-         ${catalogIdentityClause}`,
-        [Date.now(), normalizedKey, ...catalogIdentityParams],
-      );
-      await onBeforeCommit?.();
-    });
+          await recordSyncedRemovalsInTransaction(
+            system,
+            normalizedKey,
+            params,
+          );
+          for (const { message, fields } of params.messages) {
+            await insertMessageRowInTransaction(
+              normalizedKey,
+              message,
+              appendIdentity,
+              fields,
+            );
+          }
+          // Messages from another computer no longer match the local
+          // provider session: the next turn starts a fresh one with the
+          // history replayed.
+          if (params.removeSyncIds.length || params.messages.length) {
+            await clearSessionMetadataInTransaction(
+              normalizedKey,
+              undefined,
+              params.instanceID,
+            );
+          }
+          await refreshCatalogSummary(normalizedKey);
+          await params.inTransaction?.();
+        }),
+    );
     await refreshSearchIndex(normalizedKey);
     notifyConversationCatalogChanged("turns", normalizedKey);
   }
 
   async function deleteTurnMessages(
+    reason: TurnDeletionReason,
     conversationKey: number,
     userTimestamp: number,
     assistantTimestamp: number,
@@ -1435,6 +1542,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   ): Promise<void> {
     await deleteConversationTurnMessages(
       localRowStore,
+      reason,
       conversationKey,
       userTimestamp,
       assistantTimestamp,
@@ -1443,43 +1551,6 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       onBeforeCommit,
     );
     notifyConversationCatalogChanged("turns", conversationKey);
-  }
-
-  async function pruneConversation(
-    conversationKey: number,
-    keep = historyLimit,
-  ): Promise<void> {
-    const normalizedKey = normalizeConversationKey(conversationKey);
-    if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    const selector = await resolveRepairingMessageConversationSelector(
-      normalizedKey,
-      {
-        destructive: true,
-      },
-    );
-    const searchIndexReady = await initConversationSearchIndexStore();
-    await Zotero.DB.executeTransaction(async () => {
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${tables.messages}
-       WHERE id IN (
-         SELECT id
-         FROM ${tables.messages}
-         WHERE ${selector.whereSql}
-         ORDER BY ${storedMessageDisplayOrderSql({ direction: "desc" })}
-         LIMIT -1 OFFSET ?
-      )`,
-        [...selector.params, normalizeLimit(keep, historyLimit)],
-      );
-      await refreshCatalogSummary(normalizedKey);
-      if (searchIndexReady) {
-        await deleteConversationSearchIndexRowInTransaction({
-          system,
-          conversationKey: normalizedKey,
-        });
-      }
-    });
-    await refreshSearchIndex(normalizedKey);
-    notifyConversationCatalogChanged("turns", normalizedKey);
   }
 
   /**
@@ -1568,7 +1639,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       }
       await Zotero.DB.queryAsync(
         `UPDATE ${tables.messages}
-       SET text = ?,
+       SET ${EDIT_STAMP_SET_SQL},
+           text = ?,
            timestamp = ?,
            run_mode = ?,
            agent_run_id = ?,
@@ -1593,10 +1665,11 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
          SELECT id
          FROM ${tables.messages}
          WHERE ${selector.whereSql} AND role = 'user'${userRowFilter.sql}
-         ORDER BY timestamp DESC, id DESC
+         ORDER BY order_at DESC, id DESC
          LIMIT 1
        )`,
         [
+          Date.now(),
           message.text || "",
           messageTimestamp,
           message.runMode || null,
@@ -1700,6 +1773,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       | "contextWindow"
       | "quoteCitations"
       | "generatedImages"
+      | "figureRecipes"
     >,
     options: UpdateLatestAssistantMessageOptions = {},
   ): Promise<boolean> {
@@ -1713,6 +1787,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const generatedImages = normalizeGeneratedChatImages(
       message.generatedImages,
     );
+    const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
     let matched = true;
@@ -1732,7 +1807,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       }
       await Zotero.DB.queryAsync(
         `UPDATE ${tables.messages}
-       SET text = ?,
+       SET ${EDIT_STAMP_SET_SQL},
+           text = ?,
            timestamp = ?,
            run_mode = ?,
            agent_run_id = ?,
@@ -1748,16 +1824,18 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
            compact_marker = ?,
            quote_citations_json = ?,
            generated_images_json = ?,
+           figure_recipes_json = ?,
            context_tokens = COALESCE(?, context_tokens),
            context_window = COALESCE(?, context_window)
        WHERE id = (
          SELECT id
          FROM ${tables.messages}
          WHERE ${selector.whereSql} AND role = 'assistant'${rowFilter.sql}
-         ORDER BY timestamp DESC, id DESC
+         ORDER BY order_at DESC, id DESC
          LIMIT 1
        )`,
         [
+          Date.now(),
           message.text || "",
           messageTimestamp,
           message.runMode || null,
@@ -1774,6 +1852,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           message.compactMarker ? 1 : 0,
           quoteCitations.length ? JSON.stringify(quoteCitations) : null,
           generatedImages.length ? JSON.stringify(generatedImages) : null,
+          figureRecipes.length ? JSON.stringify(figureRecipes) : null,
           Number.isFinite(Number(message.contextTokens)) &&
           Number(message.contextTokens) > 0
             ? Math.floor(Number(message.contextTokens))
@@ -2416,6 +2495,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       ["user_turn_count", "user_turn_count INTEGER NOT NULL DEFAULT 0"],
       ["first_user_title", "first_user_title TEXT"],
       ["title", "title TEXT"],
+      [TITLE_AT_COLUMN, TITLE_AT_DEFINITION],
       ["provider_session_id", "provider_session_id TEXT"],
       ...config.extraCatalogColumns,
       ["scoped_conversation_key", "scoped_conversation_key TEXT"],
@@ -2429,6 +2509,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     for (const [columnName, definition] of requiredColumns) {
       await ensureColumn(tables.catalog, columns, columnName, definition);
     }
+    await ensureCatalogRevisionTrigger(tables.catalog);
   }
 
   async function repairConversationIdentityRegistry(
@@ -2593,6 +2674,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         screenshot_images TEXT,
         attachments_json TEXT,
         generated_images_json TEXT,
+        figure_recipes_json TEXT,
         model_name TEXT,
         model_entry_id TEXT,
         model_provider_label TEXT,
@@ -2633,6 +2715,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         "selected_text_contexts_json",
         "selected_text_contexts_json TEXT",
       );
+      await ensureMessageSyncColumns(tables.messages, columns, atomically);
+      await ensureMessageRemovalsTable();
       const hasCompactMarkerColumn = Boolean(
         columns?.some((column) => column?.name === "compact_marker"),
       );
@@ -2718,6 +2802,12 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns,
         "generated_images_json",
         "generated_images_json TEXT",
+      );
+      await ensureColumn(
+        tables.messages,
+        columns,
+        "figure_recipes_json",
+        "figure_recipes_json TEXT",
       );
       await ensureColumn(
         tables.messages,
@@ -2945,6 +3035,16 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           }),
       );
       await Zotero.DB.queryAsync(
+        `CREATE INDEX IF NOT EXISTS ${tables.messages}_blank_inst_idx
+         ON ${tables.messages} (conversation_key)
+         WHERE conversation_instance_id IS NULL OR TRIM(conversation_instance_id) = ''`,
+      );
+      await Zotero.DB.queryAsync(
+        `CREATE INDEX IF NOT EXISTS ${tables.messages}_blank_cid_idx
+         ON ${tables.messages} (conversation_key)
+         WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''`,
+      );
+      await Zotero.DB.queryAsync(
         `UPDATE ${tables.messages}
        SET conversation_instance_id = (
          SELECT c.conversation_instance_id
@@ -3075,11 +3175,11 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     initStore,
     repairConversationIdentityRegistry,
     appendMessage,
+    writeSyncedMessages,
     loadConversation,
     loadConversationTexts,
-    clearConversation,
+    loadConversationFilesJson,
     deleteTurnMessages,
-    pruneConversation,
     updateLatestUserMessage,
     updateLatestAssistantMessage,
     updateAssistantMessageQuoteLocations,
@@ -3094,8 +3194,10 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     createGlobalConversation,
     createPaperConversation,
     touchConversationTitle,
+    hasStoredConversationTitle,
     clearConversationSessionMetadata,
     setConversationTitle,
+    getTitleAt,
     deleteConversation,
     preflightDeleteConversationLocalRows,
     deleteConversationLocalRows,

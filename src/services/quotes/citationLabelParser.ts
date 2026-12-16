@@ -1,3 +1,5 @@
+import { sanitizeText } from "../../utils/textSanitization";
+
 const SECTION_ONLY_LABELS = new Set([
   "abstract",
   "background",
@@ -23,7 +25,7 @@ const SECTION_ONLY_LABELS = new Set([
 ]);
 
 const INLINE_CITATION_LEADING_CUE_PATTERN =
-  /^(?:e\.?\s*g\.?|i\.?\s*e\.?|see(?:\s+also)?|cf\.?|compare|for\s+example|for\s+instance|such\s+as|as\s+in|and\b|&)\s*[:,]?\s*/i;
+  /^(?:(?:e\.?\s*g\.?|i\.?\s*e\.?|cf\.?)(?=\s*[:,]|\s|$)|(?:see(?:\s+also)?|compare|for\s+example|for\s+instance|such\s+as|as\s+in|and)\b|&)\s*[:,]?\s*/i;
 
 export type ParsedCitationLabel = {
   sourceLabel: string;
@@ -38,35 +40,7 @@ export type ParsedCitationLabel = {
 };
 
 function sanitizeCitationText(value: unknown): string {
-  const text = typeof value === "string" ? value : "";
-  let out = "";
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (
-      code <= 0x08 ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f)
-    ) {
-      continue;
-    }
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += text[index] + text[index + 1];
-        index += 1;
-      } else {
-        out += "\uFFFD";
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      out += "\uFFFD";
-      continue;
-    }
-    out += text[index];
-  }
-  return out;
+  return typeof value === "string" ? sanitizeText(value) : "";
 }
 
 export function isCitationControlCharCode(code: number): boolean {
@@ -157,6 +131,15 @@ export function isNonSourceCitationLabel(value: string): boolean {
     SECTION_ONLY_LABELS.has(leadingSegment)
   ) {
     return true;
+  }
+  // Treat author-year citations like "(Box, 1976)" or "(Box & Jenkins, 1970)"
+  // as genuine source citations rather than figure/box labels ("Box 1").
+  if (
+    /^box(?:\s+(?:and|&)\s+[^,]+|\s+et\s+al\.?)?,\s*(?:1[89]\d{2}|20\d{2})[a-z]?(?:\b|$)/i.test(
+      inner,
+    )
+  ) {
+    return false;
   }
   return (
     /^(?:caption|legend|figure caption|fig\.?\s+caption|table caption)$/i.test(

@@ -35,6 +35,7 @@ const CONVERSATION_FORK_LINKS_SOURCE_INDEX =
   "llm_for_zotero_conversation_fork_links_source_idx";
 
 let initPromise: Promise<void> | null = null;
+let initializedDbRef: unknown = null;
 
 function normalizeSystem(value: unknown): ConversationSystem | null {
   return isConversationSystem(value) ? value : null;
@@ -76,6 +77,9 @@ function normalizeLink(value: ConversationForkLink): ConversationForkLink {
   }
   if (sourceKind === "paper" && !sourcePaperItemID) {
     throw new Error("Invalid paper conversation fork link");
+  }
+  if (targetConversationKey === sourceConversationKey) {
+    throw new Error("Conversation cannot fork from itself");
   }
 
   return {
@@ -146,10 +150,12 @@ function rowToForkLink(row: Record<string, unknown> | undefined | null) {
 }
 
 export async function initConversationForkLinksStore(): Promise<void> {
-  if (initPromise) {
+  const currentDb = Zotero.DB;
+  if (initPromise && initializedDbRef === currentDb) {
     await initPromise;
     return;
   }
+  initializedDbRef = currentDb;
   initPromise = Zotero.DB.executeTransaction(async () => {
     await Zotero.DB.queryAsync(
       `CREATE TABLE IF NOT EXISTS ${CONVERSATION_FORK_LINKS_TABLE} (
@@ -231,8 +237,8 @@ export async function recordConversationForkLink(
           `Cannot record fork link: ${witness.label} identity witness is required`,
         );
       }
-      const ledgerEntry = await getConversationKeyLedgerEntry(witness.key);
       if (!ledgerInitialized) continue;
+      const ledgerEntry = await getConversationKeyLedgerEntry(witness.key);
       if (
         !ledgerEntry ||
         ledgerEntry.retiredAt ||

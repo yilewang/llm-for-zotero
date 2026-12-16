@@ -2,9 +2,10 @@ import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
 /**
- * A long conversation draws the messages at the reading position first and
- * the rest on later frames. The reader must not see the view move while the
- * rest arrives, and a saved position inside older messages must land.
+ * A long conversation draws the messages at the reading position first; the
+ * rest wait until the reader scrolls near them (or the turn rail jumps to
+ * one). The reader must not see the view move while they arrive, and a saved
+ * position inside older messages must land.
  */
 describe("workflow: long chat draws the reading position first", function () {
   this.timeout(180000);
@@ -117,7 +118,10 @@ describe("workflow: long chat draws the reading position first", function () {
     await api.seedStandaloneConversation(seed("B"));
     keyB = mountedKey();
     await waitUntil(() => Boolean(rowFor(keyA) && rowFor(keyB)), "rows");
-    await waitUntil(allDrawnInOrder, "B fully drawn");
+    await waitUntil(
+      () => Boolean(wrapperAt(turns * 2 - 1)),
+      "B's newest message drawn",
+    );
   });
 
   after(async function () {
@@ -134,7 +138,7 @@ describe("workflow: long chat draws the reading position first", function () {
     if (fixture) await api.cleanupFixture(fixture);
   });
 
-  it("keeps the newest message still while older messages fill in", async function () {
+  it("keeps the newest message still while older messages wait", async function () {
     await switchTo(keyA, "A", turns - 1);
     assert.isBelow(
       wrappers().length,
@@ -144,27 +148,41 @@ describe("workflow: long chat draws the reading position first", function () {
     const newest = wrapperAt(turns * 2 - 1)!;
     assert.isOk(newest, "the newest message is drawn first");
     const newestOffset = offsetInView(newest);
-    let frames = 0;
-    while (!allDrawnInOrder()) {
+    for (let frame = 0; frame < 60; frame += 1) {
       assert.isAtMost(
         Math.abs(distanceFromBottom()),
         1,
-        `frame ${frames}: the view stays at the bottom`,
+        `frame ${frame}: the view stays at the bottom`,
       );
       assert.isAtMost(
         Math.abs(offsetInView(wrapperAt(turns * 2 - 1)!) - newestOffset),
         1,
-        `frame ${frames}: the newest message does not move`,
+        `frame ${frame}: the newest message does not move`,
       );
-      assert.isBelow(frames, 600, "older messages finish drawing");
-      frames += 1;
       await nextFrame();
     }
-    assert.isAtMost(Math.abs(distanceFromBottom()), 1);
-    assert.isAtMost(
-      Math.abs(offsetInView(wrapperAt(turns * 2 - 1)!) - newestOffset),
-      1,
+    assert.isNull(
+      wrapperAt(0),
+      "messages far above the reader wait until the reader scrolls to them",
     );
+  });
+
+  it("draws older messages as the reader scrolls up to them", async function () {
+    let steps = 0;
+    while (!allDrawnInOrder()) {
+      assert.isBelow(steps, 600, "scrolling up reaches the first message");
+      steps += 1;
+      chatBox().scrollTop = 0;
+      const top = wrappers()[0];
+      const topOffset = offsetInView(top);
+      await nextFrame();
+      await nextFrame();
+      assert.isAtMost(
+        Math.abs(offsetInView(top) - topOffset),
+        2,
+        `step ${steps}: messages drawn above do not move what the reader reads`,
+      );
+    }
   });
 
   it("lands a saved position inside older messages", async function () {
@@ -180,7 +198,7 @@ describe("workflow: long chat draws the reading position first", function () {
     const savedOffset = offsetInView(wrapperAt(targetIndex)!);
 
     await switchTo(keyB, "B", turns - 1);
-    await waitUntil(allDrawnInOrder, "B fully drawn");
+    await nextFrame();
     await switchTo(keyA, "A", targetIndex >> 1);
     const firstFrameTarget = wrapperAt(targetIndex);
     assert.isOk(firstFrameTarget, "the saved message is drawn first");
@@ -190,33 +208,25 @@ describe("workflow: long chat draws the reading position first", function () {
       "the saved position lands on the first frame",
     );
     assert.isBelow(wrappers().length, turns * 2, "the rest comes later");
-    let frames = 0;
-    while (!allDrawnInOrder()) {
+    for (let frame = 0; frame < 60; frame += 1) {
       assert.isAtMost(
         Math.abs(offsetInView(wrapperAt(targetIndex)!) - savedOffset),
         2,
-        `frame ${frames}: the read message does not move`,
+        `frame ${frame}: the read message does not move`,
       );
-      assert.isBelow(frames, 600, "the rest finishes drawing");
-      frames += 1;
       await nextFrame();
     }
-    assert.isAtMost(
-      Math.abs(offsetInView(wrapperAt(targetIndex)!) - savedOffset),
-      2,
-    );
   });
   it("draws an older turn before the turn rail jumps to it", async function () {
-    await waitUntil(allDrawnInOrder, "A fully drawn");
     chatBox().scrollTop = chatBox().scrollHeight;
     await nextFrame();
     await Zotero.Promise.delay(150);
     await switchTo(keyB, "B", turns - 1);
     const firstMarker = () =>
       content().querySelector<HTMLButtonElement>(
-        '.llm-turn-navigator-marker[data-turn-index="0"]',
+        '.llm-turn-navigator-marker[data-turn-index="0"][aria-label*="B question 0"]',
       );
-    await waitUntil(() => Boolean(firstMarker()), "turn markers");
+    await waitUntil(() => Boolean(firstMarker()), "the first marker of chat B");
     assert.isNull(
       wrapperAt(0),
       "the first turn is still waiting when the rail is used",
@@ -228,5 +238,90 @@ describe("workflow: long chat draws the reading position first", function () {
       () => Math.abs(offsetInView(wrapperAt(0)!)) <= 16,
       "the jump reaches the first turn",
     );
+  });
+
+  it("keeps a turn preview current during streaming and on focus", async function () {
+    // Replay changes only the in-memory history. Use the existing, saved chat.
+    await api.resizeStandaloneWindow(1200, 760);
+    const marker = (turn: number) =>
+      content().querySelector<HTMLButtonElement>(
+        `.llm-turn-navigator-marker[data-turn-index="${turn}"]`,
+      );
+    const preview = () =>
+      content().querySelector<HTMLElement>(".llm-turn-navigator-preview")!;
+    const status = () =>
+      preview().querySelector<HTMLElement>(
+        ".llm-turn-navigator-preview-status",
+      )!;
+    const streaming = api.exerciseNativeStreamingReplay({
+      surface: "standalone",
+      historyTurns: 6,
+      chunks: 20,
+      runMode: "chat",
+    });
+    try {
+      await waitUntil(
+        () =>
+          Boolean(marker(6)?.getBoundingClientRect().height) &&
+          Boolean(
+            marker(6)
+              ?.getAttribute("aria-label")
+              ?.includes("Review the corpus"),
+          ),
+        "the streaming turn marker appears",
+      );
+      marker(6)!.dispatchEvent(new win.Event("pointerover", { bubbles: true }));
+      assert.isFalse(preview().hidden);
+      assert.include(preview().textContent, "Review the corpus");
+      assert.isFalse(status().hidden);
+      await waitUntil(
+        () => Boolean(preview().textContent?.includes("Paragraph 1")),
+        "the open preview updates with new text",
+      );
+      assert.isFalse(status().hidden);
+    } finally {
+      await streaming;
+    }
+    await nextFrame();
+    assert.isTrue(status().hidden, "completion removes the streaming label");
+    marker(6)!.dispatchEvent(new win.Event("pointerout", { bubbles: true }));
+    marker(0)!.dispatchEvent(new win.FocusEvent("focusin", { bubbles: true }));
+    assert.isFalse(preview().hidden);
+    assert.include(preview().textContent, "Earlier question 0");
+    assert.include(preview().textContent, "A completed answer.");
+    assert.notInclude(preview().textContent, "Review the corpus");
+    marker(0)!.dispatchEvent(new win.FocusEvent("focusout", { bubbles: true }));
+  });
+
+  it("releases an agent answer when the same panel opens a blank chat", async function () {
+    await startNewChat();
+    const text = "Answer with a completed trace";
+    await api.seedStandaloneConversation([
+      { role: "user", text: "Question" },
+      {
+        role: "assistant",
+        runMode: "agent",
+        text,
+        pendingAgentTraceEvents: [
+          {
+            runId: "release-on-new-chat",
+            seq: 1,
+            eventType: "final",
+            payload: { type: "final", text },
+            createdAt: Date.now(),
+          },
+        ],
+      },
+    ]);
+    const root = panelRoot();
+    assert.exists(wrapperAt(1)?.querySelector(".llm-agent-activity"));
+    const answer = new WeakRef(wrapperAt(1)!);
+    await startNewChat();
+    await waitUntil(() => wrappers().length === 0, "the blank chat opens");
+    assert.strictEqual(panelRoot(), root, "the panel stayed mounted");
+    // The live panel used to keep its previous trace and answer until a
+    // non-empty chat replaced them. Force native collection before checking.
+    await api.memoryProbeInspect({ label: "blank-chat", gc: true });
+    assert.isUndefined(answer.deref(), "the retired answer was released");
   });
 });

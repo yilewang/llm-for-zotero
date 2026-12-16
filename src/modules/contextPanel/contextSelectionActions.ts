@@ -1,5 +1,4 @@
 import { t } from "../../utils/i18n";
-import { MAX_SELECTED_PAPER_CONTEXTS } from "./constants";
 import {
   appendSelectedTextContextForItem,
   getSelectedTextContextEntries,
@@ -108,12 +107,6 @@ export function upsertPaperContext(
       entry.contextItemId === paper.contextItemId,
   );
   if (duplicate) return unchanged(t("Paper already selected"), "warning");
-  if (selectedPapers.length >= MAX_SELECTED_PAPER_CONTEXTS) {
-    return unchanged(
-      `Paper Context up to ${MAX_SELECTED_PAPER_CONTEXTS}`,
-      "error",
-    );
-  }
   const metadata = resolvePaperContextDisplayMetadata(paper);
   const nextPapers = [
     ...selectedPapers,

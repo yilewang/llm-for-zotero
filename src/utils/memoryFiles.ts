@@ -39,8 +39,11 @@ export const MEMORY_FILE_LABELS: Readonly<Record<MemoryFileId, string>> = {
   library: "Library wiki",
 };
 
-/** Who made a change, as the Memory card and the chat note say it. */
-export type MemoryEditSource = "user" | "agent" | "refresh" | "undo";
+/**
+ * Who made a change, as the Memory card and the chat note say it. "sync" is
+ * a change that came from another computer.
+ */
+export type MemoryEditSource = "user" | "agent" | "refresh" | "undo" | "sync";
 
 export type MemoryVersion = {
   id: string;
@@ -48,6 +51,8 @@ export type MemoryVersion = {
   /** When the change happened (file modification time, or the save). */
   at: number;
   source: MemoryEditSource;
+  /** For "sync": the computer the change came from. */
+  computer?: string;
   before: string;
   after: string;
 };
@@ -122,8 +127,12 @@ export function isMemoryFilePath(path: string | undefined | null): boolean {
 }
 
 function normalizeForCompare(path: string): string {
-  const unified = path.replace(/\\/g, "/").replace(/\/+/g, "/");
-  const isWindows = /^[a-zA-Z]:\//.test(unified) || unified.startsWith("//");
+  const slashes = path.replace(/\\/g, "/");
+  const isUnc = slashes.startsWith("//");
+  const unified = isUnc
+    ? `//${slashes.slice(2).replace(/\/+/g, "/")}`
+    : slashes.replace(/\/+/g, "/");
+  const isWindows = /^[a-zA-Z]:\//.test(unified) || isUnc;
   return isWindows ? unified.toLowerCase() : unified;
 }
 
@@ -206,6 +215,36 @@ export async function readMemoryFile(id: MemoryFileId): Promise<string> {
   return text;
 }
 
+/**
+ * A file as sync offers it; "unreadable" when it may exist but could not be
+ * read, "absent" when there is no file (sync then leaves it alone either
+ * way: a missing file is not an edit). `everHadText` tells a file the user
+ * or the agent emptied, which is an edit like any other, from one that was
+ * always empty, as on a new computer.
+ */
+export async function readMemoryFileForSync(
+  id: MemoryFileId,
+): Promise<{ text: string; everHadText: boolean } | "unreadable" | "absent"> {
+  const path = memoryFilePath(id);
+  if (!path) return "unreadable";
+  const text = await readText(path);
+  if (text === null) {
+    try {
+      return (await getIOUtils()?.exists?.(path)) ? "unreadable" : "absent";
+    } catch {
+      return "unreadable";
+    }
+  }
+  updateCache(id, text);
+  const index = await loadHistory();
+  const everHadText =
+    Boolean(index.known[id]) ||
+    index.versions.some(
+      (version) => version.file === id && (version.before || version.after),
+    );
+  return { text, everHadText };
+}
+
 export async function readAllMemoryFiles(): Promise<
   Record<MemoryFileId, string>
 > {
@@ -219,48 +258,108 @@ export async function readAllMemoryFiles(): Promise<
  * Saves a file and records the change. Returns the new version, or null when
  * the text did not change.
  */
+async function writeMemoryFileUnlocked(
+  id: MemoryFileId,
+  text: string,
+  source: MemoryEditSource,
+  computer?: string,
+): Promise<MemoryVersion | null> {
+  const path = memoryFilePath(id);
+  if (!path) throw new Error("Zotero has no data folder for memory files.");
+  const index = await loadHistory();
+  const current = (await readText(path)) ?? "";
+  // An edit nobody recorded yet (another editor) is kept as its own step,
+  // so undoing this save restores it rather than skipping it. Agent edits
+  // were already recorded when their reply finished.
+  recordUnrecorded(
+    index,
+    id,
+    current,
+    (await modifiedAt(path)) ?? Date.now(),
+    "user",
+  );
+  if (current === text) {
+    await saveHistory(index);
+    updateCache(id, text);
+    return null;
+  }
+  await writeText(path, text);
+  const at = Date.now();
+  const version: MemoryVersion = {
+    id: newVersionId(at),
+    file: id,
+    at,
+    source,
+    ...(computer ? { computer } : {}),
+    before: current,
+    after: text,
+  };
+  index.versions.push(version);
+  index.known[id] = text;
+  await saveHistory(index);
+  updateCache(id, text);
+  notifyMemoryChanged();
+  return version;
+}
+
 export function writeMemoryFile(
   id: MemoryFileId,
   text: string,
   source: MemoryEditSource,
+  computer?: string,
 ): Promise<MemoryVersion | null> {
+  return serialized(() => writeMemoryFileUnlocked(id, text, source, computer));
+}
+
+/**
+ * Keeps another computer's text that lost to this computer's newer edit,
+ * as a history entry: undoing it brings that text back. The file itself is
+ * not changed.
+ */
+export function recordMemoryTextFromAnotherComputer(
+  id: MemoryFileId,
+  text: string,
+  at: number,
+  computer: string,
+): Promise<void> {
   return serialized(async () => {
     const path = memoryFilePath(id);
-    if (!path) throw new Error("Zotero has no data folder for memory files.");
+    if (!path) return;
     const index = await loadHistory();
     const current = (await readText(path)) ?? "";
-    // An edit nobody recorded yet (another editor) is kept as its own step,
-    // so undoing this save restores it rather than skipping it. Agent edits
-    // were already recorded when their reply finished.
-    recordUnrecorded(
-      index,
-      id,
-      current,
-      (await modifiedAt(path)) ?? Date.now(),
-      "user",
-    );
-    if (current === text) {
-      await saveHistory(index);
-      updateCache(id, text);
-      return null;
-    }
-    await writeText(path, text);
-    const at = Date.now();
-    const version: MemoryVersion = {
+    if (current === text) return;
+    index.versions.push({
       id: newVersionId(at),
       file: id,
       at,
-      source,
-      before: current,
-      after: text,
-    };
-    index.versions.push(version);
-    index.known[id] = text;
+      source: "sync",
+      computer,
+      before: text,
+      after: current,
+    });
     await saveHistory(index);
-    updateCache(id, text);
     notifyMemoryChanged();
-    return version;
   });
+}
+
+/**
+ * When a file last changed: the later of its newest recorded edit and the
+ * file's own time, since an edit by hand is not recorded until it is seen.
+ * 0 when neither is known.
+ */
+export async function getMemoryFileChangedAt(
+  id: MemoryFileId,
+): Promise<number> {
+  const versions = await listMemoryHistory(id);
+  const recorded = versions[0]?.at || 0;
+  const path = memoryFilePath(id);
+  const io = getIOUtils();
+  if (!path || !io?.stat) return recorded;
+  try {
+    return Math.max(recorded, Number((await io.stat(path)).lastModified) || 0);
+  } catch {
+    return recorded;
+  }
 }
 
 function recordUnrecorded(
@@ -331,16 +430,34 @@ export async function listMemoryHistory(
  * Puts a file back to what it was before `versionId`. Refuses when the file
  * changed again since, so an undo never silently drops a later edit.
  */
-export async function undoMemoryVersion(
+export function undoMemoryVersion(
   versionId: string,
 ): Promise<"undone" | "changed_since" | "missing"> {
-  const history = await listMemoryHistory();
-  const version = history.find((entry) => entry.id === versionId);
-  if (!version) return "missing";
-  const current = await readMemoryFile(version.file);
-  if (current !== version.after) return "changed_since";
-  await writeMemoryFile(version.file, version.before, "undo");
-  return "undone";
+  return serialized(async () => {
+    const index = await loadHistory();
+    const version = index.versions.find((entry) => entry.id === versionId);
+    if (!version) return "missing";
+    const path = memoryFilePath(version.file);
+    const current = path ? ((await readText(path)) ?? "") : "";
+    updateCache(version.file, current);
+    if (current !== version.after) return "changed_since";
+    await writeMemoryFileUnlocked(version.file, version.before, "undo");
+    return "undone";
+  });
+}
+
+function isSafeMemoryStateName(name: string): boolean {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    name.length <= 128 &&
+    !name.includes("\0") &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    name !== "." &&
+    name !== ".." &&
+    !name.includes("..")
+  );
 }
 
 /**
@@ -348,6 +465,7 @@ export async function undoMemoryVersion(
  * looked like when its briefing was written). Null when absent or unreadable.
  */
 export async function readMemoryState<T>(name: string): Promise<T | null> {
+  if (!isSafeMemoryStateName(name)) return null;
   const dir = getMemoryDirectory();
   if (!dir) return null;
   const raw = await readText(
@@ -365,6 +483,9 @@ export async function writeMemoryState(
   name: string,
   value: unknown,
 ): Promise<void> {
+  if (!isSafeMemoryStateName(name)) {
+    throw new Error(`Invalid memory state name: ${name}`);
+  }
   const dir = getMemoryDirectory();
   if (!dir) return;
   await writeText(

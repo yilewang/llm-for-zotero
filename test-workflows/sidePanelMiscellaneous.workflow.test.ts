@@ -569,7 +569,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     );
   });
 
-  it("lists four launch rows on the new tab page, and Miscellaneous opens items in place", async function () {
+  it("lists the launch rows on the new tab page, and Miscellaneous opens items in place", async function () {
     const fixture = await api.createPaperWithPdfFixture({
       title: "Miscellaneous list paper",
       pdfTitle: "Miscellaneous list paper PDF",
@@ -615,19 +615,23 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     let rows = qa("[data-side-launch]");
     assert.deepEqual(
       rows.map((row) => row.getAttribute("data-side-launch")),
-      ["sidechat", "history", "misc", "progress"],
+      ["file", "sidechat", "history", "misc", "progress"],
     );
     assert.deepEqual(
       rows.map(
         (row) =>
           row.querySelector(".llm-standalone-nav-label")?.textContent || "",
       ),
-      ["Side chat", "History", "Miscellaneous", "Task progress"],
+      ["Open file…", "Side chat", "History", "Miscellaneous", "Task progress"],
     );
-    await shoot(win, "newtab-four-rows.png");
+    await shoot(win, "newtab-launch-rows.png");
 
     // Task progress: its row opens the Task progress side tab.
-    (rows[3] as HTMLElement).click();
+    const launchRow = (kind: string) =>
+      rows.find((row) => row.getAttribute("data-side-launch") === kind) as
+        | HTMLElement
+        | undefined;
+    launchRow("progress")!.click();
     await until(
       () =>
         qa(".llm-standalone-side-panel-tab[data-side-tab-kind='progress']")
@@ -642,7 +646,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     rows = qa("[data-side-launch]");
 
     // Miscellaneous: items newest first with kind chips.
-    (rows[2] as HTMLElement).click();
+    launchRow("misc")!.click();
     const miscLoading = () =>
       qa(".llm-standalone-search-empty").some((el) =>
         (el.textContent || "").includes("Looking through the other chats"),

@@ -36,7 +36,7 @@ import {
 import { AREA_DOT_X, layoutBriefingMap, mapLinkPath } from "./memoryMapLayout";
 
 /**
- * The Memory card on the Customization tab (approved prototype, design B):
+ * The Memory card on the General tab (approved prototype, design B):
  * three underlined tabs on top (User, AGENTS.md, Library) and the selected
  * file below on one surface, with Edit · History (· Refresh) as quiet links
  * at the bottom. Library shows the briefing's summary and numbers, then its
@@ -153,6 +153,8 @@ function whoLine(version: MemoryVersion | undefined): string {
       return `${t("Updated by the agent")} · ${when}`;
     case "undo":
       return `${t("Restored")} · ${when}`;
+    case "sync":
+      return `${t("From")} ${version.computer || t("another computer")} · ${when}`;
     default:
       return `${t("Last edited by you")} · ${when}`;
   }

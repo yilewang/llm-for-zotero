@@ -123,14 +123,6 @@ async function readJsonFile<T>(path: string): Promise<T | null> {
   }
 }
 
-function readPreference(key: string): unknown {
-  try {
-    return (globalThis as any).Zotero?.Prefs?.get?.(key, true);
-  } catch {
-    return undefined;
-  }
-}
-
 function getBaseRuntimeDir(): string {
   const zotero = (globalThis as any).Zotero as
     | {
@@ -261,6 +253,14 @@ async function resolveInstalledManagedRuntime(
   return validateManagedRuntime({ rootDir, platformKey, manifest });
 }
 
+function readPreference(key: string): unknown {
+  try {
+    return (globalThis as any).Zotero?.Prefs?.get?.(key, true);
+  } catch {
+    return undefined;
+  }
+}
+
 function readPopplerPreference(): string {
   const preferenceKeys = [
     "extensions.zotero.llmforzotero.pdftoppmPath",
@@ -274,6 +274,10 @@ function readPopplerPreference(): string {
   return "";
 }
 
+/**
+ * A pdftoppm on this computer (a preference, or a usual install place):
+ * used to cut a figure's recorded region from a PDF (cropPdfFigureRegion).
+ */
 export async function resolveSystemPdfFigurePdftoppmPath(): Promise<
   string | null
 > {
@@ -288,25 +292,26 @@ export async function resolveSystemPdfFigurePdftoppmPath(): Promise<
   return null;
 }
 
-export async function resolveSystemPdfFigurePdftohtmlPath(): Promise<
+/**
+ * The pdftoppm that cuts a recorded figure region again: the one in the
+ * plugin's PDF tools, which figure extraction installs and uses (installed
+ * here when missing), else a configured or system one.
+ */
+export async function resolvePdfFigureRegionPdftoppmPath(): Promise<
   string | null
 > {
-  const preferencePath = readPopplerPreference();
-  const preferenceSibling = preferencePath
-    ? preferencePath.replace(/pdftoppm(?:\.exe)?$/i, (match) =>
-        match.toLowerCase().endsWith(".exe") ? "pdftohtml.exe" : "pdftohtml",
-      )
-    : "";
-  const candidates = [
-    ...(preferenceSibling ? [preferenceSibling] : []),
-    ...PDFTOPPM_CANDIDATE_PATHS.map((path) =>
-      path.replace(/pdftoppm$/, "pdftohtml"),
-    ),
-  ];
-  for (const candidate of candidates) {
-    if (await pathExists(candidate)) return candidate;
+  const platformKey = getPdfFigureRuntimePlatformKey();
+  try {
+    const runtime = await resolveManagedPdfFigureExtractionRuntime(platformKey);
+    const command = joinLocalPath(
+      runtime.popplerBinDir,
+      popplerExecutableNames(platformKey)[0],
+    );
+    if (await pathExists(command)) return command;
+  } catch {
+    // The PDF tools could not be installed: a system copy may still work.
   }
-  return null;
+  return resolveSystemPdfFigurePdftoppmPath();
 }
 
 export function buildDefaultPdfFigureRuntimePackageUrl(

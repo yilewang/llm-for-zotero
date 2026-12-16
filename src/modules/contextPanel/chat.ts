@@ -16,9 +16,17 @@ import {
   taskTurnIndexFor,
 } from "./taskProgress/store";
 import { createProviderRequestScope } from "../../utils/providerTransport";
-import { renderMarkdownForNote } from "../../utils/markdown";
+import {
+  attachResponseSelectionCopy,
+  buildRenderedMarkdownClipboardPayload,
+} from "./responseClipboard";
 import { HTML_NS } from "../../utils/domHelpers";
 import { wireStartPageTipActions } from "./startPageTipActions";
+import { mountSyncJoinNotice } from "./syncJoinNotice";
+import {
+  forgetChatDeletedElsewhere,
+  mountDeletedElsewhereNote,
+} from "./syncDeletedElsewhereNote";
 import { appendSelectedTextSections } from "./selectedTextPreviewSections";
 import {
   t,
@@ -28,7 +36,6 @@ import {
 } from "../../utils/i18n";
 import {
   appendMessage as appendStoredMessage,
-  pruneConversation,
   updateLatestUserMessage as updateStoredLatestUserMessage,
   updateLatestAssistantMessage as updateStoredLatestAssistantMessage,
   updateAssistantMessageQuoteLocations as updateStoredAssistantMessageQuoteLocations,
@@ -36,15 +43,23 @@ import {
   type UpdateLatestAssistantMessageOptions,
   type UpdateLatestUserMessageOptions,
 } from "../../utils/chatStore";
-import { conversationRepository } from "../../core/conversations/repository";
+import {
+  conversationRepository,
+  RECENT_MESSAGE_WINDOW,
+} from "../../core/conversations/repository";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
+import { storedMessageCursorOf } from "../../shared/conversationMessageSql";
+import {
+  getEarlierMessagesState,
+  noteWindowLoaded,
+  setEarlierMessagesLoading,
+} from "./earlierMessages";
 import { isConversationKeyRetiredInMemory } from "../../shared/conversationKeyLedger";
 import { filterMessagesInPendingTurns } from "./turnMessageUtils";
 import { deleteTrailingTurnPairs } from "./editTruncation";
 import {
   appendCodexMessage,
   clearCodexConversationSessionMetadata,
-  pruneCodexConversation,
   updateCodexAssistantMessageQuoteLocations,
   updateLatestCodexAssistantMessage,
   updateLatestCodexUserMessage,
@@ -111,6 +126,8 @@ import {
   preflightClaudeBridgeLocalPdfCapability,
 } from "../../agent/externalBackendBridge";
 import { validateLocalPdfDocumentBatch } from "../../agent/context/localDocumentBatch";
+import { resolveAgentPromptBudgetLimits } from "../../agent/context/promptBudget";
+import { runAutoCompactCommand } from "./autoCompactCommand";
 import {
   type ChatParams,
   ChatFileAttachment,
@@ -151,7 +168,6 @@ import type { ProviderProtocol } from "../../utils/providerProtocol";
 import { inferLegacyProviderProtocol } from "../../utils/providerProtocol";
 import { isLocalModelApiBase } from "../../utils/providerPresets";
 import {
-  PERSISTED_HISTORY_LIMIT,
   MAX_SELECTED_IMAGES,
   formatFigureCountLabel,
   formatPaperCountLabel,
@@ -180,7 +196,6 @@ import { resizeTextareaToContent } from "./textareaSizing";
 import {
   PROGRESSIVE_CHAT_RENDER_FILL_STEP,
   PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS,
-  cancelPendingChatRender,
   clearPendingChatRender,
   getPendingChatRender,
   planProgressiveChatRenderRange,
@@ -219,7 +234,10 @@ import {
   type ConversationForkLink,
 } from "../../shared/conversationForkLinks";
 import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
-import { isEmbeddableGeneratedImage } from "../../services/images/generatedImageAssets";
+import {
+  isEmbeddableGeneratedImage,
+  keepGeneratedImageFiles,
+} from "../../services/images/generatedImageAssets";
 import { copyTextToClipboard } from "./clipboard";
 import {
   capturePanelOperationLease,
@@ -269,6 +287,13 @@ import type {
 } from "./types";
 import { resolveTargetedAssistantRerenders } from "./targetedRerender";
 import {
+  disposeChatMessageViews,
+  mountedAssistantViews,
+  type MountedAssistantView,
+  type MountedReasoningPanel,
+  type ReasoningPart,
+} from "./chatMessageViews";
+import {
   getChatPanelExtensions,
   isChatPanelReadOnly,
   isChatPanelTurnRewriteDisabled,
@@ -304,6 +329,7 @@ import {
   finishRequest,
   isRequestActive,
   isRequestOwner,
+  isRequestPending,
   nextRequestId,
   setPendingRequestId,
   transferRequest,
@@ -332,6 +358,11 @@ import {
   setInlineEditTarget,
 } from "./inlineEditState";
 import { agentRunTraceCache, agentRunTraceLoadingTasks } from "./agentState";
+import {
+  matchesDrawnInput,
+  snapshotDrawnInput,
+  type DrawnInputSnapshot,
+} from "./drawnMessageInputs";
 import {
   formatTime,
   setStatus,
@@ -362,7 +393,6 @@ import {
   normalizeCollectionContextRefs,
   normalizeTagContextRefs,
   normalizeAttachedConversationRefs,
-  normalizeAttachmentContentHash,
 } from "../../services/context/normalizers";
 import {
   collectConversationAttachedRefs,
@@ -386,10 +416,7 @@ import {
   getStringPref,
   setLastReasoningExpanded,
 } from "./prefHelpers";
-import {
-  resolveMultiContextPlan,
-  limitFullTextPaperContexts,
-} from "./multiContextPlanner";
+import { resolveMultiContextPlan } from "./multiContextPlanner";
 import {
   formatPaperCitationLabel,
   resolvePaperContextDisplayRef,
@@ -415,7 +442,7 @@ import { shouldShowForkActionForAssistantTurn } from "./forkActionVisibility";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import { resolveNoteEditingScope } from "../../services/notes/scope";
 import { getAttachedOpenNote } from "./noteEditing/openNoteContext";
-import { extractManagedBlobHash } from "../../services/attachmentStorage";
+import { messageFileHashes } from "../../services/attachmentStorage";
 import { buildContextPlanSystemMessages } from "./requestSystemMessages";
 import { getWorkflowTestFinalRequestInterceptor } from "./workflowTestHooks";
 import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
@@ -426,10 +453,23 @@ import {
   indexConversationAnswerFigures,
 } from "./answerFigureBlocks";
 import {
-  expandAnswerFigureTokens,
+  answerFigureRecipesForText,
+  answerFigureTokenIds,
   type AnswerFigure,
   type AnswerFigureIndex,
 } from "../../agent/figures/answerFigures";
+import {
+  answerFiguresForMessage,
+  onAnswerFigureResolved,
+} from "../../agent/figures/answerFigureResolver";
+import {
+  readConversationAnswerFigures,
+  readRunAnswerFigures,
+} from "../../agent/figures/conversationAnswerFigures";
+import {
+  normalizeAnswerFigureRecipes,
+  type AnswerFigureRecipe,
+} from "../../shared/answerFigureRecipes";
 import {
   finalizeAssistantMessageQuoteCitations,
   prewarmQuoteSourcePageText,
@@ -441,7 +481,6 @@ import {
   type QuoteLocationWriteRequest,
 } from "./quoteValidation/locationWriteBack";
 import { applyStableAnimationPhase } from "./stableAnimationPhase";
-import { stripReceiptStatusForDisplay } from "../../agent/contracts/actionEvaluation";
 import {
   openHtmlPreviewViewer,
   renderRenderedMarkdownInto,
@@ -461,7 +500,7 @@ import { getWebSourceAnchorsFromTrace } from "../../webAccess/attribution";
 import type { WebSourceAnchor } from "../../webAccess/types";
 import { decorateWebSourceIndicators } from "./webSourceIndicators";
 import { toFileUrl } from "../../utils/pathFileUrl";
-import { replaceOwnerAttachmentRefs } from "../../utils/attachmentRefStore";
+import { reconcileConversationAttachmentRefs } from "./conversationAttachmentRefs";
 import { getNotesDirectoryConfig } from "../../utils/notesDirectoryConfig";
 import { getWebChatTargetByModelName } from "../../webchat/types";
 import {
@@ -478,10 +517,7 @@ import {
   buildSelectedTextQuoteCitations,
   mergeQuoteCitations,
 } from "../../services/quotes/quoteCitations";
-import {
-  buildQuoteExpandedMarkdown,
-  getMessageQuoteDisplay,
-} from "./quoteRenderPlan";
+import { getMessageQuoteDisplay } from "./quoteRenderPlan";
 import { getCoreAgentRuntime, initAgentSubsystem } from "../../agent/index";
 import {
   appendAgentRunEventAfterLatest,
@@ -519,7 +555,6 @@ import {
   transferQueuedFollowUpThreadState,
 } from "./queuedFollowUps";
 import { getConversationKey } from "./conversationIdentity";
-import { recordContextCacheTelemetry } from "../../contextCache/manager";
 import { resolveContextAttachmentSupportFromMetadata } from "../../services/paperContent/contextAttachmentSupport";
 import { createLocalPdfResourceResolver } from "./setupHandlers/controllers/localPdfResourceResolver";
 import {
@@ -857,6 +892,96 @@ function isCompactCommandText(text: string): boolean {
   return /^\/compact(?:\s|$)/i.test((text || "").trim());
 }
 
+/**
+ * Runs `/autocompact …` for the chat on `item`: shows or changes when the
+ * chat's runtime compacts on its own (autoCompactCommand), and leaves the
+ * answer in the chat as a divider like the one /compact leaves. No turn
+ * starts and nothing is sent to a model.
+ */
+export async function runAutoCompactCommandInChat(params: {
+  body: Element;
+  item: Zotero.Item;
+  text: string;
+  model?: string;
+  apiBase?: string;
+  authMode?: Parameters<
+    typeof resolveEffectiveConversationSystem
+  >[0]["authMode"];
+  providerProtocol?: ProviderProtocol;
+  modelEntryId?: string;
+  modelProviderLabel?: string;
+  advanced?: AdvancedModelParams;
+}): Promise<void> {
+  const { body, item } = params;
+  const system = resolveEffectiveConversationSystem(params);
+  const storageSystem =
+    resolveConversationStorageSystemForItem({
+      item,
+      conversationSystem: system,
+    }) || system;
+  const conversationKey = getConversationKey(item);
+  const model = params.model || "";
+  const budget = resolveAgentPromptBudgetLimits({
+    model,
+    inputTokenCap: params.advanced?.inputTokenCap,
+    apiBase: params.apiBase,
+    providerProtocol: params.providerProtocol,
+    authMode: params.authMode,
+    profileOverride: params.advanced?.profileOverride,
+    outputTokenLimit: params.advanced?.outputTokenLimit,
+  });
+  // Claude Code reports its real context window once a turn has run; its
+  // compaction is measured against that window.
+  const snapshot = contextUsageSnapshots.get(conversationKey);
+  const contextWindow =
+    system === "claude_code" &&
+    snapshot?.contextWindowIsAuthoritative &&
+    snapshot.contextWindow
+      ? snapshot.contextWindow
+      : budget.contextWindow;
+  const notice = runAutoCompactCommand(params.text, {
+    system,
+    modelLabel: model,
+    limits: { contextWindow, inputBudgetTokens: budget.softLimitTokens },
+  });
+  const message: Message = {
+    role: "assistant",
+    // The divider's first line; a second line is its quieter hint.
+    text: notice.hint ? `${notice.text}\n${notice.hint}` : notice.text,
+    timestamp: Date.now(),
+    runMode: "agent",
+    modelName: model || undefined,
+    modelEntryId: params.modelEntryId,
+    modelProviderLabel: params.modelProviderLabel,
+    compactMarker: true,
+  };
+  if (!chatHistory.has(conversationKey)) chatHistory.set(conversationKey, []);
+  chatHistory.get(conversationKey)!.push(message);
+  const panelUpdates = createPanelUpdateHelpers(
+    body,
+    item,
+    conversationKey,
+    getPanelRequestUI(body),
+  );
+  panelUpdates.refreshChatSafely();
+  await persistConversationMessage(
+    conversationKey,
+    {
+      role: "assistant",
+      text: message.text,
+      timestamp: message.timestamp,
+      runMode: message.runMode,
+      modelName: message.modelName,
+      modelEntryId: message.modelEntryId,
+      modelProviderLabel: message.modelProviderLabel,
+      compactMarker: true,
+    },
+    storageSystem,
+  );
+  // The send set "Preparing attached context…"; nothing else replaces it.
+  panelUpdates.setStatusSafely("Ready", "ready");
+}
+
 function removeMessageReference(history: Message[], message: Message): void {
   const index = history.indexOf(message);
   if (index >= 0) history.splice(index, 1);
@@ -1129,26 +1254,6 @@ function collectRecentPaperContexts(history: Message[]): PaperContextRef[] {
   return out;
 }
 
-function collectAttachmentHashesFromStoredMessages(
-  messages: StoredChatMessage[],
-): string[] {
-  const hashes = new Set<string>();
-  for (const message of messages) {
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments
-      : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const contentHash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!contentHash) continue;
-      hashes.add(contentHash);
-    }
-  }
-  return Array.from(hashes);
-}
-
 function getMessageSelectedTexts(message: Message): string[] {
   return normalizeSelectedTexts(message.selectedTexts, message.selectedText);
 }
@@ -1401,12 +1506,30 @@ export function buildAssistantResponseActionTarget(params: {
     agentRunId: message.agentRunId,
     ...(menuContent.contentText.includes("[[figure:")
       ? {
-          answerFigures: getConversationAnswerFigures(
-            chatHistory.get(conversationKey) || [],
+          answerFigures: answerFiguresForMessage(
+            message,
+            getConversationAnswerFigures(
+              chatHistory.get(conversationKey) || [],
+            ),
           ),
         }
       : {}),
   };
+}
+
+/** Cmd/Ctrl+C on part of an answer copies what the response menu's Copy does. */
+function attachAssistantResponseCopy(params: {
+  bubble: HTMLElement;
+  item: Zotero.Item;
+  message: Message;
+  pairedUserMessage: Message | null;
+  conversationKey: number;
+}): void {
+  const { bubble, ...turn } = params;
+  if (!shouldAttachAssistantResponseContextMenu(turn.message)) return;
+  attachResponseSelectionCopy(bubble, (selectedText) =>
+    buildAssistantResponseActionTarget({ ...turn, selectedText }),
+  );
 }
 
 function buildAssistantResponseDeleteTarget(params: {
@@ -1786,14 +1909,25 @@ function getUserBubbleElement(wrapper: HTMLElement): HTMLDivElement | null {
   return null;
 }
 
-export function syncUserContextAlignmentWidths(body: Element): void {
+/**
+ * Gives each lined-up prompt its bubble's width. `drawn`: only these prompts,
+ * just drawn; a prompt's width changes only when it is drawn or the panel's
+ * width changes, and measuring every prompt of a long chat each time a few
+ * were drawn cost as much as drawing them.
+ */
+export function syncUserContextAlignmentWidths(
+  body: Element,
+  drawn?: readonly HTMLElement[],
+): void {
   const chatBox = body.querySelector("#llm-chat-box") as HTMLDivElement | null;
   if (!chatBox) return;
-  const wrappers = Array.from(
-    chatBox.querySelectorAll(
-      ".llm-message-wrapper.user.llm-user-context-aligned",
-    ),
-  ) as HTMLDivElement[];
+  const wrappers = drawn
+    ? drawn.filter((wrapper) => wrapper.parentElement === chatBox)
+    : (Array.from(
+        chatBox.querySelectorAll(
+          ".llm-message-wrapper.user.llm-user-context-aligned",
+        ),
+      ) as HTMLElement[]);
   // Read every width first, then write: a layout read after each style
   // write forced a synchronous reflow per message. A wrapper's width only
   // sizes its own context rows, so batching does not change the result.
@@ -1935,6 +2069,7 @@ function estimateHistoryContextUsageSnapshot(
   conversationKey?: number,
 ): ContextUsageSnapshot | undefined {
   if (!history.length) return undefined;
+  history = modelWindowOf(history);
   const effectiveRequestConfig = resolveEffectiveRequestConfig({
     item,
     surface,
@@ -2013,6 +2148,41 @@ export function refreshActiveConversationPanels(
     )
       continue;
     refreshChat(body, item);
+  }
+}
+
+// A figure an answer recorded on another computer is found in the
+// background (answerFigureResolver.ts); the answers that place recorded
+// figures are updated in place, and only those whose figures changed redraw.
+onAnswerFigureResolved(() => redrawAnswersWithRecordedFigures());
+
+/**
+ * Redraws, in every open panel (or only the panels of one conversation),
+ * the answers that place recorded figures (or only the one given).
+ */
+function redrawAnswersWithRecordedFigures(only?: {
+  conversationKey: number;
+  message: Message;
+}): void {
+  for (const [body, getItem] of activeContextPanels) {
+    if (!isLivePanelBody(body)) continue;
+    const item = getItem();
+    if (!item) continue;
+    const conversationKey = getConversationKey(item);
+    if (only && only.conversationKey !== conversationKey) continue;
+    const messages = new Set(
+      only
+        ? [only.message]
+        : (chatHistory.get(conversationKey) || []).filter(
+            (message) =>
+              message.role === "assistant" && message.figureRecipes?.length,
+          ),
+    );
+    if (messages.size) {
+      refreshConversationPanels(body, item, {
+        chatOptions: { rerenderAssistantMessages: messages },
+      });
+    }
   }
 }
 
@@ -2098,6 +2268,25 @@ async function loadStoredConversationByKey(
     conversationKey,
     limit,
   });
+}
+
+/** Attachment refs of a stored conversation whose runtime is looked up. */
+async function reconcileStoredConversationAttachmentRefs(
+  conversationKey: number,
+  conversationSystem: ConversationSystem | null | undefined,
+  expectedGeneration?: number,
+): Promise<void> {
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem,
+  });
+  // A conversation whose runtime is unknown has no readable rows; leaving
+  // its refs alone keeps its files.
+  if (!system) return;
+  await reconcileConversationAttachmentRefs(
+    { system, conversationKey },
+    expectedGeneration,
+  );
 }
 
 async function loadConversationForkLinkCache(
@@ -2315,6 +2504,7 @@ async function updateStoredLatestAssistantMessageByConversationUnlocked(
     conversationSystem,
   });
   if (!storageSystem) return false;
+  message = await withAnswerFigureRecipes(conversationKey, message);
   const withContextUsage = () => {
     const latestContextSnapshot = contextUsageSnapshots.get(conversationKey);
     return {
@@ -2510,6 +2700,93 @@ async function isAssistantRowStored(
 }
 
 /**
+ * The answer with a recipe for each figure its text places, so that any
+ * computer can show them without this computer's agent traces. Every
+ * runtime's answer is saved through persistConversationMessage or
+ * updateStoredLatestAssistantMessageByConversationUnlocked, which call this.
+ * A figure is taken from this conversation's runs (in memory, else as
+ * recorded), or from the recipe an earlier answer recorded for it.
+ */
+async function withAnswerFigureRecipes<
+  T extends {
+    role?: string;
+    text?: string;
+    timestamp?: number;
+    agentRunId?: string;
+    figureRecipes?: AnswerFigureRecipe[];
+  },
+>(conversationKey: number, message: T): Promise<T> {
+  if (message.role && message.role !== "assistant") return message;
+  const text = message.text || "";
+  const history = chatHistory.get(conversationKey) || [];
+  // The shown message is the same answer as the row: it keeps the recipes
+  // the row records, so what this computer copies, saves, and records next
+  // agrees with what the other computers read. Its run decides first.
+  const assistants = history.filter((entry) => entry.role === "assistant");
+  const shown =
+    (message.agentRunId &&
+      assistants.find((entry) => entry.agentRunId === message.agentRunId)) ||
+    (Number.isFinite(message.timestamp)
+      ? [...assistants]
+          .reverse()
+          .find((entry) => entry.timestamp === message.timestamp)
+      : undefined);
+  let figureRecipes: AnswerFigureRecipe[] | undefined;
+  if (text.includes("[[figure:")) {
+    const ids = answerFigureTokenIds(text);
+    let run = shown
+      ? answerFiguresOfRun(shown)
+      : (new Map() as AnswerFigureIndex);
+    const runId = message.agentRunId || shown?.agentRunId;
+    if (runId && ids.some((id) => !run.has(id))) {
+      try {
+        const recorded = await readRunAnswerFigures(runId);
+        if (recorded.size) run = new Map([...recorded, ...run]);
+      } catch (err) {
+        appLogger.warn("LLM: Failed to read the run's figures", err);
+      }
+    }
+    let conversation = getConversationAnswerFigures(history);
+    if (ids.some((id) => !run.has(id) && !conversation.has(id))) {
+      try {
+        const recorded = await readConversationAnswerFigures(conversationKey);
+        if (recorded.size)
+          conversation = new Map([...recorded, ...conversation]);
+      } catch (err) {
+        appLogger.warn("LLM: Failed to read the conversation's figures", err);
+      }
+    }
+    // After the run: the answer's own recipes (a continued answer keeps the
+    // figures it already placed), then those of the messages before it.
+    const before = shown ? history.slice(0, history.indexOf(shown)) : history;
+    const earlier = new Map<string, AnswerFigureRecipe>();
+    for (const entry of before)
+      for (const recipe of entry.figureRecipes || [])
+        earlier.set(recipe.figureId, recipe);
+    for (const recipe of [
+      ...(shown?.figureRecipes || []),
+      ...(message.figureRecipes || []),
+    ])
+      earlier.set(recipe.figureId, recipe);
+    const found = normalizeAnswerFigureRecipes(
+      answerFigureRecipesForText(text, { run, earlier, conversation }),
+    );
+    figureRecipes = found.length ? found : undefined;
+  }
+  if (
+    shown &&
+    JSON.stringify(shown.figureRecipes || null) !==
+      JSON.stringify(figureRecipes || null)
+  ) {
+    shown.figureRecipes = figureRecipes;
+    // An answer drawn before its recipes were known is drawn again.
+    redrawAnswersWithRecordedFigures({ conversationKey, message: shown });
+  }
+  const { figureRecipes: _previous, ...rest } = message;
+  return (figureRecipes ? { ...rest, figureRecipes } : rest) as T;
+}
+
+/**
  * Appends one message row and runs the store upkeep after it. A failure is
  * logged and swallowed, unless `options.rethrow` asks for it to propagate
  * (the completed answer's save, which handles its own failures).
@@ -2523,6 +2800,13 @@ async function persistConversationMessage(
   // A temporary side chat's key (reserved band) is never persisted.
   if (isEphemeralConversationKey(conversationKey)) return;
   try {
+    if (message.generatedImages?.length) {
+      message = {
+        ...message,
+        generatedImages: await keepGeneratedImageFiles(message.generatedImages),
+      };
+    }
+    message = await withAnswerFigureRecipes(conversationKey, message);
     const expectedGeneration = Number(message.conversationGeneration);
     if (
       Number.isFinite(expectedGeneration) &&
@@ -2557,10 +2841,6 @@ async function persistConversationMessage(
           break;
         case "codex":
           await appendCodexMessage(conversationKey, message, undefined);
-          await pruneCodexConversation(
-            conversationKey,
-            PERSISTED_HISTORY_LIMIT,
-          );
           break;
         case "antigravity":
           await appendAntigravityConversationMessageWithinWriteLock(
@@ -2571,7 +2851,6 @@ async function persistConversationMessage(
           break;
         case "upstream":
           await appendStoredMessage(conversationKey, message, undefined);
-          await pruneConversation(conversationKey, PERSISTED_HISTORY_LIMIT);
           break;
         default:
           assertNeverConversationSystem(storageSystem);
@@ -2586,17 +2865,8 @@ async function persistConversationMessage(
           planDocumentId: message.planDocumentId,
         });
       }
-      const storedMessages = await loadStoredConversationByKey(
-        conversationKey,
-        PERSISTED_HISTORY_LIMIT,
-        storageSystem,
-      );
-      const attachmentHashes =
-        collectAttachmentHashesFromStoredMessages(storedMessages);
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        conversationKey,
-        attachmentHashes,
+      await reconcileConversationAttachmentRefs(
+        { system: storageSystem, conversationKey },
         expectedGeneration,
       );
     });
@@ -2778,12 +3048,228 @@ export async function loadConversationMessagesForReadOnlyView(
 ): Promise<Message[]> {
   const stored = await loadStoredConversationByKey(
     conversationKey,
-    PERSISTED_HISTORY_LIMIT,
+    RECENT_MESSAGE_WINDOW,
     conversationSystem,
   );
   const messages = stored.map((message) => toPanelMessage(message));
   await refreshAttachedConversationChecks(messages);
   return messages;
+}
+
+/**
+ * Every message of a conversation the panel has open, for an export of the
+ * whole chat. The panel holds only the newest window in memory, so a longer
+ * chat's older messages are read from the store and put in front of it. The
+ * loaded messages are returned as they are, so an answer still being written
+ * is exported exactly as an export of a short chat would.
+ */
+export async function loadWholeConversationHistory(
+  conversationKey: number,
+  conversationSystem?: ConversationSystem | null,
+): Promise<Message[]> {
+  const loaded = chatHistory.get(conversationKey) || [];
+  const earlier = getEarlierMessagesState(loaded);
+  if (earlier === "none" || earlier === "start") return loaded;
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem,
+  });
+  if (!system) return loaded;
+  const stored = await conversationRepository.loadAllMessages({
+    system,
+    conversationKey,
+  });
+  const oldest = loaded[0];
+  const sameMessage = (message: StoredChatMessage) =>
+    oldest.id && message.id
+      ? message.id === oldest.id
+      : message.role === oldest.role && message.timestamp === oldest.timestamp;
+  const boundary = stored.findIndex(sameMessage);
+  // The loaded list no longer lines up with the store (a turn was just
+  // removed): what is loaded is still a correct export of what is shown.
+  if (boundary <= 0) return loaded;
+  return [
+    ...stored.slice(0, boundary).map((message) => toPanelMessage(message)),
+    ...loaded,
+  ];
+}
+
+/**
+ * Fills in what a window of stored messages needs before the panel shows it:
+ * the documents its answers own, and quote locations that still hold.
+ */
+async function completeStoredMessagesForPanel(
+  conversationKey: number,
+  storedMessages: StoredChatMessage[],
+): Promise<void> {
+  const ownerlessAssistantMessages = storedMessages.filter(
+    (storedMessage) =>
+      storedMessage.role === "assistant" &&
+      !storedMessage.documentId &&
+      Number.isFinite(storedMessage.timestamp),
+  );
+  if (ownerlessAssistantMessages.length) {
+    // One query for the conversation instead of one per message.
+    const documentIdsByTimestamp = await loadDocumentIdsForMessageOwners({
+      conversationKey,
+      sourceMessageTimestamps: ownerlessAssistantMessages.map((storedMessage) =>
+        Math.floor(storedMessage.timestamp),
+      ),
+    });
+    for (const storedMessage of ownerlessAssistantMessages) {
+      storedMessage.documentId =
+        documentIdsByTimestamp.get(Math.floor(storedMessage.timestamp)) ||
+        undefined;
+    }
+  }
+  // A saved quote location holds only while its PDF is the file it was
+  // found in; drop the others in memory so the gate checks them again.
+  await reconcilePersistedQuoteLocations(storedMessages);
+}
+
+/**
+ * Reads the window of messages before the oldest loaded one and puts it in
+ * front of the loaded list, for a reader who scrolled up to the top of a
+ * long conversation. Does nothing when there is nothing older, when a read
+ * is already running, or while a turn is running (a running turn holds
+ * positions in the list).
+ */
+export async function loadEarlierConversationMessages(
+  body: Element,
+  item: Zotero.Item,
+): Promise<void> {
+  const conversationKey = getConversationKey(item);
+  const history = chatHistory.get(conversationKey);
+  if (!history || getEarlierMessagesState(history) !== "more") return;
+  if (getPendingRequestId(conversationKey)) return;
+  const oldest = history[0];
+  const before = storedMessageCursorOf(oldest);
+  const system = resolveConversationStorageSystem({
+    conversationKey,
+    conversationSystem: resolveConversationSystemForItem(item),
+  });
+  if (!before || !system) return;
+  setEarlierMessagesLoading(history, true);
+  syncEarlierMessagesLines(conversationKey);
+  try {
+    const stored = await conversationRepository.loadMessages({
+      system,
+      conversationKey,
+      limit: RECENT_MESSAGE_WINDOW,
+      before,
+    });
+    await completeStoredMessagesForPanel(conversationKey, stored);
+    await refreshAttachedConversationChecks(stored);
+    // The list was replaced, its start changed, or a turn began meanwhile:
+    // the read no longer lines up with it.
+    if (
+      chatHistory.get(conversationKey) !== history ||
+      history[0] !== oldest ||
+      getPendingRequestId(conversationKey)
+    ) {
+      return;
+    }
+    const earlier = stored.map((message) => toPanelMessage(message));
+    history.unshift(...earlier);
+    noteWindowLoaded(history, stored.length, RECENT_MESSAGE_WINDOW);
+    validateLoadedConversationQuoteMessages(earlier, conversationKey);
+  } catch (err) {
+    appLogger.warn("LLM: Failed to load earlier messages", err);
+  } finally {
+    setEarlierMessagesLoading(history, false);
+    if (chatHistory.get(conversationKey) === history) {
+      refreshConversationPanels(body, item);
+    }
+  }
+}
+
+/**
+ * The line above the first message of a long conversation: shown while an
+ * older window is being read, and at the first message once the reader has
+ * scrolled all the way back. While older messages are still in the store it
+ * keeps its place unseen, so showing it moves nothing on screen. A
+ * conversation that fits in one window has no line.
+ */
+function syncEarlierMessagesLine(
+  chatBox: HTMLDivElement,
+  conversationKey: number,
+): void {
+  const history = chatHistory.get(conversationKey);
+  const state = getEarlierMessagesState(history);
+  const existing = chatBox.querySelector(
+    ":scope > .llm-earlier-messages",
+  ) as HTMLElement | null;
+  if (state === "none") {
+    if (existing) {
+      withScrollGuard(chatBox, conversationKey, () => existing.remove());
+    }
+    return;
+  }
+  // "more" and "loading" are one line, unseen or seen.
+  const content = state === "start" ? "start" : "loading";
+  if (existing?.dataset.content === content) {
+    existing.dataset.state = state;
+    if (existing !== chatBox.firstElementChild) {
+      chatBox.insertBefore(existing, chatBox.firstChild);
+    }
+    return;
+  }
+  const doc = chatBox.ownerDocument!;
+  const line = doc.createElement("div") as HTMLDivElement;
+  line.className = "llm-earlier-messages";
+  line.dataset.state = state;
+  line.dataset.content = content;
+  line.setAttribute("role", "status");
+  const leftRule = doc.createElement("span") as HTMLSpanElement;
+  leftRule.className = "llm-earlier-messages-rule";
+  const rightRule = doc.createElement("span") as HTMLSpanElement;
+  rightRule.className = "llm-earlier-messages-rule";
+  const middle = doc.createElement("span") as HTMLSpanElement;
+  middle.className = "llm-earlier-messages-text";
+  const label = doc.createElement("span") as HTMLSpanElement;
+  middle.appendChild(label);
+  if (content === "loading") {
+    label.textContent = t("Loading earlier messages");
+    const dots = doc.createElement("span") as HTMLSpanElement;
+    dots.className = "llm-earlier-messages-dots";
+    dots.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 3; index += 1) {
+      dots.appendChild(doc.createElement("span"));
+    }
+    middle.appendChild(dots);
+  } else {
+    label.textContent = t("Start of chat");
+    const firstTimestamp = Number(history?.[0]?.timestamp);
+    if (Number.isFinite(firstTimestamp) && firstTimestamp > 0) {
+      const date = doc.createElement("span") as HTMLSpanElement;
+      date.className = "llm-earlier-messages-date";
+      date.textContent = new Date(firstTimestamp).toLocaleDateString(
+        undefined,
+        { day: "numeric", month: "long", year: "numeric" },
+      );
+      middle.appendChild(date);
+    }
+  }
+  line.append(leftRule, middle, rightRule);
+  withScrollGuard(chatBox, conversationKey, () => {
+    existing?.remove();
+    chatBox.insertBefore(line, chatBox.firstChild);
+  });
+}
+
+/** Brings the line up to date in every panel showing the conversation. */
+function syncEarlierMessagesLines(conversationKey: number): void {
+  for (const [body, getItem] of activeContextPanels) {
+    const activeItem = getItem();
+    if (!activeItem || getConversationKey(activeItem) !== conversationKey) {
+      continue;
+    }
+    if (!isLiveDocument(body.ownerDocument)) continue;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    if (chatBox) syncEarlierMessagesLine(chatBox, conversationKey);
+  }
 }
 
 function toPanelMessage(message: StoredChatMessage): Message {
@@ -2847,6 +3333,9 @@ function toPanelMessage(message: StoredChatMessage): Message {
     // history model. Turn-deletion intents use this ID as the primary fence;
     // dropping it here forces every consumer back onto recyclable timestamps.
     id: message.id,
+    // Its place in the chat's stored order: an older page is read from it.
+    ...(message.syncId ? { syncId: message.syncId } : {}),
+    ...(Number.isFinite(message.orderAt) ? { orderAt: message.orderAt } : {}),
     role: message.role,
     text: message.text,
     timestamp: message.timestamp,
@@ -2892,6 +3381,9 @@ function toPanelMessage(message: StoredChatMessage): Message {
     attachments,
     modelAttachments,
     generatedImages: generatedImages.length ? generatedImages : undefined,
+    figureRecipes: message.figureRecipes?.length
+      ? message.figureRecipes
+      : undefined,
     attachmentsExpanded: false,
     screenshotExpanded: false,
     screenshotActiveIndex: screenshotImages?.length ? 0 : undefined,
@@ -2909,6 +3401,29 @@ function toPanelMessage(message: StoredChatMessage): Message {
     webchatCompletionReason: message.webchatCompletionReason,
     quoteCitations: message.quoteCitations,
   };
+}
+
+/**
+ * Shows a chat as stored again after something outside the panel rewrote
+ * its messages (multi-device sync). The cached history is dropped, and every
+ * open panel showing the chat loads it again. A chat with a request in
+ * flight keeps its cache: sync does not write into it while a turn runs. A
+ * chat a panel shows inside WebChat keeps its WebChat session.
+ */
+export async function reloadConversationFromStore(
+  conversationKey: number,
+): Promise<void> {
+  forgetChatDeletedElsewhere(conversationKey);
+  if (isRequestPending(conversationKey)) return;
+  if (webChatIsolatedConversationKeys.has(conversationKey)) return;
+  chatHistory.delete(conversationKey);
+  loadedConversationKeys.delete(conversationKey);
+  for (const [body, getItem] of [...activeContextPanels]) {
+    const item = getItem();
+    if (!item || getConversationKey(item) !== conversationKey) continue;
+    await ensureConversationLoaded(item, { body });
+    refreshChat(body, item);
+  }
 }
 
 export async function ensureConversationLoaded(
@@ -3055,32 +3570,10 @@ export async function ensureConversationLoaded(
       }
       const storedMessages = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         conversationSystem,
       );
-      const ownerlessAssistantMessages = storedMessages.filter(
-        (storedMessage) =>
-          storedMessage.role === "assistant" &&
-          !storedMessage.documentId &&
-          Number.isFinite(storedMessage.timestamp),
-      );
-      if (ownerlessAssistantMessages.length) {
-        // One query for the conversation instead of one per message.
-        const documentIdsByTimestamp = await loadDocumentIdsForMessageOwners({
-          conversationKey,
-          sourceMessageTimestamps: ownerlessAssistantMessages.map(
-            (storedMessage) => Math.floor(storedMessage.timestamp),
-          ),
-        });
-        for (const storedMessage of ownerlessAssistantMessages) {
-          storedMessage.documentId =
-            documentIdsByTimestamp.get(Math.floor(storedMessage.timestamp)) ||
-            undefined;
-        }
-      }
-      // A saved quote location holds only while its PDF is the file it was
-      // found in; drop the others in memory so the gate checks them again.
-      await reconcilePersistedQuoteLocations(storedMessages);
+      await completeStoredMessagesForPanel(conversationKey, storedMessages);
       // Recover the application-level document outbox after a crash between
       // durable message insertion and publication evidence/event delivery.
       // Only a pending outbox entry needs recovery. Delivering an already
@@ -3153,6 +3646,11 @@ export async function ensureConversationLoaded(
       }
       blockedConversationLoadKeys.delete(conversationKey);
       chatHistory.set(conversationKey, panelMessages);
+      noteWindowLoaded(
+        panelMessages,
+        storedMessages.length,
+        RECENT_MESSAGE_WINDOW,
+      );
       validateLoadedConversationQuoteMessages(panelMessages, conversationKey);
       await loadConversationForkLinkCache(conversationKey, loadGeneration);
       if (isFrozen()) {
@@ -3407,30 +3905,37 @@ const runAnswerFigureCache = new WeakMap<
 >();
 
 /**
+ * The figures one agent run returned (none for any other message). A run's
+ * live events stand in until the run is cached, as for the trace.
+ */
+function answerFiguresOfRun(message: Message): AnswerFigureIndex {
+  if (message.role !== "assistant" || message.runMode !== "agent")
+    return new Map();
+  const cached = getCachedAgentRunEvents(message.agentRunId);
+  const events = cached.length ? cached : message.pendingAgentTraceEvents || [];
+  if (!events.length) return new Map();
+  let entry = runAnswerFigureCache.get(events);
+  if (!entry || entry.length !== events.length) {
+    entry = {
+      length: events.length,
+      index: indexConversationAnswerFigures([events]),
+    };
+    runAnswerFigureCache.set(events, entry);
+  }
+  return entry.index;
+}
+
+/**
  * The figures every agent run of the conversation returned, for the
- * `[[figure:ID]]` tokens its answers place. A run's live events stand in
- * until the run is cached, as for the trace.
+ * `[[figure:ID]]` tokens its answers place.
  */
 function getConversationAnswerFigures(
   history: readonly Message[],
 ): AnswerFigureIndex {
   const runs: AnswerFigureIndex[] = [];
   for (const message of history) {
-    if (message.role !== "assistant" || message.runMode !== "agent") continue;
-    const cached = getCachedAgentRunEvents(message.agentRunId);
-    const events = cached.length
-      ? cached
-      : message.pendingAgentTraceEvents || [];
-    if (!events.length) continue;
-    let entry = runAnswerFigureCache.get(events);
-    if (!entry || entry.length !== events.length) {
-      entry = {
-        length: events.length,
-        index: indexConversationAnswerFigures([events]),
-      };
-      runAnswerFigureCache.set(events, entry);
-    }
-    if (entry.index.size) runs.push(entry.index);
+    const index = answerFiguresOfRun(message);
+    if (index.size) runs.push(index);
   }
   if (runs.length === 1) return runs[0];
   const merged = new Map<string, AnswerFigure>();
@@ -3509,52 +4014,6 @@ export function getReasoningOptions(
 }
 
 /**
- * The copied form of a response, which is what the reader saw and no more.
- *
- * The clipboard is a display surface: what leaves it is the answer as rendered,
- * so the action-status block the runtime appends for the model is removed here
- * exactly as the bubble removes it. Saving a response as a note keeps the
- * stored text as it stands, because that writes durable content of the user's
- * own rather than presenting the turn.
- */
-export function buildPlainMarkdownClipboardText(
-  markdownText: string,
-  quoteCitations?: QuoteCitation[],
-): string | null {
-  const safeText = buildQuoteExpandedMarkdown(
-    {
-      markdown: stripReceiptStatusForDisplay(sanitizeText(markdownText)).trim(),
-      quoteCitations,
-    },
-    { paragraphCitations: "line-labels" },
-  );
-  return safeText || null;
-}
-
-/**
- * Prepare both clipboard forms from markdown. Quote anchors are expanded before
- * rendering so structural citation tokens never leak into copied responses.
- */
-export function buildRenderedMarkdownClipboardPayload(
-  markdownText: string,
-  quoteCitations?: QuoteCitation[],
-): { plainText: string; renderedHtml: string } | null {
-  const safeText = buildPlainMarkdownClipboardText(
-    markdownText,
-    quoteCitations,
-  );
-  if (!safeText) return null;
-
-  let renderedHtml = "";
-  try {
-    renderedHtml = renderMarkdownForNote(safeText);
-  } catch (err) {
-    appLogger.warn("LLM: Copy markdown render error:", err);
-  }
-  return { plainText: safeText, renderedHtml };
-}
-
-/**
  * Render markdown text through renderMarkdownForNote and copy the result
  * to the clipboard as both text/html and text/plain.  When pasted into a
  * Zotero note, the HTML version is used — producing the same rendering as
@@ -3574,10 +4033,10 @@ export async function copyRenderedMarkdownToClipboard(
   ) {
     return;
   }
-  // A placed figure is copied as a Markdown image of its crop.
   const payload = buildRenderedMarkdownClipboardPayload(
-    expandAnswerFigureTokens(markdownText, answerFigures || new Map()),
+    markdownText,
     quoteCitations,
+    answerFigures,
   );
   if (!payload) return;
   const { plainText: safeText, renderedHtml } = payload;
@@ -4160,6 +4619,8 @@ export function updateContextUsageSnapshotFromProvider(params: {
     fallbackContextWindow: params.fallbackContextWindow,
     fallbackInputLimitSource: params.fallbackInputLimitSource,
   });
+  // Chat mode shows no cache figures: it caches only a paper's full text, so
+  // its hit rate says little. The usage ledger still records them.
   return setContextUsageSnapshot(params.conversationKey, {
     contextTokens,
     contextWindow: resolvedWindow.contextWindow,
@@ -4169,11 +4630,6 @@ export function updateContextUsageSnapshotFromProvider(params: {
       ? "provider"
       : "estimated",
     contextWindowIsAuthoritative: resolvedWindow.contextWindowIsAuthoritative,
-    cacheReadTokens: params.usage.cacheReadTokens,
-    cacheWriteTokens: params.usage.cacheWriteTokens,
-    cacheMissTokens: params.usage.cacheMissTokens,
-    cacheHitRatio: params.usage.cacheHitRatio,
-    cacheProvider: params.usage.cacheProvider,
   });
 }
 
@@ -4182,7 +4638,6 @@ function createStreamUsageHandler(params: {
   tokenUsageEl: HTMLElement | null;
   conversationKey: number;
   conversationGeneration?: number;
-  contextCache: Parameters<typeof recordContextCacheTelemetry>[0];
   fallbackContextWindow: number;
   fallbackInputLimitSource: ModelInputTokenLimitSource;
   /**
@@ -4204,7 +4659,6 @@ function createStreamUsageHandler(params: {
       return;
     }
     params.usageRecorder?.record(usage);
-    recordContextCacheTelemetry(params.contextCache, usage);
     const snapshot = updateContextUsageSnapshotFromProvider({
       conversationKey: params.conversationKey,
       usage,
@@ -4230,8 +4684,11 @@ function createPanelUpdateHelpers(
     kind: Parameters<typeof setStatus>[2],
   ) => void;
 } {
+  // A turn changes only the conversation's messages.
   const refreshChatSafely = () => {
-    refreshConversationPanels(body, item);
+    refreshConversationPanels(body, item, {
+      chatOptions: { messagesOnly: true },
+    });
   };
   const refreshAssistantMessageSafely = (message: Message) => {
     refreshConversationPanels(body, item, {
@@ -5164,9 +5621,7 @@ export function disposeChatRendering(body: Element): void {
   const box = body.querySelector<HTMLDivElement>("#llm-chat-box");
   if (!box) return;
   disposeChatScrollViewport(box);
-  for (const view of mountedAssistantViews.get(box)?.values() || [])
-    disposeMountedAssistantView(view);
-  mountedAssistantViews.delete(box);
+  disposeChatMessageViews(box);
 }
 
 function waitForUiStep(): Promise<void> {
@@ -5624,6 +6079,17 @@ function buildHistoryMessageForLLM(message: Message): ChatMessage {
   };
 }
 
+/**
+ * The part of a conversation the model is given: at most the newest window.
+ * The loaded list can be longer, once the reader has scrolled up to older
+ * messages or the conversation grew past the window while open.
+ */
+function modelWindowOf<T>(history: T[]): T[] {
+  return history.length > RECENT_MESSAGE_WINDOW
+    ? history.slice(-RECENT_MESSAGE_WINDOW)
+    : history;
+}
+
 function buildLLMHistoryMessages(history: Message[]): ChatMessage[] {
   return history.map((message) => buildHistoryMessageForLLM(message));
 }
@@ -5976,14 +6442,6 @@ function normalizeEditablePaperContexts(
   return normalizePaperContexts(paperContexts);
 }
 
-function normalizeEditableFullTextPaperContexts(
-  fullTextPaperContexts?: PaperContextRef[],
-): PaperContextRef[] {
-  return limitFullTextPaperContexts(
-    normalizePaperContexts(fullTextPaperContexts),
-  );
-}
-
 function includeAutoLoadedPaperContext(
   item: Zotero.Item,
   paperContexts?: PaperContextRef[],
@@ -6010,8 +6468,8 @@ function includeAutoLoadedPaperContext(
       paperContexts: normalizedPaperContexts,
       fullTextPaperContexts:
         fullTextPaperContexts === undefined
-          ? limitFullTextPaperContexts(normalizedPaperContexts)
-          : limitFullTextPaperContexts(normalizedFullTextPaperContexts),
+          ? normalizedPaperContexts
+          : normalizedFullTextPaperContexts,
     };
   }
   const autoLoadedPaperContext = resolveAutoLoadedPaperContextForItem(
@@ -6021,9 +6479,7 @@ function includeAutoLoadedPaperContext(
   if (!autoLoadedPaperContext) {
     return {
       paperContexts: normalizedPaperContexts,
-      fullTextPaperContexts: limitFullTextPaperContexts(
-        normalizedFullTextPaperContexts,
-      ),
+      fullTextPaperContexts: normalizedFullTextPaperContexts,
     };
   }
   const activePaperContext: PaperContextRef = {
@@ -6044,15 +6500,13 @@ function includeAutoLoadedPaperContext(
           ...normalizedPaperContexts,
         ]),
     fullTextPaperContexts: isExcludedFromTextPipeline
-      ? limitFullTextPaperContexts(normalizedFullTextPaperContexts)
+      ? normalizedFullTextPaperContexts
       : fullTextPaperContexts === undefined
-        ? limitFullTextPaperContexts(
-            normalizePaperContexts([
-              activePaperContext,
-              ...normalizedFullTextPaperContexts,
-            ]),
-          )
-        : limitFullTextPaperContexts(normalizedFullTextPaperContexts),
+        ? normalizePaperContexts([
+            activePaperContext,
+            ...normalizedFullTextPaperContexts,
+          ])
+        : normalizedFullTextPaperContexts,
     activePaperContext,
   };
 }
@@ -6305,7 +6759,7 @@ export async function editLatestUserMessageAndRetry(
   } = normalizeStoredPaperContextRoutes({
     paperContexts: normalizedPaperContextsInput,
     pdfPaperContexts: normalizePaperContexts(pdfPaperContexts),
-    fullTextPaperContexts: normalizeEditableFullTextPaperContexts(
+    fullTextPaperContexts: normalizeEditablePaperContexts(
       fullTextPaperContexts,
     ),
   });
@@ -6477,17 +6931,9 @@ export async function editLatestUserMessageAndRetry(
       editedUserRowTarget,
     );
 
-    const storedMessages = await loadStoredConversationByKey(
+    await reconcileStoredConversationAttachmentRefs(
       conversationKey,
-      PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
-    );
-    const attachmentHashes =
-      collectAttachmentHashesFromStoredMessages(storedMessages);
-    await replaceOwnerAttachmentRefs(
-      "conversation",
-      conversationKey,
-      attachmentHashes,
       conversationGeneration,
     );
   } catch (err) {
@@ -6761,9 +7207,11 @@ export async function retryLatestAssistantResponse(
     return;
   }
 
-  const historyForLLM = history.slice(
-    0,
-    continueIncomplete ? retryPair.userIndex + 2 : retryPair.userIndex,
+  const historyForLLM = modelWindowOf(
+    history.slice(
+      0,
+      continueIncomplete ? retryPair.userIndex + 2 : retryPair.userIndex,
+    ),
   );
   const retrySelectedTextContexts = synthesizeSelectedTextContexts({
     selectedTextContexts: retryPair.userMessage.selectedTextContexts,
@@ -6934,6 +7382,12 @@ export async function retryLatestAssistantResponse(
   const writeRetryAssistantRow = async (
     row: Parameters<typeof updateStoredLatestAssistantMessageByConversation>[1],
   ) => {
+    if (row.generatedImages?.length) {
+      row = {
+        ...row,
+        generatedImages: await keepGeneratedImageFiles(row.generatedImages),
+      };
+    }
     let written = await updateStoredLatestAssistantMessageByConversation(
       conversationKey,
       row,
@@ -6952,7 +7406,17 @@ export async function retryLatestAssistantResponse(
         { expectedTimestamp: row.timestamp },
       );
     }
-    if (written) retryAssistantRowTimestamp = row.timestamp;
+    if (written) {
+      retryAssistantRowTimestamp = row.timestamp;
+      // The answer's files are the chat's now: its references keep them.
+      if (row.generatedImages?.length) {
+        await reconcileStoredConversationAttachmentRefs(
+          conversationKey,
+          effectiveStorageSystem,
+          conversationGeneration,
+        );
+      }
+    }
     return written;
   };
   let retryUserRowWritten = false;
@@ -7293,7 +7757,6 @@ export async function retryLatestAssistantResponse(
       tokenUsageEl: ui.tokenUsageEl,
       conversationKey,
       conversationGeneration,
-      contextCache: contextPlan.contextCache,
       fallbackContextWindow: finalPrepared.inputCap.limitTokens,
       fallbackInputLimitSource: finalPrepared.inputCap.limitSource,
       usageRecorder,
@@ -7756,12 +8219,17 @@ export async function editUserTurnAndRetry(opts: {
     try {
       const restored = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
-      chatHistory.set(
-        conversationKey,
-        restored.map((message) => toPanelMessage(message)),
+      const restoredMessages = restored.map((message) =>
+        toPanelMessage(message),
+      );
+      chatHistory.set(conversationKey, restoredMessages);
+      noteWindowLoaded(
+        restoredMessages,
+        restored.length,
+        RECENT_MESSAGE_WINDOW,
       );
     } catch (err) {
       appLogger.warn(
@@ -7823,8 +8291,9 @@ export async function editUserTurnAndRetry(opts: {
   const normalizedPdfPaperContexts = normalizePaperContexts(
     pdfPaperContexts,
   ).map((paper) => ({ ...paper, contentSourceMode: "pdf" as const }));
-  const normalizedFullTextPaperContexts =
-    normalizeEditableFullTextPaperContexts(fullTextPaperContexts);
+  const normalizedFullTextPaperContexts = normalizeEditablePaperContexts(
+    fullTextPaperContexts,
+  );
   const selectedCollectionContextsForMessage = normalizeCollectionContexts(
     selectedCollectionContexts,
   );
@@ -7955,12 +8424,17 @@ export async function editUserTurnAndRetry(opts: {
     try {
       const restored = await loadStoredConversationByKey(
         conversationKey,
-        PERSISTED_HISTORY_LIMIT,
+        RECENT_MESSAGE_WINDOW,
         retryStorageSystem,
       );
-      chatHistory.set(
-        conversationKey,
-        restored.map((message) => toPanelMessage(message)),
+      const restoredMessages = restored.map((message) =>
+        toPanelMessage(message),
+      );
+      chatHistory.set(conversationKey, restoredMessages);
+      noteWindowLoaded(
+        restoredMessages,
+        restored.length,
+        RECENT_MESSAGE_WINDOW,
       );
     } catch (restoreError) {
       appLogger.warn(
@@ -7972,15 +8446,9 @@ export async function editUserTurnAndRetry(opts: {
   }
 
   try {
-    const storedAfterEdit = await loadStoredConversationByKey(
+    await reconcileStoredConversationAttachmentRefs(
       conversationKey,
-      PERSISTED_HISTORY_LIMIT,
       retryStorageSystem,
-    );
-    await replaceOwnerAttachmentRefs(
-      "conversation",
-      conversationKey,
-      collectAttachmentHashesFromStoredMessages(storedAfterEdit),
       conversationGeneration,
     );
   } catch (err) {
@@ -9284,9 +9752,11 @@ export async function sendQuestion(
     history[history.length - 1] === optimisticAssistantMessage;
   // finalizeTurnsForConversation above is best-effort; when a finalizer fails
   // the turn is still queued (and hidden), so the prompt must exclude it here.
-  const historyForLLM = filterMessagesInPendingTurns(
-    conversationKey,
-    reuseOptimisticPair ? history.slice(0, -2) : history.slice(),
+  const historyForLLM = modelWindowOf(
+    filterMessagesInPendingTurns(
+      conversationKey,
+      reuseOptimisticPair ? history.slice(0, -2) : history.slice(),
+    ),
   );
   const effectiveRequestConfig = resolveEffectiveRequestConfig({
     item,
@@ -9334,9 +9804,6 @@ export async function sendQuestion(
     compactMessage.reasoningOpen = false;
     compactMessage.quoteCitations = undefined;
     history.push(compactMessage);
-    if (history.length > PERSISTED_HISTORY_LIMIT) {
-      history.splice(0, history.length - PERSISTED_HISTORY_LIMIT);
-    }
 
     const { refreshChatSafely, setStatusSafely } = createPanelUpdateHelpers(
       body,
@@ -9676,9 +10143,6 @@ export async function sendQuestion(
     history[history.length - 1] = assistantMessage;
   } else {
     history.push(assistantMessage);
-  }
-  if (history.length > PERSISTED_HISTORY_LIMIT) {
-    history.splice(0, history.length - PERSISTED_HISTORY_LIMIT);
   }
   const {
     refreshChatSafely,
@@ -10137,7 +10601,6 @@ export async function sendQuestion(
       tokenUsageEl: ui.tokenUsageEl,
       conversationKey,
       conversationGeneration,
-      contextCache: contextPlan.contextCache,
       fallbackContextWindow: finalPrepared.inputCap.limitTokens,
       fallbackInputLimitSource: finalPrepared.inputCap.limitSource,
       usageRecorder,
@@ -10550,6 +11013,8 @@ export function renderCompactMarkerInto(
   text: string,
   doc: Document,
   pending: boolean,
+  /** A quieter line under the divider (an /autocompact answer's hint). */
+  hint = "",
 ): void {
   bubble.textContent = "";
   bubble.classList.add("llm-compact-marker");
@@ -10568,6 +11033,12 @@ export function renderCompactMarkerInto(
   rightRule.className = "llm-compact-marker-rule";
 
   bubble.append(leftRule, icon, label, rightRule);
+  if (hint) {
+    const hintEl = doc.createElement("span") as HTMLSpanElement;
+    hintEl.className = "llm-compact-marker-hint";
+    hintEl.textContent = hint;
+    bubble.append(hintEl);
+  }
 }
 
 export function renderForkSourceMarkerInto(
@@ -10609,50 +11080,6 @@ export function renderForkSourceMarkerInto(
   });
 
   bubble.append(leftRule, button, rightRule);
-}
-
-type MountedAssistantView = {
-  wrapper: HTMLElement;
-  bubble: HTMLElement;
-  trace: HTMLElement | null;
-  reasoningSummary?: string;
-  reasoningDetails?: string;
-  runMode?: Message["runMode"];
-  modelName?: string;
-  modelProviderLabel?: string;
-  actionSummaryHost: HTMLElement;
-  user: Message | null;
-  runId?: string;
-  text: string;
-  quoteCitations?: Message["quoteCitations"];
-  quoteOverride?: Message["quoteDisplayOverride"];
-  /** The web markers the answer was drawn with (see webSourceAnchorsKey). */
-  webSourceAnchorsKey: string;
-  /** The figures the answer was drawn with (see answerFigureIndexKey). */
-  answerFiguresKey: string;
-  answer?: HTMLElement;
-  streaming?: boolean;
-  documentId?: string;
-  reasoning?: MountedReasoningPanel;
-};
-const mountedAssistantViews = new WeakMap<
-  HTMLElement,
-  Map<Message, MountedAssistantView>
->();
-
-type ReasoningPart = "summary" | "details";
-type MountedReasoningPanel = {
-  panel: HTMLDetailsElement;
-  bodyWrap: HTMLElement;
-  text: Partial<Record<ReasoningPart, HTMLElement>>;
-};
-
-function disposeMountedAssistantView(view: MountedAssistantView): void {
-  if (view.trace) disposeAgentTrace(view.trace);
-  if (view.answer) disposeStreamingMarkdown(view.answer);
-  for (const text of Object.values(view.reasoning?.text || {})) {
-    if (text) disposeStreamingMarkdown(text);
-  }
 }
 
 function createReasoningPanel(
@@ -10832,7 +11259,8 @@ function updateMountedAssistantViews(
       : message.pendingAgentTraceEvents || [];
     const webSourceAnchors = getMessageWebSourceAnchors(message, events);
     const anchorsKey = webSourceAnchorsKey(webSourceAnchors);
-    const figuresKey = answerFiguresKeyForText(message.text, answerFigures);
+    const messageFigures = answerFiguresForMessage(message, answerFigures);
+    const figuresKey = answerFiguresKeyForText(message.text, messageFigures);
     let interleaved = false;
     if (view.trace) {
       const trace = renderAgentTrace({
@@ -10844,7 +11272,7 @@ function updateMountedAssistantViews(
         previous: view.trace,
         readOnly: isChatPanelReadOnly(body),
         actionSummaryHost: view.actionSummaryHost,
-        answerFigures,
+        answerFigures: messageFigures,
         onInterleavedText: () => {
           interleaved = true;
         },
@@ -10884,7 +11312,7 @@ function updateMountedAssistantViews(
         assistantMessage: message,
         pairedUserMessage: view.user,
         webSourceAnchors,
-        answerFigures,
+        answerFigures: messageFigures,
         incremental: true,
         onContentRendered: () =>
           scheduleChatScrollReconciliation(getConversationKey(item), box),
@@ -10909,7 +11337,78 @@ function updateMountedAssistantViews(
 
 export type RefreshChatOptions = {
   rerenderAssistantMessages?: ReadonlySet<Message>;
+  /**
+   * Only the conversation's messages changed since the panel last drew it:
+   * a turn was added, replaced, removed or updated, and nothing else the
+   * drawing reads. The render keeps the drawn messages it would draw the
+   * same way and draws the rest (see keepUnchangedDrawnMessages).
+   */
+  messagesOnly?: boolean;
 };
+
+/**
+ * What each drawn message wrapper was drawn from: the message, a snapshot of
+ * its data, and the rest of what its drawing read (see messageRenderContext
+ * in renderChatForPanel).
+ */
+const drawnMessageRecords = new WeakMap<
+  HTMLElement,
+  { message: Message; content: DrawnInputSnapshot; context: string }
+>();
+
+/**
+ * Keeps the leading drawn messages whose drawing would not change, removes
+ * everything after them, and returns where the kept run starts and its
+ * wrappers (none: the caller draws the whole chat). The drawn messages of a
+ * long chat start where the reader has scrolled to; older ones are not drawn
+ * yet. A message's drawing can read the messages before it, so only an
+ * unbroken run from the first drawn message is kept.
+ */
+function keepUnchangedDrawnMessages(
+  chatBox: HTMLDivElement,
+  history: readonly Message[],
+  contextOf: (index: number, message: Message) => string,
+): { first: number; wrappers: HTMLElement[] } {
+  const wrappers = (Array.from(chatBox.children) as HTMLElement[]).filter(
+    (child) => child.dataset.messageIndex !== undefined,
+  );
+  const first = Number(wrappers[0]?.dataset.messageIndex);
+  if (!Number.isInteger(first) || first < 0) return { first: 0, wrappers: [] };
+  let kept = 0;
+  while (kept < wrappers.length && first + kept < history.length) {
+    const wrapper = wrappers[kept];
+    const index = first + kept;
+    const record = drawnMessageRecords.get(wrapper);
+    if (
+      !record ||
+      wrapper.dataset.messageIndex !== `${index}` ||
+      record.message !== history[index] ||
+      record.context !== contextOf(index, history[index]) ||
+      !matchesDrawnInput(record.content, history[index])
+    ) {
+      break;
+    }
+    kept += 1;
+  }
+  if (!kept) return { first: 0, wrappers: [] };
+  // A kept message's fork marker stays with it.
+  let node: ChildNode | null = wrappers[kept - 1].nextSibling;
+  while (
+    (node as HTMLElement | null)?.classList?.contains(
+      "llm-fork-source-marker-wrapper",
+    )
+  ) {
+    node = node!.nextSibling;
+  }
+  const keptMessages = new Set<Message>(history.slice(first, first + kept));
+  disposeChatMessageViews(chatBox, keptMessages);
+  while (node) {
+    const next: ChildNode | null = node.nextSibling;
+    node.remove();
+    node = next;
+  }
+  return { first, wrappers: wrappers.slice(0, kept) };
+}
 
 export function refreshChat(
   body: Element,
@@ -10917,6 +11416,9 @@ export function refreshChat(
   options: RefreshChatOptions = {},
 ) {
   renderChatForPanel(body, item, options);
+  if (isLiveDocument(body.ownerDocument)) {
+    mountDeletedElsewhereNote(body, syncedChatShown(body, item));
+  }
   const afterRender = getChatPanelExtensions(body)?.afterRender;
   if (!afterRender || !isLiveDocument(body.ownerDocument)) return;
   const chatBox = body.querySelector("#llm-chat-box") as HTMLDivElement | null;
@@ -10926,6 +11428,24 @@ export function refreshChat(
   } catch (err) {
     appLogger.warn("LLM: chat panel afterRender failed", err);
   }
+}
+
+/**
+ * The stored chat a panel shows, for the "deleted on another computer"
+ * note: none for a read-only or side chat, a WebChat, or no chat.
+ */
+function syncedChatShown(
+  body: Element,
+  item: Zotero.Item | null | undefined,
+): { system: ConversationSystem; conversationKey: number } | null {
+  if (!item) return null;
+  const extensions = getChatPanelExtensions(body);
+  if (extensions?.readOnly || extensions?.sideChat) return null;
+  const conversationKey = getConversationKey(item);
+  if (isEphemeralConversationKey(conversationKey)) return null;
+  if (webChatIsolatedConversationKeys.has(conversationKey)) return null;
+  const system = resolveConversationStorageSystemForItem({ item });
+  return system ? { system, conversationKey } : null;
 }
 
 function renderChatForPanel(
@@ -10976,7 +11496,8 @@ function renderChatForPanel(
   // to it or starts an edit; display toggles, copy, note, and expand stay.
   const readOnly = panelExtensions?.readOnly === true;
   // A side chat's turns are in memory only: no inline edit, retry, or fork.
-  const turnRewriteDisabled = readOnly || panelExtensions?.sideChat === true;
+  const sideChat = panelExtensions?.sideChat === true;
+  const turnRewriteDisabled = readOnly || sideChat;
   const extraAssistantActions = panelExtensions?.extraAssistantActions || [];
   setPromptMenuTarget(body, null);
   const paperContextDisplayCache: PaperContextDisplayCache = new Map();
@@ -10987,9 +11508,10 @@ function renderChatForPanel(
 
   wireStartPageTipActions(chatBox, body);
   if (!item) {
-    cancelPendingChatRender(chatBox);
+    disposeChatMessageViews(chatBox);
     setChatBoxConversation(chatBox, null);
     chatBox.innerHTML = getPaperChatStartPageHtml();
+    mountSyncJoinNotice(chatBox);
     const panelRoot = body.querySelector("#llm-main") as HTMLElement | null;
     if (panelRoot) panelRoot.dataset.startPageActive = "true";
     writeChatScrollTop(chatBox, 0);
@@ -11118,12 +11640,10 @@ function renderChatForPanel(
   }
 
   if (!useTargetedRerender) {
-    // A full rebuild replaces whatever an earlier render still had to draw,
-    // and from here the box shows this conversation.
-    cancelPendingChatRender(chatBox);
     setChatBoxConversation(chatBox, conversationKey);
   }
   if (history.length === 0) {
+    disposeChatMessageViews(chatBox);
     // [webchat] Show webchat-specific welcome instead of generic instructions
     const effectiveRequestConfig = resolveEffectiveRequestConfig({
       item,
@@ -11148,6 +11668,7 @@ function renderChatForPanel(
         chatBox.innerHTML = getPaperChatStartPageHtml();
         if (panelRoot) panelRoot.dataset.startPageActive = "true";
       }
+      mountSyncJoinNotice(chatBox);
     }
     syncConversationTurnNavigator(body, [], { conversationKey });
     return;
@@ -11165,13 +11686,6 @@ function renderChatForPanel(
       }, 450);
     }
   }
-  if (!useTargetedRerender) {
-    for (const view of mountedAssistantViews.get(chatBox)?.values() || [])
-      disposeMountedAssistantView(view);
-    mountedAssistantViews.delete(chatBox);
-    chatBox.innerHTML = "";
-  }
-
   const latestRetryPair = findLatestRetryPair(history);
   const latestAssistantIndex = latestRetryPair
     ? latestRetryPair.userIndex + 1
@@ -11193,10 +11707,10 @@ function renderChatForPanel(
       assistantPair: history[index + 1],
       providerProtocol: renderProviderProtocol,
     });
-  if (useTargetedRerender) {
-    // Completion unlocks every paired prompt, including wrappers retained from
-    // the busy render, by showing their edit buttons again.
-    for (const wrapper of renderedWrappers) {
+  // A prompt's edit button shows only while the conversation is idle; the
+  // prompts a render keeps get the button's current state here.
+  const syncKeptPromptEditButtons = (wrappers: readonly HTMLElement[]) => {
+    for (const wrapper of wrappers) {
       if (wrapper.dataset.messageRole !== "user") continue;
       const editable = canEditPromptAt(Number(wrapper.dataset.messageIndex));
       const editButton = wrapper.querySelector(
@@ -11204,7 +11718,79 @@ function renderChatForPanel(
       ) as HTMLElement | null;
       if (editButton) editButton.hidden = !editable;
     }
+  };
+  // Completion unlocks every paired prompt, including wrappers retained from
+  // the busy render.
+  if (useTargetedRerender) syncKeptPromptEditButtons(renderedWrappers);
+  /**
+   * Everything a message's drawing reads besides the message itself and the
+   * messages before it (keepUnchangedDrawnMessages keeps only an unbroken
+   * leading run): the turn after it and this render's panel state. The
+   * conversation's busy state is left out for prompts, whose edit button
+   * syncKeptPromptEditButtons updates in place.
+   */
+  const messageRenderContext = (index: number, msg: Message): string => {
+    const next = history[index + 1];
+    let nextUserTimestamp: number | null = null;
+    if (msg.role === "assistant") {
+      for (let cursor = index + 1; cursor < history.length; cursor += 1) {
+        if (history[cursor].role !== "user") continue;
+        nextUserTimestamp = Number(history[cursor].timestamp) || 0;
+        break;
+      }
+    }
+    const previous = history[index - 1];
+    const runId = msg.agentRunId?.trim();
+    return JSON.stringify([
+      conversationKey,
+      item?.id ?? 0,
+      index,
+      previous ? [previous.role, previous.timestamp] : null,
+      next ? [next.role, next.timestamp, Boolean(next.streaming)] : null,
+      nextUserTimestamp,
+      index === latestAssistantIndex,
+      // Only the latest answer's Continue button reads the busy state.
+      index === latestAssistantIndex ? conversationIsIdle : null,
+      forkLink?.targetAnchorAssistantTimestamp ?? null,
+      renderProviderProtocol,
+      readOnly,
+      sideChat,
+      extraAssistantActions.length,
+      runId
+        ? [agentRunTraceCache.has(runId), getCachedAgentRunEvents(runId).length]
+        : null,
+      answerFiguresKeyForText(
+        msg.text,
+        answerFiguresForMessage(msg, answerFigures),
+      ),
+    ]);
+  };
+  // A full render empties the box. When only the messages changed, the
+  // leading messages it would draw the same way stay and the rest is drawn.
+  let kept: { first: number; wrappers: HTMLElement[] } = {
+    first: 0,
+    wrappers: [],
+  };
+  if (!useTargetedRerender) {
+    kept =
+      options.messagesOnly &&
+      !wasStartPage &&
+      panelEditIndex < 0 &&
+      !panelExtensions?.afterRender &&
+      !readOnly &&
+      !sideChat
+        ? keepUnchangedDrawnMessages(chatBox, history, messageRenderContext)
+        : kept;
+    if (kept.wrappers.length) {
+      syncKeptPromptEditButtons(kept.wrappers);
+    } else {
+      disposeChatMessageViews(chatBox);
+      chatBox.innerHTML = "";
+    }
   }
+  // Prompts lined up with their context rows, as this render draws them;
+  // only these need their widths measured (syncUserContextAlignmentWidths).
+  const alignedPromptsDrawn: HTMLElement[] = [];
   const renderMessageInto = (
     index: number,
     msg: Message,
@@ -12290,6 +12876,7 @@ function renderChatForPanel(
         : msg.pendingAgentTraceEvents || [];
       const webSourceAnchors = getMessageWebSourceAnchors(msg, traceEvents);
       responseWebSourceAnchors = webSourceAnchors;
+      const messageFigures = answerFiguresForMessage(msg, answerFigures);
       let agentUsesInterleavedText = false;
       const actionSummaryHost = doc.createElement("div");
       actionSummaryHost.className = "llm-assistant-actions";
@@ -12303,7 +12890,7 @@ function renderChatForPanel(
               events: traceEvents,
               readOnly: isChatPanelReadOnly(body),
               actionSummaryHost,
-              answerFigures,
+              answerFigures: messageFigures,
               onTraceMissing:
                 agentRunId && !hasCachedTrace
                   ? () => {
@@ -12322,10 +12909,10 @@ function renderChatForPanel(
       // the whole-bubble pass below is only needed for other content.
       let answerCitationsDecorated = false;
       if (hasAnswerText && !agentUsesInterleavedText) {
-        const safeText = buildAssistantDisplayMarkdownForRender(
-          msg,
-          webSourceAnchors,
-        );
+        // The rich renderer prepares its own display text. Only compact
+        // markers and the plain-text fallback need to prepare it here.
+        const fallbackText = () =>
+          buildAssistantDisplayMarkdownForRender(msg, webSourceAnchors);
         answerHost = doc.createElement("div");
         answerHost.className = `llm-assistant-answer ${CONTENT_FLAT_SCOPE_CLASS}`;
         // Task progress's "Show in answer" finds the run's answer by it.
@@ -12333,12 +12920,16 @@ function renderChatForPanel(
         bubble.appendChild(answerHost);
         if (msg.streaming) bubble.classList.add("streaming");
         if (msg.compactMarker) {
+          const [label, ...hint] = (
+            fallbackText() ||
+            (msg.streaming ? "Compacting context..." : "Context compacted")
+          ).split("\n");
           renderCompactMarkerInto(
             bubble,
-            safeText ||
-              (msg.streaming ? "Compacting context..." : "Context compacted"),
+            label,
             doc,
             Boolean(msg.streaming),
+            hint.join(" ").trim(),
           );
         } else
           try {
@@ -12349,7 +12940,7 @@ function renderChatForPanel(
               assistantMessage: msg,
               pairedUserMessage: previousUserMessage,
               webSourceAnchors,
-              answerFigures,
+              answerFigures: messageFigures,
               onContentRendered: () => {
                 scheduleChatScrollReconciliation(conversationKey, chatBox);
               },
@@ -12357,9 +12948,11 @@ function renderChatForPanel(
             answerCitationsDecorated = true;
           } catch (err) {
             appLogger.warn("LLM render error:", err);
-            answerHost.textContent = safeText;
+            answerHost.textContent = fallbackText();
           }
-        decorateWebSourceIndicators(answerHost, doc, webSourceAnchors);
+        if (!answerCitationsDecorated) {
+          decorateWebSourceIndicators(answerHost, doc, webSourceAnchors);
+        }
       }
 
       const bubbleHeaderNodes: HTMLElement[] = [];
@@ -12437,6 +13030,13 @@ function renderChatForPanel(
           mountedAssistantViews.set(chatBox, views);
         }
         views.set(msg, {
+          dispose() {
+            if (this.trace) disposeAgentTrace(this.trace);
+            if (this.answer) disposeStreamingMarkdown(this.answer);
+            for (const text of Object.values(this.reasoning?.text || {})) {
+              if (text) disposeStreamingMarkdown(text);
+            }
+          },
           wrapper,
           bubble,
           trace: agentTraceEl,
@@ -12455,7 +13055,7 @@ function renderChatForPanel(
           quoteCitations: msg.quoteCitations,
           quoteOverride: msg.quoteDisplayOverride,
           webSourceAnchorsKey: webSourceAnchorsKey(webSourceAnchors),
-          answerFiguresKey: answerFiguresKeyForText(msg.text, answerFigures),
+          answerFiguresKey: answerFiguresKeyForText(msg.text, messageFigures),
           reasoning: mountedReasoning,
         });
       }
@@ -12515,6 +13115,15 @@ function renderChatForPanel(
         bubble.appendChild(typing);
       }
 
+      if (!msg.compactMarker && !agentTraceReplacesAssistantTurn) {
+        attachAssistantResponseCopy({
+          bubble,
+          item,
+          message: msg,
+          pairedUserMessage: previousUserMessage,
+          conversationKey,
+        });
+      }
       if (!msg.compactMarker && !agentTraceReplacesAssistantTurn && !readOnly) {
         attachAssistantResponseContextMenu({
           body,
@@ -12644,6 +13253,9 @@ function renderChatForPanel(
       const actions = doc.createElement("div") as HTMLDivElement;
       actions.className = "llm-message-actions";
 
+      const overflow = doc.createElement("span") as HTMLSpanElement;
+      overflow.className = "llm-message-actions-overflow";
+
       if (
         !turnRewriteDisabled &&
         index === latestAssistantIndex &&
@@ -12676,7 +13288,7 @@ function renderChatForPanel(
         appendMessageMetaActionButton({
           body,
           doc,
-          actions,
+          actions: sideChat ? overflow : actions,
           className: "llm-message-action-note",
           title: "Save as note",
           responseAction: "note",
@@ -12687,9 +13299,6 @@ function renderChatForPanel(
         });
       }
 
-      // Fork, delete, extras, and expand sit behind a "more" button.
-      const overflow = doc.createElement("span") as HTMLSpanElement;
-      overflow.className = "llm-message-actions-overflow";
       const canShowForkAction =
         !readOnly &&
         actionUserTimestamp > 0 &&
@@ -12736,11 +13345,11 @@ function renderChatForPanel(
               timestamp: actionAssistantTimestamp,
             }
           : null;
-      // Extra actions go before the expand button.
+      // The side chat's handoff takes the note button's place on the footer.
       if (extraAssistantActions.length && extraActionInfo) {
         appendExtraAssistantActionButtons({
           doc,
-          actions: overflow,
+          actions: sideChat ? actions : overflow,
           extraActions: extraAssistantActions,
           info: extraActionInfo,
         });
@@ -12955,6 +13564,11 @@ function renderChatForPanel(
     } else {
       target.appendChild(wrapper);
     }
+    drawnMessageRecords.set(wrapper, {
+      message: msg,
+      content: snapshotDrawnInput(msg),
+      context: messageRenderContext(index, msg),
+    });
     if (
       !useTargetedRerender &&
       forkLink &&
@@ -12972,14 +13586,44 @@ function renderChatForPanel(
     }
     if (isUser && hasUserContext) {
       wrapper.classList.add("llm-user-context-aligned");
+      alignedPromptsDrawn.push(wrapper);
     }
   };
 
   // A long conversation draws the messages at the reading position (the
   // newest ones, or the ones around a restored scroll anchor) now and the
   // rest on later frames (see progressiveChatRender.ts).
+  // Messages [drawnFrom, drawnTo) are in the DOM. The others wait to be
+  // drawn until the reader scrolls near them or something needs one of them
+  // (see drawWaitingMessages).
+  const total = history.length;
+  let drawnFrom = 0;
+  let drawnTo = total;
+  const messageWrapperAt = (index: number): HTMLElement | null => {
+    for (const child of Array.from(chatBox.children) as HTMLElement[]) {
+      if (child.dataset.messageIndex === `${index}`) return child;
+    }
+    return null;
+  };
+  // Older messages go before the first drawn one; newer ones after the
+  // last drawn one and its fork marker, before any card that follows.
+  const insertionPoint = (
+    side: "above" | "below",
+  ): { parent: HTMLDivElement; before: ChildNode | null } | null => {
+    if (side === "above") {
+      const first = messageWrapperAt(drawnFrom);
+      return first ? { parent: chatBox, before: first } : null;
+    }
+    const last = messageWrapperAt(drawnTo - 1);
+    if (!last) return null;
+    let before = last.nextElementSibling;
+    while (before?.classList.contains("llm-fork-source-marker-wrapper")) {
+      before = before.nextElementSibling;
+    }
+    return { parent: chatBox, before };
+  };
+
   const renderMessagesProgressively = (): void => {
-    const total = history.length;
     const anchorIndex =
       baselineSnapshot.mode === "manual"
         ? resolveAnchorMessageIndex(history, baselineSnapshot.anchor)
@@ -13003,34 +13647,9 @@ function renderChatForPanel(
       renderMessageInto(index, history[index], firstPass);
     }
     chatBox.appendChild(firstPass);
-    if (firstPassRange.start <= 0 && firstPassRange.end >= total) return;
-
-    // Messages [drawnFrom, drawnTo) are in the DOM.
-    let drawnFrom = firstPassRange.start;
-    let drawnTo = firstPassRange.end;
-    const messageWrapperAt = (index: number): HTMLElement | null => {
-      for (const child of Array.from(chatBox.children) as HTMLElement[]) {
-        if (child.dataset.messageIndex === `${index}`) return child;
-      }
-      return null;
-    };
-    // Older messages go before the first drawn one; newer ones after the
-    // last drawn one and its fork marker, before any card that follows.
-    const insertionPoint = (
-      side: "above" | "below",
-    ): { parent: HTMLDivElement; before: ChildNode | null } | null => {
-      if (side === "above") {
-        const first = messageWrapperAt(drawnFrom);
-        return first ? { parent: chatBox, before: first } : null;
-      }
-      const last = messageWrapperAt(drawnTo - 1);
-      if (!last) return null;
-      let before = last.nextElementSibling;
-      while (before?.classList.contains("llm-fork-source-marker-wrapper")) {
-        before = before.nextElementSibling;
-      }
-      return { parent: chatBox, before };
-    };
+    drawnFrom = firstPassRange.start;
+    drawnTo = firstPassRange.end;
+    if (drawnFrom <= 0 && drawnTo >= total) return;
     const drawRange = (from: number, to: number, side: "above" | "below") => {
       const point = insertionPoint(side);
       if (!point) return false;
@@ -13082,8 +13701,19 @@ function renderChatForPanel(
       if (!drawRange(from, drawnFrom, "above")) break;
       drawnFrom = from;
     }
-    if (drawnFrom <= 0 && drawnTo >= total) return;
+    drawWaitingMessages();
+  };
 
+  /**
+   * Draws the messages outside [drawnFrom, drawnTo) as the reader scrolls
+   * within two viewports of them, a frame's budget at a time; every one at
+   * once when something needs them (flushPendingChatRender: the turn rail,
+   * "Show in answer"). Drawing a long answer costs a frame or more, so
+   * drawing them all on later frames kept Zotero busy for seconds after a
+   * long chat opened, for messages the reader had not scrolled to.
+   */
+  const drawWaitingMessages = (): void => {
+    if (drawnFrom <= 0 && drawnTo >= total) return;
     const win = doc.defaultView;
     const now = () => win?.performance?.now?.() ?? Date.now();
     const rawHistoryAtRender = rawHistory;
@@ -13099,12 +13729,19 @@ function renderChatForPanel(
       if (frameHandle !== null) win?.cancelAnimationFrame(frameHandle);
       frameHandle = null;
       waiting.clear();
+      chatBox.removeEventListener("scroll", schedule);
       clearPendingChatRender(chatBox, pending);
     };
+    const reach = () => chatBox.clientHeight * 2;
+    const nearDrawnTop = () => drawnFrom > 0 && chatBox.scrollTop < reach();
+    const nearDrawnBottom = () =>
+      drawnTo < total &&
+      chatBox.scrollHeight - chatBox.clientHeight - chatBox.scrollTop < reach();
     const isStillShown = () =>
       isLivePanelBody(chatBox) &&
       Number(panelRoot?.dataset.itemId || 0) === conversationKey;
-    const drawWaiting = (budgetMs: number) => {
+    // `all`: draw every waiting message, wherever the reader is.
+    const drawWaiting = (budgetMs: number, all: boolean) => {
       frameHandle = null;
       if (done) return;
       if (
@@ -13119,14 +13756,18 @@ function renderChatForPanel(
         if (redraw) refreshChat(body, item);
         return;
       }
+      const drawBelow = drawnTo < total && (all || nearDrawnBottom());
+      const drawAbove = drawnFrom > 0 && (all || nearDrawnTop());
+      if (!drawBelow && !drawAbove) return;
       conversationIsIdle = !history.some((m) => m.streaming);
       const started = now();
       const overBudget = () => now() - started >= budgetMs;
       let inserted = true;
+      const firstPromptDrawn = alignedPromptsDrawn.length;
       withScrollGuard(chatBox, conversationKey, () => {
         // Newer messages first: the end of the conversation is where new
         // turns and their cards arrive.
-        if (drawnTo < total) {
+        if (drawBelow) {
           const point = insertionPoint("below");
           if (!point) {
             inserted = false;
@@ -13150,7 +13791,7 @@ function renderChatForPanel(
           point.parent.insertBefore(fragment, point.before);
           drawnTo = to;
         }
-        if (drawnFrom > 0 && !overBudget()) {
+        if (drawAbove && !overBudget()) {
           const point = insertionPoint("above");
           if (!point) {
             inserted = false;
@@ -13175,7 +13816,10 @@ function renderChatForPanel(
           point.parent.insertBefore(fragment, point.before);
           drawnFrom = from;
         }
-        syncUserContextAlignmentWidths(body);
+        syncUserContextAlignmentWidths(
+          body,
+          alignedPromptsDrawn.slice(firstPromptDrawn),
+        );
       });
       if (!inserted) {
         stop();
@@ -13192,10 +13836,10 @@ function renderChatForPanel(
       if (done || frameHandle !== null) return;
       if (win?.requestAnimationFrame) {
         frameHandle = win.requestAnimationFrame(() =>
-          drawWaiting(PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS),
+          drawWaiting(PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS, false),
         );
       } else {
-        drawWaiting(Number.POSITIVE_INFINITY);
+        drawWaiting(Number.POSITIVE_INFINITY, false);
       }
     };
     const pending: PendingChatRender = {
@@ -13205,11 +13849,12 @@ function renderChatForPanel(
         if (done) return;
         if (frameHandle !== null) win?.cancelAnimationFrame(frameHandle);
         frameHandle = null;
-        drawWaiting(Number.POSITIVE_INFINITY);
+        drawWaiting(Number.POSITIVE_INFINITY, true);
       },
       cancel: stop,
     };
     setPendingChatRender(chatBox, pending);
+    chatBox.addEventListener("scroll", schedule, { passive: true });
     schedule();
   };
 
@@ -13219,12 +13864,29 @@ function renderChatForPanel(
         renderMessageInto(index, msg, chatBox);
       }
     }
+  } else if (kept.wrappers.length) {
+    drawnFrom = kept.first;
+    const fragment = doc.createDocumentFragment();
+    for (
+      let index = kept.first + kept.wrappers.length;
+      index < total;
+      index += 1
+    ) {
+      renderMessageInto(index, history[index], fragment);
+    }
+    chatBox.appendChild(fragment);
+    // Older messages the reader has not scrolled to stay waiting.
+    drawWaitingMessages();
+    syncEarlierMessagesLine(chatBox, conversationKey);
   } else {
     renderMessagesProgressively();
+    // A full render emptied the box; the staged render adds older messages
+    // after the line, before the first drawn one.
+    syncEarlierMessagesLine(chatBox, conversationKey);
   }
 
   syncTaskProgressPanel(body);
-  syncUserContextAlignmentWidths(body);
+  syncUserContextAlignmentWidths(body, alignedPromptsDrawn);
   syncConversationTurnNavigator(body, history, {
     conversationKey,
     targetedMessages: useTargetedRerender ? requestedRerenders : undefined,

@@ -6,14 +6,58 @@ import type {
 } from "../types";
 import type { ActionProposal } from "./types";
 
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue);
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function stableValue(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (typeof value === "bigint") {
+    return { $bigint: value.toString() };
+  }
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, stableValue(entry)]),
-  );
+  if (seen.has(value)) return "[Circular]";
+  if (value instanceof Date) {
+    return {
+      $date: Number.isNaN(value.getTime()) ? "Invalid" : value.toISOString(),
+    };
+  }
+  if (value instanceof RegExp) {
+    return { $regexp: value.toString() };
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((entry) => stableValue(entry, seen));
+    }
+    if (value instanceof Map) {
+      return {
+        $map: Array.from(value.entries())
+          .map(([k, v]) => [stableValue(k, seen), stableValue(v, seen)])
+          .sort((a, b) =>
+            compareCodeUnits(JSON.stringify(a[0]), JSON.stringify(b[0])),
+          ),
+      };
+    }
+    if (value instanceof Set) {
+      return {
+        $set: Array.from(value.values())
+          .map((entry) => stableValue(entry, seen))
+          .sort((a, b) =>
+            compareCodeUnits(JSON.stringify(a), JSON.stringify(b)),
+          ),
+      };
+    }
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => compareCodeUnits(left, right))
+        .map(([key, entry]) => [key, stableValue(entry, seen)]),
+    );
+  } finally {
+    seen.delete(value);
+  }
 }
 
 function hashText(value: string): string {

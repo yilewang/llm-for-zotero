@@ -106,7 +106,7 @@ describe("workflow: editable note review card", function () {
             ? {
                 ...field,
                 value:
-                  '<p onclick="globalThis.reviewExecuted=true">Safe text</p><a href="javascript:alert(1)">Link</a>',
+                  '<p title="Review" onclick="globalThis.reviewExecuted=true" data-untrusted="discard">Safe text</p><a href="javascript:alert(1)">Link</a>',
               }
             : field,
         ),
@@ -119,7 +119,15 @@ describe("workflow: editable note review card", function () {
         '[data-request-id="html-review-inert"]',
       )!;
       assert.isNull(
-        unsafeCard.querySelector("[onclick], [href^='javascript:']"),
+        unsafeCard.querySelector(
+          "[onclick], [data-untrusted], [href^='javascript:']",
+        ),
+      );
+      assert.equal(
+        unsafeCard
+          .querySelector(".llm-note-review-preview p")
+          ?.getAttribute("title"),
+        "Review",
       );
       assert.include(
         unsafeCard.querySelector(".llm-note-review-preview")!.textContent,

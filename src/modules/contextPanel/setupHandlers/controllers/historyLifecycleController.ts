@@ -1,3 +1,4 @@
+import { switchWithChatPagePush } from "../../chatModePagePush";
 import { appLogger } from "../../../../core/logging";
 import { getWorkflowTestConversationOpenFailure } from "../../workflowTestHooks";
 import { createElement } from "../../../../utils/domHelpers";
@@ -31,7 +32,6 @@ import {
   buildDefaultUpstreamGlobalConversationKey,
   GLOBAL_CONVERSATION_KEY_BASE,
   GLOBAL_HISTORY_LIMIT,
-  PERSISTED_HISTORY_LIMIT,
   isUpstreamGlobalConversationKey,
 } from "../../constants";
 import {
@@ -91,11 +91,11 @@ import {
   createPaperPortalItem,
   resolveConversationBaseItem,
   resolveDisplayConversationKind,
+  resolvePaperConversationKeyForBaseItem,
   resolveShortcutMode,
 } from "../../portalScope";
-import { replaceOwnerAttachmentRefs } from "../../../../utils/attachmentRefStore";
+import { reconcileConversationAttachmentRefs } from "../../conversationAttachmentRefs";
 import {
-  collectAttachmentHashesFromMessages,
   filterMessagesInPendingTurns,
   findTurnPairByTimestamps,
 } from "../../turnMessageUtils";
@@ -173,6 +173,7 @@ import {
 import { installSidebarModeSwitch } from "../../sidebarModeSwitch";
 import { endInlineEdit } from "../../inlineEditState";
 import { subscribeConversationCatalogChanges } from "../../../../core/conversations/conversationCatalogEvents";
+import { didConversationTitleJustArrive } from "../../conversationAutoTitle";
 import {
   createCatalogReloadScheduler,
   watchChatPanelShown,
@@ -995,8 +996,9 @@ export function createHistoryLifecycleController(
 
   const createHistorySearchEntryFromIndexMatch = (
     match: ConversationSearchIndexMatch,
+    activeSystem: ConversationSystem,
   ): ConversationHistoryEntry | null => {
-    return createHistorySearchEntry({
+    const entry = createHistorySearchEntry({
       system: match.system,
       kind: match.kind,
       conversationID: match.conversationID,
@@ -1008,19 +1010,11 @@ export function createHistoryLifecycleController(
       userTurnCount: match.userTurnCount,
       paperItemID: match.paperItemID,
     });
-  };
-
-  const cacheHistorySearchDocument = (
-    entry: ConversationHistoryEntry,
-    document: HistorySearchDocument,
-  ): void => {
-    const fingerprint = getHistorySearchDocumentFingerprint(entry);
-    historySearchDocumentCache.set(entry.conversationKey, {
-      fingerprint,
-      document,
-    });
-    historySearchDocumentTasks.delete(entry.conversationKey);
-    pruneHistorySearchDocumentCache();
+    return entry &&
+      !entry.isPendingDelete &&
+      isUnifiedHistoryRowListed(entry, activeSystem)
+      ? entry
+      : null;
   };
 
   // Searches the chat index of every listed runtime. Each runtime keeps the
@@ -1047,16 +1041,8 @@ export function createHistoryLifecycleController(
     const fallbackSystems: ConversationSystem[] = [];
     const truncatedSystems: ConversationSystem[] = [];
     const addIndexedMatch = (match: ConversationSearchIndexMatch): void => {
-      const entry = createHistorySearchEntryFromIndexMatch(match);
-      if (
-        !entry ||
-        !isUnifiedHistoryRowListed(entry, activeSystem) ||
-        pendingDeletionStore.isConversationPendingDeletion(
-          entry.conversationKey,
-        )
-      ) {
-        return;
-      }
+      const entry = createHistorySearchEntryFromIndexMatch(match, activeSystem);
+      if (!entry) return;
       entryByKey.set(entry.conversationKey, entry);
       if (
         pendingDeletionStore.getPendingTurnsForConversation(
@@ -1073,18 +1059,31 @@ export function createHistoryLifecycleController(
       const document = createHistorySearchDocument(entry, [
         { text: match.bodyText },
       ]);
-      cacheHistorySearchDocument(entry, document);
+      historySearchDocumentCache.set(entry.conversationKey, {
+        fingerprint: getHistorySearchDocumentFingerprint(entry),
+        document,
+      });
+      historySearchDocumentTasks.delete(entry.conversationKey);
       documents.set(entry.conversationKey, document);
     };
-    for (const { system, result } of perSystem) {
-      if (!result || shouldFallbackToLoadedConversationHistorySearch(result)) {
-        fallbackSystems.push(system);
-        continue;
+    // Pruning walks the cached keys and the visible page. Do that once for
+    // the whole synchronous batch, before yielding to any fallback loads.
+    try {
+      for (const { system, result } of perSystem) {
+        if (
+          !result ||
+          shouldFallbackToLoadedConversationHistorySearch(result)
+        ) {
+          fallbackSystems.push(system);
+          continue;
+        }
+        for (const match of result.matches) {
+          addIndexedMatch(match);
+        }
+        if (result.status === "truncated") truncatedSystems.push(system);
       }
-      for (const match of result.matches) {
-        addIndexedMatch(match);
-      }
-      if (result.status === "truncated") truncatedSystems.push(system);
+    } finally {
+      pruneHistorySearchDocumentCache();
     }
     if (entriesNeedingVisibleRebuild.length) {
       await runHistorySearchDocumentLoads(
@@ -1099,16 +1098,11 @@ export function createHistoryLifecycleController(
       });
       const truncatedEntries: ConversationHistoryEntry[] = [];
       for (const match of truncatedMatches) {
-        const entry = createHistorySearchEntryFromIndexMatch(match);
-        if (
-          !entry ||
-          !isUnifiedHistoryRowListed(entry, activeSystem) ||
-          pendingDeletionStore.isConversationPendingDeletion(
-            entry.conversationKey,
-          )
-        ) {
-          continue;
-        }
+        const entry = createHistorySearchEntryFromIndexMatch(
+          match,
+          activeSystem,
+        );
+        if (!entry) continue;
         entryByKey.set(entry.conversationKey, entry);
         truncatedEntries.push(entry);
       }
@@ -1179,10 +1173,11 @@ export function createHistoryLifecycleController(
   const buildHistorySearchDocument = async (
     entry: ConversationHistoryEntry,
   ): Promise<HistorySearchDocument> => {
-    const messages = await conversationRepository.loadMessages({
+    // Search covers the whole conversation, so this reads every message,
+    // as text only.
+    const messages = await conversationRepository.loadMessageTexts({
       system: entry.system,
       conversationKey: entry.conversationKey,
-      limit: PERSISTED_HISTORY_LIMIT,
     });
     // Rows from turns queued for deletion are still in the DB during the
     // undo window; keep them out of the searchable document so search can
@@ -1239,7 +1234,7 @@ export function createHistoryLifecycleController(
         .slice(0, historySearchDocumentCacheLimit)
         .map((entry) => entry.conversationKey),
     );
-    for (const key of Array.from(historySearchDocumentCache.keys())) {
+    for (const key of historySearchDocumentCache.keys()) {
       if (historySearchDocumentCache.size <= historySearchDocumentCacheLimit) {
         return;
       }
@@ -1247,7 +1242,7 @@ export function createHistoryLifecycleController(
         historySearchDocumentCache.delete(key);
       }
     }
-    for (const key of Array.from(historySearchDocumentCache.keys())) {
+    for (const key of historySearchDocumentCache.keys()) {
       if (historySearchDocumentCache.size <= historySearchDocumentCacheLimit) {
         return;
       }
@@ -1543,6 +1538,9 @@ export function createHistoryLifecycleController(
         );
         const displayTitle = formatHistoryRowDisplayTitle(entry.title);
         titleSpan.title = entry.title;
+        if (didConversationTitleJustArrive(entry.conversationKey)) {
+          titleSpan.classList.add("llm-chat-title-arrived");
+        }
         const searchResult = searchResultsByKey.get(entry.conversationKey);
         if (searchResult?.titleRanges.length) {
           appendHistorySearchHighlightedText(
@@ -3028,11 +3026,8 @@ export function createHistoryLifecycleController(
     }
 
     try {
-      const forkedHistory = chatHistory.get(nextConversationKey) || [];
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        nextConversationKey,
-        collectAttachmentHashesFromMessages(forkedHistory),
+      await reconcileConversationAttachmentRefs(
+        { system: activeSystem, conversationKey: nextConversationKey },
         getConversationWriteGeneration(nextConversationKey),
       );
     } catch (err) {
@@ -3722,7 +3717,7 @@ export function createHistoryLifecycleController(
       }
       return false;
     }
-    setBasePaperItem(paperItem);
+    if (!setBasePaperItem(paperItem)) return false;
     const libraryID = getCurrentLibraryID();
     const paperItemID = Number(paperItem.id || 0);
     if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
@@ -3742,7 +3737,19 @@ export function createHistoryLifecycleController(
       kind: "paper",
       libraryID,
       paperItemID,
-      currentConversationKey: currentKey,
+      // A runtime switch keeps the outgoing chat mounted until commit.
+      // Only the destination runtime can supply its reusable draft.
+      currentConversationKey: isConversationKeyForKind(
+        system,
+        "paper",
+        currentKey,
+      )
+        ? currentKey
+        : resolvePaperConversationKeyForBaseItem(
+            paperItem,
+            system,
+            selectionSurface(),
+          ),
       excludeConversationKey,
     });
     if (
@@ -3807,7 +3814,7 @@ export function createHistoryLifecycleController(
    * A fresh chat that starts with `messages` (Inline Ask's Continue in
    * sidebar, a side chat's Continue as main chat): the draft the panel's own
    * new-chat action would pick (an empty draft of the paper or library, or a
-   * new one) gets the messages and a title before the panel opens it, so it
+   * new one) gets the messages before the panel opens it, so it
    * is never an empty draft. Like a fork, the rows are written first and the
    * switch loads them. With `forkSourceConversationKey`, the chat records a
    * fork link to that chat, anchored after the last seeded answer.
@@ -3817,7 +3824,6 @@ export function createHistoryLifecycleController(
     /** The paper the messages are about; another paper is refused. */
     paperItemID?: number;
     messages: StoredChatMessage[];
-    titleSeed: string;
     forkSourceConversationKey?: number;
   }): Promise<
     | { ok: true; conversationKey: number; system: ConversationSystem }
@@ -3888,21 +3894,14 @@ export function createHistoryLifecycleController(
           ).length,
         deleteTurn: (userTimestamp, assistantTimestamp) =>
           conversationRepository.deleteTurnMessages({
+            reason: "rollback",
             system,
             conversationKey,
             userTimestamp,
             assistantTimestamp,
           }),
-        setTitle: (title) =>
-          conversationRepository.touchCatalogTitle({
-            system,
-            kind: params.kind,
-            conversationKey,
-            title,
-          }),
       },
       params.messages,
-      params.titleSeed,
       (message, detail) =>
         appLogger.warn(message, { conversationKey, error: detail }),
     );
@@ -3947,7 +3946,7 @@ export function createHistoryLifecycleController(
   };
 
   const lastAssistantTimestamp = (
-    messages: readonly Pick<StoredChatMessage, "role" | "timestamp">[],
+    messages: readonly { role: string; timestamp: number }[],
   ): number => {
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index];
@@ -3989,10 +3988,9 @@ export function createHistoryLifecycleController(
         kind: params.kind,
         conversationKey: params.targetConversationKey,
       }),
-      conversationRepository.loadMessages({
+      conversationRepository.loadMessageTexts({
         system: params.system,
         conversationKey: sourceKey,
-        limit: 10_000,
       }),
     ]);
     const sourceAssistantTimestamp = lastAssistantTimestamp(sourceMessages);
@@ -4034,7 +4032,7 @@ export function createHistoryLifecycleController(
       }
       return false;
     }
-    setBasePaperItem(paperItem);
+    if (!setBasePaperItem(paperItem)) return false;
     const libraryID = getCurrentLibraryID();
     const paperItemID = Number(paperItem.id || 0);
     if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
@@ -4530,28 +4528,28 @@ export function createHistoryLifecycleController(
     }
   };
 
+  const pickChatMode = (
+    requested: SidebarChatModeTab,
+    button: HTMLButtonElement,
+  ) => {
+    void switchWithChatPagePush(body, button, requested === "library", () =>
+      switchSidebarChatMode(requested),
+    ).catch((err) =>
+      appLogger.warn("LLM: sidebar chat mode switch failed", err),
+    );
+  };
   for (const tabButton of [paperChatTabBtn, libraryChatTabBtn]) {
     if (!tabButton) continue;
-    const requested: SidebarChatModeTab =
-      tabButton === libraryChatTabBtn ? "library" : "paper";
     tabButton.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      void switchSidebarChatMode(requested).catch((err) => {
-        appLogger.warn("LLM: sidebar chat mode switch failed", err);
-      });
+      pickChatMode(
+        tabButton === libraryChatTabBtn ? "library" : "paper",
+        tabButton,
+      );
     });
   }
-
-  // The Stacked layout's mode chip: its hover switch picks a mode, and the
-  // pick takes exactly the tabs' path.
-  if (modeSwitch) {
-    installSidebarModeSwitch(modeSwitch, (requested) => {
-      void switchSidebarChatMode(requested).catch((err) => {
-        appLogger.warn("LLM: sidebar chat mode switch failed", err);
-      });
-    });
-  }
+  if (modeSwitch) installSidebarModeSwitch(modeSwitch, pickChatMode);
 
   if (historyToggleBtn) {
     historyToggleBtn.addEventListener("click", (e: Event) => {

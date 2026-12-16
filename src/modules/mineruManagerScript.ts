@@ -341,7 +341,7 @@ export async function registerMineruManagerScript(
   }
 
   function formatRepairSummary(result: MineruCacheRepairResult): string {
-    return `Checked ${result.checked} PDFs. Restored ${result.restored}. Removed: ${result.removedOrphanCaches} orphan caches, ${result.removedOrphanSyncPackages} orphan sync packages. Failed ${result.failed}.`;
+    return `Checked ${result.checked} PDFs. Restored ${result.restored}. Added PDF fingerprints to ${result.fingerprinted} sync packages. Removed: ${result.removedOrphanCaches} orphan caches, ${result.removedOrphanSyncPackages} orphan sync packages. Failed ${result.failed}.`;
   }
 
   function isMineruAvailable(item: MineruItemEntry): boolean {

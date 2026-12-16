@@ -148,17 +148,27 @@ export function groupHistoryEntriesByDay<T extends { lastActivityAt: number }>(
   return groups;
 }
 
+// One formatter per synchronous batch of rows. A later batch still picks
+// up a change of system locale or time zone.
+let historyTimestampFormatter: Intl.DateTimeFormat | undefined;
+
 export function formatGlobalHistoryTimestamp(timestamp: number): string {
   try {
     const parsed = Number(timestamp);
     if (!Number.isFinite(parsed) || parsed <= 0) return "";
-    return new Intl.DateTimeFormat(undefined, {
-      year: "2-digit",
-      month: "numeric",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(new Date(parsed));
+    if (!historyTimestampFormatter) {
+      historyTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+        year: "2-digit",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      void Promise.resolve().then(() => {
+        historyTimestampFormatter = undefined;
+      });
+    }
+    return historyTimestampFormatter.format(parsed);
   } catch (_err) {
     return "";
   }

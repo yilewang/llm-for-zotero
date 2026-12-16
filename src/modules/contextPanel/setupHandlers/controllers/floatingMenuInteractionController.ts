@@ -12,6 +12,7 @@ import {
   isFloatingMenuOpen,
   setFloatingMenuOpen,
 } from "./menuController";
+import { holdDocumentHandlers } from "./documentHandlers";
 
 type FloatingMenuInteractionControllerDeps = {
   body: Element;
@@ -52,9 +53,13 @@ type FloatingMenuInteractionControllerDeps = {
   isElementNode: (value: unknown) => value is Element;
 };
 
+/**
+ * Wires the panel's floating menus. Returns the panel's release of the
+ * document-wide listener that closes open menus on an outside click.
+ */
 export function attachFloatingMenuInteractionController(
   deps: FloatingMenuInteractionControllerDeps,
-): void {
+): () => void {
   const {
     body,
     panelDoc,
@@ -357,11 +362,8 @@ export function attachFloatingMenuInteractionController(
     });
   }
 
-  if (
-    !(panelDoc as unknown as { __llmModelMenuDismiss?: boolean })
-      .__llmModelMenuDismiss
-  ) {
-    panelDoc.addEventListener("mousedown", (event: Event) => {
+  return holdDocumentHandlers(panelDoc, "floatingMenuDismiss", () => {
+    const onMouseDown = (event: Event) => {
       const mouseEvent = event as MouseEvent;
       const modelMenus = Array.from(
         panelDoc.querySelectorAll("#llm-model-menu"),
@@ -531,9 +533,8 @@ export function attachFloatingMenuInteractionController(
         deps.closeHistoryRowMenu();
         break;
       }
-    });
-    (
-      panelDoc as unknown as { __llmModelMenuDismiss?: boolean }
-    ).__llmModelMenuDismiss = true;
-  }
+    };
+    panelDoc.addEventListener("mousedown", onMouseDown);
+    return () => panelDoc.removeEventListener("mousedown", onMouseDown);
+  });
 }

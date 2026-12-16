@@ -2524,6 +2524,15 @@ def direct_output_figures(
                 "cropPath": str(final_crop),
                 "captionText": str(figure.get("captionText") or ""),
                 "rect": figure.get("rect") or {},
+                **(
+                    {
+                        "cropRect": figure["cropRect"],
+                        "pageSize": figure.get("pageSize") or {},
+                        "renderDpi": figure.get("renderDpi"),
+                    }
+                    if figure.get("cropRect")
+                    else {}
+                ),
                 "confidence": float(figure.get("confidence") or 0),
                 "source": str(figure.get("source") or "raw-pdf-evaluator"),
                 "warnings": warnings,
@@ -2827,6 +2836,17 @@ def evaluate_case(
             page,
             margin_px=figure_crop_margin_pixels(dpi),
         )
+        # The final box, margin included, in the page geometry's own
+        # coordinates: with the page size and resolution, any computer can
+        # cut the same region from the same PDF.
+        crop_sx = image.width / page["width"]
+        crop_sy = image.height / page["height"]
+        crop_rect = {
+            "left": round(bbox[0] / crop_sx, 3),
+            "top": round(bbox[1] / crop_sy, 3),
+            "width": round((bbox[2] - bbox[0]) / crop_sx, 3),
+            "height": round((bbox[3] - bbox[1]) / crop_sy, 3),
+        }
         stem = f"{index:02d}_{safe_stem(target.label)}"
         crop_path = case_dir / f"{stem}.png"
         overlay_path = case_dir / f"{stem}_overlay.png"
@@ -2852,6 +2872,12 @@ def evaluate_case(
                 "source": candidate.source,
                 "confidence": round(candidate.confidence, 3),
                 "rect": candidate.rect.to_json(),
+                "cropRect": crop_rect,
+                "pageSize": {
+                    "width": round(page["width"], 3),
+                    "height": round(page["height"], 3),
+                },
+                "renderDpi": dpi,
                 "cropPath": str(crop_path),
                 "overlayPath": str(overlay_path),
                 "reasons": list(candidate.reasons),

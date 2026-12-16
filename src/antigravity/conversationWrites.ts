@@ -47,7 +47,6 @@ async function touchAntigravityConversationWithinWriteLock(
     paperItemID: summary.paperItemID,
     createdAt: summary.createdAt,
     updatedAt: updates.updatedAt || Date.now(),
-    title: summary.title,
     providerSessionId: summary.providerSessionId,
     scopedConversationKey: summary.scopedConversationKey,
     scopeType: summary.scopeType,
@@ -70,7 +69,6 @@ export async function appendAntigravityConversationMessageWithinWriteLock(
     message,
     instanceID,
   );
-  await antigravityConversationStore.pruneConversation(conversationKey);
   await touchAntigravityConversationWithinWriteLock(conversationKey, {
     updatedAt: message.timestamp,
     model: message.modelName,

@@ -208,6 +208,7 @@ const USAGE_INDEXES: Array<{ name: string; columns: string }> = [
 ];
 
 let initPromise: Promise<void> | null = null;
+let initDbRef: object | null = null;
 
 function logUsageStoreWarning(message: string, error?: unknown): void {
   appLogger.warn(`LLM: ${message}`, error);
@@ -305,14 +306,18 @@ async function createUsageSchema(db: ZoteroDb): Promise<void> {
  * transaction slot while its library load runs (issue #485).
  */
 export async function initUsageStore(): Promise<void> {
-  if (initPromise) return initPromise;
   const db = getZoteroDb();
   if (!db) return;
+  if (initPromise && initDbRef === db) return initPromise;
+  initDbRef = db;
   initPromise = createUsageSchema(db);
   try {
     await initPromise;
   } catch (error) {
-    initPromise = null;
+    if (initDbRef === db) {
+      initPromise = null;
+      initDbRef = null;
+    }
     throw error;
   }
 }

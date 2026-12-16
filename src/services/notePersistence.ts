@@ -91,10 +91,18 @@ function createNotifierQueueHandle(): NotifierQueueHandle {
 
 export function stripZoteroNoteWrapper(html: string): string {
   const normalized = (html || "").trim();
-  const match = normalized.match(
-    /^<div class="zotero-note znv\d+">([\s\S]*)<\/div>$/,
-  );
-  return (match?.[1] || normalized).trim();
+  const openMatch = normalized.match(/^<div class="zotero-note znv\d+">/);
+  if (!openMatch || !normalized.endsWith("</div>")) return normalized;
+  const body = normalized.slice(openMatch[0].length, -6);
+  // Only strip if the opening wrapper matches the final </div> (not sibling <div>s).
+  let depth = 1;
+  const tagRe = /<\/?div(?=[\s>/])/gi;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRe.exec(body)) !== null) {
+    depth += tagMatch[0].startsWith("</") ? -1 : 1;
+    if (depth === 0) return normalized;
+  }
+  return depth === 1 ? body.trim() : normalized;
 }
 
 export type NativeNoteVerification = Readonly<{
@@ -172,7 +180,8 @@ async function waitForEditorSave(noteId: number, html: string): Promise<void> {
 export async function saveOpenNoteEditors(noteId?: number): Promise<void> {
   for (const editor of openNoteEditors(noteId)) {
     const pending = editor._iframeWindow?.wrappedJSObject?.getDataSync?.(true);
-    if (!pending?.html || !editor.itemID || !editor.saveSync) continue;
+    if (typeof pending?.html !== "string" || !editor.itemID || !editor.saveSync)
+      continue;
     editor.saveSync();
     await waitForEditorSave(editor.itemID, pending.html);
   }

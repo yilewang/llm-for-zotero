@@ -26,7 +26,11 @@ import {
   joinLocalPath,
   toFileUrl,
 } from "../../utils/localPath";
-import { launchLocalPath, revealLocalPath } from "../../utils/revealLocalPath";
+import {
+  launchLocalPath,
+  revealLocalPath,
+  revealLocalPathLabel,
+} from "../../utils/revealLocalPath";
 import {
   AGENT_FILES_WORK_FOLDER,
   getAgentFilesRoot,
@@ -91,6 +95,8 @@ const PREVIEW_BY_EXTENSION: Record<string, SavedFilePreview> = {
   webp: "image",
 };
 
+export const SAVED_FILE_PREVIEW_EXTENSIONS = Object.keys(PREVIEW_BY_EXTENSION);
+
 /** Files a person opens; other writes (caches, logs, lock files) get no card. */
 const USER_FILE_EXTENSIONS = new Set([
   ...Object.keys(PREVIEW_BY_EXTENSION),
@@ -152,7 +158,10 @@ export function fileBaseName(path: string): string {
 }
 
 export function savedFilePreviewKind(path: string): SavedFilePreview {
-  return PREVIEW_BY_EXTENSION[fileExtension(path)] || "none";
+  const ext = fileExtension(path);
+  return Object.prototype.hasOwnProperty.call(PREVIEW_BY_EXTENSION, ext)
+    ? PREVIEW_BY_EXTENSION[ext]
+    : "none";
 }
 
 function isInside(path: string, directory: string): boolean {
@@ -655,12 +664,6 @@ const ACTION_LABELS: Record<SavedFileClickAction, string> = {
   "default-app": "Open in default app",
 };
 
-function isMacRuntime(): boolean {
-  return Boolean(
-    (globalThis as { Zotero?: { isMac?: boolean } }).Zotero?.isMac,
-  );
-}
-
 async function readText(path: string): Promise<string | null> {
   try {
     const bytes = await io()?.read?.(path);
@@ -1069,7 +1072,7 @@ export async function createSavedFileCard(
       });
       items.push("divider", {
         icon: "folder",
-        label: isMacRuntime() ? t("Show in Finder") : t("Show in folder"),
+        label: revealLocalPathLabel(),
         run: () => void revealLocalPath(path),
       });
       items.push({

@@ -7,11 +7,7 @@ import {
   UPSTREAM_PAPER_CONVERSATION_KEY_BASE,
 } from "../../shared/conversationKeySpace";
 export { buildDefaultUpstreamGlobalConversationKey };
-export {
-  COLLECTION_RETRIEVAL_MAX_PAPERS,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
-  MAX_SELECTED_PAPER_CONTEXTS,
-} from "../../shared/contextLimits";
+export { COLLECTION_RETRIEVAL_MAX_PAPERS } from "../../shared/contextLimits";
 
 // =============================================================================
 // Constants
@@ -19,9 +15,8 @@ export {
 
 export const PANE_ID = "llm-context-panel";
 export const PREFERENCES_PANE_ID = `${config.addonRef}-preferences`;
-export const PERSISTED_HISTORY_LIMIT = 200;
 export const AUTO_SCROLL_BOTTOM_THRESHOLD = 1;
-export const FONT_SCALE_DEFAULT_PERCENT = 120;
+export const FONT_SCALE_DEFAULT_PERCENT = 130;
 export const FONT_SCALE_MIN_PERCENT = 80;
 export const FONT_SCALE_MAX_PERCENT = 180;
 export const FONT_SCALE_STEP_PERCENT = 10;

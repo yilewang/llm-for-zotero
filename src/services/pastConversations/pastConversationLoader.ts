@@ -59,11 +59,6 @@ export type PastConversationSource = {
     conversationKey: number;
     kind?: "paper" | "global";
   }): Promise<PastConversationCatalogEntry | null>;
-  loadMessages(target: {
-    system: ConversationSystem;
-    conversationKey: number;
-    limit?: number;
-  }): Promise<ReadonlyArray<Record<string, unknown>>>;
   /**
    * Every message of a chat as text, oldest first, before `beforeTimestamp`
    * when given. A past chat is read whole (past_chat_read pages through it,
@@ -120,13 +115,6 @@ export const defaultPastConversationSource: PastConversationSource = {
     const { conversationRepository } =
       await import("../../core/conversations/repository");
     return conversationRepository.getCatalogEntry(target);
-  },
-  async loadMessages(target) {
-    const { conversationRepository } =
-      await import("../../core/conversations/repository");
-    return (await conversationRepository.loadMessages(target)) as ReadonlyArray<
-      Record<string, unknown>
-    >;
   },
   async loadMessageTexts(target) {
     const { conversationRepository } =

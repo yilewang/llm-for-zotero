@@ -1,3 +1,4 @@
+import { reconcileConversationAttachmentRefs } from "./conversationAttachmentRefs";
 import { forgetCodexThread } from "../../codexAppServer/store";
 import type { ConversationSystem } from "../../shared/types";
 import {
@@ -35,11 +36,9 @@ import type {
 } from "../../core/conversations/pendingDeletionStore";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import type { Message } from "./types";
-import {
-  collectAttachmentHashesFromMessages,
-  findTurnPairByTimestamps,
-} from "./turnMessageUtils";
+import { findTurnPairByTimestamps } from "./turnMessageUtils";
 import { removeConversationAttachmentFiles } from "../../services/attachmentStorage";
+import { recordChatDeletion } from "../../services/sync/sections/chatSection";
 import {
   buildClaudeScope,
   invalidateClaudeConversationSession,
@@ -48,6 +47,7 @@ import {
 import { getRegisteredConversationScope } from "../../shared/conversationRegistry";
 import {
   enqueueConversationCleanupJob,
+  hasPendingEmptyClaudeCleanupJob,
   listDueConversationCleanupJobs,
   performConversationCleanupJobAttempt,
   scheduleConversationCleanupJobsChangedNotification,
@@ -118,6 +118,7 @@ export type ConversationDeletionIssueCode =
   | "claude_session"
   | "codex_thread_archive"
   | "message_rows"
+  | "sync_deletion"
   | "attachment_refs"
   | "attachment_files"
   | "catalog_row"
@@ -678,6 +679,17 @@ export async function finalizeConversationDeletion(
   if (result.errors.length > localDeleteErrorCount) {
     return result;
   }
+  // The user's deletion reaches the other computers, recorded only now that
+  // the rows are gone. If this fails, the write-ahead intent stays and the
+  // post-commit recovery records it (retryPostCommitCleanupForDeletedInstance).
+  await runStep(
+    result,
+    "sync_deletion",
+    "LLM: Failed to record the conversation deletion for sync",
+    () =>
+      recordSyncDeletion(normalizedTarget.conversationSystem, conversationKey),
+    log,
+  );
   await runStep(
     result,
     "runtime_cache",
@@ -1069,24 +1081,46 @@ async function classifyQueuedConversationDeletionStaleness(
 async function ensureQueuedProviderCleanupJob(
   entry: PendingConversationDeletionEntry,
 ): Promise<boolean> {
-  if (entry.providerCleanupState === "complete") return true;
+  if (
+    entry.providerCleanupState === "complete" ||
+    entry.providerCleanupState === "not_required"
+  ) {
+    return true;
+  }
   const providerSessionId = trimmedString(entry.providerSessionId);
   if (!isRuntimeConversationSystem(entry.system)) return true;
   const operation = RUNTIME_PROVIDER_CLEANUP_OPERATIONS[entry.system];
   if (!operation) return true;
   if (!providerSessionId && entry.system !== "claude_code") return true;
+  const providerScope = getClaudeProviderScope({
+    conversationSystem: entry.system,
+    providerScope: undefined,
+    libraryID: entry.libraryID,
+    kind: entry.conversationKind,
+    paperItemID: entry.paperItemID,
+  });
+  if (entry.system === "claude_code" && !providerSessionId && !providerScope) {
+    // Once local rows commit, scrubCommittedConversationManifest clears
+    // libraryID to 0. If the process crashed right before withdrawing the
+    // pending-deletion row, the empty-session cleanup job was already queued
+    // (or the deletion had already marked state === "complete").
+    if (entry.state === "complete") return true;
+    if (
+      await hasPendingEmptyClaudeCleanupJob({
+        conversationKey: entry.conversationKey,
+        instanceID: entry.instanceID,
+      })
+    ) {
+      return true;
+    }
+    if (entry.state === "cleanup_pending") return true;
+  }
   try {
     const job = await enqueueConversationCleanupJob({
       operation,
       system: entry.system,
       conversationKey: entry.conversationKey,
-      providerScope: getClaudeProviderScope({
-        conversationSystem: entry.system,
-        providerScope: undefined,
-        libraryID: entry.libraryID,
-        kind: entry.conversationKind,
-        paperItemID: entry.paperItemID,
-      }),
+      providerScope,
       instanceID: entry.instanceID,
       providerSessionId,
     });
@@ -1119,6 +1153,7 @@ async function retryPostCommitCleanupForDeletedInstance(
     providerSessionId: entry.providerSessionId,
   };
   const operations = buildOperations(deps);
+  await recordSyncDeletion(entry.system, entry.conversationKey);
   clearSharedRuntimeCaches(target, deps);
   const agentHadError = await clearDeletedAgentConversationState(
     {
@@ -1140,6 +1175,16 @@ async function retryPostCommitCleanupForDeletedInstance(
     entry.instanceID,
   );
   await operations.clearRememberedSelection(target);
+}
+
+/** Sends the user's deletion of a chat to the other computers (sync). */
+async function recordSyncDeletion(
+  system: ConversationSystem,
+  conversationKey: number,
+): Promise<void> {
+  if (!(await recordChatDeletion(system, conversationKey))) {
+    throw new Error("sync deletion not recorded");
+  }
 }
 
 async function hasRetiredLedgerIdentity(
@@ -1363,6 +1408,7 @@ export async function finalizeQueuedTurnDeletion(
       // failed transaction rolls the purge back with it.
       await withAgentTurnPurge(entry.conversationKey, (onBeforeCommit) =>
         conversationRepository.deleteTurnMessages({
+          reason: "user",
           system: entry.system,
           conversationKey: entry.conversationKey,
           userTimestamp: entry.userTimestamp,
@@ -1419,17 +1465,10 @@ export async function finalizeQueuedTurnDeletion(
       }
     }
     try {
-      const remaining =
-        chatHistory.get(entry.conversationKey) ||
-        ((await conversationRepository.loadMessages({
-          system: entry.system,
-          conversationKey: entry.conversationKey,
-        })) as unknown as Message[]);
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        entry.conversationKey,
-        collectAttachmentHashesFromMessages(remaining),
-      );
+      await reconcileConversationAttachmentRefs({
+        system: entry.system,
+        conversationKey: entry.conversationKey,
+      });
     } catch (err) {
       // Attachment ownership is part of the turn deletion boundary.  A failed
       // recomputation must keep the durable turn intent alive so a later retry

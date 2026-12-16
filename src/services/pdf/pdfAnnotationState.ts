@@ -6,11 +6,17 @@ import type {
 /** The annotation types a quoted passage can anchor. */
 export type PdfPassageAnnotationType = "highlight" | "underline" | "note";
 
+/**
+ * Every type annotate_pdf writes: the passage types, and an image
+ * annotation (a box on one page, from the screenshot card's Save).
+ */
+export type PdfAnnotationType = PdfPassageAnnotationType | "image";
+
 export type PdfHighlightPayload = ResolvedPdfHighlight & {
   color: string;
   comment: string;
   /** Absent on payloads written before underlines and notes: a highlight. */
-  type?: PdfPassageAnnotationType;
+  type?: PdfAnnotationType;
 };
 
 /** The side of Zotero's sticky note, in PDF points. */
@@ -47,8 +53,8 @@ export function annotationMatchesPayload(
       !item.deleted &&
       Number(item.parentID) === attachmentId &&
       item.annotationType === type &&
-      // A note carries no text; the passage it marks is its position.
-      (type === "note"
+      // A note or an image carries no text; its position is what it marks.
+      (type === "note" || type === "image"
         ? !item.annotationText
         : item.annotationText === expected.text) &&
       (item.annotationComment || "") === expected.comment &&

@@ -5,9 +5,9 @@ import {
   resolveConversationBaseItem,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
-  resolvePreferredConversationSystem,
 } from "./portalScope";
 import { COMPOSER_BOUND_KEYS } from "./composerKeyBindings";
+import { disposeChatMessageViews } from "./chatMessageViews";
 import { getConversationKey } from "./conversationIdentity";
 import type { ConversationSystem } from "../../shared/types";
 import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
@@ -297,9 +297,9 @@ function resolveScopeForItem(
   const libraryID = positiveIntOrZero(item.libraryID);
   if (!conversationKey || !libraryID) return null;
   return {
-    system:
-      resolveConversationSystemForItem(item) ||
-      resolvePreferredConversationSystem({ item }),
+    // A raw paper is the built-in chat. A runtime preference can already
+    // name the destination while this conversation is still mounted.
+    system: resolveConversationSystemForItem(item) || "upstream",
     conversationKey,
     kind,
     libraryID,
@@ -490,6 +490,7 @@ export function renderPanelOwnershipBlocked(
   root.setAttribute("aria-busy", "true");
   const chatBox = body.querySelector("#llm-chat-box") as HTMLElement | null;
   if (chatBox) {
+    disposeChatMessageViews(chatBox);
     chatBox.replaceChildren();
     const state = body.ownerDocument?.createElement?.("div");
     if (state) {

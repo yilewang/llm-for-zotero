@@ -234,10 +234,6 @@ export class AgentToolRegistry {
       .map((tool) => modelToolSpec(tool.spec));
   }
 
-  listToolDefinitions(): AgentToolDefinition<any, any>[] {
-    return Array.from(this.tools.values());
-  }
-
   listToolsForRequest(request: AgentRuntimeRequest): ToolSpec[] {
     return this.filterToolsForRequest(request).map((tool) =>
       modelToolSpec(tool.spec),

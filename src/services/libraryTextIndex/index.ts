@@ -176,7 +176,7 @@ export async function stopLibraryTextIndex(): Promise<void> {
   await closeLibraryTextIndexDb();
 }
 
-// ── Management (the Customization tab's "Library index" section) ───────────
+// ── Management (the General tab's "Library index" section) ───────────
 
 export type LibraryTextIndexOverview = {
   enabled: boolean;

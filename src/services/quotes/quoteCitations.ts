@@ -52,6 +52,10 @@ import {
   quoteTokenSource,
 } from "./quoteTokenIds";
 import { escapeRegExp } from "../../core/values";
+import {
+  protectInlineCode,
+  restoreInlineCode,
+} from "../../webAccess/inlineCode";
 
 export const QUOTE_CITATION_PATTERN = quoteTokenPattern("quote");
 const BLOCKQUOTE_WRAPPED_QUOTE_CITATION_LINE_SOURCE = `^[ \\t]*(?:>[ \\t]*)+${quoteTokenSource("quote")}[ \\t]*$`;
@@ -4711,15 +4715,24 @@ function resolveAdjacentManualQuoteAnchor(params: {
     : [];
 }
 
+/**
+ * Tidies the "()" and stray commas a removed citation leaves in prose. Code
+ * is shown as written: a fenced script or an inline `update()` keeps its
+ * "()", or the code it shows no longer runs.
+ */
 function cleanupEmptyCitationParentheticals(markdown: string): string {
   if (!markdown) return markdown;
-  return markdown
-    .replace(/[ \t]*\(\s*\)[ \t]*,?/g, (match) =>
-      match.includes(",") ? "," : "",
-    )
-    .replace(/[ \t]+,/g, ",")
-    .replace(/,\s*,/g, ",")
-    .replace(/\n{3,}/g, "\n\n");
+  return transformMarkdownOutsideFencedCode(markdown, (segment) => {
+    const { text, spans } = protectInlineCode(segment);
+    const prose = text
+      .replace(/[ \t]*\(\s*\)[ \t]*,?/g, (match) =>
+        match.includes(",") ? "," : "",
+      )
+      .replace(/[ \t]+,/g, ",")
+      .replace(/,\s*,/g, ",")
+      .replace(/\n{3,}/g, "\n\n");
+    return restoreInlineCode(prose, spans);
+  });
 }
 
 export type AssistantQuoteCitationFinalizationParams = {

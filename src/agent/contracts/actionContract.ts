@@ -598,9 +598,14 @@ export class ActionContractService {
         | import("../../services/pdf/pdfAnnotationState").PdfHighlightPayload
         | undefined;
       const parameters = proposal.parameters;
+      // An image annotation has no text: its frozen box is what it marks.
+      const isImage = parameters?.annotationType === "image";
       const verified = Boolean(
         expected &&
-        parameters?.expectedText &&
+        parameters &&
+        (isImage
+          ? parameters?.expectedRects !== undefined && !expected.text
+          : parameters?.expectedText) &&
         expected.source?.documentFingerprint &&
         expected.position &&
         expected.color === parameters.annotationColor &&
@@ -614,10 +619,11 @@ export class ActionContractService {
         (parameters.expectedRects === undefined ||
           JSON.stringify(expected.position.rects) ===
             JSON.stringify(parameters.expectedRects)) &&
-        findQuoteSourceSpansAllowingLayoutArtifacts(
-          buildQuoteTextIndex(expected.text),
-          parameters.expectedText,
-        ).length === 1 &&
+        (isImage ||
+          findQuoteSourceSpansAllowingLayoutArtifacts(
+            buildQuoteTextIndex(expected.text),
+            parameters.expectedText || "",
+          ).length === 1) &&
         annotationMatchesPayload(
           annotation,
           Number(parameters.targetItemId),
