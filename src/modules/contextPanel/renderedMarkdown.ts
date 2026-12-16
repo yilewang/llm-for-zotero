@@ -37,6 +37,7 @@ import {
   buildSvgExportMarkup,
   previewThemeFor,
   needsPreviewThemeSheet,
+  resolvePreviewColorNames,
   usesPreviewTheme,
 } from "../../utils/previewTheme";
 import {
@@ -2311,6 +2312,9 @@ export function normalizeMermaidSourceForTheme(
 ): string {
   const subgraphIds = getMermaidSubgraphIds(source);
   const normalized = source
+    .replace(/^\s*(?:classDef|style|linkStyle)\s[^\n]*$/gim, (line) =>
+      resolvePreviewColorNames(line, themeKey),
+    )
     .replace(/^\s*%%\{\s*init\s*:[^\n]*\}%%\s*\r?\n?/gim, (directive) =>
       MERMAID_LOCKED_INIT_DIRECTIVE_KEYS.test(directive) ? "" : directive,
     )

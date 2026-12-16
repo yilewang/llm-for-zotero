@@ -120,6 +120,26 @@ export const PREVIEW_THEME_COLORS: Record<
 export const PREVIEW_COLOR_INSTRUCTION =
   'Color SVG and HTML only with currentColor or var(--llm-NAME), NAME = text, muted, bg, line, blue, green, red, amber, purple, gray (style="stroke:var(--llm-blue)"), not fixed colors like #333, so it reads in light and dark.';
 
+const PREVIEW_COLOR_REFERENCE = new RegExp(
+  `var\\(\\s*--llm-(${PREVIEW_COLOR_NAMES.join("|")})\\s*(?:,[^)]*)?\\)`,
+  "gi",
+);
+
+/**
+ * Mermaid parses its own `style`, `classDef` and `linkStyle` lines and cannot
+ * read `var(...)`, so the named colors are written out as the theme's values.
+ */
+export function resolvePreviewColorNames(
+  source: string,
+  theme: PreviewThemeKey,
+): string {
+  const colors = PREVIEW_THEME_COLORS[theme];
+  return source.replace(
+    PREVIEW_COLOR_REFERENCE,
+    (_match, name: string) => colors[name.toLowerCase() as PreviewColorName],
+  );
+}
+
 function themeDeclarations(theme: PreviewThemeKey): string {
   const colors = PREVIEW_THEME_COLORS[theme];
   return [
