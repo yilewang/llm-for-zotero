@@ -21,6 +21,8 @@ import { ActionContractService } from "../../agent/contracts/actionContract";
 import { ZoteroGateway } from "../../agent/services/zoteroGateway";
 import { AnthropicMessagesAgentAdapter } from "../../agent/model/anthropicMessages";
 import type { AgentStepParams } from "../../agent/model/adapter";
+import type { AutoCompactThreshold } from "../../agent/context/autoCompactThreshold";
+import type { ReaderCompletion } from "../../shared/readerCompletion";
 import type { TurnSafetyLimits } from "../../agent/loop/turnBoundary";
 import type { CollectionContextRef } from "../../shared/types";
 import type { TaskPaperScopeSet } from "../../agent/context/taskPaperScopeListing";
@@ -29,7 +31,11 @@ import type {
   AgentModelStep,
   AgentToolCall,
 } from "../../agent/types";
-import { scriptedJobTurn, stubPaperReadTool } from "./longJobReplay";
+import {
+  scriptedJobTurn,
+  stubPaperReadTool,
+  contentText,
+} from "./longJobReplay";
 
 export type StopRuleScenario =
   | "runaway_search"
@@ -38,7 +44,8 @@ export type StopRuleScenario =
   | "early_not_found"
   | "proper_not_found"
   | "network_retries"
-  | "long_job_clock"
+  | "long_job_limits"
+  | "long_turn_no_clock"
   | "anthropic_final_only"
   | "runaway_few_calls"
   | "checkpoint_then_lookalike"
@@ -56,14 +63,6 @@ export type StopRuleScenario =
 const CHECKPOINT_MARK = "Search checkpoint.";
 const FINAL_ONLY_MARK = "Answer now, without calling any tool.";
 const REFUSAL_MARK = "Not run: this step is for the answer";
-
-function contentText(message: AgentModelMessage): string {
-  return typeof message.content === "string"
-    ? message.content
-    : message.content
-        .map((part) => (part.type === "text" ? part.text : ""))
-        .join("\n");
-}
 
 const toolStep = (calls: AgentToolCall[]): AgentModelStep => ({
   kind: "tool_calls",
@@ -145,6 +144,7 @@ type TurnRecord = {
   rounds: Array<Record<string, unknown>>;
   boundaries: Array<Record<string, unknown>>;
   retries: Array<Record<string, unknown>>;
+  contextBudget: Array<Record<string, unknown>>;
 };
 
 /**
@@ -152,7 +152,7 @@ type TurnRecord = {
  * library tools. `step` scripts each model request from what the model is
  * sent; `adapter` replaces the scripted model with a real adapter.
  */
-async function stopRuleTurn(
+export async function stopRuleTurn(
   panel: { body: HTMLElement; item: Zotero.Item },
   input: {
     question: string;
@@ -170,6 +170,17 @@ async function stopRuleTurn(
     retryBackoffMs?: readonly number[];
     /** Real tools of the plugin's runtime, beside the stubs. */
     realTools?: readonly string[];
+    /** Further scripted tools, registered after the library stubs. */
+    extraTools?: readonly unknown[];
+    /**
+     * Writes a compaction summary; by default a summary call fails, so no
+     * scenario reaches a real provider.
+     */
+    summarize?: ReaderCompletion;
+    /** The chat's input cap, to fill a context in a few turns. */
+    inputTokenCap?: number;
+    /** The /autocompact setting the turn runs with (default: the default). */
+    autoCompact?: AutoCompactThreshold;
   },
 ): Promise<TurnRecord> {
   const { body, item } = panel;
@@ -184,13 +195,26 @@ async function stopRuleTurn(
   );
   registry.register(deps.getAgentRuntime().getToolDefinition("task_update")!);
   for (const tool of stubLibraryTools(item.libraryID)) registry.register(tool);
+  for (const tool of input.extraTools || []) registry.register(tool as never);
   for (const name of input.realTools || [])
     registry.register(deps.getAgentRuntime().getToolDefinition(name)!);
   const prompts: string[] = [];
   const toolChoices: Array<string | undefined> = [];
   let steps = 0;
+  const summarize: ReaderCompletion =
+    input.summarize ||
+    (async () => {
+      throw new Error("No compaction summary is scripted for this scenario.");
+    });
   const runtime = new AgentRuntime({
     registry,
+    autoCompactSetting: () => input.autoCompact ?? { kind: "default" },
+    readerFactories: {
+      turnModel: () => summarize,
+      codexResponses: () => summarize,
+      claudeBridge: () => summarize,
+      antigravity: () => summarize,
+    },
     ...(input.scope ? { resolveTurnScopePapers: async () => input.scope } : {}),
     ...(input.now ? { now: input.now } : {}),
     ...(input.turnLimits ? { turnLimits: input.turnLimits } : {}),
@@ -243,7 +267,11 @@ async function stopRuleTurn(
       ...(input.collection
         ? { selectedCollectionContexts: [input.collection] }
         : {}),
-      advanced: { temperature: 0, outputTokenLimit: { mode: "auto" } },
+      advanced: {
+        temperature: 0,
+        outputTokenLimit: { mode: "auto" },
+        ...(input.inputTokenCap ? { inputTokenCap: input.inputTokenCap } : {}),
+      },
     },
     deps,
   );
@@ -268,6 +296,7 @@ async function stopRuleTurn(
     rounds: provider("agent_round_progress"),
     boundaries: provider("agent_search_boundary"),
     retries: provider("agent_model_retry"),
+    contextBudget: provider("agent_context_budget"),
   };
 }
 
@@ -586,9 +615,9 @@ export async function exerciseAgentStopRules(
         };
       }
       // 7. A long job that keeps settling papers runs past every per-turn
-      // limit, the clock included, and never stops budget_reached; the same
-      // job stops once its papers stop settling.
-      case "long_job_clock": {
+      // limit and never stops budget_reached; the same job stops once its
+      // papers stop settling.
+      case "long_job_limits": {
         const papers = input.papers || [];
         const collection = input.collection!;
         const scope: TaskPaperScopeSet = {
@@ -652,12 +681,13 @@ export async function exerciseAgentStopRules(
           (steady.steps * 10 * 60_000) / 60_000,
         );
         // The same job whose model keeps reading the first paper again: no
-        // paper settles, so the clock reaches 30 minutes.
+        // paper settles, so the 4-call limit stops it.
         const stalled = await stopRuleTurn(panel, {
           question: `Read each paper in ${collection.name} again, one at a time`,
           collection,
           scope,
           now,
+          turnLimits: { modelCalls: 4 },
           step: (_messages, _params, index) => {
             clock += 10 * 60_000;
             if (index === 1) return declare("read-again");
@@ -673,6 +703,22 @@ export async function exerciseAgentStopRules(
           },
         });
         return { steady, steadyElapsedMinutes, stalled };
+      }
+      // A turn that is not a long job has no time limit: twenty minutes per
+      // model request, six requests, and it still ends with its answer.
+      case "long_turn_no_clock": {
+        let clock = Date.now();
+        const turn = await stopRuleTurn(panel, {
+          question: "Draft a long review of the method in my library.",
+          now: () => clock,
+          step: (_messages, _params, index) => {
+            clock += 20 * 60_000;
+            return index <= 5
+              ? searchRound(index)
+              : finalStep("The review, written slowly.");
+          },
+        });
+        return { turn };
       }
       // A runaway of one call a round, and of 1.4 calls a round: the
       // checkpoint, then the answer without tools; never a segment stop.

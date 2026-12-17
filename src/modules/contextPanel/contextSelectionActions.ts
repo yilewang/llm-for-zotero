@@ -1,9 +1,7 @@
 import { t } from "../../utils/i18n";
-import { MAX_SELECTED_PAPER_CONTEXTS } from "./constants";
 import {
   appendSelectedTextContextForItem,
   getSelectedTextContextEntries,
-  setNoteContextExpanded,
   setSelectedTextContextEntries,
   setSelectedTextExpandedIndex,
 } from "./contextResolution";
@@ -34,6 +32,7 @@ import type {
   TagContextRef,
 } from "./types";
 import { resolvePaperContextDisplayMetadata } from "./setupHandlers/controllers/composeContextController";
+import { positiveIntOrZero } from "../../core/values";
 
 export type ContextSelectionStatusLevel = "ready" | "warning" | "error";
 export type ReferenceAttachmentContextKind =
@@ -80,11 +79,6 @@ const changed = (
   statusLevel,
 });
 
-function normalizePositiveItemId(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
-
 function clearPaperOverridesForItem(
   itemId: number,
   paper: PaperContextRef,
@@ -113,12 +107,6 @@ export function upsertPaperContext(
       entry.contextItemId === paper.contextItemId,
   );
   if (duplicate) return unchanged(t("Paper already selected"), "warning");
-  if (selectedPapers.length >= MAX_SELECTED_PAPER_CONTEXTS) {
-    return unchanged(
-      `Paper Context up to ${MAX_SELECTED_PAPER_CONTEXTS}`,
-      "error",
-    );
-  }
   const metadata = resolvePaperContextDisplayMetadata(paper);
   const nextPapers = [
     ...selectedPapers,
@@ -208,7 +196,7 @@ function resolveDefaultContextParentItem(
 ): Zotero.Item | null {
   if (!zoteroItem) return null;
   if (zoteroItem.isRegularItem?.()) return zoteroItem;
-  const parentId = normalizePositiveItemId(
+  const parentId = positiveIntOrZero(
     (zoteroItem as any).parentID || (zoteroItem as any).parentItemID,
   );
   if (!parentId || typeof Zotero === "undefined") return null;
@@ -243,7 +231,7 @@ export async function addZoteroItemsAsDefaultContext(
   const seenParentIds = new Set<number>();
   for (const zoteroItem of zoteroItems) {
     const parent = resolveDefaultContextParentItem(zoteroItem);
-    const parentId = normalizePositiveItemId(parent?.id);
+    const parentId = positiveIntOrZero(parent?.id);
     if (!parent || !parentId || seenParentIds.has(parentId)) continue;
     seenParentIds.add(parentId);
     parentItems.push(parent);
@@ -277,9 +265,9 @@ export function hasUserAddedContextForItem(params: {
   itemId: number;
   textContextKey?: number | null;
 }): boolean {
-  const itemId = normalizePositiveItemId(params.itemId);
+  const itemId = positiveIntOrZero(params.itemId);
   if (!itemId) return false;
-  const textContextKey = normalizePositiveItemId(params.textContextKey);
+  const textContextKey = positiveIntOrZero(params.textContextKey);
   return (
     composeContextStore.papers.list(itemId).length > 0 ||
     composeContextStore.otherRefs.list(itemId).length > 0 ||
@@ -298,9 +286,9 @@ export function clearUserAddedContextForItem(params: {
   itemId: number;
   textContextKey?: number | null;
 }): ContextSelectionActionResult {
-  const itemId = normalizePositiveItemId(params.itemId);
+  const itemId = positiveIntOrZero(params.itemId);
   if (!itemId) return unchanged();
-  const textContextKey = normalizePositiveItemId(params.textContextKey);
+  const textContextKey = positiveIntOrZero(params.textContextKey);
   const hadContext = hasUserAddedContextForItem({ itemId, textContextKey });
   composeContextStore.initializedConversations.mark(itemId);
 
@@ -325,7 +313,6 @@ export function clearUserAddedContextForItem(params: {
   if (textContextKey) {
     setSelectedTextContextEntries(textContextKey, []);
     setSelectedTextExpandedIndex(textContextKey, null);
-    setNoteContextExpanded(textContextKey, null);
     composeContextStore.pinnedKeys.selectedTexts.delete(textContextKey);
   }
   return hadContext ? changed(t("Context cleared"), "ready") : unchanged();

@@ -148,6 +148,37 @@ describe("mapSdkMessageToProviderEvents", () => {
     });
   });
 
+  it("names an image block in tool_result text instead of copying its bytes", () => {
+    const data = "iVBORw0KGgo".repeat(1000);
+    const events = mapSdkMessageToProviderEvents({
+      type: "user",
+      session_id: "session-1",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "call_figure",
+            content: [
+              { type: "text", text: '{"ok":true}' },
+              {
+                type: "image",
+                source: { type: "base64", media_type: "image/png", data },
+              },
+              { type: "image", data, mimeType: "image/jpeg" },
+            ],
+          },
+        ],
+      },
+    });
+    const toolResult = events.find((event) => event.type === "tool_result");
+    expect(toolResult).toMatchObject({
+      payload: {
+        toolUseId: "call_figure",
+        content: '{"ok":true}\n[image: image/png]\n[image: image/jpeg]',
+      },
+    });
+  });
+
   it("maps stream message_delta usage as single-step context usage", () => {
     const events = mapSdkMessageToProviderEvents({
       type: "stream_event",

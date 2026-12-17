@@ -1,6 +1,4 @@
 import type { Message } from "./types";
-import { normalizeAttachmentContentHash } from "../../services/context/normalizers";
-import { extractManagedBlobHash } from "../../services/attachmentStorage";
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 
 // Turns queued for deletion stay in memory and the DB until the undo window
@@ -30,40 +28,6 @@ export const filterMessagesInPendingTurns = <
     ? messages.filter((message) => !isHiddenPendingMessage(message))
     : messages;
 };
-
-export const cloneTurnMessageForUndo = (message: Message): Message => ({
-  ...message,
-  selectedTexts: Array.isArray(message.selectedTexts)
-    ? [...message.selectedTexts]
-    : undefined,
-  selectedTextSources: Array.isArray(message.selectedTextSources)
-    ? [...message.selectedTextSources]
-    : undefined,
-  selectedTextPaperContexts: Array.isArray(message.selectedTextPaperContexts)
-    ? [...message.selectedTextPaperContexts]
-    : undefined,
-  selectedTextNoteContexts: Array.isArray(message.selectedTextNoteContexts)
-    ? [...message.selectedTextNoteContexts]
-    : undefined,
-  screenshotImages: Array.isArray(message.screenshotImages)
-    ? [...message.screenshotImages]
-    : undefined,
-  paperContexts: Array.isArray(message.paperContexts)
-    ? [...message.paperContexts]
-    : undefined,
-  fullTextPaperContexts: Array.isArray(message.fullTextPaperContexts)
-    ? [...message.fullTextPaperContexts]
-    : undefined,
-  citationPaperContexts: Array.isArray(message.citationPaperContexts)
-    ? [...message.citationPaperContexts]
-    : undefined,
-  attachments: Array.isArray(message.attachments)
-    ? message.attachments.map((attachment) => ({ ...attachment }))
-    : undefined,
-  generatedImages: Array.isArray(message.generatedImages)
-    ? message.generatedImages.map((image) => ({ ...image }))
-    : undefined,
-});
 
 export const findTurnPairByTimestamps = (
   history: Message[],
@@ -98,24 +62,4 @@ export const findTurnPairByTimestamps = (
     }
   }
   return null;
-};
-
-export const collectAttachmentHashesFromMessages = (
-  messages: Message[],
-): string[] => {
-  const hashes = new Set<string>();
-  for (const message of messages) {
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments
-      : [];
-    for (const attachment of attachments) {
-      if (!attachment || attachment.category === "image") continue;
-      const contentHash =
-        normalizeAttachmentContentHash(attachment.contentHash) ||
-        extractManagedBlobHash(attachment.storedPath);
-      if (!contentHash) continue;
-      hashes.add(contentHash);
-    }
-  }
-  return Array.from(hashes);
 };

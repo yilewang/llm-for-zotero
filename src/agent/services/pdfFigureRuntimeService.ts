@@ -7,6 +7,7 @@ import {
 } from "../../utils/geckoFs";
 import { getLocalParentPath, joinLocalPath } from "../../utils/localPath";
 import { getRuntimePlatformInfo } from "../../utils/runtimePlatform";
+import { collapseWhitespace } from "../../core/values";
 
 export const PDF_FIGURE_RUNTIME_VERSION = "1";
 
@@ -45,10 +46,6 @@ export type PdfFigureExtractionRuntime = {
 };
 
 let managedInstallTask: Promise<PdfFigureExtractionRuntime> | null = null;
-
-function sanitizeText(value: unknown): string {
-  return `${value ?? ""}`.replace(/\s+/g, " ").trim();
-}
 
 async function ensureDir(path: string): Promise<void> {
   if (!(await ensureDirFromParent(path))) {
@@ -126,14 +123,6 @@ async function readJsonFile<T>(path: string): Promise<T | null> {
   }
 }
 
-function readPreference(key: string): unknown {
-  try {
-    return (globalThis as any).Zotero?.Prefs?.get?.(key, true);
-  } catch {
-    return undefined;
-  }
-}
-
 function getBaseRuntimeDir(): string {
   const zotero = (globalThis as any).Zotero as
     | {
@@ -141,22 +130,22 @@ function getBaseRuntimeDir(): string {
         Profile?: { dir?: string };
       }
     | undefined;
-  const dataDir = sanitizeText(zotero?.DataDirectory?.dir);
+  const dataDir = collapseWhitespace(zotero?.DataDirectory?.dir);
   if (dataDir) return dataDir;
-  const profileDir = sanitizeText(zotero?.Profile?.dir);
+  const profileDir = collapseWhitespace(zotero?.Profile?.dir);
   if (profileDir) return profileDir;
   throw new Error("Cannot resolve Zotero data directory for managed runtime");
 }
 
 function getArchitecture(): "arm64" | "x64" {
-  const abi = sanitizeText(
+  const abi = collapseWhitespace(
     (globalThis as any).Services?.appinfo?.XPCOMABI,
   ).toLowerCase();
   if (abi.includes("aarch64") || abi.includes("arm64")) return "arm64";
   if (abi.includes("x86_64") || abi.includes("x64") || abi.includes("amd64")) {
     return "x64";
   }
-  const processArch = sanitizeText(
+  const processArch = collapseWhitespace(
     (globalThis as { process?: { arch?: string } }).process?.arch,
   ).toLowerCase();
   if (processArch === "arm64" || processArch === "aarch64") return "arm64";
@@ -199,7 +188,7 @@ function isAbsoluteLocalPath(path: string): boolean {
 }
 
 function resolveRuntimePath(rootDir: string, value: unknown): string {
-  const path = sanitizeText(value);
+  const path = collapseWhitespace(value);
   if (!path) return "";
   return isAbsoluteLocalPath(path) ? path : joinLocalPath(rootDir, path);
 }
@@ -264,6 +253,14 @@ async function resolveInstalledManagedRuntime(
   return validateManagedRuntime({ rootDir, platformKey, manifest });
 }
 
+function readPreference(key: string): unknown {
+  try {
+    return (globalThis as any).Zotero?.Prefs?.get?.(key, true);
+  } catch {
+    return undefined;
+  }
+}
+
 function readPopplerPreference(): string {
   const preferenceKeys = [
     "extensions.zotero.llmforzotero.pdftoppmPath",
@@ -271,12 +268,16 @@ function readPopplerPreference(): string {
     "llmforzotero.pdftoppmPath",
   ];
   for (const key of preferenceKeys) {
-    const value = sanitizeText(readPreference(key));
+    const value = collapseWhitespace(readPreference(key));
     if (value) return value;
   }
   return "";
 }
 
+/**
+ * A pdftoppm on this computer (a preference, or a usual install place):
+ * used to cut a figure's recorded region from a PDF (cropPdfFigureRegion).
+ */
 export async function resolveSystemPdfFigurePdftoppmPath(): Promise<
   string | null
 > {
@@ -291,25 +292,26 @@ export async function resolveSystemPdfFigurePdftoppmPath(): Promise<
   return null;
 }
 
-export async function resolveSystemPdfFigurePdftohtmlPath(): Promise<
+/**
+ * The pdftoppm that cuts a recorded figure region again: the one in the
+ * plugin's PDF tools, which figure extraction installs and uses (installed
+ * here when missing), else a configured or system one.
+ */
+export async function resolvePdfFigureRegionPdftoppmPath(): Promise<
   string | null
 > {
-  const preferencePath = readPopplerPreference();
-  const preferenceSibling = preferencePath
-    ? preferencePath.replace(/pdftoppm(?:\.exe)?$/i, (match) =>
-        match.toLowerCase().endsWith(".exe") ? "pdftohtml.exe" : "pdftohtml",
-      )
-    : "";
-  const candidates = [
-    ...(preferenceSibling ? [preferenceSibling] : []),
-    ...PDFTOPPM_CANDIDATE_PATHS.map((path) =>
-      path.replace(/pdftoppm$/, "pdftohtml"),
-    ),
-  ];
-  for (const candidate of candidates) {
-    if (await pathExists(candidate)) return candidate;
+  const platformKey = getPdfFigureRuntimePlatformKey();
+  try {
+    const runtime = await resolveManagedPdfFigureExtractionRuntime(platformKey);
+    const command = joinLocalPath(
+      runtime.popplerBinDir,
+      popplerExecutableNames(platformKey)[0],
+    );
+    if (await pathExists(command)) return command;
+  } catch {
+    // The PDF tools could not be installed: a system copy may still work.
   }
-  return null;
+  return resolveSystemPdfFigurePdftoppmPath();
 }
 
 export function buildDefaultPdfFigureRuntimePackageUrl(
@@ -437,16 +439,16 @@ async function markRuntimeExecutables(params: {
   platformKey: PdfFigureRuntimePlatformKey;
 }): Promise<void> {
   const executablePaths = Array.isArray(params.manifest.executablePaths)
-    ? params.manifest.executablePaths.map((entry) => sanitizeText(entry))
+    ? params.manifest.executablePaths.map((entry) => collapseWhitespace(entry))
     : [];
   const popplerBinDir = resolveRuntimePath(
     params.rootDir,
     params.manifest.popplerBinDir,
   );
   const defaults = [
-    sanitizeText(params.manifest.pythonPath),
+    collapseWhitespace(params.manifest.pythonPath),
     ...popplerExecutableNames(params.platformKey).map((entry) =>
-      joinLocalPath(sanitizeText(params.manifest.popplerBinDir), entry),
+      joinLocalPath(collapseWhitespace(params.manifest.popplerBinDir), entry),
     ),
   ];
   for (const executablePath of [...defaults, ...executablePaths]) {

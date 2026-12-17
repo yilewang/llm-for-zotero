@@ -24,6 +24,9 @@ import {
 } from "../test/helpers/sectionPickerFixtures";
 import { ZoteroGateway } from "../src/agent/services/zoteroGateway";
 import { PdfService } from "../src/agent/services/pdfService";
+import { PdfPageService } from "../src/agent/services/pdfPageService";
+import { RetrievalService } from "../src/agent/services/retrievalService";
+import { createPaperReadTool } from "../src/agent/tools/read/paperRead";
 import { createZoteroPaperDigestSources } from "../src/agent/digests/digestJobHost";
 import { clearSectionPickCache } from "../src/agent/digests/sectionPicker";
 import {
@@ -237,5 +240,62 @@ describe("workflow: a section-scoped digest picks the named part in any language
     assert.include(digestText, EN_RESULTS);
     assert.notInclude(digestText, ZH_METHODS);
     assert.notInclude(digestText, EN_METHODS);
+  });
+
+  it("paper_read reads the section a single-paper chat names from the paper's MinerU text", async function () {
+    clearSectionPickCache();
+    const reader = fakeReader((prompt) => ({
+      parts: [{ name: "Methods", sections: [idOf(prompt, "## Methods")] }],
+    }));
+    const pdfService = new PdfService();
+    const zoteroGateway = new ZoteroGateway();
+    const readTool = createPaperReadTool(
+      pdfService,
+      new RetrievalService(pdfService),
+      new PdfPageService(pdfService, zoteroGateway),
+      zoteroGateway,
+      undefined,
+      undefined,
+      { readerFactories: reader.factories },
+    );
+    const target = {
+      itemId: english.parentItemId,
+      contextItemId: english.pdfAttachmentId,
+    };
+    const validated = readTool.validate!({
+      mode: "targeted",
+      sections: ["Methods"],
+      target,
+    });
+    assert.isTrue(validated.ok, JSON.stringify(validated));
+    if (!validated.ok) throw new Error("invalid input");
+    // A paper chat on the English paper: the turn's only paper.
+    const request = resolvedAgentRequest({
+      conversationKey: 0,
+      mode: "agent",
+      userText: "Read this paper's methods section.",
+      libraryID,
+      model: "gpt-workflow",
+      selectedPaperContexts: [
+        {
+          ...target,
+          title: Zotero.Items.get(english.parentItemId).getField("title"),
+        },
+      ],
+    });
+    assert.lengthOf(request.turnPaperScope.papers, 1);
+    const result = (await readTool.execute(validated.value, {
+      request,
+      item: null,
+      currentAnswerText: "",
+      modelName: "workflow",
+    } as unknown as AgentToolContext)) as any;
+
+    const paper = result.papers[0];
+    assert.equal(paper.status, "complete", JSON.stringify(paper));
+    const text = paper.passages.map((passage: any) => passage.text).join("\n");
+    assert.include(text, EN_METHODS);
+    assert.notInclude(text, EN_RESULTS);
+    assert.lengthOf(reader.pickPrompts, 1);
   });
 });

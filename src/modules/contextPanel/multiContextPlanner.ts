@@ -4,17 +4,10 @@ import type {
   ChatParams,
   ReasoningConfig,
 } from "../../utils/llmClient";
-import {
-  estimateAvailableContextBudget,
-  callEmbeddings,
-  getResolvedEmbeddingConfig,
-  resolveSemanticSearchState,
-} from "../../utils/llmClient";
+import { estimateAvailableContextBudget } from "../../utils/llmClient";
 import { estimateTextTokens } from "../../utils/modelInputCap";
-import {
-  COLLECTION_RETRIEVAL_MAX_PAPERS,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
-} from "./constants";
+import { yieldWhenBusy } from "../../utils/mainThreadTurns";
+import { COLLECTION_RETRIEVAL_MAX_PAPERS } from "./constants";
 import {
   COLLECTION_RETRIEVAL_MIN_SCORE_FALLBACK_PAPERS,
   PAPER_FOLLOWUP_RETRIEVAL_MAX_CHUNKS,
@@ -35,15 +28,12 @@ import {
   buildFullPaperContext,
   buildTruncatedFullPaperContext,
   buildPaperKey,
-  preGenerateEmbeddings,
   ensurePDFTextCached,
   ensureNoteTextCached,
   buildEvidencePack,
+  candidateHasBodyEvidence,
 } from "../../services/paperContent/pdfContext";
-import {
-  isPdfContextAttachment,
-  isSupportedContextAttachment,
-} from "../../services/paperContent/contextAttachmentSupport";
+import { isSupportedContextAttachment } from "../../services/paperContent/contextAttachmentSupport";
 import { mergeQuoteCitations } from "../../services/quotes/quoteCitations";
 import { paperTextStore } from "../../services/paperContent/paperTextStore";
 import { sanitizeText } from "../../utils/textSanitization";
@@ -67,9 +57,8 @@ import {
 } from "../../shared/libraryChatReadStrategy";
 import {
   compareEvidenceCandidatesForSections,
-  isBodyEvidenceSection,
+  wantedSectionKinds,
 } from "../../shared/libraryChatEvidencePolicy";
-import { createSectionIntent } from "../../services/retrieval/sectionIntent";
 import {
   readDocumentsExhaustively,
   type ExhaustiveBatchAnalyzer,
@@ -81,21 +70,6 @@ import { renderSelectedTextPageFallbackContext } from "../../services/context/se
 import { createZoteroMetadataResolver } from "../../services/zoteroMetadata/resolver";
 import { libraryIndexService } from "../../services/libraryIndexService";
 import { resolvePaperScope } from "../../services/libraryIndex/paperScope";
-
-/**
- * Which part of papers a plain-chat question asks about, in any language:
- * its English cue words, else its retrieval embedding compared with section
- * examples, which are embedded once per embedding model.
- */
-const sectionIntent = createSectionIntent((texts) => callEmbeddings(texts));
-
-function embeddingModelKey(): string {
-  try {
-    return getResolvedEmbeddingConfig().cacheKey;
-  } catch {
-    return "";
-  }
-}
 
 // ── Cross-turn retrieval cache ──────────────────────────────────────────────
 // Caches chunk candidates returned by buildPaperRetrievalCandidates so that
@@ -138,8 +112,7 @@ function setCachedRetrievalCandidates(
 /**
  * Evict retrieval candidates for a specific context item (PDF attachment
  * or note), or all entries if no contextItemId is given.
- * Called when chunks change (MinerU refresh) or when the embedding
- * provider changes (scores become stale).
+ * Called when chunks change (MinerU refresh).
  *
  * Paper keys are formatted as "${parentItemId}:${contextItemId}", so we
  * match on ":${contextItemId}::" to find the right entries.
@@ -157,7 +130,7 @@ export function clearRetrievalCandidateCache(contextItemId?: number): void {
 
 /**
  * Builds a richer retrieval query by appending a short excerpt of the most
- * recent assistant response.  This helps semantic search find chunks that are
+ * recent assistant response.  This helps retrieval find chunks that are
  * relevant to the evolving discussion rather than just the literal question.
  */
 function buildEnrichedRetrievalQuery(
@@ -191,6 +164,7 @@ import type {
   PaperContextCandidate,
   PdfContext,
 } from "../../services/paperContent/types";
+import { getFirstPdfChildAttachment } from "./contextResolution";
 
 type PlannerPaperEntry = {
   order: number;
@@ -203,20 +177,6 @@ type PlannerPaperEntry = {
 };
 
 type ConversationMode = "paper" | "open";
-
-function getFirstPdfChildAttachment(
-  item: Zotero.Item | null | undefined,
-): Zotero.Item | null {
-  if (!item || item.isAttachment()) return null;
-  const attachments = item.getAttachments();
-  for (const attachmentId of attachments) {
-    const attachment = Zotero.Items.get(attachmentId);
-    if (isPdfContextAttachment(attachment)) {
-      return attachment;
-    }
-  }
-  return null;
-}
 
 function resolveContextItem(ref: PaperContextRef): Zotero.Item | null {
   const direct = Zotero.Items.get(ref.contextItemId);
@@ -235,12 +195,6 @@ function resolveContextItem(ref: PaperContextRef): Zotero.Item | null {
 
 function normalizePaperContextEntries(value: unknown): PaperContextRef[] {
   return normalizePaperContextRefs(value, { sanitizeText });
-}
-
-function limitFullTextPaperContexts(
-  paperContexts: PaperContextRef[],
-): PaperContextRef[] {
-  return paperContexts.slice(0, MAX_FULL_TEXT_PAPER_CONTEXTS);
 }
 
 function buildPaperRefFromContextItem(
@@ -809,10 +763,6 @@ export function buildLockedChunkIndexesByContextItem(
   return lockedChunkIndexesByContextItem;
 }
 
-function isBodyEvidenceCandidate(candidate: PaperContextCandidate): boolean {
-  return isBodyEvidenceSection(candidate.sectionLabel, candidate.chunkKind);
-}
-
 function buildRetrievedAssemblyReadStrategy(params: {
   papers: PlannerPaperEntry[];
   question: string;
@@ -833,7 +783,7 @@ function buildRetrievedAssemblyReadStrategy(params: {
   );
   const bodyPaperKeys = new Set(
     selectedCandidates
-      .filter(isBodyEvidenceCandidate)
+      .filter(candidateHasBodyEvidence)
       .map((candidate) => candidate.paperKey),
   );
   const candidatePaperKeys = new Set(
@@ -925,15 +875,16 @@ function citationPaperContextsForKeys(
   );
 }
 
-export function assembleFullMultiPaperContext(params: {
+export async function assembleFullMultiPaperContext(params: {
   papers: PlannerPaperEntry[];
-}): {
+}): Promise<{
   contextText: string;
   estimatedTokens: number;
-} {
+}> {
   const blocks: string[] = [];
   const metadataResolver = createZoteroMetadataResolver();
   for (const [index, paper] of params.papers.entries()) {
+    await yieldWhenBusy();
     const block = buildFullPaperContext(
       paper.paperContext,
       paper.pdfContext,
@@ -965,15 +916,15 @@ function buildFullPaperContextWrapper(blocks: string[]): string {
   return `Full Paper Contexts:\n\n${blocks.join("\n\n---\n\n")}`;
 }
 
-function assembleBestEffortFullMultiPaperContext(params: {
+async function assembleBestEffortFullMultiPaperContext(params: {
   papers: PlannerPaperEntry[];
   contextBudgetTokens: number;
-}): {
+}): Promise<{
   contextText: string;
   estimatedTokens: number;
   selectedPaperCount: number;
   includedPaperKeys: Set<string>;
-} {
+}> {
   const blocks: string[] = [];
   const includedPaperKeys = new Set<string>();
   const metadataResolver = createZoteroMetadataResolver();
@@ -987,7 +938,15 @@ function assembleBestEffortFullMultiPaperContext(params: {
     };
   }
 
+  // The running total counts each block once, so the cost grows with the
+  // papers' text, not with papers × included text. Summing per-part
+  // estimates can only round up, so the total never undercounts.
+  const wrapperTokens = estimateTextTokens("Full Paper Contexts:\n\n");
+  const separatorTokens = estimateTextTokens("\n\n---\n\n");
+  let usedTokens = 0;
   for (const [index, paper] of params.papers.entries()) {
+    await yieldWhenBusy();
+    const joinTokens = blocks.length ? separatorTokens : wrapperTokens;
     const fullBlock = formatFullPaperBlock({
       paper,
       index,
@@ -997,29 +956,17 @@ function assembleBestEffortFullMultiPaperContext(params: {
         metadataResolver,
       ),
     });
-    const fullCombined = buildFullPaperContextWrapper([...blocks, fullBlock]);
-    const fullCombinedTokens = estimateTextTokens(fullCombined);
-    if (fullCombinedTokens <= budget) {
+    const fullBlockTokens = estimateTextTokens(fullBlock);
+    if (usedTokens + joinTokens + fullBlockTokens <= budget) {
       blocks.push(fullBlock);
       includedPaperKeys.add(paper.paperKey);
+      usedTokens += joinTokens + fullBlockTokens;
       continue;
     }
 
-    const currentCombined = buildFullPaperContextWrapper(blocks);
-    const currentTokens = estimateTextTokens(currentCombined);
-    const separatorTokens = estimateTextTokens(
-      blocks.length ? "\n\n---\n\n" : "",
-    );
     const paperHeadingTokens = estimateTextTokens(`Paper ${index + 1}\n`);
-    const wrapperTokens = blocks.length
-      ? 0
-      : estimateTextTokens("Full Paper Contexts:\n\n");
     const remainingForPaper =
-      budget -
-      currentTokens -
-      separatorTokens -
-      paperHeadingTokens -
-      wrapperTokens;
+      budget - usedTokens - joinTokens - paperHeadingTokens;
     if (remainingForPaper <= 0) {
       continue;
     }
@@ -1034,15 +981,13 @@ function assembleBestEffortFullMultiPaperContext(params: {
       index,
       text: truncated.text,
     });
-    const truncatedCombined = buildFullPaperContextWrapper([
-      ...blocks,
-      truncatedBlock,
-    ]);
-    if (estimateTextTokens(truncatedCombined) > budget) {
+    const truncatedBlockTokens = estimateTextTokens(truncatedBlock);
+    if (usedTokens + joinTokens + truncatedBlockTokens > budget) {
       continue;
     }
     blocks.push(truncatedBlock);
     includedPaperKeys.add(paper.paperKey);
+    usedTokens += joinTokens + truncatedBlockTokens;
   }
 
   const contextText = buildFullPaperContextWrapper(blocks);
@@ -1098,20 +1043,6 @@ export async function assembleRetrievedMultiPaperContext(params: {
     };
   }
 
-  // Pre-compute query embedding once so we don't make N identical API calls
-  // for N papers in the loop below. It is computed even when every paper hits
-  // the retrieval cache: the section-intent ranking below also uses it.
-  let precomputedQueryEmbedding: number[] | undefined;
-  if (queryPlan.semanticQuery.trim() && resolveSemanticSearchState().enabled) {
-    try {
-      precomputedQueryEmbedding = (
-        await callEmbeddings([queryPlan.semanticQuery])
-      )[0];
-    } catch {
-      // Embedding unavailable — fall back to BM25-only scoring per paper.
-    }
-  }
-
   const lockedChunkIndexesFor = (paper: PlannerPaperEntry): number[] =>
     options?.lockedChunkIndexesByContextItem?.get(
       paper.paperContext.contextItemId,
@@ -1129,12 +1060,10 @@ export async function assembleRetrievedMultiPaperContext(params: {
       get: getCachedRetrievalCandidates,
       set: setCachedRetrievalCandidates,
     },
-    resolveQueryEmbedding: async () => precomputedQueryEmbedding,
-    builderArguments: (paper, embedding) => ({
+    builderArguments: (paper) => ({
       options: {
         topK: RETRIEVAL_TOP_K_PER_PAPER,
         mode: "evidence",
-        precomputedQueryEmbedding: embedding,
         queryPlan,
         preferredChunkIndexes: lockedChunkIndexesFor(paper),
       },
@@ -1182,10 +1111,12 @@ export async function assembleRetrievedMultiPaperContext(params: {
     list.push(candidate);
     candidatesByPaper.set(candidate.paperKey, list);
   }
-  const wantedSections = await sectionIntent.wantedSections({
+  // The planner names the section for a question in any language; English
+  // cue words cover a plan made without the planner.
+  const wantedSections = wantedSectionKinds({
     question,
-    questionEmbedding: precomputedQueryEmbedding,
-    modelKey: precomputedQueryEmbedding ? embeddingModelKey() : "",
+    queryVariants: queryPlan.variants,
+    sections: queryPlan.sections,
   });
   for (const list of candidatesByPaper.values()) {
     list.sort(
@@ -1284,20 +1215,20 @@ export async function assembleRetrievedMultiPaperContext(params: {
   if (shouldRepairBodyEvidence) {
     for (const paper of papers) {
       const list = candidatesByPaper.get(paper.paperKey) || [];
-      if (!list.some(isBodyEvidenceCandidate)) continue;
+      if (!list.some(candidateHasBodyEvidence)) continue;
       const selectedForPaper = Array.from(selected.values()).filter(
         (candidate) => candidate.paperKey === paper.paperKey,
       );
-      if (selectedForPaper.some(isBodyEvidenceCandidate)) continue;
+      if (selectedForPaper.some(candidateHasBodyEvidence)) continue;
       const bodyCandidate = list.find(
         (candidate) =>
-          isBodyEvidenceCandidate(candidate) &&
+          candidateHasBodyEvidence(candidate) &&
           !selected.has(candidateKey(candidate)) &&
           !shouldSkipCandidate(candidate),
       );
       if (!bodyCandidate) continue;
       const replaceable = [...selectedForPaper]
-        .filter((candidate) => !isBodyEvidenceCandidate(candidate))
+        .filter((candidate) => !candidateHasBodyEvidence(candidate))
         .sort((a, b) => b.estimatedTokens - a.estimatedTokens)[0];
       if (replaceable) {
         const tokenDelta =
@@ -1316,13 +1247,18 @@ export async function assembleRetrievedMultiPaperContext(params: {
     }
   }
 
+  // Only the MMR pool and the selected chunks are ever compared, so each
+  // chunk is tokenized the first time it is compared, not every candidate.
   const diversityTokens = new Map<string, Set<string>>();
-  for (const candidate of allCandidates) {
-    diversityTokens.set(
-      candidateKey(candidate),
-      tokenizeForDiversity(candidate.chunkText),
-    );
-  }
+  const diversityTokensFor = (candidate: PaperContextCandidate) => {
+    const key = candidateKey(candidate);
+    let tokens = diversityTokens.get(key);
+    if (!tokens) {
+      tokens = tokenizeForDiversity(candidate.chunkText);
+      diversityTokens.set(key, tokens);
+    }
+    return tokens;
+  };
 
   // Cap the candidate pool to prevent O(N²) complexity in the MMR loop.
   // Beyond 80 candidates the marginal relevance gain is negligible, and
@@ -1352,11 +1288,9 @@ export async function assembleRetrievedMultiPaperContext(params: {
 
       const relevance = relevanceByCandidate.get(key) || 0;
       let maxSimilarity = 0;
-      const currentTokens = diversityTokens.get(key) || new Set<string>();
+      const currentTokens = diversityTokensFor(candidate);
       for (const selectedCandidate of selected.values()) {
-        const selectedTokens =
-          diversityTokens.get(candidateKey(selectedCandidate)) ||
-          new Set<string>();
+        const selectedTokens = diversityTokensFor(selectedCandidate);
         const similarity = jaccardSimilarity(currentTokens, selectedTokens);
         if (similarity > maxSimilarity) {
           maxSimilarity = similarity;
@@ -1455,8 +1389,8 @@ async function resolvePlannerPaperEntries(params: {
   historyPaperContexts: PaperContextRef[] | undefined;
 }): Promise<PlannerPaperEntry[]> {
   const selected = normalizePaperContextEntries(params.paperContexts || []);
-  const explicitFullText = limitFullTextPaperContexts(
-    normalizePaperContextEntries(params.fullTextPaperContexts || []),
+  const explicitFullText = normalizePaperContextEntries(
+    params.fullTextPaperContexts || [],
   );
   const historyPool = normalizePaperContextEntries(
     params.historyPaperContexts || [],
@@ -1570,8 +1504,8 @@ export async function resolveMultiContextPlan(params: {
   resolvedSelectedTextAnchors?: ResolvedSelectedTextAnchor[];
   exhaustiveBatchAnalyzer?: ExhaustiveBatchAnalyzer;
 }): Promise<MultiContextPlan> {
-  const fullTextPaperContexts = limitFullTextPaperContexts(
-    normalizePaperContextEntries(params.fullTextPaperContexts || []),
+  const fullTextPaperContexts = normalizePaperContextEntries(
+    params.fullTextPaperContexts || [],
   );
   const papers = await resolvePlannerPaperEntries({
     conversationMode: params.conversationMode,
@@ -1720,10 +1654,13 @@ export async function resolveMultiContextPlan(params: {
         .map((entry) => entry.paperContext.contextItemId)
         .filter((id): id is number => Number.isFinite(id) && id > 0),
     );
-  const finalizePlan = (
+  // Each step below passes over the whole prompt, which reaches megabytes
+  // with many papers in a large window: Zotero gets a turn between them.
+  const finalizePlan = async (
     plan: MultiContextPlan,
     omitPageFallbackContextItemIds?: ReadonlySet<number>,
-  ): MultiContextPlan => {
+  ): Promise<MultiContextPlan> => {
+    await yieldWhenBusy();
     const resolvedPageFallbackContext = renderSelectedTextPageFallbackContext({
       anchors: params.resolvedSelectedTextAnchors || [],
       omitContextItemIds: omitPageFallbackContextItemIds,
@@ -1732,10 +1669,13 @@ export async function resolveMultiContextPlan(params: {
       resolvedPageFallbackContext,
       plan.contextText,
     ]);
+    await yieldWhenBusy();
+    const usedContextTokens = estimateTextTokens(contextText);
+    await yieldWhenBusy();
     return {
       ...plan,
       contextText,
-      usedContextTokens: estimateTextTokens(contextText),
+      usedContextTokens,
       assistantInstruction:
         [plan.assistantInstruction, figureInputs.assistantInstruction]
           .filter(Boolean)
@@ -1804,6 +1744,104 @@ export async function resolveMultiContextPlan(params: {
     };
   };
 
+  /**
+   * Full text for as many preferred papers as the budget holds, in order,
+   * then retrieval over the papers that did not fit and the other papers.
+   * Null when not even part of one preferred paper fits.
+   */
+  const planPartialFullText = async (input: {
+    preferredPapers: PlannerPaperEntry[];
+    otherPapers: PlannerPaperEntry[];
+    question: string;
+    queryPlan: RetrievalQueryPlan;
+    strategy: MultiContextPlan["strategy"];
+  }): Promise<MultiContextPlan | null> => {
+    const partialFull = await assembleBestEffortFullMultiPaperContext({
+      papers: input.preferredPapers,
+      contextBudgetTokens: adjustedContextBudget.contextBudgetTokens,
+    });
+    if (!partialFull.selectedPaperCount) return null;
+    const remainingTokens = Math.max(
+      0,
+      adjustedContextBudget.contextBudgetTokens - partialFull.estimatedTokens,
+    );
+    const hasOverflowPreferredPapers = input.preferredPapers.some(
+      (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
+    );
+    const retrievalCompanionPapers = [
+      ...input.preferredPapers.filter(
+        (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
+      ),
+      ...input.otherPapers.filter(
+        (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
+      ),
+      ...collectionPapers.filter(
+        (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
+      ),
+    ];
+    let extraRetrieved: RetrievedAssembly | null = null;
+    if (
+      retrievalCompanionPapers.length &&
+      (hasOverflowPreferredPapers
+        ? remainingTokens > 0
+        : remainingTokens >= 1024)
+    ) {
+      extraRetrieved = await assembleRetrievedMultiPaperContext({
+        papers: retrievalCompanionPapers,
+        question: input.question,
+        queryPlan: input.queryPlan,
+        contextBudgetTokens: remainingTokens,
+        minChunksByPaper: buildMinChunkMapForRetrievedPapers(
+          retrievalCompanionPapers.filter(
+            (paper) =>
+              !collectionPapers.some(
+                (entry) => entry.paperKey === paper.paperKey,
+              ),
+          ),
+        ),
+        options: withLockedRetrievalOptions(),
+      });
+    }
+    await yieldWhenBusy();
+    const combinedContext = prependCollectionScope(
+      appendContextBlocks([
+        partialFull.contextText,
+        extraRetrieved?.selectedChunkCount ? extraRetrieved.contextText : "",
+      ]),
+    );
+    await yieldWhenBusy();
+    const usedContextTokens = estimateTextTokens(combinedContext);
+    const selectedPaperCount =
+      partialFull.selectedPaperCount +
+      (extraRetrieved?.selectedChunkCount
+        ? extraRetrieved.selectedPaperCount
+        : 0);
+    const fullContextPapers = input.preferredPapers.filter((paper) =>
+      partialFull.includedPaperKeys.has(paper.paperKey),
+    );
+    return finalizePlan(
+      {
+        mode: "full",
+        strategy: input.strategy,
+        contextText: combinedContext,
+        contextBudget: adjustedContextBudget,
+        usedContextTokens,
+        selectedPaperCount,
+        selectedChunkCount: extraRetrieved?.selectedChunkCount || 0,
+        citationPaperContexts: mergePlannerCitationPaperContexts(
+          citationPaperContextsForKeys(
+            input.preferredPapers,
+            partialFull.includedPaperKeys,
+          ),
+          extraRetrieved?.citationPaperContexts,
+        ),
+        quoteCitations: extraRetrieved?.quoteCitations || [],
+        ...retrievedDiagnostics(extraRetrieved),
+      },
+      contextItemIdsForPapers(fullContextPapers),
+    );
+  };
+
   if (!papers.length && !collectionPapers.length) {
     const contextText = prependCollectionScope("");
     return finalizePlan({
@@ -1865,7 +1903,7 @@ export async function resolveMultiContextPlan(params: {
     if (!targetPapers.length) {
       throw new Error("The requested full-read paper is not available.");
     }
-    const full = assembleFullMultiPaperContext({ papers: targetPapers });
+    const full = await assembleFullMultiPaperContext({ papers: targetPapers });
     const directFullReceipt = buildDirectFullReadReceipt(targetPapers);
     const directFullTokenEstimate =
       full.estimatedTokens + estimateTextTokens(directFullReceipt.text) + 128;
@@ -1957,72 +1995,93 @@ export async function resolveMultiContextPlan(params: {
     if (activePaper.pinKind !== "none") {
       // Active paper + any other pinned papers in full text.
       const pinnedPapers = [activePaper, ...otherPinned];
-      const full = assembleFullMultiPaperContext({ papers: pinnedPapers });
-
-      // Pre-generate embeddings in the background so they are cached for
-      // future retrieval queries (e.g. multi-paper or long conversations).
-      for (const paper of pinnedPapers) {
-        preGenerateEmbeddings(
-          paper.pdfContext,
-          paper.paperContext.contextItemId,
+      const full = await assembleFullMultiPaperContext({
+        papers: pinnedPapers,
+      });
+      if (
+        selectContextAssemblyMode({
+          fullContextText: full.contextText,
+          fullContextTokens: full.estimatedTokens,
+          contextBudgetTokens: adjustedContextBudget.contextBudgetTokens,
+        }) !== "full"
+      ) {
+        // More pinned text than the window holds: the active paper first,
+        // then as many pinned papers as fit, and retrieval for the rest.
+        const enrichedQuestion = buildEnrichedRetrievalQuery(
+          params.question,
+          params.history,
         );
-      }
-
-      // Include remaining @-referenced (unpinned) papers via retrieval if
-      // there is token budget left.
-      let extraRetrieved: RetrievedAssembly | null = null;
-      const extraRetrievalPapers = [...otherUnpinned, ...collectionPapers];
-      if (extraRetrievalPapers.length) {
-        const remainingTokens = Math.max(
-          0,
-          adjustedContextBudget.contextBudgetTokens - full.estimatedTokens,
-        );
-        if (remainingTokens > 0) {
-          const enrichedQuestion = buildEnrichedRetrievalQuery(
-            params.question,
-            params.history,
-          );
-          extraRetrieved = await assembleRetrievedMultiPaperContext({
-            papers: extraRetrievalPapers,
-            question: enrichedQuestion,
-            queryPlan: queryPlanForQuestion(enrichedQuestion),
-            contextBudgetTokens: remainingTokens,
-            minChunksByPaper: buildMinChunkMapForRetrievedPapers(otherUnpinned),
-            options: withLockedRetrievalOptions(),
-          });
-        }
-      }
-
-      const combinedContext = prependCollectionScope(
-        appendContextBlocks([
-          full.contextText,
-          extraRetrieved?.selectedChunkCount ? extraRetrieved.contextText : "",
-        ]),
-      );
-      const usedContextTokens = estimateTextTokens(combinedContext);
-      return finalizePlan(
-        {
-          mode: "full",
+        const partialPlan = await planPartialFullText({
+          preferredPapers: pinnedPapers,
+          otherPapers: otherUnpinned,
+          question: enrichedQuestion,
+          queryPlan: queryPlanForQuestion(enrichedQuestion),
           strategy: firstPaperTurn ? "paper-first-full" : "paper-manual-full",
-          contextText: combinedContext,
-          contextBudget: adjustedContextBudget,
-          usedContextTokens,
-          selectedPaperCount:
-            (full.contextText ? pinnedPapers.length : 0) +
-            (extraRetrieved?.selectedPaperCount || 0),
-          selectedChunkCount: extraRetrieved?.selectedChunkCount || 0,
-          citationPaperContexts: mergePlannerCitationPaperContexts(
-            full.contextText ? pinnedPapers : [],
-            extraRetrieved?.citationPaperContexts,
-          ),
-          quoteCitations: extraRetrieved?.quoteCitations || [],
-          ...retrievedDiagnostics(extraRetrieved),
-        },
-        contextItemIdsForPapers(pinnedPapers),
-      );
+        });
+        if (partialPlan) return partialPlan;
+      } else {
+        // Include remaining @-referenced (unpinned) papers via retrieval if
+        // there is token budget left.
+        let extraRetrieved: RetrievedAssembly | null = null;
+        const extraRetrievalPapers = [...otherUnpinned, ...collectionPapers];
+        if (extraRetrievalPapers.length) {
+          const remainingTokens = Math.max(
+            0,
+            adjustedContextBudget.contextBudgetTokens - full.estimatedTokens,
+          );
+          if (remainingTokens > 0) {
+            const enrichedQuestion = buildEnrichedRetrievalQuery(
+              params.question,
+              params.history,
+            );
+            extraRetrieved = await assembleRetrievedMultiPaperContext({
+              papers: extraRetrievalPapers,
+              question: enrichedQuestion,
+              queryPlan: queryPlanForQuestion(enrichedQuestion),
+              contextBudgetTokens: remainingTokens,
+              minChunksByPaper:
+                buildMinChunkMapForRetrievedPapers(otherUnpinned),
+              options: withLockedRetrievalOptions(),
+            });
+          }
+        }
+
+        await yieldWhenBusy();
+
+        const combinedContext = prependCollectionScope(
+          appendContextBlocks([
+            full.contextText,
+            extraRetrieved?.selectedChunkCount
+              ? extraRetrieved.contextText
+              : "",
+          ]),
+        );
+        await yieldWhenBusy();
+        const usedContextTokens = estimateTextTokens(combinedContext);
+        return finalizePlan(
+          {
+            mode: "full",
+            strategy: firstPaperTurn ? "paper-first-full" : "paper-manual-full",
+            contextText: combinedContext,
+            contextBudget: adjustedContextBudget,
+            usedContextTokens,
+            selectedPaperCount:
+              (full.contextText ? pinnedPapers.length : 0) +
+              (extraRetrieved?.selectedPaperCount || 0),
+            selectedChunkCount: extraRetrieved?.selectedChunkCount || 0,
+            citationPaperContexts: mergePlannerCitationPaperContexts(
+              full.contextText ? pinnedPapers : [],
+              extraRetrieved?.citationPaperContexts,
+            ),
+            quoteCitations: extraRetrieved?.quoteCitations || [],
+            ...retrievedDiagnostics(extraRetrieved),
+          },
+          contextItemIdsForPapers(pinnedPapers),
+        );
+      }
     }
 
-    const cachePreferredFull = assembleFullMultiPaperContext({
+    const cachePreferredFull = await assembleFullMultiPaperContext({
       papers: [activePaper, ...otherPinned],
     });
     if (
@@ -2040,12 +2099,6 @@ export async function resolveMultiContextPlan(params: {
         candidateContextText: cachePreferredFull.contextText,
       })
     ) {
-      for (const paper of [activePaper, ...otherPinned]) {
-        preGenerateEmbeddings(
-          paper.pdfContext,
-          paper.paperContext.contextItemId,
-        );
-      }
       let extraRetrieved: RetrievedAssembly | null = null;
       const extraRetrievalPapers = [...otherUnpinned, ...collectionPapers];
       const remainingTokens = Math.max(
@@ -2067,6 +2120,7 @@ export async function resolveMultiContextPlan(params: {
           options: withLockedRetrievalOptions(),
         });
       }
+      await yieldWhenBusy();
       const combinedContext = prependCollectionScope(
         appendContextBlocks([
           cachePreferredFull.contextText,
@@ -2098,8 +2152,8 @@ export async function resolveMultiContextPlan(params: {
       );
     }
 
-    // Enrich the retrieval query with the last assistant response so semantic
-    // search finds chunks relevant to the evolving conversation.
+    // Enrich the retrieval query with the last assistant response so
+    // retrieval finds chunks relevant to the evolving conversation.
     const enrichedQuestion = buildEnrichedRetrievalQuery(
       params.question,
       params.history,
@@ -2151,12 +2205,9 @@ export async function resolveMultiContextPlan(params: {
       : explicitFullTextPapers;
 
   if (fullPreferredPapers.length) {
-    const full = assembleFullMultiPaperContext({ papers: fullPreferredPapers });
-
-    // Pre-generate embeddings for full-text papers in background
-    for (const paper of fullPreferredPapers) {
-      preGenerateEmbeddings(paper.pdfContext, paper.paperContext.contextItemId);
-    }
+    const full = await assembleFullMultiPaperContext({
+      papers: fullPreferredPapers,
+    });
 
     if (
       selectContextAssemblyMode({
@@ -2185,9 +2236,11 @@ export async function resolveMultiContextPlan(params: {
         extraUnpinned && extraUnpinned.selectedChunkCount > 0
           ? extraUnpinned.contextText
           : "";
+      await yieldWhenBusy();
       const combinedContext = prependCollectionScope(
         appendContextBlocks([full.contextText, extraBlock]),
       );
+      await yieldWhenBusy();
       const usedContextTokens = estimateTextTokens(combinedContext);
       const selectedPaperCount =
         fullPreferredPapers.length +
@@ -2214,89 +2267,14 @@ export async function resolveMultiContextPlan(params: {
       );
     }
 
-    const partialFull = assembleBestEffortFullMultiPaperContext({
-      papers: fullPreferredPapers,
-      contextBudgetTokens: adjustedContextBudget.contextBudgetTokens,
+    const partialPlan = await planPartialFullText({
+      preferredPapers: fullPreferredPapers,
+      otherPapers: unpinned,
+      question: params.question,
+      queryPlan,
+      strategy: "general-full",
     });
-    if (partialFull.selectedPaperCount > 0) {
-      const remainingTokens = Math.max(
-        0,
-        adjustedContextBudget.contextBudgetTokens - partialFull.estimatedTokens,
-      );
-      const hasOverflowPreferredPapers = fullPreferredPapers.some(
-        (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
-      );
-      const retrievalCompanionPapers = [
-        ...fullPreferredPapers.filter(
-          (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
-        ),
-        ...unpinned.filter(
-          (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
-        ),
-        ...collectionPapers.filter(
-          (paper) => !partialFull.includedPaperKeys.has(paper.paperKey),
-        ),
-      ];
-      let extraRetrieved: RetrievedAssembly | null = null;
-      if (
-        retrievalCompanionPapers.length &&
-        (hasOverflowPreferredPapers
-          ? remainingTokens > 0
-          : remainingTokens >= 1024)
-      ) {
-        extraRetrieved = await assembleRetrievedMultiPaperContext({
-          papers: retrievalCompanionPapers,
-          question: params.question,
-          queryPlan,
-          contextBudgetTokens: remainingTokens,
-          minChunksByPaper: buildMinChunkMapForRetrievedPapers(
-            retrievalCompanionPapers.filter(
-              (paper) =>
-                !collectionPapers.some(
-                  (entry) => entry.paperKey === paper.paperKey,
-                ),
-            ),
-          ),
-          options: withLockedRetrievalOptions(),
-        });
-      }
-      const combinedContext = prependCollectionScope(
-        appendContextBlocks([
-          partialFull.contextText,
-          extraRetrieved?.selectedChunkCount ? extraRetrieved.contextText : "",
-        ]),
-      );
-      const usedContextTokens = estimateTextTokens(combinedContext);
-      const selectedPaperCount =
-        partialFull.selectedPaperCount +
-        (extraRetrieved?.selectedChunkCount
-          ? extraRetrieved.selectedPaperCount
-          : 0);
-      const fullContextPapers = fullPreferredPapers.filter((paper) =>
-        partialFull.includedPaperKeys.has(paper.paperKey),
-      );
-      return finalizePlan(
-        {
-          mode: "full",
-          strategy: "general-full",
-          contextText: combinedContext,
-          contextBudget: adjustedContextBudget,
-          usedContextTokens,
-          selectedPaperCount,
-          selectedChunkCount: extraRetrieved?.selectedChunkCount || 0,
-          citationPaperContexts: mergePlannerCitationPaperContexts(
-            citationPaperContextsForKeys(
-              fullPreferredPapers,
-              partialFull.includedPaperKeys,
-            ),
-            extraRetrieved?.citationPaperContexts,
-          ),
-          quoteCitations: extraRetrieved?.quoteCitations || [],
-          ...retrievedDiagnostics(extraRetrieved),
-        },
-        contextItemIdsForPapers(fullContextPapers),
-      );
-    }
+    if (partialPlan) return partialPlan;
   }
 
   // Directly selected papers get per-paper coverage; collection papers are a

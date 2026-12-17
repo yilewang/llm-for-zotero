@@ -17,6 +17,8 @@ export const AGENT_FILES_DIR_NAME = "llm-for-zotero-files";
 /** Helper scripts and scratch files: no file card. */
 export const AGENT_FILES_WORK_FOLDER = ".work";
 export const LIBRARY_FILES_FOLDER = "Library";
+/** The user's memory files (see `memoryFiles.ts`); never a cleanup target. */
+export const MEMORY_FILES_FOLDER = "Memory";
 
 const AGENT_FILES_DIR_PREF_KEY = `${config.prefsPrefix}.agentFilesDirectory`;
 const MAX_SHORT_NAME_LENGTH = 48;
@@ -234,7 +236,10 @@ export function buildAgentFilesInstruction(folder: string | null): string {
       `- Helper scripts and scratch files go in ${joinLocalPath(folder, AGENT_FILES_WORK_FOLDER)}.`,
     );
   }
-  lines.push("- Give each saved file's full path in the answer.");
+  lines.push(
+    "- Give each saved file's full path in the answer.",
+    "- To show a picture you saved (a plot, chart or figure) in the answer, put it where it belongs in the text as ![short caption](its full path); the chat shows the picture there.",
+  );
   return lines.join("\n");
 }
 
@@ -356,7 +361,7 @@ export async function listAgentFilesFolders(
   const summaries: AgentFilesFolderSummary[] = [];
   for (const child of children) {
     const name = child.split(/[\\/]/).pop() || "";
-    if (!name || name.startsWith(".")) continue;
+    if (!name || name.startsWith(".") || name === MEMORY_FILES_FOLDER) continue;
     try {
       if ((await IOUtils.stat?.(child))?.type !== "directory") continue;
     } catch {

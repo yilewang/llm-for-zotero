@@ -8,6 +8,7 @@ import {
   getOriginalAgentPermissionMode,
   setOriginalAgentPermissionMode,
 } from "../src/agent/originalAgentPermissionMode";
+import { useMcpToolGroups, withMcpToolGroups } from "./helpers/mcpToolGroups";
 
 declare const Zotero: any;
 
@@ -19,8 +20,44 @@ function valuesNamed(value: any, key: string): any[] {
   ]);
 }
 
+describe("external MCP tool groups against native Zotero", function () {
+  this.timeout(120000);
+  it("lists and runs only core and literature tools for an outside client by default", async function () {
+    const rpc = async (method: string, params?: object) => {
+      const Endpoint = Zotero.Server.Endpoints[ZOTERO_MCP_ENDPOINT_PATH];
+      const [status, , body] = await new Endpoint().init({
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${getOrCreateZoteroMcpBearerToken()}`,
+        },
+        data: { jsonrpc: "2.0", id: Date.now(), method, params },
+      });
+      assert.equal(status, 200);
+      return JSON.parse(body).result;
+    };
+    await withMcpToolGroups("core,literature", async () => {
+      const names = (await rpc("tools/list")).tools.map(
+        (tool: { name: string }) => tool.name,
+      );
+      assert.includeMembers(names, ["library_search", "literature_search"]);
+      for (const name of ["library_update", "zotero_script", "load_skill"])
+        assert.notInclude(names, name);
+      const refused = await rpc("tools/call", {
+        name: "library_update",
+        arguments: { kind: "tags", action: "add", itemIds: [], tags: ["x"] },
+      });
+      assert.isTrue(refused.isError);
+      assert.include(
+        refused.content[0].text,
+        "belongs to a tool group that is off",
+      );
+    });
+  });
+});
+
 describe("external MCP writes against native Zotero", function () {
   this.timeout(120000);
+  useMcpToolGroups("core,literature,write");
   it("reads, writes, and runs commands without host permission opt-ins", async function () {
     const io = (globalThis as any).IOUtils;
     const root = `${Zotero.getTempDirectory().path}/mcp-client-owned-${Date.now()}`;
@@ -229,6 +266,7 @@ describe("external MCP writes against native Zotero", function () {
 
 describe("external MCP library_cite, library_settings, note_write_batch and read_attachment against native Zotero", function () {
   this.timeout(120000);
+  useMcpToolGroups("core,literature,write");
   const libraryID = () => Zotero.Libraries.userLibraryID;
   const suffix = `MCP-W31-${Date.now()}`;
   const created: any[] = [];

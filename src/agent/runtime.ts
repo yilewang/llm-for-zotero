@@ -37,9 +37,24 @@ import {
   resetOutsideSearchLedger,
 } from "./tools/read/outsideSearchLedger";
 import {
-  buildAgentContextBudgetState,
-  resolveAgentContextBudgetPolicy,
-} from "./context/budgetPolicy";
+  compactConversation,
+  expandStoredToolResults,
+  projectConversation,
+  storedToolResultHandles,
+  shouldCompactConversation,
+  recentTailTokens,
+  summaryOutputTokens,
+  type CompactionSummaryMessage,
+} from "./context/conversationCompaction";
+import {
+  readAutoCompactThreshold,
+  resolveCompactTrigger,
+  type AutoCompactThreshold,
+} from "./context/autoCompactThreshold";
+import {
+  resolveReaderCompletion,
+  type ReaderAdapterFactories,
+} from "./reader/resolveReader";
 import {
   commitAgentCoverageActivities,
   hydrateAgentCoverageLedger,
@@ -81,9 +96,13 @@ import {
   buildConversationReferenceMessage,
   buildRetainedActionMessage,
   readRetainedWorkingDirectory,
-  compactAgentTranscript,
 } from "./context/transcriptCompactor";
 import { AgentRunContinuationSession } from "./continuation/runContinuationSession";
+import { SteeringInbox } from "./steering/steeringInbox";
+import {
+  openTurnSteering,
+  type TurnSteeringRegistration,
+} from "./steering/turnSteering";
 import { ActionContractRunSession } from "./contracts/actionContractRunSession";
 import type { MaterialRef } from "./documents/materialRef";
 import { AgentFinalAnswerController } from "./finalization/finalAnswerController";
@@ -168,6 +187,7 @@ import { listJournalActions } from "./store/changeJournal";
 import { recordAgentTurn } from "./store/conversationMemory";
 import {
   createAgentToolResultHandleRecord,
+  getAgentToolResultHandle,
   hasAgentToolResultHandles,
   hydrateAgentToolResultHandles,
   listAgentToolResultHandles,
@@ -185,6 +205,7 @@ import {
 } from "./store/traceStore";
 import {
   createRunEventWriter,
+  RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY,
   type RunEventRow,
   type RunEventWriter,
 } from "./store/runEventWriter";
@@ -260,6 +281,10 @@ import type {
   AgentUserMessage,
   ResolvedAgentRuntimeRequest,
 } from "./types";
+import {
+  isRuntimeConversationSystem,
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
+} from "../core/conversations/conversationSystems";
 
 type AgentRuntimeDeps = {
   registry: AgentToolRegistry;
@@ -295,6 +320,13 @@ type AgentRuntimeDeps = {
    * a test supplies a fake.
    */
   pastConversationSource?: PastConversationSource;
+  /**
+   * The reader routes that write a conversation's compaction summary; the
+   * request's own runtime unless a test scripts the summary.
+   */
+  readerFactories?: ReaderAdapterFactories;
+  /** The user's /autocompact setting; the stored preference by default. */
+  autoCompactSetting?: () => AutoCompactThreshold;
 };
 
 /**
@@ -404,26 +436,6 @@ const END_STATES_RECORDED_WITHOUT_OUTCOMES: ReadonlySet<RunEndState> =
  * import) is not waited for: the turn goes on as it did before it waited.
  */
 const STOPPED_RUN_WAIT_MS = 60_000;
-
-/**
- * Run events written (with every row buffered before them) before the panel
- * sees them: the durable boundaries a reload must find. Deltas, statuses and
- * other progress reach the panel first and are written with their batch, at
- * most 250 ms or 64 rows later; a crash loses at most that buffer.
- */
-const FLUSH_BEFORE_DELIVERY: ReadonlySet<AgentEvent["type"]> = new Set<
-  AgentEvent["type"]
->([
-  "tool_call",
-  "tool_result",
-  "tool_error",
-  "final",
-  "material_finalized",
-  "execution_checkpoint",
-  "execution_checkpoint_delta",
-  "confirmation_required",
-  "confirmation_resolved",
-]);
 
 /**
  * The latest turn this process started in each conversation, until it
@@ -600,6 +612,8 @@ export class AgentRuntime {
   private readonly turnLimits?: Partial<TurnSafetyLimits>;
   private readonly modelRetryBackoffMs?: readonly number[];
   private readonly pastConversationSource?: PastConversationSource;
+  private readonly readerFactories?: ReaderAdapterFactories;
+  private readonly autoCompactSetting: () => AutoCompactThreshold;
   private readonly pendingConfirmations = new Map<
     string,
     PendingConfirmation
@@ -617,6 +631,9 @@ export class AgentRuntime {
     this.turnLimits = deps.turnLimits;
     this.modelRetryBackoffMs = deps.modelRetryBackoffMs;
     this.pastConversationSource = deps.pastConversationSource;
+    this.readerFactories = deps.readerFactories;
+    this.autoCompactSetting =
+      deps.autoCompactSetting ?? readAutoCompactThreshold;
   }
 
   listTools() {
@@ -831,12 +848,12 @@ export class AgentRuntime {
     const usageConversationSystem = classifyConversationKey(
       request.conversationKey,
     )?.system;
-    const usageRuntime: UsageEventRuntime =
-      usageConversationSystem === "claude_code"
-        ? "claude-code"
-        : usageConversationSystem === "codex"
-          ? "codex"
-          : "agent";
+    const usageRuntime: UsageEventRuntime = isRuntimeConversationSystem(
+      usageConversationSystem,
+    )
+      ? RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS[usageConversationSystem]
+          .usageSource
+      : "agent";
     const usageRecorder = createTurnUsageRecorder({
       conversationKey: request.conversationKey,
       conversationGeneration: request.conversationGeneration,
@@ -1062,6 +1079,10 @@ export class AgentRuntime {
       settled = resolve;
     });
     unsettledTurns.set(request.conversationKey, settling);
+    // Messages the user steers into this turn wait here for the next model
+    // call; the registration is opened once the turn can take them.
+    const steeringInbox = new SteeringInbox();
+    let steeringRegistration: TurnSteeringRegistration | null = null;
     try {
       const latestPriorRun = await latestSettledRun({
         conversationKey: request.conversationKey,
@@ -1072,10 +1093,6 @@ export class AgentRuntime {
             ? params.onWaiting?.("Waiting for the stopped run to finish")
             : undefined,
       });
-      // The turn's own clock starts here, once a stopped run before it has
-      // settled: the safety limits count from this moment (turnBoundary.ts,
-      // Rule 3).
-      const turnStartedAt = this.now();
       const interruptedPriorRun =
         latestPriorRun?.status === "failed" &&
         latestPriorRun.finalText === INTERRUPTED_AGENT_RUN_MARKER
@@ -1270,7 +1287,7 @@ export class AgentRuntime {
           });
           // A durable boundary is written before the panel sees it; a delta
           // reaches the panel first and is written with its batch.
-          if (FLUSH_BEFORE_DELIVERY.has(redactedEvent.type))
+          if (RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY.has(redactedEvent.type))
             await writer.flush();
           if (writeAllowed()) await params.onEvent?.(redactedEvent);
         }
@@ -1432,7 +1449,30 @@ export class AgentRuntime {
         portable.messages,
       );
       const hadCompatibleTranscript = transcriptSegment.messages.length > 0;
-      let transcriptMessagesForPrompt = [...transcriptSegment.messages];
+      // The prompt carries the conversation from its newest compaction
+      // summary on; the exact earlier messages stay stored.
+      let transcriptMessagesForPrompt = projectConversation(
+        transcriptSegment.messages,
+      );
+      // Earlier turns' stored tool results, which the prompt carries in full
+      // while the chat has room (expandStoredToolResults).
+      const storedResultContent = new Map<string, unknown>();
+      for (const handle of storedToolResultHandles(
+        transcriptMessagesForPrompt,
+      )) {
+        const record = await getAgentToolResultHandle({
+          conversationKey: request.conversationKey,
+          handle,
+        });
+        if (record) storedResultContent.set(handle, record.content);
+      }
+      // The first thing a full prompt gives up, before any summary: the
+      // earlier results go back to their handles for the rest of the turn.
+      let earlierResultsInFull = storedResultContent.size > 0;
+      const expandEarlierResults = (
+        conversation: AgentModelMessage[],
+      ): AgentModelMessage[] =>
+        expandStoredToolResults(conversation, storedResultContent);
       await persistIfLive(() =>
         replaceAgentTranscriptSegment(transcriptSegment),
       );
@@ -1607,7 +1647,9 @@ export class AgentRuntime {
           transcriptMessagesForPrompt,
         );
         return [
-          ...transcriptMessagesForPrompt,
+          ...(earlierResultsInFull
+            ? expandEarlierResults(transcriptMessagesForPrompt)
+            : transcriptMessagesForPrompt),
           ...(conversationReferenceMessage
             ? [conversationReferenceMessage]
             : []),
@@ -1617,43 +1659,119 @@ export class AgentRuntime {
         ];
       };
 
-      if (isManualCompactRequest(request)) {
-        const policy = resolveAgentContextBudgetPolicy();
-        const budget = buildAgentContextBudgetState({
-          messages: transcriptMessagesForPrompt,
-          model: request.model,
-          inputTokenCap: request.advanced?.inputTokenCap,
-          apiBase: request.apiBase,
-          providerProtocol: request.providerProtocol,
-          authMode: request.authMode,
-          profileOverride: request.advanced?.profileOverride,
-          policy,
-          forceCompact: true,
+      const promptBudgetLimits = resolveAgentPromptBudgetLimits({
+        model: request.model,
+        inputTokenCap: request.advanced?.inputTokenCap,
+        apiBase: request.apiBase,
+        providerProtocol: request.providerProtocol,
+        authMode: request.authMode,
+        profileOverride: request.advanced?.profileOverride,
+        outputTokenLimit: request.advanced?.outputTokenLimit,
+      });
+      const compactLimits = {
+        contextWindow: promptBudgetLimits.contextWindow,
+        inputBudgetTokens: promptBudgetLimits.softLimitTokens,
+      };
+      // The prompt size at which this chat compacts on its own, from the
+      // user's /autocompact setting; null when they turned it off.
+      const compactTrigger = resolveCompactTrigger(
+        this.autoCompactSetting(),
+        compactLimits,
+      );
+      // What sizes a summary and the turns it keeps, also for /compact
+      // while automatic compaction is off.
+      const compactionScaleTokens = (
+        compactTrigger ??
+        resolveCompactTrigger({ kind: "default" }, compactLimits)!
+      ).tokens;
+      /**
+       * Has the chat's own model summarize the older turns, stores the
+       * summary in the transcript after the last turn it covers, and moves
+       * the prompt's conversation onto it. Every compaction of a turn --
+       * /compact, a full chat at turn start, a prompt that no longer fits --
+       * goes through here. A summary that cannot be written leaves the
+       * stored conversation as it was.
+       */
+      // A summary that failed is tried again at the next turn, not again
+      // within this one.
+      let conversationSummaryFailed = false;
+      const compactStoredConversation = async (
+        automatic: boolean,
+        options: { pinned?: AgentModelMessage } = {},
+      ): Promise<
+        | { ok: true; summary: CompactionSummaryMessage }
+        | { ok: false; detail: string }
+      > => {
+        const resolution = resolveReaderCompletion({
+          request,
+          factories: this.readerFactories,
         });
-        const compacted = compactAgentTranscript({
-          messages: transcriptMessagesForPrompt,
-          budget,
-          force: true,
-          conversationKey: request.conversationKey,
-          resourceSignature: resourceContextPlan.resourceSignature,
+        if (!resolution.ok) return { ok: false, detail: resolution.detail };
+        const result = await compactConversation({
+          stored: transcriptSegment.messages,
+          projected: projectConversation(transcriptSegment.messages),
+          triggerTokens: compactionScaleTokens,
+          tailTokens: automatic ? recentTailTokens(compactionScaleTokens) : 0,
+          complete: resolution.reader.complete,
+          model: resolution.reader.model,
+          now: this.now(),
+          signal: params.signal,
+          redact: (text) => turnPathRedactor.redactTerminalText(text),
+          pinned: options.pinned,
+          expand: expandEarlierResults,
         });
-        const text = compacted.compacted
-          ? "Conversation compacted"
-          : "Nothing to compact yet";
-        if (compacted.compacted) {
-          transcriptSegment = {
-            ...transcriptSegment,
-            compactedAt: this.now(),
-          };
-          await persistToolResultHandles(compacted.handleRecords);
-          if (compacted.handleRecords.length) toolResultReadAvailable = true;
-          await persistIfLive(() =>
-            replaceAgentTranscriptSegment(
-              turnPathRedactor.redactTerminalValue(transcriptSegment),
-            ),
-          );
-          await emit({ type: "context_compacted", automatic: false });
+        if (!result.ok) {
+          if (result.reason === "summary_failed")
+            conversationSummaryFailed = true;
+          const detail =
+            result.reason === "nothing_to_compact"
+              ? "Nothing to compact yet"
+              : `The summary could not be written: ${redactRunTerminalText(
+                  result.error instanceof Error
+                    ? result.error.message
+                    : String(result.error),
+                ).slice(0, 300)}`;
+          await emit({
+            type: "provider_event",
+            providerType: "agent_context_budget",
+            payload: {
+              action: "conversation_compaction_skipped",
+              automatic,
+              reason: result.reason,
+              detail,
+            },
+          });
+          return { ok: false, detail };
         }
+        const covered = new Set(result.covered);
+        const nextSegment = { ...transcriptSegment, messages: result.stored };
+        await persistIfLive(() => replaceAgentTranscriptSegment(nextSegment));
+        if (writeAllowed()) transcriptSegment = nextSegment;
+        transcriptMessagesForPrompt = [
+          result.summary,
+          ...transcriptMessagesForPrompt.filter(
+            (message) => !covered.has(message),
+          ),
+        ];
+        await emit({
+          type: "provider_event",
+          providerType: "agent_context_budget",
+          payload: {
+            action: "conversation_compacted",
+            automatic,
+            coveredMessages: result.covered.length,
+            summaryModel: resolution.reader.model,
+            summaryTokens: estimateContextMessagesTokens([result.summary]),
+          },
+        });
+        await emit({ type: "context_compacted", automatic });
+        return { ok: true, summary: result.summary };
+      };
+
+      if (isManualCompactRequest(request)) {
+        await emit({ type: "status", text: "Compacting context…" });
+        const compacted = await compactStoredConversation(false);
+        const text = compacted.ok ? "Conversation compacted" : compacted.detail;
         await emit({ type: "final", text });
         await terminateRun("completed", text, "manual_compaction");
         return {
@@ -1806,60 +1924,68 @@ export class AgentRuntime {
         });
       }
       const continuationSession = new AgentRunContinuationSession(messages);
+      steeringRegistration = openTurnSteering(
+        request.conversationKey,
+        steeringInbox,
+      );
 
-      const budgetState = buildAgentContextBudgetState({
-        messages,
-        model: request.model,
-        inputTokenCap: request.advanced?.inputTokenCap,
-        apiBase: request.apiBase,
-        providerProtocol: request.providerProtocol,
-        authMode: request.authMode,
-        profileOverride: request.advanced?.profileOverride,
-        recentlyCompacted: Boolean(transcriptSegment.compactedAt),
-      });
-      const providerReplaySoftLimit = resolveAgentPromptBudgetLimits({
-        model: request.model,
-        inputTokenCap: request.advanced?.inputTokenCap,
-        apiBase: request.apiBase,
-        providerProtocol: request.providerProtocol,
-        authMode: request.authMode,
-        profileOverride: request.advanced?.profileOverride,
-        outputTokenLimit: request.advanced?.outputTokenLimit,
-      }).softLimitTokens;
-      if (
-        (budgetState.shouldCompact || transcriptSegment.compactedAt) &&
-        transcriptMessagesForPrompt.length
-      ) {
-        await emit({ type: "status", text: "Compacting context…" });
-        const compacted = compactAgentTranscript({
-          messages: transcriptMessagesForPrompt,
-          budget: budgetState,
-          force: Boolean(transcriptSegment.compactedAt),
-          conversationKey: request.conversationKey,
-          resourceSignature: resourceContextPlan.resourceSignature,
-          keepInTail: currentTurnPastChatMessage,
-        });
-        if (compacted.compacted) {
-          transcriptMessagesForPrompt = compacted.messages;
-          transcriptSegment = {
-            ...transcriptSegment,
-            compactedAt: this.now(),
-          };
-          await persistToolResultHandles(compacted.handleRecords);
-          if (compacted.handleRecords.length) toolResultReadAvailable = true;
-          await persistIfLive(() =>
-            replaceAgentTranscriptSegment(
-              turnPathRedactor.redactTerminalValue(transcriptSegment),
-            ),
-          );
-          await emit({ type: "context_compacted", automatic: true });
-          messages.splice(
-            0,
-            messages.length,
-            ...composeAgentModelInput(renderedPrompt.envelope, {
-              transcriptMessages: promptTranscriptMessages(),
-            }),
-          );
+      const providerReplaySoftLimit = promptBudgetLimits.softLimitTokens;
+      // How many conversation messages the composed prompt carries before the
+      // turn message: what a mid-turn compaction replaces.
+      let composedTranscriptCount = initialTranscriptMessages.length;
+      /** The prompt again from the envelope, keeping the turn's own work. */
+      const recomposeAfterCompaction = () => {
+        const inFlight = messages.slice(
+          renderedPrompt.envelope.systemMessages.length +
+            composedTranscriptCount +
+            1,
+        );
+        const transcript = promptTranscriptMessages();
+        composedTranscriptCount = transcript.length;
+        return [
+          ...composeAgentModelInput(renderedPrompt.envelope, {
+            transcriptMessages: transcript,
+          }),
+          ...inFlight,
+        ];
+      };
+      // A chat that fills its context makes room before the turn's first
+      // call, decided from this prompt's own size every turn: first the
+      // earlier tool results go back to their handles, then, if the
+      // conversation itself is too large, its older turns are summarized.
+      const overCompactTrigger = () =>
+        shouldCompactConversation(
+          estimateContextMessagesTokens(messages),
+          compactTrigger?.tokens ?? null,
+        );
+      if (transcriptMessagesForPrompt.length && overCompactTrigger()) {
+        if (earlierResultsInFull) {
+          earlierResultsInFull = false;
+          messages.splice(0, messages.length, ...recomposeAfterCompaction());
+        }
+        if (overCompactTrigger()) {
+          await emit({ type: "status", text: "Compacting context…" });
+          const compacted = await compactStoredConversation(true, {
+            pinned: currentTurnPastChatMessage,
+          });
+          if (compacted.ok) {
+            // The kept turns carry their results in full again if they fit.
+            earlierResultsInFull = storedResultContent.size > 0;
+            messages.splice(0, messages.length, ...recomposeAfterCompaction());
+            if (earlierResultsInFull && overCompactTrigger()) {
+              earlierResultsInFull = false;
+              messages.splice(
+                0,
+                messages.length,
+                ...recomposeAfterCompaction(),
+              );
+            }
+          } else {
+            await emit({
+              type: "status",
+              text: "Could not summarize the earlier conversation; continuing with the full chat",
+            });
+          }
         }
       }
       const newTranscriptMessages: AgentModelMessage[] = [];
@@ -1895,7 +2021,7 @@ export class AgentRuntime {
       }> => {
         const semantic = buildAgentSemanticCheckpoint({
           messages: params.sourceMessages,
-          summaryTokens: budgetState.summaryTokens,
+          summaryTokens: summaryOutputTokens(compactionScaleTokens),
           conversationKey: request.conversationKey,
           resourceSignature: resourceContextPlan.resourceSignature,
           preservedHandleRecords: [
@@ -1915,10 +2041,7 @@ export class AgentRuntime {
             .join("\n\n"),
         };
         await persistToolResultHandles(semantic.handleRecords);
-        const nextSegment = {
-          ...transcriptSegment,
-          compactedAt: this.now(),
-        };
+        const nextSegment = { ...transcriptSegment };
         const writeResult = await writeTranscriptSegment(nextSegment);
         if (
           writeAllowed() &&
@@ -2069,6 +2192,7 @@ export class AgentRuntime {
           },
         );
         continuationSession.restartWithMessages(restartMessages);
+        composedTranscriptCount = 0;
         newTranscriptMessages.splice(0, newTranscriptMessages.length);
         latestProviderReplayTokens = 0;
         adapter.resetState?.();
@@ -2081,6 +2205,91 @@ export class AgentRuntime {
             checkpoint: request.executionCheckpoint,
             promptTokens: estimateContextMessagesTokens(messages),
           });
+      };
+
+      /** Sends the next step from `next`, with the provider session reset. */
+      const restartTurnPrompt = (next: readonly AgentModelMessage[]): void => {
+        continuationSession.restartWithMessages(next);
+        latestProviderReplayTokens = 0;
+        adapter.resetState?.();
+        if (recordsOutcomes())
+          longJob.restarted({
+            checkpoint: request.executionCheckpoint,
+            promptTokens: estimateContextMessagesTokens(messages),
+          });
+      };
+      /**
+       * Makes the turn's prompt fit again without dropping the conversation:
+       * first this turn's older tool results go down to their stored handles
+       * (the latest batch stays), then, if the prompt is still too large, the
+       * older turns are summarized (compactStoredConversation). Returns
+       * whether the prompt changed.
+       */
+      const reduceTurnPrompt = async (options: {
+        targetTokens: number;
+        reason: string;
+        /** Summarize older turns even when the tool results now fit. */
+        compactConversationAnyway?: boolean;
+      }): Promise<boolean> => {
+        const reduced = enforceAgentPromptBudget({
+          messages,
+          model: request.model,
+          inputTokenCap: request.advanced?.inputTokenCap,
+          apiBase: request.apiBase,
+          providerProtocol: request.providerProtocol,
+          authMode: request.authMode,
+          profileOverride: request.advanced?.profileOverride,
+          outputTokenLimit: request.advanced?.outputTokenLimit,
+          conversationKey: request.conversationKey,
+          resourceSignature: resourceContextPlan.resourceSignature,
+          targetTokens: options.targetTokens,
+          allowOverBudget: true,
+        });
+        let changed = false;
+        if (reduced.changed) {
+          await persistToolResultHandles(reduced.handleRecords);
+          preservedTurnHandleRecords.push(...reduced.handleRecords);
+          if (reduced.handleRecords.length) toolResultReadAvailable = true;
+          restartTurnPrompt(reduced.messages);
+          changed = true;
+          await emit({
+            type: "provider_event",
+            providerType: "agent_context_budget",
+            payload: {
+              action: "reduced_turn_tool_results",
+              reason: options.reason,
+              beforeTokens: reduced.estimatedBeforeTokens,
+              afterTokens: reduced.estimatedAfterTokens,
+              targetTokens: options.targetTokens,
+              reductions: reduced.reductions,
+              handleCount: reduced.handleRecords.length,
+            },
+          });
+        }
+        const stillOver = () =>
+          options.compactConversationAnyway ||
+          estimateContextMessagesTokens(messages) > options.targetTokens;
+        if (earlierResultsInFull && stillOver()) {
+          earlierResultsInFull = false;
+          restartTurnPrompt(recomposeAfterCompaction());
+          changed = true;
+        }
+        // With automatic compaction off, only /compact summarizes.
+        if (
+          stillOver() &&
+          compactTrigger !== null &&
+          !conversationSummaryFailed
+        ) {
+          await emit({ type: "status", text: "Compacting context…" });
+          const compacted = await compactStoredConversation(true, {
+            pinned: currentTurnPastChatMessage,
+          });
+          if (compacted.ok) {
+            restartTurnPrompt(recomposeAfterCompaction());
+            changed = true;
+          }
+        }
+        return changed;
       };
 
       for (const skillId of matchedSkills) {
@@ -2098,7 +2307,6 @@ export class AgentRuntime {
       // retry policy. Rejected input never ran, so it is a repair
       // opportunity, not a failing tool, with its own, more forgiving cap.
       const turnBoundary = new TurnBoundary({
-        now: turnStartedAt,
         maxRounds,
         settledTargets: settledTargetCount(request.executionCheckpoint),
         limits: this.turnLimits,
@@ -2464,18 +2672,38 @@ export class AgentRuntime {
           return committed;
         };
         if (latestProviderReplayTokens > providerReplaySoftLimit) {
+          // The provider counted this prompt as larger than the estimate:
+          // reduce to the share of the budget its count leaves.
           const replayTokens = latestProviderReplayTokens;
-          await restartFromSemanticCheckpoint({ sourceMessages: messages });
+          const estimatedTokens = estimateContextMessagesTokens(messages);
+          await reduceTurnPrompt({
+            targetTokens: Math.floor(
+              providerReplaySoftLimit *
+                Math.min(1, estimatedTokens / replayTokens),
+            ),
+            reason: "provider_replay_usage",
+          });
+          latestProviderReplayTokens = 0;
           await emit({
             type: "provider_event",
             providerType: "agent_context_budget",
             payload: {
-              action: "checkpoint_provider_replay_usage",
+              action: "provider_replay_usage",
               providerReplayTokens: replayTokens,
+              estimatedTokens,
               softLimitTokens: providerReplaySoftLimit,
             },
           });
         }
+        if (
+          estimateContextMessagesTokens(messages) >
+          promptBudgetLimits.softLimitTokens
+        )
+          await reduceTurnPrompt({
+            targetTokens: promptBudgetLimits.softLimitTokens,
+            reason: "prompt_budget",
+          });
+        // Throws the resumable over-budget stop if nothing made it fit.
         const preflight = enforceAgentPromptBudget({
           messages,
           model: request.model,
@@ -2488,25 +2716,6 @@ export class AgentRuntime {
           conversationKey: request.conversationKey,
           resourceSignature: resourceContextPlan.resourceSignature,
         });
-        if (preflight.changed) {
-          await restartFromSemanticCheckpoint({
-            sourceMessages: preflight.messages,
-            handleRecords: preflight.handleRecords,
-          });
-          await emit({
-            type: "provider_event",
-            providerType: "agent_context_budget",
-            payload: {
-              action: "compacted_model_prompt",
-              beforeTokens: preflight.estimatedBeforeTokens,
-              afterTokens: preflight.estimatedAfterTokens,
-              softLimitTokens: preflight.softLimitTokens,
-              contextWindow: preflight.contextWindow,
-              reductions: preflight.reductions,
-              handleCount: preflight.handleRecords.length,
-            },
-          });
-        }
         const stepToolResultReadAvailable =
           toolResultReadAvailable || preflight.handleRecords.length > 0;
         setToolResultReadAvailability(request, stepToolResultReadAvailable);
@@ -2810,8 +3019,14 @@ export class AgentRuntime {
             if (decision.kind === "stop")
               throw new ModelStepAbandoned(decision.rule, error.failure);
             if (decision.kind === "compact") {
-              await emit({ type: "status", text: "Compacting context…" });
-              await restartFromSemanticCheckpoint({ sourceMessages: messages });
+              // The provider refused the prompt as too long: clear this
+              // turn's older tool results and summarize the older turns,
+              // then try once more.
+              await reduceTurnPrompt({
+                targetTokens: 0,
+                reason: "prompt_too_long",
+                compactConversationAnyway: true,
+              });
               await emit({
                 type: "provider_event",
                 providerType: "agent_context_budget",
@@ -2853,10 +3068,7 @@ export class AgentRuntime {
           requestId,
           action,
         });
-        // Time spent waiting on the user is not the turn's own.
-        const waitStarted = this.now();
         const settled = await resolution;
-        turnBoundary.excludeWait(this.now() - waitStarted);
         await emit({
           type: "confirmation_resolved",
           requestId,
@@ -3276,7 +3488,7 @@ export class AgentRuntime {
           rule,
           calls: toolExecutionRecords,
           parts: partsProgress(),
-          usage: turnBoundary.usage(this.now()),
+          usage: turnBoundary.usage(),
           detail,
         });
         return streamed ? `${streamed}\n\n${text}` : text;
@@ -3317,7 +3529,6 @@ export class AgentRuntime {
           if (
             !params.signal?.aborted &&
             turnBoundary.beforeModelCall({
-              now: this.now(),
               settledTargets: settledTargetCount(request.executionCheckpoint),
             }).kind === "stop"
           ) {
@@ -3329,6 +3540,21 @@ export class AgentRuntime {
               "budget_reached",
             );
           }
+          // Steering: what the user sent since the last model call joins
+          // the conversation now, as their own message, and is kept in the
+          // transcript like any other turn message.
+          if (!params.signal?.aborted)
+            await steeringInbox.drain(async (texts) => {
+              for (const text of texts) {
+                const steered: AgentUserMessage = {
+                  role: "user",
+                  content: text,
+                };
+                continuationSession.appendHostMessage(steered);
+                newTranscriptMessages.push(steered);
+                await emit({ type: "user_steering", text });
+              }
+            });
           let stepResult: { step: AgentModelStep; stepStreamedText: string };
           try {
             stepResult = await runModelStep(
@@ -3771,7 +3997,6 @@ export class AgentRuntime {
               round,
               calls: [],
               settledTargets: settledTargetCount(request.executionCheckpoint),
-              now: this.now(),
             });
             await publishRoundProgress(report);
             if (decision.kind === "stop")
@@ -3965,7 +4190,6 @@ export class AgentRuntime {
             round,
             calls: toolExecutionRecords.slice(roundRecordStart),
             settledTargets: settledTargetCount(request.executionCheckpoint),
-            now: this.now(),
           });
           await publishRoundProgress(report);
           if (decision.kind === "stop") {
@@ -4054,6 +4278,10 @@ export class AgentRuntime {
         cause: error,
       };
     } finally {
+      // Steering ends with the turn: a message it never drained goes back
+      // to the composer, which queues it as the next turn.
+      steeringRegistration?.close();
+      steeringInbox.close();
       // Every event row is written before the turn counts as settled. The
       // writer reports its own failures; closing it never throws.
       await runEvents?.close();

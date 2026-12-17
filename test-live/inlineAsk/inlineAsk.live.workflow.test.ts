@@ -241,6 +241,10 @@ describe("live: Inline Ask answered by Codex Direct", function () {
     assert.equal(target!.model, model);
 
     const panel = await api.renderPanelForItem(fixture.parentItemId);
+    // A panel showing the paper creates its blank draft chat the first time
+    // it shows it, which may be before or after the count. Create it now, so
+    // the comparison below measures Inline Ask alone.
+    await api.provisionPaperDraftConversation(fixture.parentItemId);
     const rowsBefore = await api.getConversationStoreRowTotals();
 
     const opened = await api.openReaderInlineAsk({

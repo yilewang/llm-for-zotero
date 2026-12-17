@@ -19,11 +19,8 @@ import {
   TASK_PAPER_STATES,
   type TaskPaperState,
 } from "../../context/taskPaperLedger";
-import {
-  PAST_CHAT_LOAD_MESSAGE_LIMIT,
-  defaultPastConversationSource,
-} from "../../../services/pastConversations/pastConversationLoader";
 import { listAgentRunEventsForRuns } from "../../store/traceStore";
+import { recordOrEmpty } from "../../../core/values";
 
 /**
  * review_coverage: this conversation's reads and decisions so far, as one
@@ -61,10 +58,10 @@ const DECISION_FILTERS: ReadonlyArray<TaskPaperCoverageDecisionFilter> = [
 
 /** Where the conversation's messages and run events are read from; tests pass a fake. */
 export type ReviewCoverageSource = {
+  /** Every stored message: coverage counts the whole conversation. */
   loadMessages(target: {
     system: ConversationSystem;
     conversationKey: number;
-    limit: number;
   }): Promise<ReadonlyArray<TaskPaperCoverageMessage>>;
   /** The runs' stored `paper_ledger_update` events, each run's in order. */
   listLedgerEvents(
@@ -73,7 +70,11 @@ export type ReviewCoverageSource = {
 };
 
 export const defaultReviewCoverageSource: ReviewCoverageSource = {
-  loadMessages: (target) => defaultPastConversationSource.loadMessages(target),
+  async loadMessages(target) {
+    const { conversationRepository } =
+      await import("../../../core/conversations/repository");
+    return conversationRepository.loadAllMessages(target);
+  },
   listLedgerEvents: (runIds) =>
     listAgentRunEventsForRuns(runIds, ["paper_ledger_update"]),
 };
@@ -154,7 +155,6 @@ async function executeReviewCoverage(
     const messages = await source.loadMessages({
       system: context.conversationSystem || "upstream",
       conversationKey,
-      limit: PAST_CHAT_LOAD_MESSAGE_LIMIT,
     });
     const runs = taskPaperCoverageRunsFromMessages(messages, {
       excludeRunIds: [context.runId],
@@ -184,12 +184,6 @@ async function executeReviewCoverage(
   } catch {
     return { ok: false, error: FAILED };
   }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 export function createReviewCoverageTool(
@@ -241,9 +235,9 @@ export function createReviewCoverageTool(
       summaries: {
         onCall: "Reviewing coverage",
         onSuccess: ({ content }) => {
-          const result = record(content);
+          const result = recordOrEmpty(content);
           if (result.ok !== true) return "Could not review coverage";
-          const total = Number(record(result.counts).total) || 0;
+          const total = Number(recordOrEmpty(result.counts).total) || 0;
           return total === 1
             ? "Coverage so far: 1 paper"
             : `Coverage so far: ${total} papers`;

@@ -8,7 +8,6 @@
 
 export const API_ENDPOINT = "/v1/chat/completions";
 export const RESPONSES_ENDPOINT = "/v1/responses";
-export const EMBEDDINGS_ENDPOINT = "/v1/embeddings";
 export const FILES_ENDPOINT = "/v1/files";
 
 /**
@@ -110,9 +109,6 @@ export function resolveEndpoint(baseOrUrl: string, path: string): string {
   const hasFiles = cleaned.endsWith(filesSuffix);
 
   if (hasChat) {
-    if (path === EMBEDDINGS_ENDPOINT) {
-      return cleaned.replace(/\/chat\/completions$/, embeddingSuffix);
-    }
     if (path === RESPONSES_ENDPOINT) {
       return cleaned.replace(/\/chat\/completions$/, responsesSuffix);
     }
@@ -123,9 +119,6 @@ export function resolveEndpoint(baseOrUrl: string, path: string): string {
   }
 
   if (hasResponses) {
-    if (path === EMBEDDINGS_ENDPOINT) {
-      return cleaned.replace(/\/responses$/, embeddingSuffix);
-    }
     if (path === API_ENDPOINT) {
       return cleaned.replace(/\/responses$/, chatSuffix);
     }
@@ -151,9 +144,6 @@ export function resolveEndpoint(baseOrUrl: string, path: string): string {
     }
     if (path === RESPONSES_ENDPOINT) {
       return cleaned.replace(/\/files$/, responsesSuffix);
-    }
-    if (path === EMBEDDINGS_ENDPOINT) {
-      return cleaned.replace(/\/files$/, embeddingSuffix);
     }
     return cleaned;
   }

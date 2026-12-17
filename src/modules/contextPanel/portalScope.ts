@@ -1,8 +1,4 @@
 import {
-  createNoteConversationItem,
-  getNoteConversation,
-} from "../../services/notes/conversationItem";
-import {
   buildDefaultUpstreamGlobalConversationKey,
   GLOBAL_CONVERSATION_KEY_BASE,
   PAPER_CONVERSATION_KEY_BASE,
@@ -19,44 +15,40 @@ import {
   recallMode,
   type SelectionSurface,
 } from "./conversationSelection";
-import type { ActiveNoteSession } from "./types";
 import type {
   GlobalPortalItem,
   PaperPortalItem,
 } from "../../services/context/portalItems";
 import type { ConversationSystem } from "../../shared/types";
 import {
+  buildDefaultAntigravityGlobalConversationKey,
+  buildDefaultAntigravityPaperConversationKey,
+} from "../../antigravity/conversationKeys";
+import {
+  createRuntimeGlobalPortalItem,
+  createRuntimePaperPortalItem,
+  isAnyRuntimeGlobalPortalItem,
+  isRuntimeGlobalPortalItem,
+  isRuntimePaperPortalItem,
+  resolveRuntimePaperPortalBaseItem,
+  runtimePaperPortalSystemOf,
+} from "../../services/context/runtimePortalItems";
+import {
   buildDefaultClaudeGlobalConversationKey,
   buildDefaultClaudePaperConversationKey,
 } from "../../claudeCode/constants";
-import {
-  createClaudeGlobalPortalItem,
-  createClaudePaperPortalItem,
-  isClaudeGlobalPortalItem,
-  isClaudePaperPortalItem,
-  resolveClaudePaperPortalBaseItem,
-} from "../../claudeCode/portal";
-import { isClaudeCodeModeEnabled } from "../../claudeCode/prefs";
 import { surfaceChoices } from "./surfaceChoices";
 import {
   buildDefaultCodexGlobalConversationKey,
   buildDefaultCodexPaperConversationKey,
 } from "../../codexAppServer/constants";
 import {
-  createCodexGlobalPortalItem,
-  createCodexPaperPortalItem,
-  isCodexGlobalPortalItem,
-  isCodexPaperPortalItem,
-  resolveCodexPaperPortalBaseItem,
-} from "../../codexAppServer/portal";
-import { isCodexAppServerModeEnabled } from "../../codexAppServer/prefs";
-import {
-  resolveNoteFocusSystemSwitch as resolveNoteFocusSystemSwitchPolicy,
-  resolveNoteEditingParentItem,
-  resolveNoteEditingScope,
-  resolveNoteEditingTitle,
-  resolvePreferredNoteFocusSystem,
-} from "../../services/notes/scope";
+  RUNTIME_CONVERSATION_SYSTEMS,
+  isRuntimeConversationSystem,
+  type RuntimeConversationSystem,
+} from "../../core/conversations/conversationSystems";
+import { isRuntimeConversationSystemEnabled } from "../../shared/conversationSystemPrefs";
+import { resolveNoteEditingParentItem } from "../../services/notes/scope";
 import {
   isGlobalPortalItem,
   isPaperChatBaseItem,
@@ -95,13 +87,6 @@ export function createPaperPortalItem(
   conversationKey: number,
   sessionVersion: number,
 ): Zotero.Item {
-  if (basePaperItem.isNote?.()) {
-    return createNoteConversationItem(
-      basePaperItem,
-      "upstream",
-      conversationKey,
-    );
-  }
   const basePaperItemID = normalizePositiveInt(basePaperItem?.id) || 0;
   const normalizedLibraryID =
     normalizePositiveInt(basePaperItem?.libraryID) || 1;
@@ -144,44 +129,23 @@ export function createPaperPortalItem(
   return portalItem as unknown as Zotero.Item;
 }
 
-export function resolveNoteParentItem(
-  item: Zotero.Item | null | undefined,
-): Zotero.Item | null {
-  return resolveNoteEditingParentItem(item);
-}
-
-export function resolveNoteTitle(item: Zotero.Item | null | undefined): string {
-  return resolveNoteEditingTitle(item);
-}
-
-export function resolveActiveNoteSession(
-  item: Zotero.Item | null | undefined,
-): ActiveNoteSession | null {
-  return resolveNoteEditingScope(item);
-}
-
 export function resolveDisplayConversationKind(
   item: Zotero.Item | null | undefined,
 ): "global" | "paper" | null {
-  const noteSession = resolveActiveNoteSession(item);
-  if (noteSession) {
-    return noteSession.conversationKind;
-  }
   if (!item) return null;
-  return isGlobalPortalItem(item) ||
-    isClaudeGlobalPortalItem(item) ||
-    isCodexGlobalPortalItem(item)
+  // Every runtime's library chat, from the one list of runtimes: a runtime
+  // missing here has its library chat taken for a paper chat, which the
+  // panel's ownership check then refuses to mount.
+  return isGlobalPortalItem(item) || isAnyRuntimeGlobalPortalItem(item)
     ? "global"
     : "paper";
 }
 
-// Show shortcuts only on real paper-chat sessions. Hide for library/global,
-// any note-editing session (even when attached to a paper), and when no item.
+// Show shortcuts only on paper chats. Hide for library/global and when no item.
 export function resolveShortcutMode(
   item: Zotero.Item | null | undefined,
 ): "paper" | "library" {
   if (!item) return "library";
-  if (resolveActiveNoteSession(item)) return "library";
   return resolveDisplayConversationKind(item) === "global"
     ? "library"
     : "paper";
@@ -193,22 +157,18 @@ export function resolveConversationBaseItem(
   if (!targetItem) return null;
   if (
     isGlobalPortalItem(targetItem) ||
-    isClaudeGlobalPortalItem(targetItem) ||
-    isCodexGlobalPortalItem(targetItem)
+    isAnyRuntimeGlobalPortalItem(targetItem)
   ) {
     return null;
   }
   if (isPaperPortalItem(targetItem)) {
     return resolvePaperPortalBaseItem(targetItem);
   }
-  if (isClaudePaperPortalItem(targetItem)) {
-    return resolveClaudePaperPortalBaseItem(targetItem);
-  }
-  if (isCodexPaperPortalItem(targetItem)) {
-    return resolveCodexPaperPortalBaseItem(targetItem);
-  }
+  const runtime = runtimePaperPortalSystemOf(targetItem);
+  if (runtime) return resolveRuntimePaperPortalBaseItem(runtime, targetItem);
+  // A note's chat is its parent paper's; a standalone note has none.
   if ((targetItem as any).isNote?.()) {
-    return getNoteConversation(targetItem)?.note || targetItem;
+    return resolveNoteEditingParentItem(targetItem);
   }
   return resolvePaperChatSourceItem(targetItem);
 }
@@ -219,22 +179,18 @@ export function resolvePaperChatSourceItem(
   if (!targetItem) return null;
   if (
     isGlobalPortalItem(targetItem) ||
-    isClaudeGlobalPortalItem(targetItem) ||
-    isCodexGlobalPortalItem(targetItem)
+    isAnyRuntimeGlobalPortalItem(targetItem)
   ) {
     return null;
   }
   if (isPaperPortalItem(targetItem)) {
     return resolvePaperPortalBaseItem(targetItem);
   }
-  if (isClaudePaperPortalItem(targetItem)) {
-    return resolveClaudePaperPortalBaseItem(targetItem);
-  }
-  if (isCodexPaperPortalItem(targetItem)) {
-    return resolveCodexPaperPortalBaseItem(targetItem);
-  }
+  const runtime = runtimePaperPortalSystemOf(targetItem);
+  if (runtime) return resolveRuntimePaperPortalBaseItem(runtime, targetItem);
+  // A note's chat is its parent paper's; a standalone note has none.
   if ((targetItem as any).isNote?.()) {
-    return getNoteConversation(targetItem)?.note || targetItem;
+    return resolveNoteEditingParentItem(targetItem);
   }
   if (targetItem.isAttachment() && targetItem.parentID) {
     if (!isSupportedContextAttachment(targetItem)) return null;
@@ -252,17 +208,45 @@ function resolveLibraryIdFromItem(
   return resolveActiveLibraryID() || 0;
 }
 
+/** Each runtime's default conversation keys. */
+const RUNTIME_DEFAULT_KEYS: Record<
+  RuntimeConversationSystem,
+  {
+    buildDefaultGlobalKey: (libraryID: number) => number;
+    buildDefaultPaperKey: (paperItemID: number) => number;
+  }
+> = {
+  claude_code: {
+    buildDefaultGlobalKey: buildDefaultClaudeGlobalConversationKey,
+    buildDefaultPaperKey: buildDefaultClaudePaperConversationKey,
+  },
+  codex: {
+    buildDefaultGlobalKey: buildDefaultCodexGlobalConversationKey,
+    buildDefaultPaperKey: buildDefaultCodexPaperConversationKey,
+  },
+  antigravity: {
+    buildDefaultGlobalKey: buildDefaultAntigravityGlobalConversationKey,
+    buildDefaultPaperKey: buildDefaultAntigravityPaperConversationKey,
+  },
+};
+
+function isRuntimePortalItemOf(
+  system: RuntimeConversationSystem,
+  item: Zotero.Item | null | undefined,
+): boolean {
+  return (
+    isRuntimeGlobalPortalItem(system, item) ||
+    isRuntimePaperPortalItem(system, item)
+  );
+}
+
 export function resolveConversationSystemForItem(
   item: Zotero.Item | null | undefined,
 ): ConversationSystem | null {
-  const noteConversation = getNoteConversation(item);
-  if (noteConversation) return noteConversation.system;
-  if (isClaudeGlobalPortalItem(item) || isClaudePaperPortalItem(item)) {
-    return "claude_code";
-  }
-  if (isCodexGlobalPortalItem(item) || isCodexPaperPortalItem(item)) {
-    return "codex";
-  }
+  const runtimeSystem = RUNTIME_CONVERSATION_SYSTEMS.find((system) =>
+    isRuntimePortalItemOf(system, item),
+  );
+  if (runtimeSystem) return runtimeSystem;
   if (isGlobalPortalItem(item) || isPaperPortalItem(item)) {
     return "upstream";
   }
@@ -280,41 +264,21 @@ export function resolvePreferredConversationSystem(params: {
 }): ConversationSystem {
   const preferred =
     params.preferredSystem ||
-    getNoteConversation(params.item)?.system ||
     surfaceChoices.conversationSystem.get(params.surface);
-  if (resolveActiveNoteSession(params.item)) {
-    return resolvePreferredNoteFocusSystem({
-      preferredSystem: preferred,
-      claudeAvailable: isClaudeCodeModeEnabled(),
-      codexAvailable: isCodexAppServerModeEnabled(),
-    });
-  }
   const itemSystem = resolveConversationSystemForItem(params.item);
-  if (itemSystem === "claude_code" && !isClaudeCodeModeEnabled()) {
+  if (
+    isRuntimeConversationSystem(itemSystem) &&
+    !isRuntimeConversationSystemEnabled(itemSystem)
+  ) {
     return "upstream";
   }
-  if (itemSystem === "codex" && !isCodexAppServerModeEnabled()) {
-    return "upstream";
-  }
-  if (preferred === "claude_code" && !isClaudeCodeModeEnabled()) {
-    return "upstream";
-  }
-  if (preferred === "codex" && !isCodexAppServerModeEnabled()) {
+  if (
+    isRuntimeConversationSystem(preferred) &&
+    !isRuntimeConversationSystemEnabled(preferred)
+  ) {
     return "upstream";
   }
   return itemSystem || preferred;
-}
-
-export function resolveNoteFocusSystemSwitch(params: {
-  nextSystem: ConversationSystem;
-  codexAvailable: boolean;
-  claudeAvailable?: boolean;
-}): ConversationSystem | null {
-  return resolveNoteFocusSystemSwitchPolicy({
-    nextSystem: params.nextSystem,
-    claudeAvailable: params.claudeAvailable === true,
-    codexAvailable: params.codexAvailable,
-  });
 }
 
 /**
@@ -339,7 +303,7 @@ function resolvePreferredConversationMode(
   system: ConversationSystem,
   surface?: SelectionSurface,
 ): "global" | "paper" {
-  if (system === "claude_code" || system === "codex") {
+  if (isRuntimeConversationSystem(system)) {
     const rememberedMode = recallMode(system, libraryID, {
       source: "active+persisted",
       surface,
@@ -365,19 +329,11 @@ function resolveGlobalConversationKey(
   system: ConversationSystem,
   surface?: SelectionSurface,
 ): number {
-  if (system === "claude_code") {
+  if (isRuntimeConversationSystem(system)) {
     return Math.floor(
       Number(
         recall({ system, libraryID, kind: "global", surface }) ||
-          buildDefaultClaudeGlobalConversationKey(libraryID),
-      ),
-    );
-  }
-  if (system === "codex") {
-    return Math.floor(
-      Number(
-        recall({ system, libraryID, kind: "global", surface }) ||
-          buildDefaultCodexGlobalConversationKey(libraryID),
+          RUNTIME_DEFAULT_KEYS[system].buildDefaultGlobalKey(libraryID),
       ),
     );
   }
@@ -412,11 +368,13 @@ export function resolveRememberedGlobalPanelItem(
     conversationSystem,
     surface,
   );
-  return conversationSystem === "claude_code"
-    ? createClaudeGlobalPortalItem(normalizedLibraryID, conversationKey)
-    : conversationSystem === "codex"
-      ? createCodexGlobalPortalItem(normalizedLibraryID, conversationKey)
-      : createGlobalPortalItem(normalizedLibraryID, conversationKey);
+  return isRuntimeConversationSystem(conversationSystem)
+    ? createRuntimeGlobalPortalItem(
+        conversationSystem,
+        normalizedLibraryID,
+        conversationKey,
+      )
+    : createGlobalPortalItem(normalizedLibraryID, conversationKey);
 }
 
 export function resolvePaperConversationKeyForBaseItem(
@@ -429,38 +387,13 @@ export function resolvePaperConversationKeyForBaseItem(
   if (!libraryID || !paperItemID) return paperItemID;
   const rememberedPaperKey = Number(
     recall({ system, libraryID, kind: "paper", paperItemID, surface }) ||
-      (system === "claude_code"
-        ? buildDefaultClaudePaperConversationKey(paperItemID)
-        : system === "codex"
-          ? buildDefaultCodexPaperConversationKey(paperItemID)
-          : paperItemID),
+      (isRuntimeConversationSystem(system)
+        ? RUNTIME_DEFAULT_KEYS[system].buildDefaultPaperKey(paperItemID)
+        : paperItemID),
   );
   return Number.isFinite(rememberedPaperKey) && rememberedPaperKey > 0
     ? Math.floor(rememberedPaperKey)
     : paperItemID;
-}
-
-export function resolveConversationKeyForNoteFocus(
-  item: Zotero.Item | null | undefined,
-  options?: { conversationSystem?: ConversationSystem | null },
-): number | null {
-  const bound = getNoteConversation(item);
-  if (
-    bound &&
-    (!options?.conversationSystem ||
-      options.conversationSystem === bound.system)
-  )
-    return bound.conversationKey;
-  const noteSession = resolveActiveNoteSession(item);
-  if (!noteSession) return null;
-  const conversationSystem = resolvePreferredConversationSystem({
-    item,
-    preferredSystem: options?.conversationSystem,
-  });
-  const note = getNoteConversation(item)?.note || item;
-  return note
-    ? resolvePaperConversationKeyForBaseItem(note, conversationSystem)
-    : null;
 }
 
 export function resolveInitialPanelItemState(
@@ -477,43 +410,36 @@ export function resolveInitialPanelItemState(
 } {
   const surface = options?.surface;
   let item = initialItem || null;
-  const noteSession = resolveActiveNoteSession(item);
-  if (noteSession && item) {
-    const system = resolvePreferredConversationSystem({
-      item,
-      preferredSystem: options?.conversationSystem,
-      surface,
-    });
-    const key = resolveConversationKeyForNoteFocus(item, {
-      conversationSystem: system,
-    })!;
-    return {
-      item:
-        getNoteConversation(item)?.system === system
-          ? item
-          : createNoteConversationItem(item, system, key),
-      basePaperItem: getNoteConversation(item)?.note || item,
-    };
+  // An open note joins the chat of what it belongs to: a child note opens
+  // its parent paper's chats; a standalone note has no paper, so it opens
+  // its library's chat.
+  let noteLibraryID = 0;
+  if ((item as any)?.isNote?.()) {
+    const parent = resolveNoteEditingParentItem(item);
+    if (!parent) noteLibraryID = resolveLibraryIdFromItem(item);
+    item = parent;
   }
   if (
-    ((isClaudeGlobalPortalItem(item) || isClaudePaperPortalItem(item)) &&
-      !isClaudeCodeModeEnabled()) ||
-    ((isCodexGlobalPortalItem(item) || isCodexPaperPortalItem(item)) &&
-      !isCodexAppServerModeEnabled())
+    RUNTIME_CONVERSATION_SYSTEMS.some(
+      (system) =>
+        isRuntimePortalItemOf(system, item) &&
+        !isRuntimeConversationSystemEnabled(system),
+    )
   ) {
     item = resolveConversationBaseItem(item);
   }
   const basePaperItem = resolveConversationBaseItem(item);
   if (!basePaperItem) {
-    const libraryID = resolveLibraryIdFromItem(item);
+    const libraryID = noteLibraryID || resolveLibraryIdFromItem(item);
     const system = resolvePreferredConversationSystem({
       item,
       preferredSystem: options?.conversationSystem,
       surface,
     });
-    const mode =
-      options?.conversationMode ||
-      resolvePreferredConversationMode(libraryID, system, surface);
+    const mode = noteLibraryID
+      ? "global"
+      : options?.conversationMode ||
+        resolvePreferredConversationMode(libraryID, system, surface);
     return {
       item:
         !item && mode === "global"
@@ -533,8 +459,11 @@ export function resolveInitialPanelItemState(
 
   if (
     isPaperPortalItem(item) ||
-    (isClaudePaperPortalItem(item) && isClaudeCodeModeEnabled()) ||
-    (isCodexPaperPortalItem(item) && isCodexAppServerModeEnabled())
+    RUNTIME_CONVERSATION_SYSTEMS.some(
+      (system) =>
+        isRuntimePaperPortalItem(system, item) &&
+        isRuntimeConversationSystemEnabled(system),
+    )
   ) {
     return { item, basePaperItem };
   }
@@ -569,22 +498,13 @@ export function resolveInitialPanelItemState(
     rememberedPaperKey > 0 &&
     Math.floor(rememberedPaperKey) !== paperItemID
   ) {
-    item =
-      conversationSystem === "claude_code"
-        ? createClaudePaperPortalItem(
-            basePaperItem,
-            Math.floor(rememberedPaperKey),
-          )
-        : conversationSystem === "codex"
-          ? createCodexPaperPortalItem(
-              basePaperItem,
-              Math.floor(rememberedPaperKey),
-            )
-          : createPaperPortalItem(
-              basePaperItem,
-              Math.floor(rememberedPaperKey),
-              0,
-            );
+    item = isRuntimeConversationSystem(conversationSystem)
+      ? createRuntimePaperPortalItem(
+          conversationSystem,
+          basePaperItem,
+          Math.floor(rememberedPaperKey),
+        )
+      : createPaperPortalItem(basePaperItem, Math.floor(rememberedPaperKey), 0);
   }
 
   return { item, basePaperItem };

@@ -1,9 +1,5 @@
 import {
-  CLAUDE_GLOBAL_CONVERSATION_KEY_BASE,
-  CLAUDE_PAPER_CONVERSATION_KEY_BASE,
-  CODEX_GLOBAL_CONVERSATION_KEY_BASE,
-  CODEX_PAPER_CONVERSATION_KEY_BASE,
-  RUNTIME_CONVERSATION_KEY_END,
+  getRuntimeKindKeyBand,
   UPSTREAM_GLOBAL_CONVERSATION_KEY_BASE,
   UPSTREAM_RUNTIME_CONVERSATION_KEY_END,
   isConversationKeyForKind,
@@ -11,17 +7,22 @@ import {
 } from "./conversationKeySpace";
 import {
   buildConversationID,
-  getConversationScopeValidationDetails,
   getCurrentProfileSignature,
+  getRegisteredConversationScopesBatch,
+  validateConversationScopeAgainstRegistered,
+  type ConversationRegistryRow,
 } from "./conversationRegistry";
-import type { ConversationSystem } from "./types";
+import {
+  CONVERSATION_SYSTEMS,
+  normalizeConversationSystem,
+  type ConversationSystem,
+  type RuntimeConversationSystem,
+} from "../core/conversations/conversationSystems";
 import { CONVERSATION_STORE_TABLES_BY_SYSTEM } from "./conversationStore/storeTables";
+import { positiveIntOrZero } from "../core/values";
+import { getZoteroDb, tableExists, type ZoteroDb } from "../core/zoteroDb";
 
 const UPSTREAM_TABLES = CONVERSATION_STORE_TABLES_BY_SYSTEM.upstream;
-
-type ZoteroDb = {
-  queryAsync?: (sql: string, params?: unknown[]) => Promise<unknown>;
-};
 
 export const CONVERSATION_SEARCH_INDEX_TABLE =
   "llm_for_zotero_conversation_search_index";
@@ -30,8 +31,44 @@ export const CONVERSATION_SEARCH_BODY_CHAR_LIMIT = 200_000;
 
 const SEARCH_INDEX_LIBRARY_INDEX =
   "llm_for_zotero_conversation_search_index_library_idx";
+const SEARCH_INDEX_ACTIVE_LIBRARY_INDEX =
+  "llm_for_zotero_conversation_search_index_active_library_idx";
 const SEARCH_INDEX_LEGACY_KEY_INDEX =
   "llm_for_zotero_conversation_search_index_legacy_key_idx";
+
+const initializedSearchIndexDbs = new WeakSet<object>();
+const lastCleanSearchRefreshToken = new WeakMap<object, Map<string, string>>();
+type IndexedSearchCoverage = {
+  indexedRowCount: number;
+  catalogRowCount: number;
+  missingIndexedRowCount: number;
+  staleIndexedRowCount: number;
+  truncatedRowCount: number;
+};
+const searchCoverageCache = new WeakMap<
+  object,
+  { token: string; entries: Map<string, IndexedSearchCoverage> }
+>();
+const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const CONTROL_CHAR_GLOBAL_PATTERN =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+async function readSearchDbChangeToken(db: ZoteroDb): Promise<string | null> {
+  try {
+    const tcRows = (await db.queryAsync?.(`SELECT total_changes() AS tc`)) as
+      | Array<{ tc?: unknown }>
+      | undefined;
+    const dvRows = (await db.queryAsync?.(`PRAGMA data_version`)) as
+      | Array<{ data_version?: unknown }>
+      | undefined;
+    const tc = Number(tcRows?.[0]?.tc);
+    const dv = Number(dvRows?.[0]?.data_version);
+    if (Number.isFinite(tc) && Number.isFinite(dv)) return `${tc}:${dv}`;
+  } catch {
+    // Non-SQLite mock DBs simply run the full refresh.
+  }
+  return null;
+}
 
 const MESSAGE_JOIN_CONDITION =
   "(m.conversation_key = c.conversation_key OR m.conversation_id = c.conversation_id)";
@@ -73,31 +110,17 @@ export type ConversationSearchIndexResult = {
   truncatedRowCount: number;
 };
 
-function getZoteroDb(): ZoteroDb | null {
-  return (
-    (globalThis as typeof globalThis & { Zotero?: { DB?: ZoteroDb } }).Zotero
-      ?.DB || null
-  );
-}
-
-function normalizePositiveInt(value: unknown): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.floor(parsed);
-}
-
 function normalizeText(value: unknown, maxLength = 2_000_000): string {
   if (typeof value !== "string") return "";
-  return value
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
-    .trim()
-    .slice(0, maxLength);
+  const cleaned = CONTROL_CHAR_PATTERN.test(value)
+    ? value.replace(CONTROL_CHAR_GLOBAL_PATTERN, " ")
+    : value;
+  const trimmed = cleaned.trim();
+  return trimmed.length <= maxLength ? trimmed : trimmed.slice(0, maxLength);
 }
 
 function normalizeSystem(value: unknown): ConversationSystem | null {
-  return value === "upstream" || value === "claude_code" || value === "codex"
-    ? value
-    : null;
+  return typeof value === "string" ? normalizeConversationSystem(value) : null;
 }
 
 function normalizeKind(value: unknown): "global" | "paper" | null {
@@ -145,10 +168,10 @@ function parseCanonicalConversationID(
   conversationID: string,
 ): ParsedCanonicalConversationID | null {
   const match =
-    /^lfz:([^:]+):(upstream|claude_code|codex):(global|paper):lib-(\d+):paper-(\d+):legacy-(\d+)$/.exec(
+    /^lfz:([^:]+):([a-z_]+):(global|paper):lib-(\d+):paper-(\d+):legacy-(\d+)$/.exec(
       conversationID,
     );
-  if (!match) return null;
+  if (!match || !normalizeSystem(match[2])) return null;
   const [
     ,
     profileSignature,
@@ -170,6 +193,7 @@ function parseCanonicalConversationID(
 
 function canonicalConversationIDConflictsWithScope(params: {
   conversationID: string;
+  profileSignature: string;
   system: ConversationSystem;
   kind: "global" | "paper";
   libraryID: number;
@@ -179,7 +203,7 @@ function canonicalConversationIDConflictsWithScope(params: {
   const parsed = parseCanonicalConversationID(params.conversationID);
   if (!parsed) return false;
   return (
-    parsed.profileSignature !== getCurrentProfileSignature() ||
+    parsed.profileSignature !== params.profileSignature ||
     parsed.system !== params.system ||
     parsed.kind !== params.kind ||
     parsed.libraryID !== params.libraryID ||
@@ -187,18 +211,6 @@ function canonicalConversationIDConflictsWithScope(params: {
       (params.kind === "paper" ? params.paperItemID || 0 : 0) ||
     parsed.conversationKey !== params.conversationKey
   );
-}
-
-async function tableExists(db: ZoteroDb, tableName: string): Promise<boolean> {
-  const rows = (await db.queryAsync?.(
-    `SELECT name
-     FROM sqlite_master
-     WHERE type = 'table'
-       AND name = ?
-     LIMIT 1`,
-    [tableName],
-  )) as Array<{ name?: unknown }> | undefined;
-  return Boolean(rows?.length);
 }
 
 async function getTableInfo(
@@ -236,13 +248,14 @@ async function ensureSearchIndexSchema(db: ZoteroDb): Promise<void> {
 export async function initConversationSearchIndexStore(): Promise<boolean> {
   const db = getZoteroDb();
   if (!db?.queryAsync) return false;
+  if (initializedSearchIndexDbs.has(db)) return true;
   await ensureSearchIndexSchema(db);
   await db.queryAsync(
     `CREATE TABLE IF NOT EXISTS ${CONVERSATION_SEARCH_INDEX_TABLE} (
       search_key TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL,
       legacy_conversation_key INTEGER NOT NULL,
-      system TEXT NOT NULL CHECK(system IN ('upstream', 'claude_code', 'codex')),
+      system TEXT NOT NULL,
       kind TEXT NOT NULL CHECK(kind IN ('global', 'paper')),
       library_id INTEGER NOT NULL,
       paper_item_id INTEGER,
@@ -259,12 +272,42 @@ export async function initConversationSearchIndexStore(): Promise<boolean> {
        (system, library_id, user_turn_count, last_activity_at DESC)`,
   );
   await db.queryAsync(
+    `CREATE INDEX IF NOT EXISTS ${SEARCH_INDEX_ACTIVE_LIBRARY_INDEX}
+     ON ${CONVERSATION_SEARCH_INDEX_TABLE}
+       (system, library_id, last_activity_at DESC, legacy_conversation_key DESC)
+     WHERE user_turn_count > 0`,
+  );
+  await db.queryAsync(
     `CREATE INDEX IF NOT EXISTS ${SEARCH_INDEX_LEGACY_KEY_INDEX}
      ON ${CONVERSATION_SEARCH_INDEX_TABLE}
        (system, legacy_conversation_key)`,
   );
+  initializedSearchIndexDbs.add(db);
   return true;
 }
+
+const SEARCH_INDEX_UPSERT_CONFLICT_SQL = `ON CONFLICT(search_key) DO UPDATE SET
+       conversation_id = excluded.conversation_id,
+       legacy_conversation_key = excluded.legacy_conversation_key,
+       system = excluded.system,
+       kind = excluded.kind,
+       library_id = excluded.library_id,
+       paper_item_id = excluded.paper_item_id,
+       title = excluded.title,
+       body_text = excluded.body_text,
+       last_activity_at = excluded.last_activity_at,
+       user_turn_count = excluded.user_turn_count,
+       indexed_at = excluded.indexed_at
+     WHERE ${CONVERSATION_SEARCH_INDEX_TABLE}.conversation_id IS NOT excluded.conversation_id
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.legacy_conversation_key IS NOT excluded.legacy_conversation_key
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.system IS NOT excluded.system
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.kind IS NOT excluded.kind
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.library_id IS NOT excluded.library_id
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.paper_item_id IS NOT excluded.paper_item_id
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.title IS NOT excluded.title
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.body_text IS NOT excluded.body_text
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.last_activity_at IS NOT excluded.last_activity_at
+        OR ${CONVERSATION_SEARCH_INDEX_TABLE}.user_turn_count IS NOT excluded.user_turn_count`;
 
 async function refreshCatalogIntoSearchIndex(params: {
   system: ConversationSystem;
@@ -273,6 +316,7 @@ async function refreshCatalogIntoSearchIndex(params: {
   kindSql: string;
   paperItemIDSql: string;
   activitySql: string;
+  activityFallbackSql: string;
   groupBySql: string;
   validitySql?: string;
   filterSql?: string;
@@ -286,12 +330,91 @@ async function refreshCatalogIntoSearchIndex(params: {
   ) {
     return;
   }
+  // Full-catalog refreshes use a single-pass CTE over the message table (no
+  // MULTI-INDEX OR and no correlated FIRST_USER_MESSAGE_SQL subquery) whenever
+  // all message rows already align on conversation_id. Single-conversation
+  // refreshes keep the indexed filter predicate directly.
+  let canUseSinglePassCte = !params.filterSql;
+  if (canUseSinglePassCte) {
+    const mismatchRows = (await db.queryAsync(
+      `SELECT 1 AS present
+       FROM ${params.messageTable} m
+       LEFT JOIN ${params.catalogTable} c
+         ON c.conversation_key = m.conversation_key
+       WHERE m.conversation_id IS NULL
+          OR TRIM(m.conversation_id) = ''
+          OR (c.conversation_id IS NOT NULL AND m.conversation_id <> c.conversation_id)
+       LIMIT 1`,
+    )) as Array<{ present?: unknown }> | undefined;
+    canUseSinglePassCte = !mismatchRows?.length;
+  }
+  if (canUseSinglePassCte) {
+    await db.queryAsync(
+      `WITH agg AS (
+         SELECT conversation_id,
+                SUBSTR(COALESCE(GROUP_CONCAT(SUBSTR(text, 1, ?), char(10)), ''), 1, ?) AS body_text,
+                MAX(timestamp) AS max_ts,
+                MIN(CASE WHEN role = 'user' THEN timestamp END) AS first_user_ts,
+                COALESCE(SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END), 0) AS user_turn_count
+         FROM ${params.messageTable}
+         GROUP BY conversation_id
+       ),
+       first_user_ids AS (
+         SELECT a.conversation_id,
+                MIN(m.id) AS first_user_id
+         FROM ${params.catalogTable} c
+         JOIN agg a
+           ON a.conversation_id = c.conversation_id
+         JOIN ${params.messageTable} m
+           ON m.conversation_id = a.conversation_id
+          AND m.role = 'user'
+          AND m.timestamp = a.first_user_ts
+         WHERE (c.title IS NULL OR TRIM(c.title) = '')
+           AND a.first_user_ts IS NOT NULL
+         GROUP BY a.conversation_id
+       )
+       INSERT INTO ${CONVERSATION_SEARCH_INDEX_TABLE}
+         (search_key, conversation_id, legacy_conversation_key, system, kind, library_id, paper_item_id, title, body_text, last_activity_at, user_turn_count, indexed_at)
+       SELECT ? || ':' || c.conversation_key,
+              c.conversation_id,
+              c.conversation_key,
+              ?,
+              ${params.kindSql},
+              c.library_id,
+              ${params.paperItemIDSql},
+              COALESCE(NULLIF(TRIM(c.title), ''), fu.text, ''),
+              COALESCE(a.body_text, ''),
+              COALESCE(a.max_ts, ${params.activityFallbackSql}),
+              COALESCE(a.user_turn_count, 0),
+              ?
+       FROM ${params.catalogTable} c
+       LEFT JOIN agg a
+         ON a.conversation_id = c.conversation_id
+       LEFT JOIN first_user_ids fui
+         ON fui.conversation_id = c.conversation_id
+       LEFT JOIN ${params.messageTable} fu
+         ON fu.id = fui.first_user_id
+       WHERE c.conversation_id IS NOT NULL
+         AND TRIM(c.conversation_id) <> ''
+         AND c.library_id > 0
+         ${params.validitySql ? `AND (${params.validitySql})` : ""}
+       ${SEARCH_INDEX_UPSERT_CONFLICT_SQL}`,
+      [
+        CONVERSATION_SEARCH_BODY_CHAR_LIMIT,
+        CONVERSATION_SEARCH_BODY_CHAR_LIMIT,
+        params.system,
+        params.system,
+        Date.now(),
+      ],
+    );
+    return;
+  }
   const firstUserMessageSql = FIRST_USER_MESSAGE_SQL.replace(
     /\{messageTable\}/g,
     params.messageTable,
   );
   await db.queryAsync(
-    `INSERT OR REPLACE INTO ${CONVERSATION_SEARCH_INDEX_TABLE}
+    `INSERT INTO ${CONVERSATION_SEARCH_INDEX_TABLE}
       (search_key, conversation_id, legacy_conversation_key, system, kind, library_id, paper_item_id, title, body_text, last_activity_at, user_turn_count, indexed_at)
      SELECT ? || ':' || c.conversation_key,
             c.conversation_id,
@@ -313,7 +436,8 @@ async function refreshCatalogIntoSearchIndex(params: {
        AND c.library_id > 0
        ${params.validitySql ? `AND (${params.validitySql})` : ""}
        ${params.filterSql ? `AND (${params.filterSql})` : ""}
-     GROUP BY ${params.groupBySql}`,
+     GROUP BY ${params.groupBySql}
+     ${SEARCH_INDEX_UPSERT_CONFLICT_SQL}`,
     [
       params.system,
       params.system,
@@ -339,7 +463,7 @@ function buildCatalogConversationFilter(params: {
       filterParams: [conversationID],
     };
   }
-  const conversationKey = normalizePositiveInt(params.conversationKey);
+  const conversationKey = positiveIntOrZero(params.conversationKey);
   if (conversationKey) {
     return {
       filterSql: "c.conversation_key = ?",
@@ -372,41 +496,28 @@ const UPSTREAM_PAPER_VALIDITY_SQL = [
   "COALESCE(c.webchat_session, 0) = 0",
 ].join(" AND ");
 
-const CLAUDE_VALIDITY_SQL = [
-  "(",
-  "  (",
-  "    c.kind = 'global'",
-  `    AND c.conversation_key >= ${CLAUDE_GLOBAL_CONVERSATION_KEY_BASE}`,
-  `    AND c.conversation_key < ${CLAUDE_PAPER_CONVERSATION_KEY_BASE}`,
-  "  )",
-  "  OR",
-  "  (",
-  "    c.kind = 'paper'",
-  `    AND c.conversation_key >= ${CLAUDE_PAPER_CONVERSATION_KEY_BASE}`,
-  `    AND c.conversation_key < ${CODEX_GLOBAL_CONVERSATION_KEY_BASE}`,
-  "    AND c.paper_item_id IS NOT NULL",
-  "    AND c.paper_item_id > 0",
-  "  )",
-  ")",
-].join("\n");
-
-const CODEX_VALIDITY_SQL = [
-  "(",
-  "  (",
-  "    c.kind = 'global'",
-  `    AND c.conversation_key >= ${CODEX_GLOBAL_CONVERSATION_KEY_BASE}`,
-  `    AND c.conversation_key < ${CODEX_PAPER_CONVERSATION_KEY_BASE}`,
-  "  )",
-  "  OR",
-  "  (",
-  "    c.kind = 'paper'",
-  `    AND c.conversation_key >= ${CODEX_PAPER_CONVERSATION_KEY_BASE}`,
-  `    AND c.conversation_key < ${RUNTIME_CONVERSATION_KEY_END}`,
-  "    AND c.paper_item_id IS NOT NULL",
-  "    AND c.paper_item_id > 0",
-  "  )",
-  ")",
-].join("\n");
+/** A runtime catalog row is valid when its key sits in its kind's band. */
+function runtimeValiditySql(system: RuntimeConversationSystem): string {
+  const global = getRuntimeKindKeyBand(system, "global");
+  const paper = getRuntimeKindKeyBand(system, "paper");
+  return [
+    "(",
+    "  (",
+    "    c.kind = 'global'",
+    `    AND c.conversation_key >= ${global.start}`,
+    `    AND c.conversation_key < ${global.endExclusive}`,
+    "  )",
+    "  OR",
+    "  (",
+    "    c.kind = 'paper'",
+    `    AND c.conversation_key >= ${paper.start}`,
+    `    AND c.conversation_key < ${paper.endExclusive}`,
+    "    AND c.paper_item_id IS NOT NULL",
+    "    AND c.paper_item_id > 0",
+    "  )",
+    ")",
+  ].join("\n");
+}
 
 function getCoverageCatalogDescriptors(
   system: ConversationSystem,
@@ -423,19 +534,11 @@ function getCoverageCatalogDescriptors(
       },
     ];
   }
-  if (system === "claude_code") {
-    return [
-      {
-        tableName:
-          CONVERSATION_STORE_TABLES_BY_SYSTEM.claude_code.catalogTables.global,
-        validitySql: CLAUDE_VALIDITY_SQL,
-      },
-    ];
-  }
   return [
     {
-      tableName: CONVERSATION_STORE_TABLES_BY_SYSTEM.codex.catalogTables.global,
-      validitySql: CODEX_VALIDITY_SQL,
+      tableName:
+        CONVERSATION_STORE_TABLES_BY_SYSTEM[system].catalogTables.global,
+      validitySql: runtimeValiditySql(system),
     },
   ];
 }
@@ -538,6 +641,18 @@ export async function refreshConversationSearchIndexForSystem(
 ): Promise<boolean> {
   const initialized = await initConversationSearchIndexStore();
   if (!initialized) return false;
+  const db = getZoteroDb();
+  const tokenBefore = db ? await readSearchDbChangeToken(db) : null;
+  if (db && tokenBefore) {
+    const bySystem = lastCleanSearchRefreshToken.get(db);
+    if (
+      bySystem &&
+      (bySystem.get(system) === tokenBefore ||
+        bySystem.get("*") === tokenBefore)
+    ) {
+      return true;
+    }
+  }
   if (system === "upstream") {
     await refreshCatalogIntoSearchIndex({
       system,
@@ -546,6 +661,7 @@ export async function refreshConversationSearchIndexForSystem(
       kindSql: "'global'",
       paperItemIDSql: "NULL",
       activitySql: "COALESCE(MAX(m.timestamp), c.created_at)",
+      activityFallbackSql: "c.created_at",
       groupBySql:
         "c.conversation_id, c.conversation_key, c.library_id, c.created_at, c.title",
       validitySql: UPSTREAM_GLOBAL_VALIDITY_SQL,
@@ -557,6 +673,7 @@ export async function refreshConversationSearchIndexForSystem(
       kindSql: "'paper'",
       paperItemIDSql: "c.paper_item_id",
       activitySql: "COALESCE(MAX(m.timestamp), c.created_at)",
+      activityFallbackSql: "c.created_at",
       groupBySql:
         "c.conversation_id, c.conversation_key, c.library_id, c.paper_item_id, c.created_at, c.title",
       validitySql: UPSTREAM_PAPER_VALIDITY_SQL,
@@ -565,30 +682,36 @@ export async function refreshConversationSearchIndexForSystem(
       system,
       catalogs: getCoverageCatalogDescriptors(system),
     });
-    return true;
+  } else {
+    const runtimeTables = CONVERSATION_STORE_TABLES_BY_SYSTEM[system];
+    const catalogTable = runtimeTables.catalogTables.global;
+    const messageTable = runtimeTables.messageTable;
+    await refreshCatalogIntoSearchIndex({
+      system,
+      catalogTable,
+      messageTable,
+      kindSql: "c.kind",
+      paperItemIDSql: "c.paper_item_id",
+      activitySql: "COALESCE(MAX(m.timestamp), c.updated_at, c.created_at)",
+      activityFallbackSql: "c.updated_at, c.created_at",
+      groupBySql:
+        "c.conversation_id, c.conversation_key, c.library_id, c.kind, c.paper_item_id, c.created_at, c.updated_at, c.title",
+      validitySql: runtimeValiditySql(system),
+    });
+    await pruneStaleSearchRows({
+      system,
+      catalogs: getCoverageCatalogDescriptors(system),
+    });
   }
-  const runtimeTables =
-    CONVERSATION_STORE_TABLES_BY_SYSTEM[
-      system === "claude_code" ? "claude_code" : "codex"
-    ];
-  const catalogTable = runtimeTables.catalogTables.global;
-  const messageTable = runtimeTables.messageTable;
-  await refreshCatalogIntoSearchIndex({
-    system,
-    catalogTable,
-    messageTable,
-    kindSql: "c.kind",
-    paperItemIDSql: "c.paper_item_id",
-    activitySql: "COALESCE(MAX(m.timestamp), c.updated_at, c.created_at)",
-    groupBySql:
-      "c.conversation_id, c.conversation_key, c.library_id, c.kind, c.paper_item_id, c.created_at, c.updated_at, c.title",
-    validitySql:
-      system === "claude_code" ? CLAUDE_VALIDITY_SQL : CODEX_VALIDITY_SQL,
-  });
-  await pruneStaleSearchRows({
-    system,
-    catalogs: getCoverageCatalogDescriptors(system),
-  });
+  const tokenAfter = db ? await readSearchDbChangeToken(db) : null;
+  if (db && tokenAfter) {
+    let bySystem = lastCleanSearchRefreshToken.get(db);
+    if (!bySystem) {
+      bySystem = new Map();
+      lastCleanSearchRefreshToken.set(db, bySystem);
+    }
+    bySystem.set(system, tokenAfter);
+  }
   return true;
 }
 
@@ -610,52 +733,105 @@ export async function refreshConversationSearchIndexForConversation(params: {
   if (!filter.filterSql) return false;
   const initialized = await initConversationSearchIndexStore();
   if (!initialized) return false;
+  const db = getZoteroDb();
+  const isGlobalUpstream =
+    system === "upstream" &&
+    params.conversationKey !== undefined &&
+    isConversationKeyForKind("upstream", "global", params.conversationKey);
+  const isPaperUpstream =
+    system === "upstream" &&
+    params.conversationKey !== undefined &&
+    isConversationKeyForKind("upstream", "paper", params.conversationKey);
+  const catalogsToCheck: Array<{ table: string; validitySql: string }> = [];
   if (system === "upstream") {
+    if (!isPaperUpstream) {
+      catalogsToCheck.push({
+        table: UPSTREAM_TABLES.catalogTables.global,
+        validitySql: UPSTREAM_GLOBAL_VALIDITY_SQL,
+      });
+      await refreshCatalogIntoSearchIndex({
+        system,
+        catalogTable: UPSTREAM_TABLES.catalogTables.global,
+        messageTable: UPSTREAM_TABLES.messageTable,
+        kindSql: "'global'",
+        paperItemIDSql: "NULL",
+        activitySql: "COALESCE(MAX(m.timestamp), c.created_at)",
+        activityFallbackSql: "c.created_at",
+        groupBySql:
+          "c.conversation_id, c.conversation_key, c.library_id, c.created_at, c.title",
+        validitySql: UPSTREAM_GLOBAL_VALIDITY_SQL,
+        ...filter,
+      });
+    }
+    if (!isGlobalUpstream) {
+      catalogsToCheck.push({
+        table: UPSTREAM_TABLES.catalogTables.paper,
+        validitySql: UPSTREAM_PAPER_VALIDITY_SQL,
+      });
+      await refreshCatalogIntoSearchIndex({
+        system,
+        catalogTable: UPSTREAM_TABLES.catalogTables.paper,
+        messageTable: UPSTREAM_TABLES.messageTable,
+        kindSql: "'paper'",
+        paperItemIDSql: "c.paper_item_id",
+        activitySql: "COALESCE(MAX(m.timestamp), c.created_at)",
+        activityFallbackSql: "c.created_at",
+        groupBySql:
+          "c.conversation_id, c.conversation_key, c.library_id, c.paper_item_id, c.created_at, c.title",
+        validitySql: UPSTREAM_PAPER_VALIDITY_SQL,
+        ...filter,
+      });
+    }
+  } else {
+    const runtimeTables = CONVERSATION_STORE_TABLES_BY_SYSTEM[system];
+    const catalogTable = runtimeTables.catalogTables.global;
+    const messageTable = runtimeTables.messageTable;
+    const validitySql = runtimeValiditySql(system);
+    catalogsToCheck.push({ table: catalogTable, validitySql });
     await refreshCatalogIntoSearchIndex({
       system,
-      catalogTable: UPSTREAM_TABLES.catalogTables.global,
-      messageTable: UPSTREAM_TABLES.messageTable,
-      kindSql: "'global'",
-      paperItemIDSql: "NULL",
-      activitySql: "COALESCE(MAX(m.timestamp), c.created_at)",
-      groupBySql:
-        "c.conversation_id, c.conversation_key, c.library_id, c.created_at, c.title",
-      validitySql: UPSTREAM_GLOBAL_VALIDITY_SQL,
-      ...filter,
-    });
-    await refreshCatalogIntoSearchIndex({
-      system,
-      catalogTable: UPSTREAM_TABLES.catalogTables.paper,
-      messageTable: UPSTREAM_TABLES.messageTable,
-      kindSql: "'paper'",
+      catalogTable,
+      messageTable,
+      kindSql: "c.kind",
       paperItemIDSql: "c.paper_item_id",
-      activitySql: "COALESCE(MAX(m.timestamp), c.created_at)",
+      activitySql: "COALESCE(MAX(m.timestamp), c.updated_at, c.created_at)",
+      activityFallbackSql: "c.updated_at, c.created_at",
       groupBySql:
-        "c.conversation_id, c.conversation_key, c.library_id, c.paper_item_id, c.created_at, c.title",
-      validitySql: UPSTREAM_PAPER_VALIDITY_SQL,
+        "c.conversation_id, c.conversation_key, c.library_id, c.kind, c.paper_item_id, c.created_at, c.updated_at, c.title",
+      validitySql,
       ...filter,
     });
-    return true;
   }
-  const runtimeTables =
-    CONVERSATION_STORE_TABLES_BY_SYSTEM[
-      system === "claude_code" ? "claude_code" : "codex"
-    ];
-  const catalogTable = runtimeTables.catalogTables.global;
-  const messageTable = runtimeTables.messageTable;
-  await refreshCatalogIntoSearchIndex({
-    system,
-    catalogTable,
-    messageTable,
-    kindSql: "c.kind",
-    paperItemIDSql: "c.paper_item_id",
-    activitySql: "COALESCE(MAX(m.timestamp), c.updated_at, c.created_at)",
-    groupBySql:
-      "c.conversation_id, c.conversation_key, c.library_id, c.kind, c.paper_item_id, c.created_at, c.updated_at, c.title",
-    validitySql:
-      system === "claude_code" ? CLAUDE_VALIDITY_SQL : CODEX_VALIDITY_SQL,
-    ...filter,
-  });
+  // If the target conversation no longer satisfies catalog validity (e.g.
+  // deleted or flipped to webchat_session = 1), remove any stale search row.
+  if (db?.queryAsync && catalogsToCheck.length) {
+    let stillLive = false;
+    for (const cat of catalogsToCheck) {
+      if (!(await tableExists(db, cat.table))) continue;
+      const rows = (await db.queryAsync(
+        `SELECT 1 AS present
+         FROM ${cat.table} c
+         WHERE c.conversation_id IS NOT NULL
+           AND TRIM(c.conversation_id) <> ''
+           AND c.library_id > 0
+           AND (${cat.validitySql})
+           AND (${filter.filterSql})
+         LIMIT 1`,
+        filter.filterParams || [],
+      )) as Array<{ present?: unknown }> | undefined;
+      if (rows?.length) {
+        stillLive = true;
+        break;
+      }
+    }
+    if (!stillLive) {
+      await deleteConversationSearchIndexRowInTransaction({
+        system,
+        conversationID: params.conversationID,
+        conversationKey: params.conversationKey,
+      });
+    }
+  }
   return true;
 }
 
@@ -670,6 +846,26 @@ export async function deleteConversationSearchIndexRowInTransaction(params: {
     typeof params.conversationID === "string"
       ? normalizeText(params.conversationID, 512)
       : "";
+  const system = normalizeSystem(params.system);
+  const conversationKey = positiveIntOrZero(params.conversationKey);
+  if (!conversationID && !conversationKey) return false;
+  if (conversationID && conversationKey) {
+    if (system) {
+      await db.queryAsync(
+        `DELETE FROM ${CONVERSATION_SEARCH_INDEX_TABLE}
+         WHERE conversation_id = ?
+            OR (system = ? AND legacy_conversation_key = ?)`,
+        [conversationID, system, conversationKey],
+      );
+    } else {
+      await db.queryAsync(
+        `DELETE FROM ${CONVERSATION_SEARCH_INDEX_TABLE}
+         WHERE conversation_id = ? OR legacy_conversation_key = ?`,
+        [conversationID, conversationKey],
+      );
+    }
+    return true;
+  }
   if (conversationID) {
     await db.queryAsync(
       `DELETE FROM ${CONVERSATION_SEARCH_INDEX_TABLE}
@@ -678,9 +874,6 @@ export async function deleteConversationSearchIndexRowInTransaction(params: {
     );
     return true;
   }
-  const system = normalizeSystem(params.system);
-  const conversationKey = normalizePositiveInt(params.conversationKey);
-  if (!conversationKey) return false;
   if (system) {
     await db.queryAsync(
       `DELETE FROM ${CONVERSATION_SEARCH_INDEX_TABLE}
@@ -719,22 +912,32 @@ export async function deleteConversationSearchIndexRow(params: {
 export async function refreshConversationSearchIndex(): Promise<boolean> {
   const initialized = await initConversationSearchIndexStore();
   if (!initialized) return false;
-  await refreshConversationSearchIndexForSystem("upstream");
-  await refreshConversationSearchIndexForSystem("claude_code");
-  await refreshConversationSearchIndexForSystem("codex");
+  const db = getZoteroDb();
+  const tokenBefore = db ? await readSearchDbChangeToken(db) : null;
+  if (db && tokenBefore) {
+    const bySystem = lastCleanSearchRefreshToken.get(db);
+    if (bySystem?.get("*") === tokenBefore) return true;
+  }
+  for (const system of CONVERSATION_SYSTEMS) {
+    await refreshConversationSearchIndexForSystem(system);
+  }
+  const tokenAfter = db ? await readSearchDbChangeToken(db) : null;
+  if (db && tokenAfter) {
+    let bySystem = lastCleanSearchRefreshToken.get(db);
+    if (!bySystem) {
+      bySystem = new Map();
+      lastCleanSearchRefreshToken.set(db, bySystem);
+    }
+    bySystem.set("*", tokenAfter);
+  }
   return true;
 }
 
 async function getIndexedSearchCoverage(params: {
   system: ConversationSystem;
   libraryID: number;
-}): Promise<{
-  indexedRowCount: number;
-  catalogRowCount: number;
-  missingIndexedRowCount: number;
-  staleIndexedRowCount: number;
-  truncatedRowCount: number;
-}> {
+  changeToken?: string | null;
+}): Promise<IndexedSearchCoverage> {
   const db = getZoteroDb();
   if (!db?.queryAsync) {
     return {
@@ -745,6 +948,31 @@ async function getIndexedSearchCoverage(params: {
       truncatedRowCount: 0,
     };
   }
+  const cacheKey = `${params.system}:${params.libraryID}`;
+  const changeToken =
+    params.changeToken !== undefined
+      ? params.changeToken
+      : await readSearchDbChangeToken(db);
+  if (changeToken) {
+    const bucket = searchCoverageCache.get(db);
+    if (bucket && bucket.token === changeToken) {
+      const hit = bucket.entries.get(cacheKey);
+      if (hit) return hit;
+    }
+  }
+  const cacheAndReturn = (
+    result: IndexedSearchCoverage,
+  ): IndexedSearchCoverage => {
+    if (changeToken) {
+      let bucket = searchCoverageCache.get(db);
+      if (!bucket || bucket.token !== changeToken) {
+        bucket = { token: changeToken, entries: new Map() };
+        searchCoverageCache.set(db, bucket);
+      }
+      bucket.entries.set(cacheKey, result);
+    }
+    return result;
+  };
   const indexedRows = (await db.queryAsync(
     `SELECT COUNT(*) AS indexedRowCount,
             SUM(CASE WHEN LENGTH(COALESCE(body_text, '')) >= ? THEN 1 ELSE 0 END) AS truncatedRowCount
@@ -759,10 +987,8 @@ async function getIndexedSearchCoverage(params: {
         truncatedRowCount?: unknown;
       }>
     | undefined;
-  const indexedRowCount = normalizePositiveInt(
-    indexedRows?.[0]?.indexedRowCount,
-  );
-  const truncatedRowCount = normalizePositiveInt(
+  const indexedRowCount = positiveIntOrZero(indexedRows?.[0]?.indexedRowCount);
+  const truncatedRowCount = positiveIntOrZero(
     indexedRows?.[0]?.truncatedRowCount,
   );
 
@@ -771,28 +997,34 @@ async function getIndexedSearchCoverage(params: {
     params.system,
   );
   if (!existingCatalogs.length) {
-    return {
+    return cacheAndReturn({
       indexedRowCount,
       catalogRowCount: 0,
       missingIndexedRowCount: 0,
       staleIndexedRowCount: indexedRowCount,
       truncatedRowCount,
-    };
+    });
   }
   const catalogUnion = buildLiveCatalogUnionSql(existingCatalogs, {
     libraryScoped: true,
     requireUserTurns: true,
   });
   const catalogParams = existingCatalogs.map(() => params.libraryID);
+  // One index row per chat is looked up by (system, conversation key). The
+  // unary plus keeps SQLite from choosing the library index for this join:
+  // that index matches more of the terms, so the planner preferred it, and
+  // then read every indexed chat of the library once per chat. Every history
+  // search runs this check, so its time grew with the square of the number
+  // of chats (1.6 s at 4,000 chats).
   const catalogRows = (await db.queryAsync(
     `SELECT COUNT(*) AS catalogRowCount,
             SUM(CASE WHEN si.search_key IS NULL THEN 1 ELSE 0 END) AS missingIndexedRowCount
      FROM (${catalogUnion}) c
      LEFT JOIN ${CONVERSATION_SEARCH_INDEX_TABLE} si
-       ON si.legacy_conversation_key = c.conversation_key
-      AND si.library_id = c.library_id
-      AND si.system = ?
-      AND si.user_turn_count > 0`,
+       ON si.system = ?
+      AND si.legacy_conversation_key = c.conversation_key
+      AND +si.library_id = c.library_id
+      AND +si.user_turn_count > 0`,
     [...catalogParams, params.system],
   )) as
     | Array<{
@@ -818,28 +1050,31 @@ async function getIndexedSearchCoverage(params: {
         staleIndexedRowCount?: unknown;
       }>
     | undefined;
-  return {
+  return cacheAndReturn({
     indexedRowCount,
-    catalogRowCount: normalizePositiveInt(catalogRows?.[0]?.catalogRowCount),
-    missingIndexedRowCount: normalizePositiveInt(
+    catalogRowCount: positiveIntOrZero(catalogRows?.[0]?.catalogRowCount),
+    missingIndexedRowCount: positiveIntOrZero(
       catalogRows?.[0]?.missingIndexedRowCount,
     ),
-    staleIndexedRowCount: normalizePositiveInt(
+    staleIndexedRowCount: positiveIntOrZero(
       staleRows?.[0]?.staleIndexedRowCount,
     ),
     truncatedRowCount,
-  };
+  });
 }
 
-async function normalizeMatch(
+function normalizeMatch(
   row: Record<string, unknown>,
-): Promise<ConversationSearchIndexMatch | null> {
+  registeredByKey: Map<number, ConversationRegistryRow>,
+  hasDb: boolean,
+  profileSignature: string,
+): ConversationSearchIndexMatch | null {
   const conversationID = normalizeText(row.conversationID, 512);
-  const conversationKey = normalizePositiveInt(row.conversationKey);
+  const conversationKey = positiveIntOrZero(row.conversationKey);
   const system = normalizeSystem(row.system);
   const kind = normalizeKind(row.kind);
-  const libraryID = normalizePositiveInt(row.libraryID);
-  const paperItemID = normalizePositiveInt(row.paperItemID);
+  const libraryID = positiveIntOrZero(row.libraryID);
+  const paperItemID = positiveIntOrZero(row.paperItemID);
   const lastActivityAt = Number(row.lastActivityAt);
   const userTurnCount = Number(row.userTurnCount);
   const bodyTruncated = Boolean(Number(row.bodyTruncated || 0));
@@ -851,6 +1086,7 @@ async function normalizeMatch(
   if (
     canonicalConversationIDConflictsWithScope({
       conversationID,
+      profileSignature,
       conversationKey,
       system,
       kind,
@@ -860,13 +1096,17 @@ async function normalizeMatch(
   ) {
     return null;
   }
-  const validation = await getConversationScopeValidationDetails({
-    conversationKey,
-    system,
-    kind,
-    libraryID,
-    paperItemID: kind === "paper" ? paperItemID : undefined,
-  });
+  const validation = validateConversationScopeAgainstRegistered(
+    {
+      conversationKey,
+      system,
+      kind,
+      libraryID,
+      paperItemID: kind === "paper" ? paperItemID : undefined,
+    },
+    registeredByKey.get(conversationKey) || null,
+    { hasDb, profileSignature },
+  );
   if (!validation.valid) return null;
   const canonicalConversationID =
     validation.registered?.conversationID ||
@@ -877,6 +1117,7 @@ async function normalizeMatch(
       kind,
       libraryID,
       paperItemID: kind === "paper" ? paperItemID : undefined,
+      profileSignature,
     });
   return {
     conversationID: canonicalConversationID,
@@ -900,22 +1141,26 @@ async function normalizeMatch(
 async function normalizeMatches(
   rows: Array<Record<string, unknown>> | undefined,
 ): Promise<ConversationSearchIndexMatch[]> {
+  if (!rows?.length) return [];
+  const keys: number[] = [];
+  for (const row of rows) {
+    const key = positiveIntOrZero(row.conversationKey);
+    if (key) keys.push(key);
+  }
+  const registeredByKey = await getRegisteredConversationScopesBatch(keys);
+  const hasDb = Boolean(getZoteroDb()?.queryAsync);
+  const profileSignature = getCurrentProfileSignature();
   const matches: ConversationSearchIndexMatch[] = [];
-  for (const row of rows || []) {
-    const normalized = await normalizeMatch(row);
+  for (const row of rows) {
+    const normalized = normalizeMatch(
+      row,
+      registeredByKey,
+      hasDb,
+      profileSignature,
+    );
     if (normalized) matches.push(normalized);
   }
   return matches;
-}
-
-export async function searchConversationIndex(params: {
-  system: ConversationSystem;
-  libraryID: number;
-  query: string;
-  limit?: number;
-  refresh?: boolean;
-}): Promise<ConversationSearchIndexMatch[]> {
-  return (await searchConversationIndexWithStatus(params)).matches;
 }
 
 export async function searchConversationIndexWithStatus(params: {
@@ -937,7 +1182,7 @@ export async function searchConversationIndexWithStatus(params: {
   minLastActivityAt?: number;
 }): Promise<ConversationSearchIndexResult> {
   const system = normalizeSystem(params.system);
-  const libraryID = normalizePositiveInt(params.libraryID);
+  const libraryID = positiveIntOrZero(params.libraryID);
   const tokens = tokenizeSearchQuery(params.query);
   if (!system || !libraryID || !tokens.length) {
     return {
@@ -974,7 +1219,12 @@ export async function searchConversationIndexWithStatus(params: {
       truncatedRowCount: 0,
     };
   }
-  const coverage = await getIndexedSearchCoverage({ system, libraryID });
+  const coverageToken = await readSearchDbChangeToken(db);
+  const coverage = await getIndexedSearchCoverage({
+    system,
+    libraryID,
+    changeToken: coverageToken,
+  });
   const tokenClauses: string[] = [];
   const queryParams: unknown[] = [system, libraryID];
   for (const token of tokens) {
@@ -986,17 +1236,28 @@ export async function searchConversationIndexWithStatus(params: {
       queryParams.push(pattern, pattern);
       continue;
     }
+    const matchesGlobalLabel = "library chat".includes(token);
+    const matchesPaperLabel = "paper chat".includes(token);
+    if (matchesGlobalLabel && matchesPaperLabel) {
+      tokenClauses.push("1 = 1");
+      continue;
+    }
+    const labelClause = matchesGlobalLabel
+      ? " OR si.kind = 'global'"
+      : matchesPaperLabel
+        ? " OR si.kind = 'paper'"
+        : "";
     tokenClauses.push(
-      "(LOWER(COALESCE(si.title, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(si.body_text, '')) LIKE ? ESCAPE '\\' OR LOWER(CASE WHEN si.kind = 'global' THEN 'library chat' ELSE 'paper chat' END) LIKE ? ESCAPE '\\')",
+      `(LOWER(COALESCE(si.title, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(si.body_text, '')) LIKE ? ESCAPE '\\'${labelClause})`,
     );
-    queryParams.push(pattern, pattern, pattern);
+    queryParams.push(pattern, pattern);
   }
   const limit = normalizeOptionalLimit(params.limit);
   const tokenFilterSql = tokenClauses.join(
     params.matchAllWords ? "\n        AND " : "\n        OR ",
   );
   const extraFilters: string[] = [];
-  const paperItemID = normalizePositiveInt(params.paperItemID);
+  const paperItemID = positiveIntOrZero(params.paperItemID);
   if (paperItemID) {
     extraFilters.push("si.kind = 'paper' AND si.paper_item_id = ?");
     queryParams.push(paperItemID);
@@ -1009,15 +1270,11 @@ export async function searchConversationIndexWithStatus(params: {
   const extraFilterSql = extraFilters
     .map((clause) => `\n       AND ${clause}`)
     .join("");
-  const liveCatalogFilter = await getLiveCatalogSearchFilter({
-    db,
-    system,
-    libraryID,
-    indexAlias: "si",
-  });
-  const rows = liveCatalogFilter
-    ? ((await db.queryAsync(
-        `SELECT si.conversation_id AS conversationID,
+  const runSearchQuery = async (
+    liveCatalogFilter: { sql: string; params: unknown[] } | null,
+  ) =>
+    (await db.queryAsync(
+      `SELECT si.conversation_id AS conversationID,
             si.legacy_conversation_key AS conversationKey,
             si.system,
             si.kind,
@@ -1032,18 +1289,42 @@ export async function searchConversationIndexWithStatus(params: {
      WHERE si.system = ?
        AND si.library_id = ?
        AND si.user_turn_count > 0
-       AND (${tokenFilterSql})${extraFilterSql}
-       AND ${liveCatalogFilter.sql}
+       AND (${tokenFilterSql})${extraFilterSql}${
+         liveCatalogFilter ? `\n       AND ${liveCatalogFilter.sql}` : ""
+       }
      ORDER BY si.last_activity_at DESC, si.legacy_conversation_key DESC
      ${limit ? "LIMIT ?" : ""}`,
-        [
-          CONVERSATION_SEARCH_BODY_CHAR_LIMIT,
-          ...queryParams,
-          ...liveCatalogFilter.params,
-          ...(limit ? [limit] : []),
-        ],
-      )) as Array<Record<string, unknown>> | undefined)
-    : [];
+      [
+        CONVERSATION_SEARCH_BODY_CHAR_LIMIT,
+        ...queryParams,
+        ...(liveCatalogFilter ? liveCatalogFilter.params : []),
+        ...(limit ? [limit] : []),
+      ],
+    )) as Array<Record<string, unknown>> | undefined;
+  let rows: Array<Record<string, unknown>> | undefined = [];
+  if (coverage.indexedRowCount > 0 && coverage.catalogRowCount > 0) {
+    if (coverageToken && coverage.staleIndexedRowCount === 0) {
+      rows = await runSearchQuery(null);
+      const tokenAfter = await readSearchDbChangeToken(db);
+      if (tokenAfter !== coverageToken) {
+        const liveCatalogFilter = await getLiveCatalogSearchFilter({
+          db,
+          system,
+          libraryID,
+          indexAlias: "si",
+        });
+        rows = liveCatalogFilter ? await runSearchQuery(liveCatalogFilter) : [];
+      }
+    } else {
+      const liveCatalogFilter = await getLiveCatalogSearchFilter({
+        db,
+        system,
+        libraryID,
+        indexAlias: "si",
+      });
+      rows = liveCatalogFilter ? await runSearchQuery(liveCatalogFilter) : [];
+    }
+  }
   const matches = await normalizeMatches(rows);
   const hasMissingIndexedRows =
     coverage.catalogRowCount > coverage.indexedRowCount ||
@@ -1073,7 +1354,7 @@ export async function loadTruncatedConversationIndexMatches(params: {
   limit?: number;
 }): Promise<ConversationSearchIndexMatch[]> {
   const system = normalizeSystem(params.system);
-  const libraryID = normalizePositiveInt(params.libraryID);
+  const libraryID = positiveIntOrZero(params.libraryID);
   if (!system || !libraryID) return [];
   const initialized = await initConversationSearchIndexStore();
   if (!initialized) return [];

@@ -9,7 +9,8 @@ export type MenuId =
   | "slash"
   | "model"
   | "reasoning"
-  | "retryModel";
+  | "retryModel"
+  | "textSize";
 
 /** Menus that close, in this order, before the model menu opens. */
 export const MENUS_CLOSED_BY_MODEL_MENU: readonly MenuId[] = [
@@ -19,6 +20,7 @@ export const MENUS_CLOSED_BY_MODEL_MENU: readonly MenuId[] = [
   "prompt",
   "historyNew",
   "history",
+  "textSize",
 ];
 
 /** Menus that close, in this order, before the reasoning menu opens. */
@@ -29,6 +31,7 @@ export const MENUS_CLOSED_BY_REASONING_MENU: readonly MenuId[] = [
   "prompt",
   "historyNew",
   "history",
+  "textSize",
 ];
 
 /** Menus that close, in this order, before the retry-model menu opens. */
@@ -41,6 +44,18 @@ export const MENUS_CLOSED_BY_RETRY_MODEL_MENU: readonly MenuId[] = [
   "history",
   "model",
   "reasoning",
+  "textSize",
+];
+
+/** Menus that close, in this order, before the Text size menu opens. */
+export const MENUS_CLOSED_BY_TEXT_SIZE_MENU: readonly MenuId[] = [
+  "slash",
+  "retryModel",
+  "model",
+  "reasoning",
+  "prompt",
+  "historyNew",
+  "history",
 ];
 
 export type MenuRegistry = {

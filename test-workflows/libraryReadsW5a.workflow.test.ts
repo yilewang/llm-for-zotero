@@ -5,6 +5,7 @@ import {
   getOrCreateZoteroMcpBearerToken,
   ZOTERO_MCP_ENDPOINT_PATH,
 } from "../src/agent/mcp/server";
+import { useMcpToolGroups } from "./helpers/mcpToolGroups";
 
 declare const Zotero: any;
 declare const IOUtils: any;
@@ -756,6 +757,8 @@ describe("W5-A library reads against real Zotero", function () {
   });
 
   describe("reader_open", function () {
+    // reader_open is an agent tool, opt-in for an outside client.
+    useMcpToolGroups("core,literature,agent");
     let paper: any;
     let attachment: any;
     let annotation: any;

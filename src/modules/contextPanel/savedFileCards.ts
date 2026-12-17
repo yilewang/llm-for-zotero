@@ -15,16 +15,22 @@
  * card is never shown for a path that never existed.
  */
 
+import { isMemoryFilePath } from "../../utils/memoryFiles";
 import { markStandaloneFlatScope } from "./contentChrome";
 import { t } from "../../utils/i18n";
 import { getIOUtils } from "../../utils/geckoFs";
 import {
+  areEquivalentLocalPaths,
   fileUrlToPath,
   isAbsoluteLocalPath,
   joinLocalPath,
   toFileUrl,
 } from "../../utils/localPath";
-import { launchLocalPath, revealLocalPath } from "../../utils/revealLocalPath";
+import {
+  launchLocalPath,
+  revealLocalPath,
+  revealLocalPathLabel,
+} from "../../utils/revealLocalPath";
 import {
   AGENT_FILES_WORK_FOLDER,
   getAgentFilesRoot,
@@ -47,6 +53,7 @@ import {
   isGlobalPortalItem,
   resolvePaperPortalBaseItem,
 } from "../../services/context/portalItems";
+import { escapeRegExp } from "../../core/values";
 
 export const SAVED_FILES_MANIFEST = ".llm-files.json";
 /** A page bigger than this opens only from Finder, not in the chat. */
@@ -87,6 +94,8 @@ const PREVIEW_BY_EXTENSION: Record<string, SavedFilePreview> = {
   gif: "image",
   webp: "image",
 };
+
+export const SAVED_FILE_PREVIEW_EXTENSIONS = Object.keys(PREVIEW_BY_EXTENSION);
 
 /** Files a person opens; other writes (caches, logs, lock files) get no card. */
 const USER_FILE_EXTENSIONS = new Set([
@@ -149,7 +158,10 @@ export function fileBaseName(path: string): string {
 }
 
 export function savedFilePreviewKind(path: string): SavedFilePreview {
-  return PREVIEW_BY_EXTENSION[fileExtension(path)] || "none";
+  const ext = fileExtension(path);
+  return Object.prototype.hasOwnProperty.call(PREVIEW_BY_EXTENSION, ext)
+    ? PREVIEW_BY_EXTENSION[ext]
+    : "none";
 }
 
 function isInside(path: string, directory: string): boolean {
@@ -157,10 +169,6 @@ function isInside(path: string, directory: string): boolean {
   return (
     path === dir || path.startsWith(`${dir}/`) || path.startsWith(`${dir}\\`)
   );
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function normalizeCandidate(raw: string, homeDir: string): string | null {
@@ -364,6 +372,8 @@ export async function detectSavedFiles(params: {
   });
   for (const path of named) {
     if (isZoteroManagedPath(path)) continue;
+    // Memory edits have their own note under the reply (memoryChangeNote).
+    if (isMemoryFilePath(path)) continue;
     if (fileBaseName(path).startsWith(".")) continue;
     if (
       params.folder &&
@@ -538,14 +548,6 @@ export async function resolveTurnSavedFiles(params: {
   }
 }
 
-/** "~/Desktop/x.html" for a path in the home folder. */
-export function displayLocalPath(path: string, homeDir?: string): string {
-  if (homeDir && isInside(path, homeDir)) {
-    return `~${path.slice(homeDir.replace(/[\\/]+$/, "").length)}`;
-  }
-  return path;
-}
-
 export type SavedFileCardOptions = {
   homeDir?: string;
   /** Opens an HTML page in the full-window viewer (the sidebar's full view). */
@@ -661,12 +663,6 @@ const ACTION_LABELS: Record<SavedFileClickAction, string> = {
   "full-view": "Open full view",
   "default-app": "Open in default app",
 };
-
-function isMacRuntime(): boolean {
-  return Boolean(
-    (globalThis as { Zotero?: { isMac?: boolean } }).Zotero?.isMac,
-  );
-}
 
 async function readText(path: string): Promise<string | null> {
   try {
@@ -1076,7 +1072,7 @@ export async function createSavedFileCard(
       });
       items.push("divider", {
         icon: "folder",
-        label: isMacRuntime() ? t("Show in Finder") : t("Show in folder"),
+        label: revealLocalPathLabel(),
         run: () => void revealLocalPath(path),
       });
       items.push({
@@ -1120,6 +1116,22 @@ export async function createSavedFileCard(
  * marked as a "file" item, so it gets a row in Miscellaneous, like the other
  * things the answer made.
  */
+/**
+ * The local pictures the answer already shows in its text (`![plot](path)`),
+ * read from the rendered answer the cards sit under.
+ */
+function picturesShownInAnswer(host: HTMLElement): string[] {
+  const answer = host.parentElement;
+  if (!answer) return [];
+  return (
+    Array.from(
+      answer.querySelectorAll("img.llm-chat-inline-figure"),
+    ) as HTMLImageElement[]
+  )
+    .map((img) => fileUrlToPath(img.getAttribute("src") || ""))
+    .filter((path): path is string => Boolean(path));
+}
+
 export async function mountSavedFileCards(
   host: HTMLElement,
   params: Parameters<typeof resolveTurnSavedFiles>[0] &
@@ -1128,7 +1140,11 @@ export async function mountSavedFileCards(
       onMounted?: () => void;
     },
 ): Promise<void> {
-  const paths = await resolveTurnSavedFiles(params);
+  // A picture shown in the answer's text needs no second copy as a card.
+  const shown = picturesShownInAnswer(host);
+  const paths = (await resolveTurnSavedFiles(params)).filter(
+    (path) => !shown.some((inline) => areEquivalentLocalPaths(inline, path)),
+  );
   if (!paths.length || !host.isConnected) return;
   const doc = host.ownerDocument;
   const cards = await Promise.all(

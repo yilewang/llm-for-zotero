@@ -45,6 +45,61 @@ async function readNdjsonLines(
 }
 
 describe("http bridge server", () => {
+  it("steers the running turn of the scoped conversation", async () => {
+    const steered: Array<{ conversationKey: string; text: string }> = [];
+    const runtimeClient: ClaudeCodeRuntimeClient = {
+      async startTurn() {
+        return { runId: "fixture", events: providerEvents([]) };
+      },
+      async steerTurn(params) {
+        steered.push(params);
+        return params.text === "late"
+          ? { status: "rejected", reason: "turn_ended" }
+          : { status: "delivered" };
+      },
+    };
+    const base = new ClaudeCodeRuntimeAdapter({
+      runtimeClient,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    const server = await startHttpBridgeServer({
+      adapter: new Llm4ZoteroAgentBackendAdapter({ adapter: base }),
+    });
+    const steer = (body: Record<string, unknown>) =>
+      fetch(`http://${server.host}:${server.port}/steer-turn`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      const delivered = await steer({
+        conversationKey: 42,
+        scopeType: "paper",
+        scopeId: "7",
+        text: "focus on the methods",
+      });
+      expect(delivered.status).toBe(200);
+      expect(await delivered.json()).toEqual({ status: "delivered" });
+      const late = await steer({ conversationKey: 42, text: "late" });
+      expect(await late.json()).toEqual({
+        status: "rejected",
+        reason: "turn_ended",
+      });
+      expect((await steer({ conversationKey: 42, text: " " })).status).toBe(
+        400,
+      );
+      // The same scoped key a turn of that conversation runs under.
+      expect(steered.map((entry) => entry.text)).toEqual([
+        "focus on the methods",
+        "late",
+      ]);
+      expect(steered[0]?.conversationKey).not.toBe(steered[1]?.conversationKey);
+      expect(steered[0]?.conversationKey).toContain("42");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("honors the host semantic deadline within the bounded completion limit", async () => {
     const deadlines: number[] = [];
     const runtimeClient: ClaudeCodeRuntimeClient = {
@@ -76,6 +131,40 @@ describe("http bridge server", () => {
         expect(response.status).toBe(200);
       }
       expect(deadlines).toEqual([180000, 300000, 300000]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("passes the host's reader effort through, and refuses an effort Claude Code has no level for", async () => {
+    const efforts: unknown[] = [];
+    const runtimeClient: ClaudeCodeRuntimeClient = {
+      async startTurn() {
+        return { runId: "fixture", events: providerEvents([]) };
+      },
+      async completeStructured(request) {
+        efforts.push(request.effort);
+        return { text: "{}" };
+      },
+    };
+    const base = new ClaudeCodeRuntimeAdapter({
+      runtimeClient,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    const server = await startHttpBridgeServer({
+      adapter: new Llm4ZoteroAgentBackendAdapter({ adapter: base }),
+    });
+    const post = (body: Record<string, unknown>) =>
+      fetch(`http://${server.host}:${server.port}/structured-completion`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Read", ...body }),
+      });
+    try {
+      expect((await post({ effort: "low" })).status).toBe(200);
+      expect((await post({})).status).toBe(200);
+      expect((await post({ effort: "lowest" })).status).toBe(400);
+      expect(efforts).toEqual(["low", undefined]);
     } finally {
       await server.close();
     }
@@ -680,6 +769,68 @@ describe("http bridge server", () => {
           usedFallback: false,
         },
       });
+    } finally {
+      await server.close();
+    }
+  });
+
+  // Stop in Zotero aborts its /run-turn request; the provider turn must be
+  // cancelled with it, not left running to its end (issue #594).
+  it("cancels the provider turn when the client drops its run-turn request", async () => {
+    let providerSignal: AbortSignal | undefined;
+    let started!: () => void;
+    const providerStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const runtimeClient: ClaudeCodeRuntimeClient = {
+      async startTurn(request) {
+        providerSignal = request.signal;
+        started();
+        return {
+          runId: "run-http-stop",
+          events: {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "message_delta", payload: { delta: "thinking" } };
+              // A long turn: it ends only when it is cancelled.
+              await new Promise<void>((resolve) => {
+                if (request.signal?.aborted) resolve();
+                request.signal?.addEventListener("abort", () => resolve(), {
+                  once: true,
+                });
+              });
+            },
+          },
+        };
+      },
+    };
+    const base = new ClaudeCodeRuntimeAdapter({
+      runtimeClient,
+      sessionMapper: new InMemorySessionMapper(),
+    });
+    const server = await startHttpBridgeServer({
+      adapter: new Llm4ZoteroAgentBackendAdapter({ adapter: base }),
+    });
+    const client = new AbortController();
+    try {
+      const response = await fetch(
+        `http://${server.host}:${server.port}/run-turn`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            conversationKey: "conv-stop",
+            userText: "go",
+          }),
+          signal: client.signal,
+        },
+      );
+      expect(response.ok).toBe(true);
+      await providerStarted;
+      client.abort();
+      await response.text().catch(() => undefined);
+      for (let i = 0; i < 100 && !providerSignal?.aborted; i += 1)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(providerSignal?.aborted).toBe(true);
     } finally {
       await server.close();
     }

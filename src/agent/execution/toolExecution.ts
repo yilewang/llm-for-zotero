@@ -25,10 +25,7 @@ import {
   buildPaperLedgerUpdateEvent,
   recordTaskPaperDecisions,
 } from "../context/taskPaperLedgerRecorder";
-import {
-  readObservationSourceKey,
-  readObservationSourceKeys,
-} from "../context/readObservation";
+import { buildPagedModelView } from "./modelView";
 import { shortEvidenceRef } from "../context/evidenceRefTokens";
 import {
   taskPaperReadDepths,
@@ -51,7 +48,10 @@ import { buildAgentStageEvent } from "../stageEvents";
 import { resolvePreparedActionReview } from "../tools/execution/review";
 import type { AgentToolRegistry } from "../tools/registry";
 import { resolveAgentToolPresentationLabel } from "../toolPresentation";
-import { resolveAgentToolCallWorkCategory } from "../workCategory";
+import {
+  TOOL_PROGRESS_WORK_CATEGORY,
+  resolveAgentToolCallWorkCategory,
+} from "../workCategory";
 import { withConversationWriteLock } from "../../shared/conversationWriteFence";
 import {
   buildSyntheticToolCall,
@@ -70,15 +70,12 @@ import type {
   AgentPendingAction,
   AgentRuntimeRequest,
   AgentToolCall,
+  AgentWorkCategory,
   AgentToolContext,
   AgentToolDefinition,
   AgentToolEffect,
   AgentToolResult,
 } from "../types";
-
-/** How the model reaches what a sized view left out. */
-const MODEL_VIEW_HANDLE_NOTICE =
-  "This result is sized to the request; omitted counts what it left out. context_read source:'tool_result' with this handle pages the exact stored result, which lists the rows shown here first: read a row path from offset = the number of rows shown.";
 
 /** One tool call the turn executed, as the runtime's loop consumes it. */
 export type ExecutedToolCall = {
@@ -544,51 +541,22 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
     toolResult: AgentToolResult;
     documentEvidenceRefs?: unknown[];
   }): Promise<Record<string, unknown> | undefined> => {
-    const view = params.toolDefinition.buildModelView?.(
-      params.input as never,
-      params.toolResult.content as never,
-      deps.context,
-    );
-    if (!view) return undefined;
-    const refs = (params.documentEvidenceRefs || []) as Array<
-      Record<string, unknown>
-    >;
-    const shown = refs.length
-      ? readObservationSourceKeys({
-          toolName: params.toolResult.name,
-          input: params.input,
-          result: view.content,
-        })
-      : new Set<string>();
-    const keptRefs = refs.filter((ref) =>
-      shown.has(readObservationSourceKey(ref)),
-    );
-    const omittedRefs = refs.filter(
-      (ref) => !shown.has(readObservationSourceKey(ref)),
-    );
-    const stored = view.stored ?? params.toolResult.content;
-    const handle = await persistResultHandle({
-      call: params.call,
+    return buildPagedModelView({
+      toolDefinition: params.toolDefinition,
+      toolName: params.toolResult.name,
       input: params.input,
-      content:
-        refs.length && stored && typeof stored === "object"
-          ? { ...stored, documentEvidenceRefs: [...keptRefs, ...omittedRefs] }
-          : stored,
+      result: params.toolResult.content,
+      context: deps.context,
+      documentEvidenceRefs: params.documentEvidenceRefs as
+        | Array<Record<string, unknown>>
+        | undefined,
+      storeResult: (stored) =>
+        persistResultHandle({
+          call: params.call,
+          input: params.input,
+          content: stored,
+        }),
     });
-    if (!handle) return undefined;
-    const omitted = {
-      ...((view.content.omitted as Record<string, number> | undefined) || {}),
-      ...(omittedRefs.length
-        ? { documentEvidenceRefs: omittedRefs.length }
-        : {}),
-    };
-    return {
-      ...view.content,
-      ...(keptRefs.length ? { documentEvidenceRefs: keptRefs } : {}),
-      ...(Object.keys(omitted).length ? { omitted } : {}),
-      toolResultHandle: handle,
-      toolResultHandleNotice: MODEL_VIEW_HANDLE_NOTICE,
-    };
   };
 
   /**
@@ -695,6 +663,11 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
      * a call with a synthetic error and no effect, so there is no work
      * for a stage to describe.
      */
+    /**
+     * The stage the call's counted progress opened (`reportProgress`), when
+     * it differs from the call's own: it closes with the call, first.
+     */
+    let progressStage: AgentWorkCategory | null = null;
     const emitCallStage = async (
       status: "started" | "completed" | "failed",
       details: {
@@ -703,6 +676,16 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
       } = {},
     ) => {
       if (!workCategory) return;
+      if (progressStage && status !== "started")
+        await deps.emit(
+          buildAgentStageEvent({
+            stage: progressStage,
+            status,
+            callId: call.id,
+            toolName: call.name,
+            toolLabel,
+          }),
+        );
       await deps.emit(
         buildAgentStageEvent({
           stage: workCategory,
@@ -794,6 +777,28 @@ export function createToolExecution(deps: ToolExecutionDeps): ToolExecution {
           toolCallId: call.id,
           publishPaperLedgerDelta: (delta) =>
             deps.emit(buildPaperLedgerUpdateEvent(delta)),
+          reportProgress: async (progress) => {
+            // A call filed as other work (task_update is planning) is reading
+            // while it reports papers: its rows join that stage.
+            const stage = TOOL_PROGRESS_WORK_CATEGORY[progress.work];
+            if (workCategory && !progressStage && stage !== workCategory) {
+              progressStage = stage;
+              await deps.emit(
+                buildAgentStageEvent({
+                  stage,
+                  status: "started",
+                  callId: call.id,
+                  toolName: call.name,
+                  toolLabel,
+                }),
+              );
+            }
+            await deps.emit({
+              type: "tool_progress",
+              callId: call.id,
+              ...progress,
+            });
+          },
           persistToolResultHandles: storeToolHandles,
           recordReadObservations: mergeReadObservations,
           requestActionReview: async (action) =>

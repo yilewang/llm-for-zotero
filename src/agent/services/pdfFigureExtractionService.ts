@@ -9,6 +9,7 @@ import {
   buildPdfFigureCropManifestHash,
   buildPdfFigureCropPdfFingerprint,
   getPdfFigureCropCacheFreshness,
+  pdfFigureCropCacheIsForAttachment,
   getStandalonePdfFigureCropCacheDirForAttachmentId,
   pdfFigureCropFileExists,
   readPdfFigureCropCacheFromDir,
@@ -23,10 +24,19 @@ import type { PaperReadFigureExtractionResult } from "../tools/read/paperRead";
 import type { PdfTarget } from "../tools/read/pdfToolUtils";
 import type { AgentToolArtifact, AgentToolContext } from "../types";
 import type { PdfFigureSelection, PdfPageService } from "./pdfPageService";
-import { sha256Bytes } from "../store/journalRecoveryBlobStore";
+import { contentHashOfFile } from "../../services/fileContentHash";
 import type { PlanDocumentAsset } from "../documents/types";
+import { collapseWhitespace, positiveIntOrZero } from "../../core/values";
+import {
+  answerFigureToken,
+  mintAnswerFigureId,
+} from "../figures/answerFigures";
 
 const FIGURE_EXTRACTION_RENDER_SCALE = 1.8;
+
+/** How a chat answer shows a returned figure, carried on every result with crops. */
+const ANSWER_FIGURE_GUIDANCE =
+  "To show a figure in the chat answer, put its answerToken on its own line where the reader should look; the host draws the crop with its caption. Never write crop paths or Markdown image links in a chat answer.";
 
 type FigureExtractionInput = {
   query?: string;
@@ -91,15 +101,15 @@ function resolveDirectFigureSelection(
         ),
     };
   }
-  const userText = normalizeText(input.query || context.request.userText);
+  const userText = collapseWhitespace(input.query || context.request.userText);
   if (!/\b(?:fig(?:ure)?s?|images?)\b/i.test(userText)) return undefined;
 
   const labels = new Set<string>();
   const labelPattern =
     /\b((?:extended\s+data\s+|supplement(?:ary|al)\s+)?fig(?:ure)?\.?)\s*(S?\d+[A-Za-z]?)/gi;
   for (const match of userText.matchAll(labelPattern)) {
-    const prefix = normalizeText(match[1]).toLowerCase();
-    const number = normalizeText(match[2]);
+    const prefix = collapseWhitespace(match[1]).toLowerCase();
+    const number = collapseWhitespace(match[2]);
     if (!number) continue;
     labels.add(
       prefix.startsWith("extended data")
@@ -116,15 +126,6 @@ function resolveDirectFigureSelection(
       input.includeSupplementary ??
       /\b(?:supplement(?:ary|al)|extended\s+data|S\d)\b/i.test(userText),
   };
-}
-
-function normalizeText(value: unknown): string {
-  return `${value ?? ""}`.replace(/\s+/g, " ").trim();
-}
-
-function normalizePositiveInt(value: unknown): number {
-  const number = Math.floor(Number(value));
-  return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
 async function readTextFile(filePath: string): Promise<string | null> {
@@ -155,6 +156,17 @@ async function readMineruManifestFromDir(
   return readJsonFile<MineruManifest>(joinLocalPath(cacheDir, "manifest.json"));
 }
 
+function answerFigureIdFor(
+  figure: ExtractedPdfFigure,
+  paperContext: NonNullable<PdfTarget["paperContext"]>,
+): string {
+  return mintAnswerFigureId({
+    contextItemId: paperContext.contextItemId,
+    label: figure.label,
+    pageNumber: figure.pageNumber,
+  });
+}
+
 function artifactForFigure(
   figure: ExtractedPdfFigure,
   paperContext: NonNullable<PdfTarget["paperContext"]>,
@@ -163,10 +175,12 @@ function artifactForFigure(
     kind: "image",
     mimeType: "image/png",
     storedPath: figure.cropPath,
+    figureId: answerFigureIdFor(figure, paperContext),
     title: figure.label,
     pageIndex: figure.pageNumber - 1,
     pageLabel: `${figure.pageNumber}`,
     paperContext,
+    ...(figure.crop ? { crop: figure.crop } : {}),
   };
 }
 
@@ -176,6 +190,7 @@ async function describeDocumentFigure(
   figure: ExtractedPdfFigure,
   paperContext: NonNullable<PdfTarget["paperContext"]>,
   sourceFingerprint: string,
+  contentHash: string,
 ): Promise<PlanDocumentAsset> {
   const io = (
     globalThis as unknown as {
@@ -197,7 +212,7 @@ async function describeDocumentFigure(
   }
   return {
     assetId: `${attachment.key}-${figure.id}`,
-    contentHash: `sha256:${await sha256Bytes(bytes)}`,
+    contentHash,
     mimeType: "image/png",
     byteLength: bytes.byteLength,
     width: header.getUint32(16),
@@ -222,7 +237,7 @@ function cropPathByFigureLabel(
   const paths = new Map<string, string>();
   for (const figure of figures) {
     for (const label of [figure.label, figure.baseLabel]) {
-      const normalized = normalizeText(label).toLowerCase();
+      const normalized = collapseWhitespace(label).toLowerCase();
       if (normalized && !paths.has(normalized)) {
         paths.set(normalized, figure.cropPath);
       }
@@ -239,8 +254,8 @@ function refreshExpectedFigureCropPaths(
   const cropPaths = cropPathByFigureLabel(figures);
   return expectedFigures.map((figure) => {
     const cropPath =
-      cropPaths.get(normalizeText(figure.label).toLowerCase()) ||
-      cropPaths.get(normalizeText(figure.baseLabel).toLowerCase());
+      cropPaths.get(collapseWhitespace(figure.label).toLowerCase()) ||
+      cropPaths.get(collapseWhitespace(figure.baseLabel).toLowerCase());
     return cropPath ? { ...figure, cropPath } : figure;
   });
 }
@@ -253,9 +268,9 @@ type CachedFigureRequest = {
 };
 
 function normalizeFigureLabelKey(value: unknown): string {
-  const text = normalizeText(value);
+  const text = collapseWhitespace(value);
   if (!text) return "";
-  return normalizeText(getManifestFigureBaseLabel(text)).toLowerCase();
+  return collapseWhitespace(getManifestFigureBaseLabel(text)).toLowerCase();
 }
 
 function addFigureLabelKey(labels: Set<string>, value: unknown): void {
@@ -285,7 +300,7 @@ function labelAllowedForAllQuery(
   label: string,
   includeSupplementary: boolean,
 ): boolean {
-  const normalized = normalizeText(label);
+  const normalized = collapseWhitespace(label);
   if (/^Extended Data Figure\s+\d+/i.test(normalized)) {
     return includeSupplementary;
   }
@@ -318,8 +333,8 @@ function figureMatchesPages(
   pages: Set<number>,
 ): boolean {
   if (!pages.size) return true;
-  const pageNumber = normalizePositiveInt(figure.pageNumber);
-  const captionPageNumber = normalizePositiveInt(figure.captionPageNumber);
+  const pageNumber = positiveIntOrZero(figure.pageNumber);
+  const captionPageNumber = positiveIntOrZero(figure.captionPageNumber);
   return (
     (pageNumber > 0 && pages.has(pageNumber)) ||
     (captionPageNumber > 0 && pages.has(captionPageNumber))
@@ -349,8 +364,10 @@ function figureMatchesRequest(
 }
 
 function expectedFigureIsKnownMissing(figure: ExpectedPdfFigure): boolean {
-  const status = normalizeText(figure.status).toLowerCase();
-  return Boolean(status && status !== "ok") || !normalizeText(figure.cropPath);
+  const status = collapseWhitespace(figure.status).toLowerCase();
+  return (
+    Boolean(status && status !== "ok") || !collapseWhitespace(figure.cropPath)
+  );
 }
 
 function cachedCoverageLabels(
@@ -453,9 +470,12 @@ function selectCachedFiguresForRequest(params: {
 async function readVerifiedCachedFigures(params: {
   cacheDir: string;
   attachmentId: number;
+  attachmentKey: string;
   manifest: MineruManifest | null;
   manifestHash: string;
   pdfFingerprint: string;
+  /** The PDF's content hash on this computer; "" when it is not here. */
+  sourceHash: string;
   paperContext: NonNullable<PdfTarget["paperContext"]>;
   selection: PdfFigureSelection;
   includeSupplementary?: boolean;
@@ -464,13 +484,18 @@ async function readVerifiedCachedFigures(params: {
   figures: ExtractedPdfFigure[];
   expectedFigures: ExpectedPdfFigure[];
   missingFigures: ExpectedPdfFigure[];
+  sourceHash: string;
 } | null> {
   const cache = await readPdfFigureCropCacheFromDir(params.cacheDir);
   if (!cache) return null;
+  // Crops cut from another version of the PDF (or from an unknown one, in
+  // an index written before indexes named their PDF) are cut again.
+  if (params.sourceHash && cache.sourceHash !== params.sourceHash) return null;
 
   const freshness = getPdfFigureCropCacheFreshness(cache, {
     manifest: params.manifest,
     paperContext: params.paperContext,
+    attachmentKey: params.attachmentKey,
   });
   if (!freshness.ok) {
     if (freshness.reason === "version" || freshness.reason === "algorithm") {
@@ -480,15 +505,18 @@ async function readVerifiedCachedFigures(params: {
   }
 
   if (!cache.entries.length) return null;
-
-  const attachmentMatches =
-    normalizePositiveInt(cache.attachmentId) === params.attachmentId;
-  if (!attachmentMatches) return null;
+  if (
+    !pdfFigureCropCacheIsForAttachment(cache, {
+      id: params.attachmentId,
+      key: params.attachmentKey,
+    })
+  )
+    return null;
 
   const figures: ExtractedPdfFigure[] = [];
   for (const figure of cache.entries) {
     if (
-      normalizeText(figure.cropPath) &&
+      collapseWhitespace(figure.cropPath) &&
       (await pdfFigureCropFileExists(figure.cropPath))
     ) {
       figures.push(figure);
@@ -513,6 +541,7 @@ async function readVerifiedCachedFigures(params: {
       ...cache,
       version: PDF_FIGURE_CROP_CACHE_VERSION,
       attachmentId: params.attachmentId,
+      ...(params.attachmentKey ? { attachmentKey: params.attachmentKey } : {}),
       manifestHash: params.manifestHash,
       pdfFingerprint: params.pdfFingerprint,
       renderScale: FIGURE_EXTRACTION_RENDER_SCALE,
@@ -529,7 +558,7 @@ async function readVerifiedCachedFigures(params: {
     }
   }
 
-  return selectCachedFiguresForRequest({
+  const selected = selectCachedFiguresForRequest({
     figures,
     expectedFigures,
     missingFigures,
@@ -538,6 +567,9 @@ async function readVerifiedCachedFigures(params: {
     includeSupplementary: params.includeSupplementary,
     pages: params.pages,
   });
+  return selected
+    ? { ...selected, sourceHash: params.sourceHash || cache.sourceHash || "" }
+    : null;
 }
 
 export class PdfFigureExtractionService {
@@ -565,6 +597,9 @@ export class PdfFigureExtractionService {
       };
     const figures: Array<
       ExtractedPdfFigure & {
+        /** Places this crop in a chat answer: `answerToken` on its own line. */
+        figureId: string;
+        answerToken: string;
         paperContext: NonNullable<PdfTarget["paperContext"]>;
         pageIndex: number;
         sourceFingerprint: string;
@@ -575,32 +610,23 @@ export class PdfFigureExtractionService {
     const warnings: string[] = [];
     const expectedFigures: ExpectedPdfFigure[] = [];
     const missingFigures: ExpectedPdfFigure[] = [];
-    // A document asset names its source PDF by content, so each attachment's
-    // PDF is read and hashed once in this call; nothing outlives the call.
-    const sourcePdfDigests = new Map<number, Promise<string>>();
-    const sourcePdfDigest = (attachmentId: number): Promise<string> => {
-      let digest = sourcePdfDigests.get(attachmentId);
-      if (!digest) {
-        digest = (async () => {
-          const sourcePath =
-            await Zotero.Items.get(attachmentId)?.getFilePathAsync();
-          if (!sourcePath)
-            throw new Error("The figure source PDF is unavailable");
-          const io = (
-            globalThis as unknown as {
-              IOUtils: { read: (path: string) => Promise<Uint8Array> };
-            }
-          ).IOUtils;
-          return `sha256:${await sha256Bytes(await io.read(sourcePath))}`;
-        })();
-        sourcePdfDigests.set(attachmentId, digest);
+    // Figures name their source PDF by content (read and hashed off the main
+    // thread, once per file version): document assets and answer recipes
+    // need it, and a figure index is fresh only for the PDF it was cut from.
+    const sourcePdfDigest = async (attachmentId: number): Promise<string> => {
+      try {
+        const sourcePath =
+          await Zotero.Items.get(attachmentId)?.getFilePathAsync();
+        return sourcePath ? await contentHashOfFile(sourcePath) : "";
+      } catch {
+        // Without the hash, cached crops still answer for this paper.
+        return "";
       }
-      return digest;
     };
 
     for (const paperContext of params.paperContexts) {
       const attachmentId = Math.floor(Number(paperContext.contextItemId || 0));
-      const mineruCacheDir = normalizeText(paperContext.mineruCacheDir);
+      const mineruCacheDir = collapseWhitespace(paperContext.mineruCacheDir);
       if (!attachmentId) {
         warnings.push(
           `${paperContext.title || "Paper"} does not have a Zotero PDF attachment ID.`,
@@ -610,26 +636,49 @@ export class PdfFigureExtractionService {
       const figureCacheDir =
         mineruCacheDir ||
         getStandalonePdfFigureCropCacheDirForAttachmentId(attachmentId);
+      const attachmentKey = `${Zotero.Items.get(attachmentId)?.key || ""}`;
 
       const manifest = mineruCacheDir
         ? await readMineruManifestFromDir(mineruCacheDir)
         : null;
       const manifestHash = buildPdfFigureCropManifestHash(manifest);
       const pdfFingerprint = buildPdfFigureCropPdfFingerprint(paperContext);
-      // Every figure carries the asset a submitted document needs. When the
-      // asset cannot be described, the figure stays readable without one.
-      const recordFigures = async (rows: ExtractedPdfFigure[]) => {
+      const currentSourceHash = await sourcePdfDigest(attachmentId);
+      // Every figure carries its crop's and its PDF's content hash (an
+      // answer's recipe needs both) and the asset a submitted document
+      // needs. When the asset cannot be described, the figure stays readable
+      // without one. `indexSourceHash` names the PDF of a cached index, for
+      // when the PDF itself is not on this computer.
+      const recordFigures = async (
+        rows: ExtractedPdfFigure[],
+        indexSourceHash = "",
+      ) => {
+        const sourceHash = currentSourceHash || indexSourceHash;
+        const cropHashes: string[] = [];
+        for (const figure of rows) {
+          cropHashes.push(await contentHashOfFile(figure.cropPath));
+        }
         let sourceFingerprint = pdfFingerprint;
         let documentAssets: PlanDocumentAsset[] = [];
         if (rows.length && params.documentAssets !== false) {
           try {
-            const digest = await sourcePdfDigest(attachmentId);
-            for (const figure of rows) {
+            if (!currentSourceHash)
+              throw new Error("The figure source PDF is unavailable");
+            for (const [index, figure] of rows.entries()) {
+              if (!cropHashes[index])
+                throw new Error(
+                  `Extracted figure ${figure.label} is unreadable`,
+                );
               documentAssets.push(
-                await describeDocumentFigure(figure, paperContext, digest),
+                await describeDocumentFigure(
+                  figure,
+                  paperContext,
+                  currentSourceHash,
+                  cropHashes[index],
+                ),
               );
             }
-            sourceFingerprint = digest;
+            sourceFingerprint = currentSourceHash;
           } catch (error) {
             documentAssets = [];
             warnings.push(
@@ -641,8 +690,11 @@ export class PdfFigureExtractionService {
         }
         for (const [index, figure] of rows.entries()) {
           const documentAsset = documentAssets[index];
+          const figureId = answerFigureIdFor(figure, paperContext);
           figures.push({
             ...figure,
+            figureId,
+            answerToken: answerFigureToken(figureId),
             paperContext,
             pageIndex: figure.pageNumber - 1,
             sourceFingerprint,
@@ -650,18 +702,19 @@ export class PdfFigureExtractionService {
           });
           artifacts.push({
             ...artifactForFigure(figure, paperContext),
-            ...(documentAsset
-              ? { contentHash: documentAsset.contentHash }
-              : {}),
+            ...(cropHashes[index] ? { contentHash: cropHashes[index] } : {}),
+            ...(sourceHash ? { sourceHash } : {}),
           });
         }
       };
       const cached = await readVerifiedCachedFigures({
         cacheDir: figureCacheDir,
         attachmentId,
+        attachmentKey,
         manifest,
         manifestHash,
         pdfFingerprint,
+        sourceHash: currentSourceHash,
         paperContext,
         selection,
         includeSupplementary: selection.includeSupplementary,
@@ -670,7 +723,7 @@ export class PdfFigureExtractionService {
       if (cached) {
         expectedFigures.push(...cached.expectedFigures);
         missingFigures.push(...cached.missingFigures);
-        await recordFigures(cached.figures);
+        await recordFigures(cached.figures, cached.sourceHash);
         continue;
       }
       const pageService = this.pdfPageService as FigureCropPageService;
@@ -692,8 +745,10 @@ export class PdfFigureExtractionService {
         await writePdfFigureCropCacheToDir(figureCacheDir, {
           version: PDF_FIGURE_CROP_CACHE_VERSION,
           attachmentId,
+          ...(attachmentKey ? { attachmentKey } : {}),
           manifestHash,
           pdfFingerprint,
+          ...(currentSourceHash ? { sourceHash: currentSourceHash } : {}),
           renderScale: FIGURE_EXTRACTION_RENDER_SCALE,
           algorithmVersion: PDF_FIGURE_CROP_ALGORITHM_VERSION,
           generatedAt: Date.now(),
@@ -780,8 +835,8 @@ export class PdfFigureExtractionService {
       query,
       guidance: figures.length
         ? missingFigures.length
-          ? "Figure extraction returned partial results. Use the returned PDF crop paths only, state any missing crops plainly, and do not embed MinerU source image paths."
-          : "Figure extraction succeeded. Use the returned cropPath values for figure analysis and figure notes; do not call paper_read again for the same figure and do not embed MinerU source image paths. For submit_document, copy each chosen figure's documentAsset object into assets; the host displays those figures and captions. Do not put image paths in the document Markdown."
+          ? `Figure extraction returned partial results. Use the returned PDF crop paths only, state any missing crops plainly, and do not embed MinerU source image paths. ${ANSWER_FIGURE_GUIDANCE}`
+          : `Figure extraction succeeded. Use the returned cropPath values for figure analysis and figure notes; do not call paper_read again for the same figure and do not embed MinerU source image paths. For submit_document, copy each chosen figure's documentAsset object into assets; the host displays those figures and captions. Do not put image paths in the document Markdown. ${ANSWER_FIGURE_GUIDANCE}`
         : "No extracted figure crop was produced; switch to text-only mode for analysis, note taking, and follow-up artifacts: do not include figure images, rendered PDF page screenshots, MinerU source images, or extracted-image placeholders. Explicitly state that figure extraction failed or no extracted crops are available, and that explanations are based on captions, figure legends, and surrounding paper text. User-provided image inputs are unaffected.",
       figures,
       artifacts,

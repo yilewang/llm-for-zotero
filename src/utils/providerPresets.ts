@@ -52,21 +52,8 @@ export type ProviderPreset = {
   supportedProtocols: ProviderProtocol[];
   helperText: string;
   matches: (apiBase: string) => boolean;
-  /** When true, prefer /v1/responses over /v1/chat/completions when calling the API. */
-  supportsResponsesEndpoint?: boolean;
   /** File uploads are a separate capability from Responses inference. */
   supportsFileUploads?: boolean;
-  /** Whether this provider exposes an OpenAI-compatible /v1/embeddings endpoint. */
-  supportsEmbeddings?: boolean;
-  /** Default embedding model name for providers that support embeddings. */
-  defaultEmbeddingModel?: string;
-  /**
-   * OpenAI-compatible base URL for this provider's /v1/embeddings endpoint.
-   * Present only when the provider can be reused for embeddings without any
-   * extra configuration; it may differ from `defaultApiBase` (Gemini serves
-   * embeddings from its OpenAI compatibility path).
-   */
-  defaultEmbeddingApiBase?: string;
   /**
    * Whether an API key is mandatory. Absent means required. Local runtimes
    * (Ollama, LM Studio, llama.cpp, vLLM) serve unauthenticated by default, so
@@ -74,6 +61,8 @@ export type ProviderPreset = {
    * with it left blank.
    */
   requiresApiKey?: boolean;
+  /** Whether listing models needs a key; absent falls back to requiresApiKey. */
+  catalogRequiresApiKey?: boolean;
 };
 
 const GENERAL_API_KEY_PROTOCOL_OPTIONS: ProviderProtocol[] = [
@@ -328,11 +317,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     supportedProtocols: ["responses_api", "openai_chat_compat"],
     helperText: "Preset uses OpenAI's official Responses endpoint.",
     matches: makeHostAndPathMatcher(["api.openai.com"], OPENAI_PATHS),
-    supportsResponsesEndpoint: true,
     supportsFileUploads: true,
-    supportsEmbeddings: true,
-    defaultEmbeddingModel: "text-embedding-3-small",
-    defaultEmbeddingApiBase: "https://api.openai.com/v1",
   },
   {
     id: "gemini",
@@ -345,10 +330,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       ["generativelanguage.googleapis.com"],
       GEMINI_PATHS,
     ),
-    supportsEmbeddings: true,
-    defaultEmbeddingModel: "gemini-embedding-001",
-    defaultEmbeddingApiBase:
-      "https://generativelanguage.googleapis.com/v1beta/openai",
   },
   {
     id: "anthropic",
@@ -358,7 +339,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     supportedProtocols: ["anthropic_messages", "openai_chat_compat"],
     helperText: "Preset uses Anthropic's native Messages API.",
     matches: makeHostAndPathMatcher(["api.anthropic.com"], ANTHROPIC_PATHS),
-    supportsEmbeddings: false,
   },
   {
     id: "minimax",
@@ -372,7 +352,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       ["api.minimax.io", "api.minimax.cn", "api.minimaxi.com"],
       MINIMAX_PATHS,
     ),
-    supportsEmbeddings: false,
   },
   {
     id: "glm",
@@ -386,7 +365,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       ["open.bigmodel.cn", "api.z.ai"],
       GLM_PATHS,
     ),
-    supportsEmbeddings: false,
   },
   {
     id: "deepseek",
@@ -397,8 +375,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     helperText:
       "Preset uses DeepSeek's Anthropic-compatible endpoint for reliable agent tool use.",
     matches: makeHostAndPathMatcher(["api.deepseek.com"], DEEPSEEK_PATHS),
-    supportsEmbeddings: true,
-    defaultEmbeddingModel: "deepseek-embedding",
   },
   {
     id: "grok",
@@ -408,9 +384,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     supportedProtocols: ["responses_api", "openai_chat_compat"],
     helperText: "Preset uses xAI's official Responses endpoint.",
     matches: makeHostAndPathMatcher(["api.x.ai"], GROK_PATHS),
-    supportsResponsesEndpoint: true,
     supportsFileUploads: true,
-    supportsEmbeddings: false,
   },
   {
     id: "qwen",
@@ -427,10 +401,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       ],
       QWEN_PATHS,
     ),
-    supportsResponsesEndpoint: true,
     supportsFileUploads: true,
-    supportsEmbeddings: true,
-    defaultEmbeddingModel: "text-embedding-v4",
   },
   {
     id: "kimi",
@@ -445,7 +416,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       ["api.moonshot.cn", "api.moonshot.ai", "api.kimi.com"],
       KIMI_PATHS,
     ),
-    supportsEmbeddings: false,
   },
   {
     id: "mimo",
@@ -455,7 +425,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     supportedProtocols: ["openai_chat_compat"],
     helperText: "Preset uses Xiaomi MiMo's OpenAI-compatible API base (v1).",
     matches: makeHostAndPathMatcher(["api.xiaomimimo.com"], MIMO_PATHS),
-    supportsEmbeddings: false,
   },
   {
     id: "siliconflow",
@@ -468,11 +437,9 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       ["api.siliconflow.cn", "api.siliconflow.com"],
       SILICONFLOW_PATHS,
     ),
-    supportsEmbeddings: false,
   },
   {
     id: "opencode",
-    supportsResponsesEndpoint: true,
     label: "OpenCode Zen",
     defaultApiBase: "https://opencode.ai/zen/v1",
     defaultProtocol: "openai_chat_compat",
@@ -484,11 +451,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     helperText:
       "Gateway for a curated set of models from several vendors, billed on one key.",
     matches: makeHostAndPathMatcher(["opencode.ai"], OPENCODE_PATHS),
-    supportsEmbeddings: false,
+    catalogRequiresApiKey: false,
   },
   {
     id: "opencode_go",
-    supportsResponsesEndpoint: true,
     label: "OpenCode Go",
     defaultApiBase: "https://opencode.ai/zen/go/v1",
     defaultProtocol: "openai_chat_compat",
@@ -500,7 +466,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     helperText:
       "Subscription plan for a curated set of open coding models, billed on one key.",
     matches: makeHostAndPathMatcher(["opencode.ai"], OPENCODE_GO_PATHS),
-    supportsEmbeddings: false,
+    catalogRequiresApiKey: false,
   },
   {
     id: "atlascloud",
@@ -511,7 +477,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     helperText:
       "Preset uses Atlas Cloud's OpenAI-compatible chat API base (v1).",
     matches: makeHostAndPathMatcher(["api.atlascloud.ai"], ATLASCLOUD_PATHS),
-    supportsEmbeddings: false,
   },
   {
     id: "copilot",
@@ -522,7 +487,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     helperText:
       "Uses GitHub Copilot via device login. Requires an active Copilot subscription.",
     matches: makeHostAndPathMatcher(["api.githubcopilot.com"], COPILOT_PATHS),
-    supportsEmbeddings: false,
   },
   // Local runtimes go last: their matchers accept broad local hosts, so a
   // hosted preset must get the chance to claim the base first. Within the pair,
@@ -538,8 +502,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       "Preset uses Ollama's native /api/chat endpoint, which separates thinking " +
       "from the answer and honours the think parameter. No API key required.",
     matches: matchesOllamaBase,
-    supportsEmbeddings: true,
-    defaultEmbeddingModel: "nomic-embed-text",
     requiresApiKey: false,
   },
   {
@@ -552,7 +514,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       "For LM Studio, llama.cpp, vLLM, Jan and other local OpenAI-compatible " +
       "servers. No API key required.",
     matches: matchesLocalOpenAIBase,
-    supportsEmbeddings: true,
     requiresApiKey: false,
   },
 ];
@@ -561,6 +522,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 export function providerPresetRequiresApiKey(id: ProviderPresetId): boolean {
   if (id === "customized") return true;
   return getProviderPreset(id).requiresApiKey !== false;
+}
+
+/** True when listing the provider's models needs an API key. */
+export function providerPresetCatalogRequiresApiKey(
+  id: ProviderPresetId,
+): boolean {
+  if (id === "customized") return true;
+  const preset = getProviderPreset(id);
+  return preset.catalogRequiresApiKey ?? preset.requiresApiKey !== false;
 }
 
 export function getProviderPreset(
@@ -609,14 +579,6 @@ export function detectProviderPreset(apiBase: string): ProviderPresetId {
 
 export function isGrokApiBase(apiBase: string): boolean {
   return getProviderPreset("grok").matches(apiBase);
-}
-
-/** True if the given apiBase is for a known provider that supports the /v1/responses endpoint. */
-export function providerSupportsResponsesEndpoint(apiBase: string): boolean {
-  const id = detectProviderPreset(apiBase);
-  if (id === "customized") return false;
-  const preset = getProviderPreset(id);
-  return Boolean(preset.supportsResponsesEndpoint);
 }
 
 /** Whether Responses requests may upload files to this provider. */

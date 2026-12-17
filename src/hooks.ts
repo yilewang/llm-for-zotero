@@ -21,17 +21,33 @@ import {
   unregisterReaderSelectionTracking,
   openStandaloneChat,
   getStandaloneActivePaperItemID,
+  startReaderScreenshotAsk,
 } from "./modules/contextPanel";
 import { composeHostSurfaces } from "./modules/contextPanel/hostSurfaces";
 import { composePanelSurfaces } from "./modules/contextPanel/panelSurfaces";
 import { installDedicatedChatPane } from "./modules/contextPanel/dedicatedChatPane";
 import { resolveActiveLibraryID } from "./utils/zoteroLibraryScope";
+import {
+  installWindowShortcuts,
+  removeWindowShortcuts,
+  watchShortcutPrefs,
+  type WindowShortcutHandlers,
+} from "./modules/keyboardShortcuts";
 import { zoteroChangeDispatcher } from "./services/zoteroChangeDispatcher";
+import { startLibraryBriefingWatcher } from "./services/memory/libraryBriefingUpdater";
+import { startConversationAutoTitle } from "./modules/contextPanel/conversationAutoTitle";
+
+/** Stops the library briefing watcher (see libraryBriefingUpdater.ts). */
+let stopLibraryBriefingWatcher: (() => void) | null = null;
+/** Stops multi-device sync and its sections (see scheduleSyncStartup). */
+let stopSync: (() => void) | null = null;
+let stopConversationAutoTitle: (() => void) | null = null;
 import { registerZoteroItemContextMenu } from "./modules/contextPanel/zoteroItemContextMenu";
 import { initChatStore } from "./utils/chatStore";
 import { initUsageStore } from "./utils/usageStore";
 import { initClaudeCodeStore } from "./claudeCode/store";
 import { initCodexAppServerStore } from "./codexAppServer/store";
+import { initAntigravityStore } from "./antigravity/storage";
 import { pendingDeletionStore } from "./core/conversations/pendingDeletionStore";
 import {
   configurePendingDeletionSubsystem,
@@ -50,8 +66,16 @@ import {
 } from "./modules/contextPanel/state";
 import { disposeSetupHandlers } from "./modules/contextPanel/setupHandlers";
 import { clearQueuedFollowUpState } from "./modules/contextPanel/queuedFollowUps";
+import { clearTurnSteeringState } from "./agent/steering/turnSteering";
+import { clearLivePermissionModeState } from "./agent/steering/livePermissionMode";
 import { closeAllAddonDialogs } from "./utils/dialogRegistry";
 import { closeAllTornChatWindows } from "./modules/contextPanel/tornChatWindows";
+import {
+  CONVERSATION_SYSTEMS,
+  RUNTIME_CONVERSATION_SYSTEMS,
+  type ConversationSystem,
+  type RuntimeConversationSystem,
+} from "./core/conversations/conversationSystems";
 import {
   initializePaperRestoreSelections,
   shutdownPaperRestoreSelections,
@@ -62,16 +86,26 @@ import {
 } from "./services/paperConversationRestoreNotifications";
 
 type ConversationStoreReadiness = {
-  chatStoreReady: boolean;
-  claudeStoreReady: boolean;
-  codexStoreReady: boolean;
+  /** Whether each conversation system's store finished initializing. */
+  storeReady: Record<ConversationSystem, boolean>;
   pendingDeletionReady: boolean;
+};
+
+/** How each runtime's conversation store starts, in startup order. */
+const RUNTIME_STORE_STARTUP: Readonly<
+  Record<
+    RuntimeConversationSystem,
+    { label: string; init: () => Promise<void> }
+  >
+> = {
+  claude_code: { label: "Claude Code store", init: initClaudeCodeStore },
+  codex: { label: "Codex App Server store", init: initCodexAppServerStore },
+  antigravity: { label: "Antigravity store", init: initAntigravityStore },
 };
 
 /** Passed by addon/bootstrap.js; isUpgrade is true for an in-place update. */
 type PluginLifecycleReason = { isUpgrade?: boolean };
 
-const STANDALONE_SHORTCUT_KEY_ID = "llmforzotero-key-standalone";
 // Zotero waits for shutdown before it loads an update, so a Codex child that
 // never exits must not hold the update back. Matches the bridge's stop bound.
 const CODEX_SHUTDOWN_TIMEOUT_MS = 4_000;
@@ -155,15 +189,15 @@ async function ensureStartupUserSkillsLoaded(): Promise<void> {
 
 async function initializeConversationStoresForStartup(): Promise<ConversationStoreReadiness> {
   const readiness: ConversationStoreReadiness = {
-    chatStoreReady: false,
-    claudeStoreReady: false,
-    codexStoreReady: false,
+    storeReady: Object.fromEntries(
+      CONVERSATION_SYSTEMS.map((system) => [system, false]),
+    ) as Record<ConversationSystem, boolean>,
     pendingDeletionReady: false,
   };
 
   try {
     await measureStartupPhase("upstream chat store", initChatStore);
-    readiness.chatStoreReady = true;
+    readiness.storeReady.upstream = true;
   } catch (err) {
     appLogger.warn("LLM: Failed to initialize chat store", err);
   }
@@ -176,23 +210,16 @@ async function initializeConversationStoresForStartup(): Promise<ConversationSto
     appLogger.warn("LLM: Failed to initialize usage store", err);
   }
   if (startupLifecycle.isStopped()) return readiness;
-  try {
-    await measureStartupPhase("Claude Code store", initClaudeCodeStore);
-    readiness.claudeStoreReady = true;
-  } catch (err) {
-    appLogger.warn("LLM: Failed to initialize Claude Code store", err);
+  for (const system of RUNTIME_CONVERSATION_SYSTEMS) {
+    const { label, init } = RUNTIME_STORE_STARTUP[system];
+    try {
+      await measureStartupPhase(label, init);
+      readiness.storeReady[system] = true;
+    } catch (err) {
+      appLogger.warn(`LLM: Failed to initialize ${label}`, err);
+    }
+    if (startupLifecycle.isStopped()) return readiness;
   }
-  if (startupLifecycle.isStopped()) return readiness;
-  try {
-    await measureStartupPhase(
-      "Codex App Server store",
-      initCodexAppServerStore,
-    );
-    readiness.codexStoreReady = true;
-  } catch (err) {
-    appLogger.warn("LLM: Failed to initialize Codex App Server store", err);
-  }
-  if (startupLifecycle.isStopped()) return readiness;
   try {
     await measureStartupPhase("pending deletion store", async () => {
       configurePendingDeletionSubsystem();
@@ -234,9 +261,7 @@ function allConversationStoresReady(
   readiness: ConversationStoreReadiness,
 ): boolean {
   return (
-    readiness.chatStoreReady &&
-    readiness.claudeStoreReady &&
-    readiness.codexStoreReady &&
+    CONVERSATION_SYSTEMS.every((system) => readiness.storeReady[system]) &&
     readiness.pendingDeletionReady
   );
 }
@@ -376,10 +401,32 @@ function scheduleAttachmentMaintenance(): void {
   });
 }
 
+let unsubscribeWebChatRelayProviders: (() => void) | null = null;
+
 function scheduleWebChatRelayRegistration(): void {
   runDeferredStartupTask("webchat relay registration", async () => {
-    const { registerWebChatRelay } = await import("./webchat/relayServer");
-    registerWebChatRelay();
+    const [
+      { registerWebChatRelay, unregisterWebChatRelay },
+      { getModelProviderGroups, subscribeModelProviderGroups },
+    ] = await Promise.all([
+      import("./webchat/relayServer"),
+      import("./utils/modelProviders"),
+    ]);
+    const syncRelayRegistration = () => {
+      const hasWebChatProvider = getModelProviderGroups().some(
+        (group) => group.authMode === "webchat",
+      );
+      if (hasWebChatProvider) {
+        registerWebChatRelay();
+      } else {
+        unregisterWebChatRelay();
+      }
+    };
+    syncRelayRegistration();
+    unsubscribeWebChatRelayProviders?.();
+    unsubscribeWebChatRelayProviders = subscribeModelProviderGroups(
+      syncRelayRegistration,
+    );
   });
 }
 
@@ -387,6 +434,79 @@ function scheduleMineruAutoWatchRegistration(): void {
   runDeferredStartupTask("MinerU auto-watch", async () => {
     const { startAutoWatch } = await import("./modules/mineruAutoWatch");
     startAutoWatch();
+  });
+}
+
+/**
+ * Multi-device sync. The sections are registered here, the one place that
+ * may import every owner: the engine (services) must not import the skill
+ * owner (agent).
+ */
+function scheduleSyncStartup(): void {
+  runDeferredStartupTask("multi-device sync", async () => {
+    const [
+      { registerSyncSection },
+      { migrateMineruOnlySync, isSyncEnabled, isSyncDataEnabled },
+      { startSyncService },
+      { settingsSyncSection },
+      { memorySyncSection },
+      { skillsSyncSection },
+      { chatSyncSection, setChatImportHooks },
+      { shortcutsSyncSection },
+      { runtimeChoiceSyncSection, checkWishedRuntimes },
+      { detachRuntimeSessionForSyncWithinWriteLock, isConversationTurnRunning },
+      { reloadConversationFromStore },
+      { noteSyncDataVersion },
+    ] = await Promise.all([
+      import("./services/sync/syncSection"),
+      import("./services/sync/syncEngine"),
+      import("./services/sync/syncService"),
+      import("./services/sync/sections/settingsSection"),
+      import("./services/sync/sections/memorySection"),
+      import("./agent/skills/skillSync"),
+      import("./services/sync/sections/chatSection"),
+      import("./modules/contextPanel/shortcutSync"),
+      import("./modules/runtimeChoiceSync"),
+      import("./modules/contextPanel/runtimeSessionReset"),
+      import("./modules/contextPanel/chat"),
+      import("./services/sync/syncDataVersion"),
+    ]);
+    if (startupLifecycle.isStopped()) return;
+    // Whether sync is on or not: data this version writes now must never
+    // be sent on by an older version installed later. Each cycle notes it
+    // again first, so a failure here only delays it.
+    await noteSyncDataVersion().catch((err) =>
+      appLogger.warn("LLM sync: could not note the sync data version", err),
+    );
+    // Skills must be seeded before they are compared with other computers'.
+    await ensureStartupUserSkillsLoaded();
+    migrateMineruOnlySync();
+    setChatImportHooks({
+      isTurnRunning: isConversationTurnRunning,
+      beforeWrite: ({ system, conversationKey, kind }) =>
+        detachRuntimeSessionForSyncWithinWriteLock({
+          conversationKey,
+          storageSystem: system,
+          kind,
+        }),
+      afterWrite: reloadConversationFromStore,
+    });
+    const unregister = [
+      registerSyncSection(settingsSyncSection),
+      registerSyncSection(shortcutsSyncSection),
+      registerSyncSection(runtimeChoiceSyncSection),
+      registerSyncSection(memorySyncSection),
+      registerSyncSection(skillsSyncSection),
+      registerSyncSection(chatSyncSection),
+    ];
+    const stopService = startSyncService();
+    // A runtime turned on elsewhere whose program was installed here since.
+    if (isSyncEnabled() && isSyncDataEnabled()) void checkWishedRuntimes();
+    stopSync = () => {
+      stopService();
+      for (const stop of unregister) stop();
+      setChatImportHooks(null);
+    };
   });
 }
 
@@ -434,6 +554,7 @@ function scheduleDeferredStartupWork(
   scheduleAttachmentMaintenance();
   scheduleWebChatRelayRegistration();
   scheduleMineruAutoWatchRegistration();
+  scheduleSyncStartup();
   scheduleLibraryTextIndexStartup();
   scheduleModelCapabilityRefresh();
 }
@@ -449,9 +570,7 @@ function removePluginWindowDom(win: Window): void {
   removeMainWindowFtlLinks(doc);
   // Old versions added this element; nothing creates it any more.
   doc.getElementById("llmforzotero-open-standalone")?.remove();
-  doc
-    .querySelectorAll(`[id="${STANDALONE_SHORTCUT_KEY_ID}"]`)
-    .forEach((el: Element) => el.remove());
+  removeWindowShortcuts(doc);
 }
 
 function removeMainWindowFtlLinks(doc: Document): void {
@@ -546,6 +665,8 @@ async function runStartupSequence(): Promise<void> {
   if (startupLifecycle.isStopped()) return;
 
   zoteroChangeDispatcher.registerNativeObserver();
+  stopLibraryBriefingWatcher = startLibraryBriefingWatcher();
+  stopConversationAutoTitle = startConversationAutoTitle();
 
   try {
     await measureStartupPhase("startup preference migrations", () => {
@@ -632,6 +753,41 @@ async function runStartupSequence(): Promise<void> {
 
 const dedicatedChatPaneDisposers = new Map<Window, () => void>();
 
+/** Opens on the selected paper, or on library chat when none is selected. */
+function openStandaloneFromShortcut(): void {
+  let initialItem: Zotero.Item | null = null;
+  try {
+    const pane = Zotero.getActiveZoteroPane?.() as
+      | { getSelectedItems?: () => Zotero.Item[] }
+      | undefined;
+    initialItem = pane?.getSelectedItems?.()?.[0] || null;
+  } catch {
+    void 0;
+  }
+  if (!initialItem && resolveActiveLibraryID()) {
+    openStandaloneChat();
+    return;
+  }
+  openStandaloneChat({ initialItem });
+}
+
+const WINDOW_SHORTCUT_HANDLERS: WindowShortcutHandlers = {
+  openStandalone: () => openStandaloneFromShortcut(),
+  screenshotAsk: (win) => void startReaderScreenshotAsk(win),
+};
+
+let stopWatchingShortcutPrefs: (() => void) | null = null;
+
+/** A shortcut changed in Settings applies at once in every main window. */
+function ensureShortcutPrefWatcher(): void {
+  if (stopWatchingShortcutPrefs) return;
+  stopWatchingShortcutPrefs = watchShortcutPrefs(() => {
+    for (const win of Zotero.getMainWindows?.() || []) {
+      installWindowShortcuts(win.document, WINDOW_SHORTCUT_HANDLERS);
+    }
+  });
+}
+
 // Zotero awaits this hook before it calls the next plugin's, so it must not
 // wait for the startup sequence.
 async function onMainWindowLoad(win: _ZoteroTypes.MainWindow): Promise<void> {
@@ -684,37 +840,9 @@ function registerMainWindow(win: _ZoteroTypes.MainWindow): void {
     },
   });
 
-  // Keyboard shortcut: Ctrl/Cmd+Shift+L
-  const doc = win.document;
-  const keyset = doc.getElementById("mainKeyset");
-  if (keyset) {
-    // A key left by the previous version would still run its old listener.
-    doc
-      .querySelectorAll(`[id="${STANDALONE_SHORTCUT_KEY_ID}"]`)
-      .forEach((el: Element) => el.remove());
-    const key = doc.createXULElement("key");
-    key.id = STANDALONE_SHORTCUT_KEY_ID;
-    key.setAttribute("modifiers", "accel,shift");
-    key.setAttribute("key", "L");
-    key.setAttribute("oncommand", "void(0)");
-    key.addEventListener("command", () => {
-      let initialItem: Zotero.Item | null = null;
-      try {
-        const pane = Zotero.getActiveZoteroPane?.() as
-          | { getSelectedItems?: () => Zotero.Item[] }
-          | undefined;
-        initialItem = pane?.getSelectedItems?.()?.[0] || null;
-      } catch {
-        void 0;
-      }
-      if (!initialItem && resolveActiveLibraryID()) {
-        openStandaloneChat();
-        return;
-      }
-      openStandaloneChat({ initialItem });
-    });
-    keyset.appendChild(key);
-  }
+  // The plugin's window shortcuts; Settings can change or turn them off.
+  installWindowShortcuts(win.document, WINDOW_SHORTCUT_HANDLERS);
+  ensureShortcutPrefWatcher();
 }
 
 function registerPrefsPane() {
@@ -797,11 +925,23 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("panel handlers", () => {
     for (const [body] of activeContextPanels) disposeSetupHandlers(body);
   });
+  await runShutdownStep("shortcut pref watcher", () => {
+    stopWatchingShortcutPrefs?.();
+    stopWatchingShortcutPrefs = null;
+  });
   await runShutdownStep("dedicated chat panes", () => {
     for (const dispose of dedicatedChatPaneDisposers.values()) dispose();
     dedicatedChatPaneDisposers.clear();
   });
+  await runShutdownStep("multi-device sync", () => {
+    stopSync?.();
+    stopSync = null;
+  });
   await runShutdownStep("Zotero change dispatcher", async () => {
+    stopLibraryBriefingWatcher?.();
+    stopLibraryBriefingWatcher = null;
+    stopConversationAutoTitle?.();
+    stopConversationAutoTitle = null;
     zoteroChangeDispatcher.unregisterNativeObserver();
     await zoteroChangeDispatcher.flush();
   });
@@ -850,6 +990,8 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   await runShutdownStep("main window DOM", () => {
     for (const win of Zotero.getMainWindows()) removePluginWindowDom(win);
   });
+  unsubscribeWebChatRelayProviders?.();
+  unsubscribeWebChatRelayProviders = null;
   try {
     const { unregisterWebChatRelay } = require("./webchat/relayServer");
     unregisterWebChatRelay();
@@ -891,12 +1033,28 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
     appLogger.debug("LLM: codex app-server shutdown skipped", error);
   }
   try {
+    const { destroyAllAgyClients } = await import("./antigravity/agyProcess");
+    const finished = await waitWithTimeout(
+      destroyAllAgyClients(),
+      CODEX_SHUTDOWN_TIMEOUT_MS,
+    );
+    if (!finished) {
+      appLogger.warn(
+        `LLM: agy shutdown did not finish in ${CODEX_SHUTDOWN_TIMEOUT_MS}ms; continuing`,
+      );
+    }
+  } catch (error) {
+    appLogger.debug("LLM: agy shutdown skipped", error);
+  }
+  try {
     const { shutdownAgentSubsystem } = require("./agent");
     shutdownAgentSubsystem();
   } catch {
     /* ignore if module not loaded */
   }
   await runShutdownStep("queued follow-ups", clearQueuedFollowUpState);
+  await runShutdownStep("turn steering", clearTurnSteeringState);
+  await runShutdownStep("live permission mode", clearLivePermissionModeState);
   await runShutdownStep("panel state", clearAllState);
   await runShutdownStep("panel surfaces", () => {
     disposePanelSurfaces?.();
@@ -906,14 +1064,6 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
     disposeHostSurfaces?.();
     disposeHostSurfaces = null;
   });
-}
-
-/**
- * This function is just an example of dispatcher for Notify events.
- * Any operations should be placed in a function to keep this funcion clear.
- */
-export async function flushPaperSearchInvalidationForTests(): Promise<void> {
-  await zoteroChangeDispatcher.flush();
 }
 
 async function onNotify(

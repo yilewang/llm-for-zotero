@@ -23,6 +23,7 @@ import { estimateTextTokens } from "../../utils/modelInputCap";
 import { formatPageReadCall } from "../../services/context/selectedTextAnchorFormatting";
 import { documentPageMap } from "../tools/read/documentSectionReads";
 import { resolveAgentPromptBudgetLimits } from "./promptBudget";
+import { isSinglePaperConversation } from "./requestTurnPaperScope";
 import { buildTurnPaperKey } from "./turnPaperScope";
 
 /**
@@ -231,6 +232,78 @@ function passageQuoteTexts(passage: string, source: string): string[] {
   );
 }
 
+type BuiltPaperChunk = {
+  passage: string;
+  citations: QuoteCitation[];
+  cost: number;
+};
+
+/**
+ * Weakly caches the expensive passage-splitting and quote-citation work per
+ * live `PdfContext` instance (keyed by paper identity + label). Because
+ * `PdfService` owns freshness and returns a new `PdfContext` on re-extraction,
+ * this never serves stale text and automatically releases memory when the
+ * underlying `PdfContext` is evicted.
+ */
+const builtPaperChunksByContext = new WeakMap<
+  PdfContext,
+  Map<string, BuiltPaperChunk[]>
+>();
+
+function getOrBuildPaperChunks(
+  context: PdfContext,
+  paper: PaperContextRef,
+  label: string,
+): BuiltPaperChunk[] {
+  const cacheKey = `${paper.itemId}:${paper.contextItemId ?? 0}:${label}`;
+  let byPaper = builtPaperChunksByContext.get(context);
+  const cached = byPaper?.get(cacheKey);
+  if (cached) return cached;
+  const built: BuiltPaperChunk[] = context.chunks.map((text, index) => {
+    const meta = context.chunkMeta[index];
+    const chunkCitations: QuoteCitation[] = [];
+    const passage = text
+      .split(/\n\s*\n/)
+      .flatMap((source) =>
+        splitLongPassage(source).map((paragraph) => ({ paragraph, source })),
+      )
+      .map(({ paragraph, source }) => {
+        let citation: QuoteCitation | undefined;
+        for (const quoteText of passageQuoteTexts(paragraph, source)) {
+          citation = buildQuoteCitation({
+            quoteText,
+            citationLabel: label,
+            itemId: paper.itemId,
+            contextItemId: paper.contextItemId,
+            sourceMatchText: quoteText,
+            sourceMatchKind: "exact",
+            sourceMatchSource: "context-text",
+            sourceSectionLabel: meta?.sectionLabel,
+            sourceChunkKind: meta?.chunkKind,
+            sourceFingerprint: meta?.sourceFingerprint,
+          });
+          if (citation) break;
+        }
+        if (citation) chunkCitations.push(citation);
+        // No ID-shaped label on a passage without an ID: the model once
+        // patterned [[cite:Q_20_dummy]] on "[chunk 20]".
+        return `${citation ? `[passage ${citation.id}]` : "[no passage ID]"}${meta?.sectionLabel ? ` ${meta.sectionLabel}` : ""}\n${paragraph}`;
+      })
+      .join("\n\n");
+    return {
+      passage,
+      citations: chunkCitations,
+      cost: estimateTextTokens(passage),
+    };
+  });
+  if (!byPaper) {
+    byPaper = new Map();
+    builtPaperChunksByContext.set(context, byPaper);
+  }
+  byPaper.set(cacheKey, built);
+  return built;
+}
+
 /**
  * Source-only prefix: no question, retrieval results, timestamps, or history.
  * The extraction service owns freshness; this layer never caches stale text.
@@ -313,43 +386,7 @@ export async function preparePaperPromptContext(
     }
     // Every chunk as the passage block would carry it, with its IDs and its
     // cost: what the block costs whole decides whether the text fits.
-    const built = context.chunks.map((text, index) => {
-      const meta = context.chunkMeta[index];
-      const chunkCitations: QuoteCitation[] = [];
-      const passage = text
-        .split(/\n\s*\n/)
-        .flatMap((source) =>
-          splitLongPassage(source).map((paragraph) => ({ paragraph, source })),
-        )
-        .map(({ paragraph, source }) => {
-          let citation: QuoteCitation | undefined;
-          for (const quoteText of passageQuoteTexts(paragraph, source)) {
-            citation = buildQuoteCitation({
-              quoteText,
-              citationLabel: label,
-              itemId: paper.itemId,
-              contextItemId: paper.contextItemId,
-              sourceMatchText: quoteText,
-              sourceMatchKind: "exact",
-              sourceMatchSource: "context-text",
-              sourceSectionLabel: meta?.sectionLabel,
-              sourceChunkKind: meta?.chunkKind,
-              sourceFingerprint: meta?.sourceFingerprint,
-            });
-            if (citation) break;
-          }
-          if (citation) chunkCitations.push(citation);
-          // No ID-shaped label on a passage without an ID: the model once
-          // patterned [[cite:Q_20_dummy]] on "[chunk 20]".
-          return `${citation ? `[passage ${citation.id}]` : "[no passage ID]"}${meta?.sectionLabel ? ` ${meta.sectionLabel}` : ""}\n${paragraph}`;
-        })
-        .join("\n\n");
-      return {
-        passage,
-        citations: chunkCitations,
-        cost: estimateTextTokens(passage),
-      };
-    });
+    const built = getOrBuildPaperChunks(context, paper, label);
     const fixedTokens = estimateTextTokens(header) + 120;
     const wholeCost = built.reduce(
       (sum, chunk) => sum + chunk.cost,
@@ -399,4 +436,45 @@ export async function preparePaperPromptContext(
   }
   if (selectionLocations.length) result.selectionLocations = selectionLocations;
   return result;
+}
+
+/**
+ * Token ceiling for preloading a single paper into an external runtime's
+ * fresh session. Covers typical research papers in full while preventing
+ * very long books or theses from bloating one turn (those fall back to their
+ * chapter, bookmark, or page map via `preparePaperPromptContext`).
+ */
+export const EXTERNAL_SINGLE_PAPER_PRELOAD_MAX_TOKENS = 45_000;
+
+/**
+ * Single-paper context for external runtimes (Claude Code, Codex,
+ * Antigravity), reusing `preparePaperPromptContext`: full passage-tagged
+ * text with Q_ citation IDs when it fits, or its structural map when too
+ * large. Returns null for multi-paper or raw-PDF turns.
+ */
+export async function prepareSinglePaperExternalContext(
+  request: AgentRuntimeRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<PaperPromptContext | null> {
+  if (!isSinglePaperConversation(request)) return null;
+  if (
+    request.turnPaperScope.papers.some(({ roles }) => roles.includes("raw_pdf"))
+  ) {
+    return null;
+  }
+  const limits = resolveAgentPromptBudgetLimits({
+    ...request,
+    inputTokenCap: request.advanced?.inputTokenCap,
+    profileOverride: request.advanced?.profileOverride,
+    outputTokenLimit: request.advanced?.outputTokenLimit,
+  });
+  const tokenBudget = Math.min(
+    EXTERNAL_SINGLE_PAPER_PRELOAD_MAX_TOKENS,
+    Math.floor(limits.softLimitTokens * 0.45),
+  );
+  const context = await preparePaperPromptContext(request, {
+    tokenBudget,
+    signal: options.signal,
+  });
+  return context.blocks.length ? context : null;
 }

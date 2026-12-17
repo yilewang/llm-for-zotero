@@ -47,7 +47,6 @@ describe("measurement: library search latency", function () {
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruEnabled`, true, true);
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruGlobalAutoParse`, false, true);
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruSyncEnabled`, false, true);
-    Zotero.Prefs.set(`${PREF_PREFIX}.enableSemanticSearch`, false, true);
 
     const corpus = generateSyntheticCorpus({
       papers: PAPERS,

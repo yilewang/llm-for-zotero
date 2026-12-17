@@ -42,6 +42,8 @@ export type McpServerInfo = {
   capabilities: {
     tools: Record<string, never>;
   };
+  /** Guidance for the whole server, which a client reads once. */
+  instructions?: string;
 };
 
 export type McpToolDefinition = {
@@ -54,6 +56,16 @@ export type McpToolDefinition = {
     openWorldHint?: boolean;
     destructiveHint?: boolean;
   };
+  /**
+   * Client hints. `anthropic/alwaysLoad`: Claude Code puts the tool in the
+   * prompt at once instead of behind its tool search.
+   * `anthropic/maxResultSizeChars`: the longest result Claude Code keeps in
+   * its model's context before saving it to a file.
+   */
+  _meta?: {
+    "anthropic/alwaysLoad"?: boolean;
+    "anthropic/maxResultSizeChars"?: number;
+  };
 };
 
 export type McpToolsListResult = {
@@ -65,8 +77,13 @@ export type McpToolCallParams = {
   arguments?: unknown;
 };
 
+export type McpTextContent = { type: "text"; text: string };
+
+/** Base64 image bytes the client's model may see (MCP `ImageContent`). */
+export type McpImageContent = { type: "image"; data: string; mimeType: string };
+
 export type McpToolCallResult = {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<McpTextContent | McpImageContent>;
   isError?: boolean;
 };
 

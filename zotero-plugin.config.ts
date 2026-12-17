@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
+import { join } from "node:path";
 import { defineConfig } from "zotero-plugin-scaffold";
 import pkg from "./package.json";
 import { writeClaudeBridgeNotices } from "./scripts/claude-bridge-notices.mjs";
+import { findPrefClassificationProblems } from "./scripts/check-pref-classification";
+import { writeVendorAssets } from "./scripts/vendor-assets.mjs";
 import { patchGeneratedFileTracker } from "./scripts/workflow-test-file-tracker.mjs";
 import { patchGeneratedWorkflowTestReporter } from "./scripts/workflow-test-reporter.mjs";
 import { applyWorkflowTestSelection } from "./scripts/workflow-test-selection.mjs";
@@ -42,6 +45,19 @@ export default defineConfig({
 
   build: {
     hooks: {
+      // Every preference needs a sync class before anything is built.
+      "build:init": () => {
+        const problems = findPrefClassificationProblems(process.cwd());
+        if (problems.length) {
+          throw new Error(
+            `Preferences without a sync class in src/services/sync/prefClassification.ts:\n  - ${problems.join("\n  - ")}`,
+          );
+        }
+      },
+      // Runs once the files under addon/ are copied to the build folder.
+      "build:copyAssets": async (ctx) => {
+        await writeVendorAssets(join(ctx.dist, "addon/content/vendor"));
+      },
       // Runs before the XPI is packed, so the notices ship inside it.
       "build:bundle": async () => {
         await writeClaudeBridgeNotices();
@@ -65,6 +81,11 @@ export default defineConfig({
     esbuildOptions: [
       {
         entryPoints: ["src/index.ts"],
+        // Zotero loads the main script synchronously during bootstrap. Keep
+        // release builds small and retain function names for error reports.
+        ...(process.env.NODE_ENV === "production"
+          ? { minify: true, keepNames: true, lineLimit: 1000 }
+          : {}),
         define: {
           __env__: `"${process.env.NODE_ENV}"`,
           __behaviorSuiteRequest__: JSON.stringify(
@@ -81,6 +102,13 @@ export default defineConfig({
         bundle: true,
         target: "firefox115",
         outfile: ".scaffold/build/addon/content/scripts/pdfSplitterWorker.js",
+      },
+      {
+        // Packs, reads and hashes the sync files off Zotero's main thread.
+        entryPoints: ["src/services/sync/syncWorker.ts"],
+        bundle: true,
+        target: "firefox115",
+        outfile: ".scaffold/build/addon/content/scripts/syncWorker.js",
       },
       {
         // The Claude Code bridge runs under the user's Node, not in Zotero.
@@ -112,6 +140,10 @@ export default defineConfig({
     prefs: {
       "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonCheck": false,
       "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonNoticeShown": true,
+      // The startup benchmark reads the early lifecycle trace from Debug.get().
+      ...(process.env.LLM_FOR_ZOTERO_STARTUP_BENCH === "1"
+        ? { "extensions.zotero.debug.store": true }
+        : {}),
       // The scaffold gives every test Zotero the same HTTP port (23124), so
       // two runs at once would clash. The workflow runner picks a free one.
       ...(testHttpPort

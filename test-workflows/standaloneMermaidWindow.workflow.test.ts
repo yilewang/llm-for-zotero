@@ -19,7 +19,12 @@ describe("workflow: standalone Mermaid titlebar", function () {
         const windows = (Services as any).wm.getEnumerator(null);
         while (windows.hasMoreElements()) {
           const candidate = windows.getNext() as Window;
-          if (candidate.document.querySelector(".llm-mermaid-window-btn"))
+          if (
+            !candidate.closed &&
+            candidate.document.querySelector(
+              ".llm-viewer-window-svg .llm-mermaid-window-btn",
+            )
+          )
             viewer = candidate;
         }
         if (viewer) break;

@@ -341,11 +341,10 @@ describe("long document live evaluation", function () {
       createAncestors: true,
       ignoreExisting: true,
     });
-    // Plain PDF path: no MinerU parse, no sync, no semantic search.
+    // Plain PDF path: no MinerU parse, no sync.
     Zotero.Prefs.set(`${prefix}.mineruGlobalAutoParse`, false, true);
     Zotero.Prefs.set(`${prefix}.mineruSyncEnabled`, false, true);
     Zotero.Prefs.set(`${prefix}.mineruEnabled`, true, true);
-    Zotero.Prefs.set(`${prefix}.enableSemanticSearch`, false, true);
     for (const condition of new Set(plan.map((p) => p.condition))) {
       const spec = CONDITIONS[condition];
       const item = new Zotero.Item(spec.itemType);
@@ -437,11 +436,7 @@ describe("long document live evaluation", function () {
             );
             const record: any = {
               index: requests.length,
-              kind: /embed/i.test(url)
-                ? "embedding"
-                : body.tools?.length
-                  ? "agent"
-                  : "utility",
+              kind: body.tools?.length ? "agent" : "utility",
               model: body.model || null,
               startedMs: Date.now() - start,
             };

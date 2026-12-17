@@ -12,7 +12,12 @@ import {
   setStatus,
 } from "../../textUtils";
 import { sanitizeText } from "../../../../utils/textSanitization";
-import { classifySelectionPromptKey } from "../../selectionPrompt/selectionPromptKeys";
+import { readSelectedAnswerWords } from "../../answerQuoteHighlight";
+import {
+  classifySelectionPromptKey,
+  selectionPromptAttachHint,
+} from "../../selectionPrompt/selectionPromptKeys";
+import { sendPanelMessage } from "../../panelRequestUI";
 import { resizeTextareaToContent } from "../../textareaSizing";
 import { getChatPanelExtensions } from "../../chatPanelExtensions";
 
@@ -62,7 +67,8 @@ export function attachAssistantSelectionPopup(
   }
   // The wrapper is the positioned element; it holds the Quote buttons and the
   // inline box that opens after a quote. The box attaches a question to the
-  // quoted chip; it never sends. "Quote in side chat" shows only in a body
+  // quoted chip; Cmd/Ctrl+Enter also sends the panel's message, as the
+  // reader's Add Text box does. "Quote in side chat" shows only in a body
   // that registers a side chat target (the standalone window's main chat).
   const selectionPopup = createElement(
     panelDoc,
@@ -117,9 +123,7 @@ export function attachAssistantSelectionPopup(
     "llm-assistant-selection-prompt-input",
     { rows: 1, placeholder: t("Ask about this selection…") },
   );
-  const promptHintText = t(
-    "Enter to add · Shift+Enter for a new line · Esc to close",
-  );
+  const promptHintText = selectionPromptAttachHint();
   const promptHint = createElement(
     panelDoc,
     "span",
@@ -135,16 +139,32 @@ export function attachAssistantSelectionPopup(
   promptWrap.append(promptQuoteSection, promptInput, promptHint);
   selectionPopup.append(actionRow, promptWrap);
   panelRoot.appendChild(selectionPopup);
-  let selectionPopupText = "";
+  /**
+   * The selection the popup was opened for: its Markdown, and its words as
+   * the chat draws them, read while it is still selected.
+   */
+  type AssistantSelection = { text: string; answerWords: string };
+  let selectionPopupQuote: AssistantSelection | null = null;
+  const readBubbleSelection = (
+    bubble: HTMLElement,
+  ): AssistantSelection | null => {
+    const text = sanitizeText(
+      getSelectedTextWithinBubble(panelDoc, bubble),
+    ).trim();
+    return text
+      ? { text, answerWords: readSelectedAnswerWords(panelDoc, bubble) }
+      : null;
+  };
   let selectionDragStartBubble: HTMLElement | null = null;
   let disposeSelectionPopup: () => void = () => {};
   let promptExpanded = false;
-  // The conversation and the normalized text of the quoted chip; Enter
-  // attaches the question to that chip.
+  // The conversation and the quoted selection of the chip; Enter attaches
+  // the question to that chip, Cmd/Ctrl+Enter attaches it and sends.
   let promptConversationKey: number | null = null;
-  let promptSelectedText = "";
+  let promptSelection: AssistantSelection | null = null;
   // Set when the box was opened by "Quote in side chat": nothing is quoted
-  // here, and Enter sends the text and the question to the side chat.
+  // here; Enter moves the text and the question to the side chat, and
+  // Cmd/Ctrl+Enter also sends the side chat's message.
   let promptForSideChat = false;
   // Set when the prompt closes from the keyboard, so the keyup of that same
   // key does not reopen the Quote button over the still-selected text.
@@ -166,7 +186,7 @@ export function attachAssistantSelectionPopup(
   const collapsePrompt = () => {
     promptExpanded = false;
     promptConversationKey = null;
-    promptSelectedText = "";
+    promptSelection = null;
     promptForSideChat = false;
     promptQuote.textContent = "";
     promptHint.textContent = promptHintText;
@@ -183,12 +203,12 @@ export function attachAssistantSelectionPopup(
       !selectionPopup.classList.contains("is-visible") &&
       !selectionPopup.classList.contains("is-expanded")
     ) {
-      selectionPopupText = "";
+      selectionPopupQuote = null;
       return;
     }
     collapsePrompt();
     selectionPopup.classList.remove("is-visible");
-    selectionPopupText = "";
+    selectionPopupQuote = null;
   };
   // Keeps the expanded box inside the chat area; its position was computed
   // for the smaller Quote button.
@@ -217,15 +237,15 @@ export function attachAssistantSelectionPopup(
   // existingQuestion prefills the box when the chip already has a question.
   const expandPrompt = (
     conversationKey: number | null,
-    selectedText: string,
+    selection: AssistantSelection,
     existingQuestion = "",
     forSideChat = false,
   ) => {
     promptExpanded = true;
     promptConversationKey = conversationKey;
     promptForSideChat = forSideChat;
-    promptSelectedText = selectedText;
-    promptQuote.textContent = selectedText;
+    promptSelection = selection;
+    promptQuote.textContent = selection.text;
     promptHint.textContent = promptHintText;
     promptInput.value = existingQuestion;
     promptInput.style.height = "";
@@ -286,14 +306,12 @@ export function attachAssistantSelectionPopup(
       hideSelectionPopup();
       return;
     }
-    const selected = sanitizeText(
-      getSelectedTextWithinBubble(panelDoc, targetBubble),
-    ).trim();
+    const selected = readBubbleSelection(targetBubble);
     if (!selected) {
       hideSelectionPopup();
       return;
     }
-    selectionPopupText = selected;
+    selectionPopupQuote = selected;
     // Before the popup is measured, so its width counts the second button.
     syncSideChatQuoteButton();
     const selection = panelWin.getSelection?.();
@@ -370,15 +388,11 @@ export function attachAssistantSelectionPopup(
   };
 
   /** The selected reply text; reports and closes the popup when empty. */
-  const readSelectedAssistantText = (): string => {
-    let selected = sanitizeText(selectionPopupText).trim();
+  const readSelectedAssistantText = () => {
+    let selected = selectionPopupQuote;
     if (!selected) {
       const targetBubble = findAssistantBubbleFromSelection();
-      if (targetBubble) {
-        selected = sanitizeText(
-          getSelectedTextWithinBubble(panelDoc, targetBubble),
-        ).trim();
-      }
+      if (targetBubble) selected = readBubbleSelection(targetBubble);
     }
     if (!selected) {
       hideSelectionPopup();
@@ -398,10 +412,14 @@ export function attachAssistantSelectionPopup(
     expandPrompt(null, selected, "", true);
   };
 
-  /** Sends the box's text and question to the side chat, then closes. */
-  const sendPromptToSideChat = (question: string) => {
+  /**
+   * Moves the box's text and question to the side chat, then closes. With
+   * `send` (Cmd/Ctrl+Enter) and a question, the side chat then sends its
+   * message, as the quote box does in this chat.
+   */
+  const sendPromptToSideChat = (question: string, send: boolean) => {
     const target = getSideChatQuote();
-    const selected = promptSelectedText;
+    const selected = promptSelection;
     hideSelectionPopup();
     if (!target || !selected) {
       inputBox.focus({ preventScroll: true });
@@ -411,7 +429,8 @@ export function attachAssistantSelectionPopup(
     // reopen this popup on the next mouseup.
     panelWin?.getSelection?.()?.removeAllRanges?.();
     // The side chat focuses its own composer.
-    target.quote(selected, question || undefined);
+    const sideChatBody = target.quote(selected, question || undefined);
+    if (send && question && sideChatBody) sendPanelMessage(sideChatBody);
   };
 
   const quoteSelectedAssistantText = () => {
@@ -428,10 +447,11 @@ export function attachAssistantSelectionPopup(
     }
     let outcome = "empty" as AppendSelectedTextOutcome;
     runWithChatScrollGuard(() => {
-      outcome = addSelectedTextContext(body, activeItemId, selected, {
+      outcome = addSelectedTextContext(body, activeItemId, selected.text, {
         successStatusText: "Selected response text included",
         focusInput: false,
         source: "model",
+        answerWords: selected.answerWords,
       });
     });
     if (outcome === "added") {
@@ -445,7 +465,12 @@ export function attachAssistantSelectionPopup(
     expandPrompt(
       activeItemId,
       selected,
-      getSelectedTextContextQueryForItem(activeItemId, selected, "model", null),
+      getSelectedTextContextQueryForItem(
+        activeItemId,
+        selected.text,
+        "model",
+        null,
+      ),
     );
   };
 
@@ -494,14 +519,15 @@ export function attachAssistantSelectionPopup(
     }
     const text = promptInput.value.trim();
     if (promptForSideChat) {
-      sendPromptToSideChat(text);
+      sendPromptToSideChat(text, action === "send");
       return;
     }
     const conversationKey = promptConversationKey;
+    const selectedText = promptSelection?.text || "";
     if (
       text &&
       conversationKey !== null &&
-      !attachPromptQuestion(conversationKey, promptSelectedText, text)
+      !attachPromptQuestion(conversationKey, selectedText, text)
     ) {
       // The chip is gone; keep the box and the typed question.
       promptHint.textContent = t("Selected text is no longer in the context");
@@ -510,6 +536,8 @@ export function attachAssistantSelectionPopup(
     hideSelectionPopup();
     // Move focus out of the hidden box so later typing lands in the composer.
     inputBox.focus({ preventScroll: true });
+    // As in the reader's Add Text box, an empty box closes without sending.
+    if (action === "send" && text) sendPanelMessage(body);
   };
   const stopPromptKeyPropagation = (e: Event) => {
     const ke = e as KeyboardEvent;

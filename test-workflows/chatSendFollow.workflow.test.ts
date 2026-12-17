@@ -12,6 +12,7 @@ import {
   type HeldChatProvider,
 } from "./helpers/heldChatProvider";
 import { typeAndSend } from "./helpers/sharedConversationStream";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * Sending a message from a chat panel follows the new turn: the new user
@@ -48,6 +49,7 @@ function toKey(value: unknown): number {
 }
 
 describe("workflow: sending a message follows the new turn", function () {
+  usePlainChatMode();
   this.timeout(120_000);
 
   let api: WorkflowTestApi;

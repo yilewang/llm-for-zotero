@@ -24,6 +24,28 @@ export type RunEventWriter = {
   close(): Promise<RunEventFlushReport>;
 };
 
+/**
+ * Run events written (with every row buffered before them) before the panel
+ * sees them: the durable boundaries a reload must find. Deltas, statuses and
+ * other progress reach the panel first and are written with their batch, at
+ * most 250 ms or 64 rows later; a crash loses at most that buffer. Every
+ * runtime's run follows this one policy: the in-plugin runtime and the
+ * external-runtime host (Claude Code, Antigravity).
+ */
+export const RUN_EVENT_TYPES_WRITTEN_BEFORE_DELIVERY: ReadonlySet<
+  AgentEvent["type"]
+> = new Set<AgentEvent["type"]>([
+  "tool_call",
+  "tool_result",
+  "tool_error",
+  "final",
+  "material_finalized",
+  "execution_checkpoint",
+  "execution_checkpoint_delta",
+  "confirmation_required",
+  "confirmation_resolved",
+]);
+
 const DEFAULT_FLUSH_INTERVAL_MS = 250;
 const DEFAULT_MAX_BUFFERED = 64;
 /** Failures a run logs; later ones are still announced to `onBatchFailed`. */

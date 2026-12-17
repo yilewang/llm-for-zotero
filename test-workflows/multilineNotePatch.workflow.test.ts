@@ -39,9 +39,11 @@ describe("workflow: multiline note patch review and undo", function () {
         `<h2>Keep heading</h2><p><strong>First paragraph</strong><img data-attachment-key="${image.key}"/></p><p>Second paragraph</p><p>Keep trailing paragraph.</p>`,
       );
       await note.saveTx();
+      const panel = await api.renderPanelForItem(note.id);
+      // Opening the note lets Zotero's editor save it in its own wrapper.
+      await Zotero.Promise.delay(1500);
       await note.reload(["note"], true);
       const before = note.getNote();
-      const panel = await api.renderPanelForItem(note.id);
       await api.selectNoteEditorText(
         panel.panelId,
         "First paragraph\n\nSecond paragraph",
@@ -50,7 +52,8 @@ describe("workflow: multiline note patch review and undo", function () {
         panel.panelId,
         "Replace the selected text with Revised summary. Preserve formatting and the image.",
       );
-      assert.deepEqual(send.selectedTextSources, ["note-edit"]);
+      // The open note rides along as its own chip beside the handed selection.
+      assert.deepEqual(send.selectedTextSources, ["note", "note-edit"]);
       assert.equal(send.selectedTextNoteContexts?.[0]?.noteItemId, note.id);
       await initAgentChangeJournal();
       const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
@@ -60,7 +63,7 @@ describe("workflow: multiline note patch review and undo", function () {
         mode: "edit",
         targetNoteId: note.id,
         patches: [
-          { find: send.selectedTexts![0], replace: "Revised summary." },
+          { find: send.selectedTexts![1], replace: "Revised summary." },
         ],
       });
       assert.isTrue(input.ok);
@@ -109,7 +112,7 @@ describe("workflow: multiline note patch review and undo", function () {
       await note.reload(["note"], true);
       const expected = before
         .replace("First paragraph", "Revised summary.")
-        .replace("<p>Second paragraph</p>", "");
+        .replace(/<p>Second paragraph<\/p>\n?/, "");
       assert.equal(
         stripZoteroNoteWrapper(note.getNote()),
         stripZoteroNoteWrapper(expected),

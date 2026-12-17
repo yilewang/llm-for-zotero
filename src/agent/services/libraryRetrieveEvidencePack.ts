@@ -19,7 +19,7 @@ type LibraryRetrieveEvidenceSnippet = {
   chunkKind?: PdfChunkKind;
   snippet: string;
   surroundingText?: string;
-  matchMethod: "metadata" | "exact" | "fts" | "bm25" | "semantic";
+  matchMethod: "metadata" | "exact" | "fts" | "bm25";
   score: number;
   matchedQueryVariant?: string;
 };
@@ -62,7 +62,6 @@ export function buildLibraryRetrieveEvidencePack(params: {
         snippet.chunkKind || chunkKindFromSectionLabel(snippet.sectionLabel),
       estimatedTokens: Math.max(1, estimateTextTokens(snippet.snippet)),
       bm25Score: snippet.matchMethod === "bm25" ? snippet.score : 0,
-      embeddingScore: snippet.matchMethod === "semantic" ? snippet.score : 0,
       hybridScore: snippet.score,
       evidenceScore: snippet.score,
       matchedQueryVariant: snippet.matchedQueryVariant,

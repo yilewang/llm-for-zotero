@@ -72,16 +72,24 @@ async function waitForPaneReady(win: Window): Promise<Element> {
   throw new Error("preferences pane never finished rendering");
 }
 
-/** Click the Usage tab and wait for the panel to finish its first load. */
+/**
+ * Open the Models tab, scroll its Usage section into view and wait for the
+ * panel to finish its first load.
+ */
 async function openUsageTab(win: Window): Promise<HTMLElement> {
   const doc = win.document;
+  assert.isNull(
+    doc.querySelector('[data-pref-tab="usage"]'),
+    "Usage lives at the bottom of the Models tab, not in a tab of its own",
+  );
   const tab = doc.querySelector(
-    '[data-pref-tab="usage"]',
+    '[data-pref-tab="models"]',
   ) as HTMLElement | null;
-  assert.isOk(tab, "the tab bar should carry a Usage tab");
+  assert.isOk(tab, "the tab bar should carry a Models tab");
   tab!.click();
   const root = doc.querySelector("#llmforzotero-usage-root") as HTMLElement;
   assert.isOk(root, "the Usage panel root should exist");
+  root.scrollIntoView({ block: "start" });
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     const settled =
@@ -329,7 +337,7 @@ describe("workflow: usage statistics preferences tab", function () {
       assert.notMatch(
         root.textContent || "",
         /[$€£]|\bUSD\b|Estimated cost/,
-        "no price or currency may appear anywhere on the Usage tab",
+        "no price or currency may appear anywhere in the Usage section",
       );
 
       // ── Heatmap metric toggle ───────────────────────────────────

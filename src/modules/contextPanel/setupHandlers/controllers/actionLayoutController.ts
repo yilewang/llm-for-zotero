@@ -18,7 +18,12 @@ type ActionRevealState = {
   send: ActionLabelMode;
   reasoning: ActionLabelMode;
   model: ModelLabelMode;
+  /** The More (text size) button; it only shows beside full labels. */
+  more: boolean;
 };
+
+/** The More button's width when it is hidden and cannot be measured. */
+const TEXT_SIZE_BUTTON_FALLBACK_WIDTH_PX = 28;
 
 type ActionLayoutControllerDeps = {
   body: Element;
@@ -34,6 +39,7 @@ type ActionLayoutControllerDeps = {
   screenshotBtn: HTMLButtonElement | null;
   sendBtn: HTMLButtonElement;
   cancelBtn: HTMLButtonElement | null;
+  textSizeBtn: HTMLButtonElement | null;
 };
 
 export function createActionLayoutController(
@@ -62,7 +68,11 @@ export function createActionLayoutController(
     screenshotBtn,
     sendBtn,
     cancelBtn,
+    textSizeBtn,
   } = deps;
+  const textSizeSlot = textSizeBtn?.parentElement as HTMLElement | null;
+  /** Measured while shown, so a hidden button still has its real width. */
+  let textSizeSlotWidth = 0;
 
   const setActionButtonLabel = (
     button: HTMLButtonElement | null,
@@ -113,7 +123,7 @@ export function createActionLayoutController(
     reasoningText: string | null;
     mode: string | undefined;
   } | null = null;
-  // The state the last pass applied, as "send/reasoning/model".
+  // The state the last pass applied, as "send/reasoning/model/more".
   let appliedStateKey: string | null = null;
 
   const applyResponsiveActionButtonsLayout = () => {
@@ -236,7 +246,18 @@ export function createActionLayoutController(
       const paddingWidth =
         getComputedSizePx(style, "padding-left") +
         getComputedSizePx(style, "padding-right");
-      return Math.ceil(textWidth + paddingWidth + borderWidth);
+      // An icon drawn before the label (the effort button's speed bolt).
+      // Measured on the full-label baseline; a collapsed button's own icon
+      // is not part of the label.
+      const before = button.classList.contains("llm-reasoning-btn-collapsed")
+        ? null
+        : view?.getComputedStyle(button, "::before");
+      const beforeWidth =
+        before && before.content !== "none" && before.display !== "none"
+          ? getComputedSizePx(before, "width") +
+            getComputedSizePx(before, "margin-right")
+          : 0;
+      return Math.ceil(textWidth + paddingWidth + borderWidth + beforeWidth);
     };
 
     const getSlotWidthBounds = (slot: HTMLElement | null) => {
@@ -313,6 +334,20 @@ export function createActionLayoutController(
           )
         : 0;
 
+    const getTextSizeWidth = (state: ActionRevealState) => {
+      if (!textSizeSlot || !state.more) return 0;
+      const width = Math.ceil(
+        textSizeSlot.getBoundingClientRect?.().width || 0,
+      );
+      if (width > 0) textSizeSlotWidth = width;
+      const rightGap = getElementGapPx(
+        textSizeSlot.parentElement as HTMLElement | null,
+      );
+      return (
+        (textSizeSlotWidth || TEXT_SIZE_BUTTON_FALLBACK_WIDTH_PX) + rightGap
+      );
+    };
+
     const getRequiredWidth = (state: ActionRevealState) => {
       const leftSlotWidths = [
         uploadBtn
@@ -333,7 +368,8 @@ export function createActionLayoutController(
       const leftRequiredWidth =
         leftSlotWidths.reduce((sum, width) => sum + width, 0) +
         Math.max(0, leftSlotWidths.length - 1) * leftGap;
-      const rightRequiredWidth = getSendWidth(state.send);
+      const rightRequiredWidth =
+        getSendWidth(state.send) + getTextSizeWidth(state);
       const rowGap = getElementGapPx(actionsRow);
       return leftRequiredWidth + rightRequiredWidth + rowGap;
     };
@@ -375,6 +411,7 @@ export function createActionLayoutController(
         "icon",
       );
       setSendButtonLabel("full");
+      if (textSizeSlot) textSizeSlot.style.display = "";
 
       modelBtn.classList.toggle("llm-model-btn-collapsed", false);
       modelSlot?.classList.toggle("llm-model-dropdown-collapsed", false);
@@ -415,6 +452,7 @@ export function createActionLayoutController(
         "icon",
       );
       setSendButtonLabel(state.send);
+      if (textSizeSlot) textSizeSlot.style.display = state.more ? "" : "none";
 
       const modelCollapsed = state.model === "icon";
       modelBtn.classList.toggle("llm-model-btn-collapsed", modelCollapsed);
@@ -454,10 +492,17 @@ export function createActionLayoutController(
       setPanelActionLayoutMode(layoutMode);
     };
 
+    const fullWithMoreState: ActionRevealState = {
+      send: "full",
+      reasoning: "full",
+      model: "full-single",
+      more: true,
+    };
     const fullState: ActionRevealState = {
       send: "full",
       reasoning: "full",
       model: "full-single",
+      more: false,
     };
     // Only sizes the context cards ("half" mode); the buttons never show
     // effort text beside a model icon.
@@ -465,28 +510,32 @@ export function createActionLayoutController(
       send: "full",
       reasoning: "full",
       model: "icon",
+      more: false,
     };
     const sendState: ActionRevealState = {
       send: "full",
       reasoning: "icon",
       model: "icon",
+      more: false,
     };
     const iconOnlyState: ActionRevealState = {
       send: "icon",
       reasoning: "icon",
       model: "icon",
+      more: false,
     };
 
     // Model name and effort show as text together on one line, or both
-    // show as icons.
+    // show as icons. The More button goes first when the row runs short.
     const candidateStates: ActionRevealState[] = [
+      fullWithMoreState,
       fullState,
       sendState,
       iconOnlyState,
     ];
 
     const stateKey = (state: ActionRevealState) =>
-      `${state.send}/${state.reasoning}/${state.model}`;
+      `${state.send}/${state.reasoning}/${state.model}/${state.more}`;
     const appliedIndex = candidateStates.findIndex(
       (state) => stateKey(state) === appliedStateKey,
     );
@@ -501,6 +550,19 @@ export function createActionLayoutController(
       rememberLayout();
     };
 
+    /**
+     * Whether the applied row cuts off the model name or the effort label.
+     * The width estimate reads some controls as the squeezed row draws them
+     * (Send drew 24px of its 28px), so it can call a row that does not fit a
+     * fit; the labels as drawn are the final word, and labels that do not
+     * fit show as icons.
+     */
+    const labelsCutOff = () =>
+      [modelBtn, reasoningBtn].some(
+        (button) =>
+          Boolean(button) && button!.scrollWidth > button!.clientWidth + 1,
+      );
+
     applyMeasurementBaseline();
     for (const [index, state] of candidateStates.entries()) {
       // A wider state than the applied one must fit with room to spare.
@@ -514,6 +576,9 @@ export function createActionLayoutController(
       if (getAvailableRowWidth() + 1 < getRequiredWidth(state) + margin)
         continue;
       applyChosenState(state);
+      // Text labels never show cut off: when they do not fit, try the next
+      // state, which shows the model and effort as icons.
+      if (state.model !== "icon" && labelsCutOff()) continue;
       return;
     }
 

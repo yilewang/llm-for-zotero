@@ -1,8 +1,14 @@
+import { switchWithChatPagePush } from "../../chatModePagePush";
 import { appLogger } from "../../../../core/logging";
+import { getWorkflowTestConversationOpenFailure } from "../../workflowTestHooks";
 import { createElement } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
 import { createHistoryActivityIndicator } from "../../historyActivity";
 import type { ConversationSystem } from "../../../../shared/types";
+import {
+  assertNeverConversationSystem,
+  isRuntimeConversationSystem as isRuntimeSystem,
+} from "../../../../core/conversations/conversationSystems";
 import { isEphemeralConversationKey } from "../../../../shared/conversationKeySpace";
 import { isConversationKeyForKind } from "../../../../shared/conversationKeySpace";
 import {
@@ -25,23 +31,22 @@ import {
 import {
   buildDefaultUpstreamGlobalConversationKey,
   GLOBAL_CONVERSATION_KEY_BASE,
-  MAX_SELECTED_PAPER_CONTEXTS,
   GLOBAL_HISTORY_LIMIT,
-  PERSISTED_HISTORY_LIMIT,
   isUpstreamGlobalConversationKey,
 } from "../../constants";
-import type { Message } from "../../types";
 import {
   chatHistory,
   conversationForkLinks,
   loadedConversationKeys,
   webChatIsolatedConversationKeys,
   webChatSessionConversationKeys,
-  draftInputCache,
   setForkSourceNavigationRunner,
   isRequestPending,
 } from "../../state";
-import type { ConversationForkLink } from "../../../../shared/conversationForkLinks";
+import {
+  recordConversationForkLink,
+  type ConversationForkLink,
+} from "../../../../shared/conversationForkLinks";
 import { setStatus } from "../../textUtils";
 import {
   positionMenuBelowButton,
@@ -53,57 +58,48 @@ import {
   ensureConversationLoaded,
   getConversationKey,
   persistSeededConversationMessages,
-  refreshConversationPanels,
 } from "../../chat";
 import type { StoredChatMessage } from "../../../../utils/chatStore";
 import { storeSeededConversation } from "../../seededConversation";
 import {
+  countAllConversationHistory,
   loadAllConversationHistory,
   toUpstreamHistoryRowShape,
 } from "../../historyLoader";
 import {
-  loadAllClaudeConversationHistory,
-  toClaudeConversationHistoryEntry,
-} from "../../../../claudeCode/historyLoader";
-import {
-  loadAllCodexConversationHistory,
-  toCodexConversationHistoryEntry,
-} from "../../../../codexAppServer/historyLoader";
+  countAllRuntimeConversationHistory,
+  loadAllRuntimeConversationHistory,
+  toRuntimeConversationHistoryEntry,
+} from "../../../../core/conversations/runtimeHistory";
 import {
   isUnifiedHistoryRowListed,
+  HISTORY_PAGE_SIZE,
   listUnifiedHistoryEntries,
+  historyPageReadLimit,
+  takeHistoryPage,
+  withActiveHistoryRow,
+  type HistoryPage,
 } from "../../unifiedHistorySource";
+import { createHistoryShowMoreRow } from "../../historyShowMoreRow";
 import { touchClaudeConversation } from "../../../../claudeCode/runtime";
 import {
-  getConversationSystemPref,
-  setConversationSystemPref,
-  setLastUsedClaudeGlobalConversationKey,
-} from "../../../../claudeCode/prefs";
-import {
-  createClaudeGlobalPortalItem,
-  createClaudePaperPortalItem,
-} from "../../../../claudeCode/portal";
-import {
-  createCodexGlobalPortalItem,
-  createCodexPaperPortalItem,
-} from "../../../../codexAppServer/portal";
+  createRuntimeGlobalPortalItem,
+  createRuntimePaperPortalItem,
+} from "../../../../services/context/runtimePortalItems";
 import {
   createGlobalPortalItem,
   createPaperPortalItem,
   resolveConversationBaseItem,
   resolveDisplayConversationKind,
+  resolvePaperConversationKeyForBaseItem,
   resolveShortcutMode,
 } from "../../portalScope";
-import { replaceOwnerAttachmentRefs } from "../../../../utils/attachmentRefStore";
+import { reconcileConversationAttachmentRefs } from "../../conversationAttachmentRefs";
 import {
-  collectAttachmentHashesFromMessages,
   filterMessagesInPendingTurns,
   findTurnPairByTimestamps,
 } from "../../turnMessageUtils";
-import {
-  getLockedGlobalConversationKey,
-  setLockedGlobalConversationKey,
-} from "../../prefHelpers";
+import { getLockedGlobalConversationKey } from "../../prefHelpers";
 import {
   isTornSurface,
   recall,
@@ -177,11 +173,12 @@ import {
 import { installSidebarModeSwitch } from "../../sidebarModeSwitch";
 import { endInlineEdit } from "../../inlineEditState";
 import { subscribeConversationCatalogChanges } from "../../../../core/conversations/conversationCatalogEvents";
+import { didConversationTitleJustArrive } from "../../conversationAutoTitle";
 import {
   createCatalogReloadScheduler,
-  isChatPanelBodyShown,
   watchChatPanelShown,
 } from "../../historyCatalogReload";
+import { isShownOnScreen } from "../../shownOnScreen";
 import {
   canCommitPanelConversation,
   capturePanelOperationLease,
@@ -261,8 +258,6 @@ type ForkTurnTarget = {
   assistantMessageID?: number;
 };
 
-export { clearDeletedAgentConversationState } from "../../agentConversationCleanup";
-
 /**
  * A history row to open in another runtime. The panel switches its runtime
  * and opens this conversation directly, without loading the runtime's
@@ -308,7 +303,6 @@ export type HistoryLifecycleControllerDeps = {
   isClaudeConversationSystem: () => boolean;
   isCodexConversationSystem: () => boolean;
   isRuntimeConversationSystem: () => boolean;
-  isNoteSession: () => boolean;
   isGlobalMode: () => boolean;
   isPaperMode: () => boolean;
   isWebChatMode: () => boolean;
@@ -403,10 +397,8 @@ export function createHistoryLifecycleController(
   deps: HistoryLifecycleControllerDeps,
 ) {
   let item = deps.getItem();
-  let basePaperItem = deps.getBasePaperItem();
   const syncStateFromDeps = () => {
     item = deps.getItem();
-    basePaperItem = deps.getBasePaperItem();
   };
   const setCurrentItem = (nextItem: Zotero.Item | null): boolean => {
     if (deps.setItem(nextItem) === false) return false;
@@ -415,7 +407,6 @@ export function createHistoryLifecycleController(
   };
   const setBasePaperItem = (nextItem: Zotero.Item | null): boolean => {
     if (deps.setBasePaperItem(nextItem) === false) return false;
-    basePaperItem = nextItem;
     return true;
   };
   const captureOwnedPanelOperation = (
@@ -493,7 +484,6 @@ export function createHistoryLifecycleController(
     historyBar,
     titleStatic,
     historyNewBtn,
-    historyNewMenu,
     historyNewOpenBtn,
     historyNewPaperBtn,
     historyToggleBtn,
@@ -514,15 +504,10 @@ export function createHistoryLifecycleController(
   const getConversationSystem = deps.getConversationSystem;
   const isClaudeConversationSystem = deps.isClaudeConversationSystem;
   const isCodexConversationSystem = deps.isCodexConversationSystem;
-  const isRuntimeConversationSystem = deps.isRuntimeConversationSystem;
-  const isNoteSession = deps.isNoteSession;
   const isGlobalMode = deps.isGlobalMode;
-  const isPaperMode = deps.isPaperMode;
   const isWebChatMode = deps.isWebChatMode;
   const getCurrentLibraryID = deps.getCurrentLibraryID;
   const resolveCurrentPaperBaseItem = deps.resolveCurrentPaperBaseItem;
-  const getManualPaperContextsForItem = deps.getManualPaperContextsForItem;
-  const resolveAutoLoadedPaperContext = deps.resolveAutoLoadedPaperContext;
   const refreshAutoLoadedPaperContextForCurrentItem =
     deps.refreshAutoLoadedPaperContextForCurrentItem;
   const persistDraftInputForCurrentConversation =
@@ -530,8 +515,6 @@ export function createHistoryLifecycleController(
   const restoreDraftInputForCurrentConversation =
     deps.restoreDraftInputForCurrentConversation;
   const syncConversationIdentity = deps.syncConversationIdentity;
-  const syncQueuedFollowUpRegistration = deps.syncQueuedFollowUpRegistration;
-  const updateRuntimeModeButton = deps.updateRuntimeModeButton;
   const refreshChatPreservingScroll = deps.refreshChatPreservingScroll;
   const refreshOwnChatPreservingScroll = deps.refreshOwnChatPreservingScroll;
   /** The history a switch target already had in memory, if loaded. */
@@ -562,8 +545,6 @@ export function createHistoryLifecycleController(
   const resetComposePreviewUI = deps.resetComposePreviewUI;
   const updateModelButton = deps.updateModelButton;
   const updateReasoningButton = deps.updateReasoningButton;
-  const updatePaperPreviewPreservingScroll =
-    deps.updatePaperPreviewPreservingScroll;
   const clearForcedSkill = deps.clearForcedSkill;
   const closePaperPicker = deps.closePaperPicker;
   const closePromptMenu = deps.closePromptMenu;
@@ -592,15 +573,8 @@ export function createHistoryLifecycleController(
     deps.closeHistoryMenu();
   };
   const isHistoryMenuOpen = deps.isHistoryMenuOpen;
-  const isHistoryNewMenuOpen = deps.isHistoryNewMenuOpen;
-  const runWithChatScrollGuard = deps.runWithChatScrollGuard;
-  const clearSelectedImageState = deps.clearSelectedImageState;
-  const clearSelectedFileState = deps.clearSelectedFileState;
-  const clearSelectedTextState = deps.clearSelectedTextState;
-  const clearDraftInputState = deps.clearDraftInputState;
   const clearTransientComposeStateForItem =
     deps.clearTransientComposeStateForItem;
-  const scheduleAttachmentGc = deps.scheduleAttachmentGc;
   const notifyConversationHistoryChanged =
     deps.notifyConversationHistoryChanged;
   const renderWebChatHistoryMenu = deps.renderWebChatHistoryMenu;
@@ -613,7 +587,6 @@ export function createHistoryLifecycleController(
   const updateImagePreviewPreservingScroll =
     deps.updateImagePreviewPreservingScroll;
   const setActiveEditSession = deps.setActiveEditSession;
-  const ztoolkit = { log: deps.log };
   const ensureConversationCatalogEntry = async (params: {
     system: ConversationSystem;
     conversationKey: number;
@@ -664,6 +637,14 @@ export function createHistoryLifecycleController(
     });
   };
   let latestConversationHistory: ConversationHistoryEntry[] = [];
+  // The History menu reads (and each reload re-reads) only the chats it
+  // shows: one page when it opens, one more per "Show older chats".
+  // `historyPageRemaining` is how many it leaves out; `historyPageScope`
+  // names the list the limit belongs to, so another paper or the other tab
+  // starts again at one page.
+  let historyPageLimit = HISTORY_PAGE_SIZE;
+  let historyPageRemaining = 0;
+  let historyPageScope = "";
   let explicitNewChatInFlight = false;
 
   let historySearchQuery = "";
@@ -866,40 +847,44 @@ export function createHistoryLifecycleController(
     };
   };
 
-  // Every chat of the listed runtimes in this library, newest first; the
-  // search popup's list and the search fallbacks read it. Empty chats of
-  // other runtimes are left out (only the panel's own runtime shows drafts).
-  const loadSearchableConversationHistory = async (
+  // The chats of the listed runtimes in this library, newest first: the
+  // first `limit` (null: every chat) and how many are left. The search
+  // popup's list reads a page; the search fallbacks read every chat. Empty
+  // chats of other runtimes are left out (only the panel's own runtime shows
+  // drafts).
+  const loadSearchableConversationHistoryPage = async (
     libraryID: number,
     options: {
-      limit?: number | null;
       systems?: readonly ConversationSystem[];
-    } = {},
-  ): Promise<ConversationHistoryEntry[]> => {
+      limit: number | null;
+    },
+  ): Promise<HistoryPage<ConversationHistoryEntry>> => {
     const normalizedLibraryID =
       Number.isFinite(libraryID) && libraryID > 0 ? Math.floor(libraryID) : 0;
-    if (!normalizedLibraryID) return [];
-    const searchLimit =
-      options.limit === null
-        ? null
-        : (options.limit ?? Math.max(GLOBAL_HISTORY_LIMIT, 100));
+    if (!normalizedLibraryID) return { entries: [], remaining: 0 };
     const activeSystem = getConversationSystem();
     const systems = options.systems || deps.getHistorySystems();
+    const limit = options.limit;
+    const readLimit = historyPageReadLimit(limit);
+    const countSystemEntries = (system: ConversationSystem) =>
+      limit === null
+        ? Promise.resolve(0)
+        : isRuntimeSystem(system)
+          ? countAllRuntimeConversationHistory(system, {
+              libraryID: normalizedLibraryID,
+              includeEmpty: system === activeSystem,
+            })
+          : countAllConversationHistory({ libraryID: normalizedLibraryID });
     const loadSystemEntries = async (
       system: ConversationSystem,
     ): Promise<ConversationHistoryEntry[]> => {
       const entries: ConversationHistoryEntry[] = [];
-      if (system === "claude_code" || system === "codex") {
-        const summaries =
-          system === "claude_code"
-            ? await loadAllClaudeConversationHistory({
-                libraryID: normalizedLibraryID,
-                limit: searchLimit,
-              })
-            : await loadAllCodexConversationHistory({
-                libraryID: normalizedLibraryID,
-                limit: searchLimit,
-              });
+      if (isRuntimeSystem(system)) {
+        const summaries = await loadAllRuntimeConversationHistory(system, {
+          libraryID: normalizedLibraryID,
+          limit: readLimit,
+          includeEmpty: system === activeSystem,
+        });
         for (const summary of summaries) {
           const entry = createHistorySearchEntry({
             system,
@@ -919,7 +904,7 @@ export function createHistoryLifecycleController(
       }
       const summaries = await loadAllConversationHistory({
         libraryID: normalizedLibraryID,
-        limit: searchLimit,
+        limit: readLimit,
       });
       for (const summary of summaries) {
         const entry = createHistorySearchEntry({
@@ -942,18 +927,22 @@ export function createHistoryLifecycleController(
     const perSystem = await Promise.all(
       systems.map(async (system) => {
         try {
-          return await loadSystemEntries(system);
+          const [entries, total] = await Promise.all([
+            loadSystemEntries(system),
+            countSystemEntries(system),
+          ]);
+          return { entries, total };
         } catch (err) {
           appLogger.warn("LLM: Failed to load searchable history rows", {
             system,
             error: err,
           });
-          return [] as ConversationHistoryEntry[];
+          return { entries: [] as ConversationHistoryEntry[], total: 0 };
         }
       }),
     );
     const entries = perSystem
-      .flat()
+      .flatMap((read) => read.entries)
       .filter((entry) => isUnifiedHistoryRowListed(entry, activeSystem));
 
     entries.sort((a, b) => {
@@ -962,8 +951,24 @@ export function createHistoryLifecycleController(
       }
       return b.conversationKey - a.conversationKey;
     });
-    return searchLimit === null ? entries : entries.slice(0, searchLimit);
+    return takeHistoryPage(
+      entries,
+      limit,
+      perSystem.reduce((sum, read) => sum + read.total, 0),
+    );
   };
+
+  // Every chat of the listed runtimes in this library, however many.
+  const loadSearchableConversationHistory = async (
+    libraryID: number,
+    options: { systems?: readonly ConversationSystem[] } = {},
+  ): Promise<ConversationHistoryEntry[]> =>
+    (
+      await loadSearchableConversationHistoryPage(libraryID, {
+        ...options,
+        limit: null,
+      })
+    ).entries;
 
   const runHistorySearchDocumentLoads = async (
     entries: ConversationHistoryEntry[],
@@ -991,8 +996,9 @@ export function createHistoryLifecycleController(
 
   const createHistorySearchEntryFromIndexMatch = (
     match: ConversationSearchIndexMatch,
+    activeSystem: ConversationSystem,
   ): ConversationHistoryEntry | null => {
-    return createHistorySearchEntry({
+    const entry = createHistorySearchEntry({
       system: match.system,
       kind: match.kind,
       conversationID: match.conversationID,
@@ -1004,19 +1010,11 @@ export function createHistoryLifecycleController(
       userTurnCount: match.userTurnCount,
       paperItemID: match.paperItemID,
     });
-  };
-
-  const cacheHistorySearchDocument = (
-    entry: ConversationHistoryEntry,
-    document: HistorySearchDocument,
-  ): void => {
-    const fingerprint = getHistorySearchDocumentFingerprint(entry);
-    historySearchDocumentCache.set(entry.conversationKey, {
-      fingerprint,
-      document,
-    });
-    historySearchDocumentTasks.delete(entry.conversationKey);
-    pruneHistorySearchDocumentCache();
+    return entry &&
+      !entry.isPendingDelete &&
+      isUnifiedHistoryRowListed(entry, activeSystem)
+      ? entry
+      : null;
   };
 
   // Searches the chat index of every listed runtime. Each runtime keeps the
@@ -1043,16 +1041,8 @@ export function createHistoryLifecycleController(
     const fallbackSystems: ConversationSystem[] = [];
     const truncatedSystems: ConversationSystem[] = [];
     const addIndexedMatch = (match: ConversationSearchIndexMatch): void => {
-      const entry = createHistorySearchEntryFromIndexMatch(match);
-      if (
-        !entry ||
-        !isUnifiedHistoryRowListed(entry, activeSystem) ||
-        pendingDeletionStore.isConversationPendingDeletion(
-          entry.conversationKey,
-        )
-      ) {
-        return;
-      }
+      const entry = createHistorySearchEntryFromIndexMatch(match, activeSystem);
+      if (!entry) return;
       entryByKey.set(entry.conversationKey, entry);
       if (
         pendingDeletionStore.getPendingTurnsForConversation(
@@ -1069,18 +1059,31 @@ export function createHistoryLifecycleController(
       const document = createHistorySearchDocument(entry, [
         { text: match.bodyText },
       ]);
-      cacheHistorySearchDocument(entry, document);
+      historySearchDocumentCache.set(entry.conversationKey, {
+        fingerprint: getHistorySearchDocumentFingerprint(entry),
+        document,
+      });
+      historySearchDocumentTasks.delete(entry.conversationKey);
       documents.set(entry.conversationKey, document);
     };
-    for (const { system, result } of perSystem) {
-      if (!result || shouldFallbackToLoadedConversationHistorySearch(result)) {
-        fallbackSystems.push(system);
-        continue;
+    // Pruning walks the cached keys and the visible page. Do that once for
+    // the whole synchronous batch, before yielding to any fallback loads.
+    try {
+      for (const { system, result } of perSystem) {
+        if (
+          !result ||
+          shouldFallbackToLoadedConversationHistorySearch(result)
+        ) {
+          fallbackSystems.push(system);
+          continue;
+        }
+        for (const match of result.matches) {
+          addIndexedMatch(match);
+        }
+        if (result.status === "truncated") truncatedSystems.push(system);
       }
-      for (const match of result.matches) {
-        addIndexedMatch(match);
-      }
-      if (result.status === "truncated") truncatedSystems.push(system);
+    } finally {
+      pruneHistorySearchDocumentCache();
     }
     if (entriesNeedingVisibleRebuild.length) {
       await runHistorySearchDocumentLoads(
@@ -1095,16 +1098,11 @@ export function createHistoryLifecycleController(
       });
       const truncatedEntries: ConversationHistoryEntry[] = [];
       for (const match of truncatedMatches) {
-        const entry = createHistorySearchEntryFromIndexMatch(match);
-        if (
-          !entry ||
-          !isUnifiedHistoryRowListed(entry, activeSystem) ||
-          pendingDeletionStore.isConversationPendingDeletion(
-            entry.conversationKey,
-          )
-        ) {
-          continue;
-        }
+        const entry = createHistorySearchEntryFromIndexMatch(
+          match,
+          activeSystem,
+        );
+        if (!entry) continue;
         entryByKey.set(entry.conversationKey, entry);
         truncatedEntries.push(entry);
       }
@@ -1113,7 +1111,6 @@ export function createHistoryLifecycleController(
     if (fallbackSystems.length) {
       const loadedEntries = (
         await loadSearchableConversationHistory(libraryID, {
-          limit: null,
           systems: fallbackSystems,
         })
       ).filter(
@@ -1150,9 +1147,7 @@ export function createHistoryLifecycleController(
     entries: ConversationHistoryEntry[];
     resultsByKey: Map<number, HistorySearchResult>;
   }> => {
-    const entries = (
-      await loadSearchableConversationHistory(libraryID, { limit: null })
-    ).filter(
+    const entries = (await loadSearchableConversationHistory(libraryID)).filter(
       (entry) =>
         !pendingDeletionStore.isConversationPendingDeletion(
           entry.conversationKey,
@@ -1178,10 +1173,11 @@ export function createHistoryLifecycleController(
   const buildHistorySearchDocument = async (
     entry: ConversationHistoryEntry,
   ): Promise<HistorySearchDocument> => {
-    const messages = await conversationRepository.loadMessages({
+    // Search covers the whole conversation, so this reads every message,
+    // as text only.
+    const messages = await conversationRepository.loadMessageTexts({
       system: entry.system,
       conversationKey: entry.conversationKey,
-      limit: PERSISTED_HISTORY_LIMIT,
     });
     // Rows from turns queued for deletion are still in the DB during the
     // undo window; keep them out of the searchable document so search can
@@ -1238,7 +1234,7 @@ export function createHistoryLifecycleController(
         .slice(0, historySearchDocumentCacheLimit)
         .map((entry) => entry.conversationKey),
     );
-    for (const key of Array.from(historySearchDocumentCache.keys())) {
+    for (const key of historySearchDocumentCache.keys()) {
       if (historySearchDocumentCache.size <= historySearchDocumentCacheLimit) {
         return;
       }
@@ -1246,7 +1242,7 @@ export function createHistoryLifecycleController(
         historySearchDocumentCache.delete(key);
       }
     }
-    for (const key of Array.from(historySearchDocumentCache.keys())) {
+    for (const key of historySearchDocumentCache.keys()) {
       if (historySearchDocumentCache.size <= historySearchDocumentCacheLimit) {
         return;
       }
@@ -1318,6 +1314,14 @@ export function createHistoryLifecycleController(
   };
 
   const renderGlobalHistoryMenu = () => {
+    if (!historyMenu) return;
+    // A redraw (a reload, or "Show older chats") keeps the reader's place.
+    const scrollTop = historyMenu.scrollTop;
+    renderGlobalHistoryMenuRows();
+    historyMenu.scrollTop = scrollTop;
+  };
+
+  const renderGlobalHistoryMenuRows = () => {
     if (!historyMenu) return;
     historyMenu.innerHTML = "";
     const searchQuery = historySearchQuery;
@@ -1534,6 +1538,9 @@ export function createHistoryLifecycleController(
         );
         const displayTitle = formatHistoryRowDisplayTitle(entry.title);
         titleSpan.title = entry.title;
+        if (didConversationTitleJustArrive(entry.conversationKey)) {
+          titleSpan.classList.add("llm-chat-title-arrived");
+        }
         const searchResult = searchResultsByKey.get(entry.conversationKey);
         if (searchResult?.titleRanges.length) {
           appendHistorySearchHighlightedText(
@@ -1622,6 +1629,20 @@ export function createHistoryLifecycleController(
       }
     }
 
+    if (!searchActive && historyPageRemaining > 0) {
+      itemsList.appendChild(
+        createHistoryShowMoreRow(body.ownerDocument as Document, {
+          remaining: historyPageRemaining,
+          translate: t,
+          onShowMore: async () => {
+            historyPageLimit += HISTORY_PAGE_SIZE;
+            // The same list, longer: the window's list is not told.
+            await refreshGlobalHistoryHeader({ quiet: true });
+          },
+        }),
+      );
+    }
+
     historyMenu.appendChild(itemsList);
   };
 
@@ -1641,19 +1662,6 @@ export function createHistoryLifecycleController(
     }
   };
 
-  const expandHistorySearch = () => {
-    historySearchExpanded = true;
-    renderGlobalHistoryMenu();
-    if (
-      historyToggleBtn &&
-      historyMenu &&
-      historyMenu.style.display !== "none"
-    ) {
-      positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-    }
-    restoreHistorySearchInputFocus();
-  };
-
   const collapseHistorySearch = () => {
     if (!historySearchExpanded && !historySearchQuery) return;
     cancelHistorySearchDebounce();
@@ -1670,14 +1678,6 @@ export function createHistoryLifecycleController(
     ) {
       positionMenuBelowButton(body, historyMenu, historyToggleBtn);
     }
-  };
-
-  const filterHistoryForCurrentNote = (entries: ConversationHistoryEntry[]) => {
-    if (!isNoteSession()) return entries;
-    const noteID = resolveCurrentPaperBaseItem()?.id;
-    return entries.filter(
-      (entry) => entry.kind === "paper" && entry.paperItemID === noteID,
-    );
   };
 
   const refreshHistorySearchMenu = async () => {
@@ -1716,7 +1716,7 @@ export function createHistoryLifecycleController(
         ? await searchIndexedConversationHistory(libraryID, historySearchQuery)
         : { entries: [], resultsByKey: new Map<number, HistorySearchResult>() };
       if (requestId !== historySearchLoadSeq) return;
-      historySearchEntries = filterHistoryForCurrentNote(indexed.entries);
+      historySearchEntries = indexed.entries;
       historySearchResultsByKey = indexed.resultsByKey;
       historySearchLoading = false;
       renderGlobalHistoryMenu();
@@ -1738,7 +1738,7 @@ export function createHistoryLifecycleController(
         ? await searchLoadedConversationHistory(libraryID, historySearchQuery)
         : { entries: [], resultsByKey: new Map<number, HistorySearchResult>() };
       if (requestId !== historySearchLoadSeq) return;
-      historySearchEntries = filterHistoryForCurrentNote(loaded.entries);
+      historySearchEntries = loaded.entries;
       historySearchResultsByKey = loaded.resultsByKey;
       historySearchLoading = false;
       renderGlobalHistoryMenu();
@@ -1809,21 +1809,26 @@ export function createHistoryLifecycleController(
       : 0;
     const sessionVersion = Number(row.sessionVersion);
     let shape: { title: string; isDraft: boolean };
-    if (row.system === "codex") {
-      shape = toCodexConversationHistoryEntry(row);
-    } else if (row.system === "claude_code") {
-      shape = toClaudeConversationHistoryEntry(row);
-    } else {
-      // An upstream paper chat without a session version cannot be opened.
-      if (
-        kind === "paper" &&
-        (!Number.isFinite(sessionVersion) || sessionVersion <= 0)
-      ) {
-        return null;
-      }
-      shape = toUpstreamHistoryRowShape(row);
+    switch (row.system) {
+      case "codex":
+      case "claude_code":
+      case "antigravity":
+        shape = toRuntimeConversationHistoryEntry(row.system, row);
+        break;
+      case "upstream":
+        // An upstream paper chat without a session version cannot be opened.
+        if (
+          kind === "paper" &&
+          (!Number.isFinite(sessionVersion) || sessionVersion <= 0)
+        ) {
+          return null;
+        }
+        shape = toUpstreamHistoryRowShape(row);
+        break;
+      default:
+        return assertNeverConversationSystem(row.system);
     }
-    const isRuntime = row.system === "codex" || row.system === "claude_code";
+    const isRuntime = isRuntimeSystem(row.system);
     return {
       system: row.system,
       kind,
@@ -1905,6 +1910,18 @@ export function createHistoryLifecycleController(
     const activeHistorySection = isGlobalMode() ? "open" : "paper";
     const isPendingDeletion = (conversationKey: number) =>
       pendingDeletionStore.isConversationPendingDeletion(conversationKey);
+    const pageScope = [
+      libraryID,
+      activeHistorySection,
+      activeHistorySection === "paper" ? Number(paperItem?.id || 0) : 0,
+      historySystems.join(","),
+    ].join(":");
+    if (pageScope !== historyPageScope) {
+      historyPageScope = pageScope;
+      historyPageLimit = HISTORY_PAGE_SIZE;
+    }
+    const pageLimit = historyPageLimit;
+    let pageRemaining = 0;
 
     if (libraryID && paperItem) {
       const paperItemID = Number(paperItem.id || 0);
@@ -1928,14 +1945,22 @@ export function createHistoryLifecycleController(
             }
           }
           if (activeHistorySection === "paper") {
-            const rows = await listUnifiedHistoryEntries({
+            const page = await listUnifiedHistoryEntries({
               libraryID,
               scope: "paper",
               paperItemID,
               systems: historySystems,
               activeSystem,
-              limit: GLOBAL_HISTORY_LIMIT,
+              limit: pageLimit,
               isPendingDeletion,
+            });
+            if (requestId !== globalHistoryLoadSeq) return;
+            pageRemaining = page.remaining;
+            const rows = await withActiveHistoryRow(page, {
+              system: activeSystem,
+              kind: "paper",
+              conversationKey:
+                !isGlobalMode() && item ? getConversationKey(item) : 0,
             });
             if (requestId !== globalHistoryLoadSeq) return;
             for (const row of rows) {
@@ -2014,13 +2039,19 @@ export function createHistoryLifecycleController(
       if (activeHistorySection === "open") {
         let rows: ConversationCatalogEntry[] = [];
         try {
-          rows = await listUnifiedHistoryEntries({
+          const page = await listUnifiedHistoryEntries({
             libraryID,
             scope: "global",
             systems: historySystems,
             activeSystem,
-            limit: GLOBAL_HISTORY_LIMIT,
+            limit: pageLimit,
             isPendingDeletion,
+          });
+          pageRemaining = page.remaining;
+          rows = await withActiveHistoryRow(page, {
+            system: activeSystem,
+            kind: "global",
+            conversationKey: activeGlobalKey,
           });
         } catch (err) {
           appLogger.warn("LLM: Failed to load global history entries", err);
@@ -2075,6 +2106,7 @@ export function createHistoryLifecycleController(
       }
       return b.conversationKey - a.conversationKey;
     });
+    historyPageRemaining = pageRemaining;
     pruneHistorySearchDocumentCache();
 
     titleStatic.style.display = "none";
@@ -2098,8 +2130,6 @@ export function createHistoryLifecycleController(
     }
     const hostLease = capturePanelOperationLease(body);
     if (!hostLease) return false;
-    // A note can only navigate within its own item-scoped history.
-    if (isNoteSession()) return false;
     persistDraftInputForCurrentConversation({ resize: false });
     const libraryID = getCurrentLibraryID();
     if (!libraryID) return false;
@@ -2118,6 +2148,13 @@ export function createHistoryLifecycleController(
       return false;
     }
     const system = getConversationSystem();
+    if (
+      getWorkflowTestConversationOpenFailure()?.({
+        system,
+        conversationKey: normalizedConversationKey,
+      })
+    )
+      return false;
     // Deliberate navigation: the user wants this key alive again, so a stale
     // just-deleted tombstone must not keep its catalog row suppressed. It also
     // means this surface has chosen where it sits, so any remembered surrender
@@ -2160,12 +2197,25 @@ export function createHistoryLifecycleController(
         setStatus(status, t("Could not load this conversation"), "error");
       return false;
     }
-    const nextItem =
-      system === "claude_code"
-        ? createClaudeGlobalPortalItem(libraryID, normalizedConversationKey)
-        : system === "codex"
-          ? createCodexGlobalPortalItem(libraryID, normalizedConversationKey)
-          : createGlobalPortalItem(libraryID, normalizedConversationKey);
+    let nextItem: ReturnType<
+      typeof createRuntimeGlobalPortalItem | typeof createGlobalPortalItem
+    >;
+    switch (system) {
+      case "claude_code":
+      case "codex":
+      case "antigravity":
+        nextItem = createRuntimeGlobalPortalItem(
+          system,
+          libraryID,
+          normalizedConversationKey,
+        );
+        break;
+      case "upstream":
+        nextItem = createGlobalPortalItem(libraryID, normalizedConversationKey);
+        break;
+      default:
+        return assertNeverConversationSystem(system);
+    }
     if (
       !canCommitPanelConversation(
         body,
@@ -2341,60 +2391,54 @@ export function createHistoryLifecycleController(
     // legacy key-only compatibility tombstone; it never cancels a pending
     // deletion intent.
     forgetRecentlyDeletedConversation(resolvedConversationKey);
-    if (system === "claude_code") {
-      const nextItem = createClaudePaperPortalItem(
-        paperItem,
-        resolvedConversationKey,
-      ) as any;
-      if (
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-paper-conversation-commit",
-          hostLease,
-        ) ||
-        !setCurrentItem(nextItem)
-      ) {
-        return false;
+    switch (system) {
+      case "claude_code":
+      case "codex":
+      case "antigravity": {
+        const nextItem = createRuntimePaperPortalItem(
+          system,
+          paperItem,
+          resolvedConversationKey,
+        ) as any;
+        if (
+          !canCommitPanelConversation(
+            body,
+            nextItem,
+            "switch-paper-conversation-commit",
+            hostLease,
+          ) ||
+          !setCurrentItem(nextItem)
+        ) {
+          return false;
+        }
+        break;
       }
-    } else if (system === "codex") {
-      const nextItem = createCodexPaperPortalItem(
-        paperItem,
-        resolvedConversationKey,
-      ) as any;
-      if (
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-paper-conversation-commit",
-          hostLease,
-        ) ||
-        !setCurrentItem(nextItem)
-      ) {
-        return false;
+      case "upstream": {
+        const nextItem =
+          resolvedConversationKey === paperItemID && !paperItem.isNote?.()
+            ? paperItem
+            : createPaperPortalItem(
+                paperItem,
+                resolvedConversationKey,
+                targetSummary.sessionVersion || 1,
+              );
+        if (
+          !canCommitPanelConversation(
+            body,
+            nextItem,
+            "switch-paper-conversation-commit",
+            hostLease,
+          ) ||
+          !setCurrentItem(nextItem as any)
+        ) {
+          return false;
+        }
+        break;
       }
-    } else {
-      const nextItem =
-        resolvedConversationKey === paperItemID && !paperItem.isNote?.()
-          ? paperItem
-          : createPaperPortalItem(
-              paperItem,
-              resolvedConversationKey,
-              targetSummary.sessionVersion || 1,
-            );
-      if (
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-paper-conversation-commit",
-          hostLease,
-        ) ||
-        !setCurrentItem(nextItem as any)
-      ) {
-        return false;
-      }
+      default:
+        return assertNeverConversationSystem(system);
     }
-    if (system === "claude_code" || system === "codex") {
+    if (isRuntimeSystem(system)) {
       remember(
         {
           system,
@@ -2696,9 +2740,8 @@ export function createHistoryLifecycleController(
     }
     const sourceLease = capturePanelOperationLease(body);
     if (!sourceLease) return false;
-    if (!filterHistoryForCurrentNote([entry]).length) return false;
     // A row of another runtime opens in that runtime. Rows of a runtime this
-    // panel does not list (turned off, or a note or side chat) never open.
+    // panel does not list (turned off, or a side chat) never open.
     const targetSystem = entry.system;
     const crossRuntime = targetSystem !== getConversationSystem();
     if (crossRuntime && !deps.getHistorySystems().includes(targetSystem)) {
@@ -2726,6 +2769,8 @@ export function createHistoryLifecycleController(
         }
         return false;
       }
+      // A chat of the same paper opens in place; another paper's chat
+      // selects that paper.
       const navigationDecision = resolvePaperHistoryNavigationDecision({
         entryPaperItemID: paperItem.id,
         currentPaperItemID: getCurrentHistoryPaperItemID(),
@@ -2981,11 +3026,8 @@ export function createHistoryLifecycleController(
     }
 
     try {
-      const forkedHistory = chatHistory.get(nextConversationKey) || [];
-      await replaceOwnerAttachmentRefs(
-        "conversation",
-        nextConversationKey,
-        collectAttachmentHashesFromMessages(forkedHistory),
+      await reconcileConversationAttachmentRefs(
+        { system: activeSystem, conversationKey: nextConversationKey },
         getConversationWriteGeneration(nextConversationKey),
       );
     } catch (err) {
@@ -3010,6 +3052,22 @@ export function createHistoryLifecycleController(
             entry.conversationKey,
           ),
       );
+    },
+    loadPage: async (limit) => {
+      const libraryID = getCurrentLibraryID();
+      if (!libraryID) return { entries: [], remaining: 0 };
+      const page = await loadSearchableConversationHistoryPage(libraryID, {
+        limit,
+      });
+      return {
+        entries: page.entries.filter(
+          (entry) =>
+            !pendingDeletionStore.isConversationPendingDeletion(
+              entry.conversationKey,
+            ),
+        ),
+        remaining: page.remaining,
+      };
     },
     loadDocument: (entry) => ensureHistorySearchDocument(entry),
     searchEntries: async (query) => {
@@ -3511,7 +3569,6 @@ export function createHistoryLifecycleController(
   ): Promise<boolean> => {
     const { excludeConversationKey, forceFresh } =
       normalizeCreateConversationOptions(options);
-    if (isNoteSession()) return false;
     const ownership = captureOwnedPanelOperation(
       "new-global-conversation",
       true,
@@ -3558,13 +3615,8 @@ export function createHistoryLifecycleController(
           kind: "global",
           surface: selectionSurface(),
         });
-      if (system === "claude_code") {
-        return (
-          currentGlobalConversationKeyForSystem("claude_code") || activeKey()
-        );
-      }
-      if (system === "codex") {
-        return currentGlobalConversationKeyForSystem("codex") || activeKey();
+      if (isRuntimeSystem(system)) {
+        return currentGlobalConversationKeyForSystem(system) || activeKey();
       }
       return item &&
         isGlobalMode() &&
@@ -3665,7 +3717,7 @@ export function createHistoryLifecycleController(
       }
       return false;
     }
-    setBasePaperItem(paperItem);
+    if (!setBasePaperItem(paperItem)) return false;
     const libraryID = getCurrentLibraryID();
     const paperItemID = Number(paperItem.id || 0);
     if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
@@ -3685,7 +3737,19 @@ export function createHistoryLifecycleController(
       kind: "paper",
       libraryID,
       paperItemID,
-      currentConversationKey: currentKey,
+      // A runtime switch keeps the outgoing chat mounted until commit.
+      // Only the destination runtime can supply its reusable draft.
+      currentConversationKey: isConversationKeyForKind(
+        system,
+        "paper",
+        currentKey,
+      )
+        ? currentKey
+        : resolvePaperConversationKeyForBaseItem(
+            paperItem,
+            system,
+            selectionSurface(),
+          ),
       excludeConversationKey,
     });
     if (
@@ -3747,55 +3811,70 @@ export function createHistoryLifecycleController(
   };
 
   /**
-   * A fresh paper chat that starts with `messages` (Inline Ask's Continue
-   * in sidebar): the draft the panel's own new-chat action would pick (an
-   * empty draft of the paper, or a new one) gets the messages and a title
-   * before the panel opens it, so it is never an empty draft. Like a fork,
-   * the rows are written first and the switch loads them.
+   * A fresh chat that starts with `messages` (Inline Ask's Continue in
+   * sidebar, a side chat's Continue as main chat): the draft the panel's own
+   * new-chat action would pick (an empty draft of the paper or library, or a
+   * new one) gets the messages before the panel opens it, so it
+   * is never an empty draft. Like a fork, the rows are written first and the
+   * switch loads them. With `forkSourceConversationKey`, the chat records a
+   * fork link to that chat, anchored after the last seeded answer.
    */
-  const createSeededPaperConversation = async (params: {
+  const createSeededConversation = async (params: {
+    kind: "paper" | "global";
     /** The paper the messages are about; another paper is refused. */
     paperItemID?: number;
     messages: StoredChatMessage[];
-    titleSeed: string;
+    forkSourceConversationKey?: number;
   }): Promise<
     | { ok: true; conversationKey: number; system: ConversationSystem }
     | { ok: false; reason: "unavailable" | "failed" }
   > => {
     syncStateFromDeps();
-    if (!item || !params.messages.length || isNoteSession()) {
+    if (!item || !params.messages.length) {
       return { ok: false, reason: "unavailable" };
     }
-    const ownership = captureOwnedPanelOperation("seeded-paper-conversation");
+    const ownership = captureOwnedPanelOperation("seeded-conversation");
     if (!ownership) return { ok: false, reason: "unavailable" };
-    const paperItem = resolveCurrentPaperBaseItem();
     const libraryID = getCurrentLibraryID();
-    const paperItemID = Number(paperItem?.id || 0);
-    const requestedPaperItemID = normalizeHistoryPaperItemID(
-      params.paperItemID,
-    );
-    if (
-      !paperItem ||
-      !libraryID ||
-      !Number.isFinite(paperItemID) ||
-      paperItemID <= 0 ||
-      (requestedPaperItemID && requestedPaperItemID !== paperItemID)
-    ) {
-      return { ok: false, reason: "unavailable" };
-    }
+    if (!libraryID) return { ok: false, reason: "unavailable" };
     const system = getConversationSystem();
+    const mountedKey = Math.floor(Number(getConversationKey(item) || 0));
+    let paperItem: Zotero.Item | null = null;
+    let paperItemID = 0;
+    if (params.kind === "paper") {
+      paperItem = resolveCurrentPaperBaseItem();
+      paperItemID = Number(paperItem?.id || 0);
+      const requestedPaperItemID = normalizeHistoryPaperItemID(
+        params.paperItemID,
+      );
+      if (
+        !paperItem ||
+        !Number.isFinite(paperItemID) ||
+        paperItemID <= 0 ||
+        (requestedPaperItemID && requestedPaperItemID !== paperItemID)
+      ) {
+        return { ok: false, reason: "unavailable" };
+      }
+    }
     const freshDraft = await resolveFreshConversationDraft({
       system,
-      kind: "paper",
+      kind: params.kind,
       libraryID,
-      paperItemID,
-      currentConversationKey: Number(getConversationKey(item) || 0),
+      paperItemID: params.kind === "paper" ? paperItemID : undefined,
+      // Only a key of this runtime's own key space may be reused as its draft.
+      currentConversationKey: isConversationKeyForKind(
+        system,
+        params.kind,
+        mountedKey,
+      )
+        ? mountedKey
+        : 0,
     });
     const conversationKey = Math.floor(Number(freshDraft.conversationKey));
     if (!conversationKey || conversationKey <= 0) {
       return { ok: false, reason: "failed" };
     }
-    if (!isOwnedPanelOperationCurrent(ownership, "seeded-paper-load")) {
+    if (!isOwnedPanelOperationCurrent(ownership, "seeded-conversation-load")) {
       return { ok: false, reason: "unavailable" };
     }
     // All or nothing for the messages: a failed write removes the rows it
@@ -3815,42 +3894,124 @@ export function createHistoryLifecycleController(
           ).length,
         deleteTurn: (userTimestamp, assistantTimestamp) =>
           conversationRepository.deleteTurnMessages({
+            reason: "rollback",
             system,
             conversationKey,
             userTimestamp,
             assistantTimestamp,
           }),
-        setTitle: (title) =>
-          conversationRepository.touchCatalogTitle({
-            system,
-            kind: "paper",
-            conversationKey,
-            title,
-          }),
       },
       params.messages,
-      params.titleSeed,
       (message, detail) =>
         appLogger.warn(message, { conversationKey, error: detail }),
     );
     if (!stored.ok) return { ok: false, reason: "failed" };
     // The messages are stored; from here the chat is in history even when
-    // the panel cannot open it now. The composer's chips, images and files
-    // stay: they are the user's, as the new-chat action keeps them unless
-    // it forces a fresh chat.
+    // the panel cannot open it now. A missing fork link only hides the
+    // "Forked from" marker, so its failure is logged, not returned.
+    if (params.forkSourceConversationKey) {
+      await recordSeededConversationForkLink({
+        system,
+        kind: params.kind,
+        sourceConversationKey: params.forkSourceConversationKey,
+        targetConversationKey: conversationKey,
+        targetAnchorAssistantTimestamp: lastAssistantTimestamp(params.messages),
+      }).catch((err) => {
+        appLogger.warn("LLM: seeded chat fork link not recorded", {
+          conversationKey,
+          error: err,
+        });
+      });
+    }
+    // The composer's chips, images and files stay: they are the user's, as
+    // the new-chat action keeps them unless it forces a fresh chat.
     chatHistory.delete(conversationKey);
     loadedConversationKeys.delete(conversationKey);
     invalidateHistorySearchDocument(conversationKey);
-    const switched = Boolean(
-      await switchPaperConversation(conversationKey, { paperItem }),
-    );
+    const switched =
+      params.kind === "global"
+        ? await switchGlobalConversation(conversationKey)
+        : Boolean(
+            await switchPaperConversation(conversationKey, {
+              paperItem: paperItem as Zotero.Item,
+            }),
+          );
     if (!switched) {
-      appLogger.warn("LLM: seeded paper chat stored but not opened", {
+      appLogger.warn("LLM: seeded chat stored but not opened", {
         conversationKey,
       });
     }
     void refreshGlobalHistoryHeader();
     return { ok: true, conversationKey, system };
+  };
+
+  const lastAssistantTimestamp = (
+    messages: readonly { role: string; timestamp: number }[],
+  ): number => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message?.role === "assistant") {
+        return Math.floor(Number(message.timestamp) || 0);
+      }
+    }
+    return 0;
+  };
+
+  /**
+   * Links a seeded chat to the chat it branched from, as a fork does. Skipped
+   * when the source has no answer to anchor on, or is the seeded chat itself
+   * (an empty main chat reused as the draft).
+   */
+  const recordSeededConversationForkLink = async (params: {
+    system: ConversationSystem;
+    kind: "paper" | "global";
+    sourceConversationKey: number;
+    targetConversationKey: number;
+    targetAnchorAssistantTimestamp: number;
+  }): Promise<void> => {
+    const sourceKey = Math.floor(Number(params.sourceConversationKey) || 0);
+    if (
+      sourceKey <= 0 ||
+      sourceKey === params.targetConversationKey ||
+      params.targetAnchorAssistantTimestamp <= 0
+    ) {
+      return;
+    }
+    const [sourceEntry, targetEntry, sourceMessages] = await Promise.all([
+      conversationRepository.getCatalogEntry({
+        system: params.system,
+        kind: params.kind,
+        conversationKey: sourceKey,
+      }),
+      conversationRepository.getCatalogEntry({
+        system: params.system,
+        kind: params.kind,
+        conversationKey: params.targetConversationKey,
+      }),
+      conversationRepository.loadMessageTexts({
+        system: params.system,
+        conversationKey: sourceKey,
+      }),
+    ]);
+    const sourceAssistantTimestamp = lastAssistantTimestamp(sourceMessages);
+    if (!sourceEntry || !targetEntry || sourceAssistantTimestamp <= 0) return;
+    await recordConversationForkLink({
+      targetConversationKey: targetEntry.conversationKey,
+      targetInstanceID: targetEntry.instanceID,
+      targetConversationID: targetEntry.conversationID,
+      targetSystem: params.system,
+      targetKind: targetEntry.kind,
+      sourceConversationKey: sourceKey,
+      sourceInstanceID: sourceEntry.instanceID,
+      sourceConversationID: sourceEntry.conversationID,
+      sourceSystem: params.system,
+      sourceKind: sourceEntry.kind,
+      sourceLibraryID: sourceEntry.libraryID,
+      sourcePaperItemID: sourceEntry.paperItemID,
+      sourceAssistantTimestamp,
+      targetAnchorAssistantTimestamp: params.targetAnchorAssistantTimestamp,
+      createdAt: Date.now(),
+    });
   };
 
   // [webchat] Entering webchat mode anchors the panel on a dedicated,
@@ -3871,7 +4032,7 @@ export function createHistoryLifecycleController(
       }
       return false;
     }
-    setBasePaperItem(paperItem);
+    if (!setBasePaperItem(paperItem)) return false;
     const libraryID = getCurrentLibraryID();
     const paperItemID = Number(paperItem.id || 0);
     if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
@@ -4015,7 +4176,6 @@ export function createHistoryLifecycleController(
     historyNewOpenBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      if (isNoteSession()) return;
       closeHistoryNewMenu();
       void runExplicitNewChatAction(async () => {
         await createAndSwitchGlobalConversation(true);
@@ -4027,7 +4187,6 @@ export function createHistoryLifecycleController(
     historyNewPaperBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      if (isNoteSession()) return;
       if (historyNewPaperBtn.disabled) return;
       closeHistoryNewMenu();
       void runExplicitNewChatAction(async () => {
@@ -4244,7 +4403,7 @@ export function createHistoryLifecycleController(
       if (win) win.setTimeout(run, 0);
     },
     isAlive: () => body.isConnected,
-    isShown: () => isChatPanelBodyShown(body),
+    isShown: () => isShownOnScreen(body),
     watchShown: (onMaybeShown) => watchChatPanelShown(body, onMaybeShown),
     reloadsStarted: () => historyReloadsStarted,
     reload: () => {
@@ -4275,42 +4434,38 @@ export function createHistoryLifecycleController(
   // A tab click navigates exactly like picking a conversation in the history
   // menu: prime the target mode, switch, and roll the priming back on failure.
   // The library lock is the sidebar's; the standalone window has none.
-  const resolveRememberedGlobalConversationKey = (libraryID: number): number =>
-    isClaudeConversationSystem()
-      ? recall({
-          system: "claude_code",
-          libraryID,
-          kind: "global",
-          surface: selectionSurface(),
-        })
-      : isCodexConversationSystem()
-        ? recall({
-            system: "codex",
-            libraryID,
-            kind: "global",
-            surface: selectionSurface(),
-          })
-        : (() => {
-            // The library lock is the sidebar's; the window and its side
-            // chat have none.
-            const lockedKey =
-              selectionSurface() !== "embedded"
-                ? null
-                : getLockedGlobalConversationKey(libraryID);
-            if (lockedKey !== null) return lockedKey;
-            const activeKey = Number(
-              recall({
-                system: "upstream",
-                libraryID,
-                kind: "global",
-                surface: selectionSurface(),
-              }),
-            );
-            if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
-            return activeKey === GLOBAL_CONVERSATION_KEY_BASE
-              ? buildDefaultUpstreamGlobalConversationKey(libraryID)
-              : Math.floor(activeKey);
-          })();
+  const resolveRememberedGlobalConversationKey = (
+    libraryID: number,
+  ): number => {
+    const system = getConversationSystem();
+    if (isRuntimeSystem(system)) {
+      return recall({
+        system,
+        libraryID,
+        kind: "global",
+        surface: selectionSurface(),
+      });
+    }
+    // The library lock is the sidebar's; the window and its side
+    // chat have none.
+    const lockedKey =
+      selectionSurface() !== "embedded"
+        ? null
+        : getLockedGlobalConversationKey(libraryID);
+    if (lockedKey !== null) return lockedKey;
+    const activeKey = Number(
+      recall({
+        system: "upstream",
+        libraryID,
+        kind: "global",
+        surface: selectionSurface(),
+      }),
+    );
+    if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
+    return activeKey === GLOBAL_CONVERSATION_KEY_BASE
+      ? buildDefaultUpstreamGlobalConversationKey(libraryID)
+      : Math.floor(activeKey);
+  };
 
   const switchSidebarChatMode = async (
     requested: SidebarChatModeTab,
@@ -4322,7 +4477,6 @@ export function createHistoryLifecycleController(
       requested,
       state: resolveSidebarChatModeToggleState({
         isGlobalMode: isGlobalMode(),
-        isNoteSession: isNoteSession(),
         isWebChat: isWebChatMode(),
       }),
       hasPaper: Boolean(paperItem),
@@ -4374,28 +4528,28 @@ export function createHistoryLifecycleController(
     }
   };
 
+  const pickChatMode = (
+    requested: SidebarChatModeTab,
+    button: HTMLButtonElement,
+  ) => {
+    void switchWithChatPagePush(body, button, requested === "library", () =>
+      switchSidebarChatMode(requested),
+    ).catch((err) =>
+      appLogger.warn("LLM: sidebar chat mode switch failed", err),
+    );
+  };
   for (const tabButton of [paperChatTabBtn, libraryChatTabBtn]) {
     if (!tabButton) continue;
-    const requested: SidebarChatModeTab =
-      tabButton === libraryChatTabBtn ? "library" : "paper";
     tabButton.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      void switchSidebarChatMode(requested).catch((err) => {
-        appLogger.warn("LLM: sidebar chat mode switch failed", err);
-      });
+      pickChatMode(
+        tabButton === libraryChatTabBtn ? "library" : "paper",
+        tabButton,
+      );
     });
   }
-
-  // The Stacked layout's mode chip: its hover switch picks a mode, and the
-  // pick takes exactly the tabs' path.
-  if (modeSwitch) {
-    installSidebarModeSwitch(modeSwitch, (requested) => {
-      void switchSidebarChatMode(requested).catch((err) => {
-        appLogger.warn("LLM: sidebar chat mode switch failed", err);
-      });
-    });
-  }
+  if (modeSwitch) installSidebarModeSwitch(modeSwitch, pickChatMode);
 
   if (historyToggleBtn) {
     historyToggleBtn.addEventListener("click", (e: Event) => {
@@ -4427,6 +4581,9 @@ export function createHistoryLifecycleController(
           return;
         }
 
+        // The menu opens on one page of chats, however many it showed when
+        // it was last closed.
+        if (!isHistoryMenuOpen()) historyPageLimit = HISTORY_PAGE_SIZE;
         await refreshGlobalHistoryHeader();
         if (isHistoryMenuOpen()) {
           closeHistoryMenu();
@@ -4685,7 +4842,7 @@ export function createHistoryLifecycleController(
       syncStateFromDeps();
       return createAndSwitchPaperConversation(forceFresh);
     },
-    createSeededPaperConversation,
+    createSeededConversation,
     ensureWebChatSessionPaperConversation: async () => {
       syncStateFromDeps();
       return ensureWebChatSessionPaperConversation();

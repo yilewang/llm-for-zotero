@@ -24,7 +24,7 @@
     defines --stroke-secondary, so the borders those tabs used to draw fell back
     to a light #c8c8c8 on a dark pane. */ #__addonRef__-prefs {
     --llm-pref-surface: #f4f4f4; --llm-pref-head: #ffffff; --llm-pref-field:
-    #ffffff; --llm-pref-stroke: #dadada; } /* The Usage tab's one subtle
+    #ffffff; --llm-pref-stroke: #dadada; } /* The Usage section's one subtle
     surface: metric cards, active segmented-control segments, list tracks and
     the heatmap's empty-day cells all share it, so a day with no activity reads
     as background rather than as the lightest ramp stop. currentColor against
@@ -72,19 +72,55 @@
     var(--llm-pref-surface); overflow: hidden; } .llm-pref-panel
     .llm-pref-row-head { display: grid; background: var(--llm-pref-head);
     grid-template-columns: 18px minmax(0, 1fr) auto auto 12px; gap: 10px;
-    align-items: center; min-height: 42px; padding: 0 12px 1px; }
+    align-items: center; min-height: 42px; padding: 5px 12px 6px; }
     .llm-pref-panel .llm-pref-row-icon { width: 18px; height: 18px; flex: none;
     background-repeat: no-repeat; background-position: center; background-size:
     contain; } .llm-pref-panel .llm-pref-row-icon--original { background-image:
-    url("chrome://__addonRef__/content/icons/icon.svg"); background-size: 130%;
-    } .llm-pref-panel .llm-pref-row-icon--codex { background-image:
-    url("chrome://__addonRef__/content/icons/codex-logo.svg"); } .llm-pref-panel
-    .llm-pref-row-icon--claude { background-color: #d97757; mask-image:
-    url("chrome://__addonRef__/content/icons/claude-code.svg"); mask-repeat:
-    no-repeat; mask-position: center; mask-size: contain; -webkit-mask-image:
+    url("chrome://__addonRef__/content/icons/icon-sidebar-16.svg");
+    background-size: contain; } .llm-pref-panel .llm-pref-row-icon--codex {
+    background-color: FieldText; mask-image:
+    url("chrome://__addonRef__/content/icons/codex-app-server.svg");
+    mask-repeat: no-repeat; mask-position: center; mask-size: contain; }
+    .llm-pref-panel .llm-pref-row-icon--claude { background-color: #d97757;
+    mask-image: url("chrome://__addonRef__/content/icons/claude-code.svg");
+    mask-repeat: no-repeat; mask-position: center; mask-size: contain;
+    -webkit-mask-image:
     url("chrome://__addonRef__/content/icons/claude-code.svg");
     -webkit-mask-repeat: no-repeat; -webkit-mask-position: center;
-    -webkit-mask-size: contain; } .llm-pref-panel .llm-pref-row-icon--notes {
+    -webkit-mask-size: contain; } .llm-pref-panel
+    .llm-pref-row-icon--antigravity { background-image:
+    url("chrome://__addonRef__/content/icons/antigravity-color.svg"); }
+    .llm-pref-panel .llm-pref-row-head--removable { grid-template-columns: 18px
+    minmax(0, 1fr) auto auto auto 12px; } .llm-pref-panel .llm-pref-row-remove {
+    appearance: none; -moz-appearance: none; border: none; background:
+    transparent; color: var(--fill-secondary, #888); font-size: 11px; padding:
+    2px 6px; border-radius: 6px; cursor: pointer; } .llm-pref-panel
+    .llm-pref-row-remove:hover { color: #d70022; background: var(--fill-quinary,
+    rgba(0, 0, 0, 0.06)); } .llm-pref-panel .llm-pref-add-runtime { position:
+    relative; } .llm-pref-panel .llm-pref-add-runtime-btn { appearance: none;
+    -moz-appearance: none; width: 100%; min-height: 40px; padding: 0 12px;
+    border: 1px dashed var(--llm-pref-stroke); border-radius: 10px; background:
+    transparent; color: inherit; font-weight: 600; text-align: start; cursor:
+    pointer; } .llm-pref-panel .llm-pref-add-runtime-btn:hover { background:
+    var(--llm-pref-surface); } .llm-pref-panel .llm-pref-add-runtime-menu {
+    position: absolute; inset-inline: 0; top: calc(100% + 4px); z-index: 10;
+    display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px
+    solid var(--llm-pref-stroke); border-radius: 10px; background: Field;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); } .llm-pref-panel
+    .llm-pref-add-runtime-menu[hidden] { display: none; } .llm-pref-panel
+    .llm-pref-add-runtime-item { max-height: none; flex: none; height: auto;
+    min-height: 0; line-height: 1.3; white-space: normal; appearance: none;
+    -moz-appearance: none; display: grid; grid-template-columns: 18px minmax(0,
+    1fr); column-gap: 10px; row-gap: 2px; align-items: center; padding: 8px
+    10px; border: none; border-radius: 8px; background: transparent; color:
+    inherit; text-align: start; cursor: pointer; } .llm-pref-panel
+    .llm-pref-add-runtime-item:hover { background: var(--llm-pref-surface); }
+    .llm-pref-panel .llm-pref-add-runtime-item .llm-pref-row-icon { width: 18px;
+    height: 18px; } .llm-pref-panel .llm-pref-add-runtime-name { font-weight:
+    600; } .llm-pref-panel .llm-pref-add-runtime-note { grid-column: 2;
+    font-size: 11px; color: var(--fill-secondary, #888); } .llm-pref-panel
+    .llm-pref-row[hidden], .llm-pref-panel .llm-pref-add-runtime[hidden] {
+    display: none; } .llm-pref-panel .llm-pref-row-icon--notes {
     background-color: FieldText; mask-image:
     url("chrome://__addonRef__/content/icons/folder-open.svg"); mask-repeat:
     no-repeat; mask-position: center; mask-size: contain; -webkit-mask-image:
@@ -143,28 +179,75 @@
     var(--llm-pref-field); color: FieldText; } .llm-pref-panel
     textarea.llm-pref-input { height: auto; padding: 6px 8px; font-family:
     monospace; line-height: 1.5; } .llm-pref-panel .llm-pref-button {
-    flex-shrink: 0; padding: 4px 10px; font-size: 11.5px; font-weight: 500;
-    white-space: nowrap; border: 1px solid var(--llm-pref-stroke);
-    border-radius: 6px; background: var(--llm-pref-field); color: FieldText;
-    cursor: pointer; } .llm-pref-panel .llm-pref-button--accent { border-color:
-    var(--color-accent, #2563eb); color: var(--color-accent, #2563eb);
-    background: transparent; } .llm-pref-panel .llm-pref-check { display: flex;
-    gap: 8px; align-items: flex-start; font-size: 12px; color: FieldText; }
-    .llm-pref-panel .llm-pref-check > input { margin: 2px 0 0; } .llm-pref-panel
-    .llm-pref-link { width: fit-content; font-size: 11px; color:
-    var(--color-accent, #2563eb); cursor: pointer; } .llm-pref-panel
-    .llm-pref-advanced { border-top: 1px solid var(--llm-pref-stroke);
-    padding-top: 10px; } .llm-pref-panel .llm-pref-advanced > summary {
-    font-size: 11.5px; font-weight: 600; color: var(--fill-secondary, #888);
-    cursor: pointer; } .llm-pref-panel .llm-pref-advanced-body { display: flex;
-    flex-direction: column; gap: 9px; padding-top: 10px; } /* ── Provider rows
-    (AI Providers tab) ────────────────────────────────── A provider is the same
-    collapsible row as a runtime, so every rule above applies unchanged. Only
-    the pieces a provider has and a runtime does not are defined here: a head
-    with no on/off switch, a section header that carries an action, the
-    per-model control line, and the gear drawer. */ .llm-pref-panel
-    .llm-pref-row-head--plain { grid-template-columns: 18px minmax(0, 1fr) auto
-    12px; } .llm-pref-panel .llm-pref-row-icon--provider { background-image:
+    flex-shrink: 0; display: inline-flex; align-items: center; justify-content:
+    center; text-align: center; padding: 4px 10px; font-size: 11.5px;
+    font-weight: 500; white-space: nowrap; border: 1px solid
+    var(--llm-pref-stroke); border-radius: 6px; background:
+    var(--llm-pref-field); color: FieldText; cursor: pointer; } .llm-pref-panel
+    .llm-pref-button[hidden] { display: none; } .llm-pref-panel
+    .llm-pref-button--accent { border-color: var(--color-accent, #2563eb);
+    color: var(--color-accent, #2563eb); background: transparent; }
+    .llm-pref-panel .llm-pref-check { display: flex; gap: 8px; align-items:
+    flex-start; font-size: 12px; color: FieldText; } .llm-pref-panel
+    .llm-pref-check > input { margin: 2px 0 0; } .llm-pref-panel
+    .llm-pref-toggle { display: grid; grid-template-columns: minmax(0, 1fr)
+    auto; gap: 2px 12px; align-items: center; font-size: 12px; color: FieldText;
+    } .llm-pref-panel .llm-pref-toggle > .llm-pref-switch { grid-column: 2;
+    grid-row: 1 / span 2; } .llm-pref-panel .llm-pref-switch[disabled] {
+    opacity: 0.55; cursor: default; } .llm-pref-panel .llm-pref-config { margin:
+    0; padding: 8px; border: 1px solid var(--llm-pref-stroke); border-radius:
+    6px; background: var(--llm-pref-field); color: FieldText; font-family:
+    monospace; font-size: 10.5px; line-height: 1.5; white-space: pre;
+    overflow-x: auto; } .llm-pref-panel .llm-pref-link { width: fit-content;
+    font-size: 11px; color: var(--color-accent, #2563eb); cursor: pointer; }
+    .llm-pref-panel .llm-pref-section.llm-pref-fold { display: block; }
+    .llm-pref-panel .llm-pref-fold > summary { display: flex; align-items:
+    center; gap: 6px; list-style: none; font-size: 11px; font-weight: 700;
+    color: FieldText; cursor: pointer; } .llm-pref-panel .llm-pref-fold >
+    summary::marker { content: ""; } .llm-pref-panel .llm-pref-fold-chevron {
+    font-size: 12px; line-height: 1; color: var(--fill-secondary, #888);
+    transition: transform 0.15s ease; } .llm-pref-panel .llm-pref-fold[open]
+    .llm-pref-fold-chevron { transform: rotate(90deg); } .llm-pref-panel
+    .llm-pref-fold-body { display: flex; flex-direction: column; gap: 8px;
+    padding-top: 8px; } .llm-pref-panel .llm-pref-advanced { border-top: 1px
+    solid var(--llm-pref-stroke); padding-top: 10px; } .llm-pref-panel
+    .llm-pref-advanced > summary { font-size: 11.5px; font-weight: 600; color:
+    var(--fill-secondary, #888); cursor: pointer; } .llm-pref-panel
+    .llm-pref-advanced-body { display: flex; flex-direction: column; gap: 9px;
+    padding-top: 10px; } /* General tab row icons: stroke icons painted in the
+    text colour, like the Notes row. */ .llm-pref-panel
+    .llm-pref-row-icon--display { background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-display.svg") center / contain
+    no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-display.svg") center / contain
+    no-repeat; } .llm-pref-panel .llm-pref-row-icon--selection {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-selection.svg") center /
+    contain no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-selection.svg") center /
+    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--library-index {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-library-index.svg") center /
+    contain no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-library-index.svg") center /
+    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--sync {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-sync.svg") center / contain
+    no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-sync.svg") center / contain
+    no-repeat; } .llm-pref-panel .llm-pref-row-icon--keyboard {
+    background-color: FieldText; mask:
+    url("chrome://__addonRef__/content/icons/pref-keyboard.svg") center /
+    contain no-repeat; -webkit-mask:
+    url("chrome://__addonRef__/content/icons/pref-keyboard.svg") center /
+    contain no-repeat; } /* ── Provider rows (Models tab)
+    ────────────────────────────────── A provider is the same collapsible row as
+    a runtime, so every rule above applies unchanged. Only the pieces a provider
+    has and a runtime does not are defined here: a head with no on/off switch, a
+    section header that carries an action, the per-model control line, and the
+    gear drawer. */ .llm-pref-panel .llm-pref-row-head--plain {
+    grid-template-columns: 18px minmax(0, 1fr) auto 12px; } .llm-pref-panel
+    .llm-pref-row-icon--provider { background-image:
     url("chrome://__addonRef__/content/icons/custom-api.svg"); } .llm-pref-panel
     .llm-pref-row-icon--webchat { background-image:
     url("chrome://__addonRef__/content/icons/webchat-connection.svg"); }
@@ -257,12 +340,51 @@
     display: flex; align-items: center; gap: 6px; } .llm-pref-panel
     .llm-pref-model-control-slot > .llm-pref-input, .llm-pref-panel
     .llm-pref-model-control-slot > .llm-pref-select { flex: 1; min-width: 0; }
+    /* Searchable model field: the chevron sits inside the input's right edge,
+    and the suggestion list sits in normal flow under the controls row because
+    the card clips overflow. */ .llm-pref-panel .llm-pref-model-control-slot {
+    position: relative; } .llm-pref-panel .llm-pref-model-control-slot >
+    .llm-pref-input[role="combobox"] { padding-right: 28px; } .llm-pref-panel
+    .llm-pref-model-chevron { position: absolute; right: 2px; top: 50%;
+    transform: translateY(-50%); display: flex; align-items: center;
+    justify-content: center; width: 24px; height: 22px; padding: 0; border:
+    none; border-radius: 4px; background: transparent; color: FieldText;
+    opacity: 0.6; font-size: 0; line-height: 0; cursor: pointer; }
+    .llm-pref-panel .llm-pref-model-chevron::before { content: ""; display:
+    block; width: 14px; height: 14px; background-color: currentColor;
+    mask-image:
+    url("chrome://__addonRef__/content/icons/model-field-chevron-down.svg");
+    mask-repeat: no-repeat; mask-position: center; mask-size: contain;
+    transition: transform 120ms ease; } .llm-pref-panel
+    .llm-pref-input[aria-expanded="true"] + .llm-pref-model-chevron::before {
+    transform: rotate(180deg); } .llm-pref-panel .llm-pref-model-chevron:hover {
+    opacity: 0.9; background: rgba(128, 128, 128, 0.12); } .llm-pref-panel
+    .llm-pref-model-list { display: flex; flex-direction: column; border: 1px
+    solid var(--llm-pref-stroke); border-radius: 6px; background:
+    var(--llm-pref-field); color: FieldText; overflow: hidden; } .llm-pref-panel
+    .llm-pref-model-options { position: relative; max-height: 240px; box-sizing:
+    border-box; overflow-y: auto; padding: 2px 0; } .llm-pref-panel
+    .llm-pref-model-option { padding: 3px 8px; font-size: 12px; line-height:
+    1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor:
+    pointer; -moz-user-select: none; user-select: none; } .llm-pref-panel
+    .llm-pref-model-option:hover { background: rgba(128, 128, 128, 0.12); }
+    .llm-pref-panel .llm-pref-model-option[aria-selected="true"] { background:
+    color-mix(in srgb, var(--color-accent, #2563eb) 18%, transparent); }
+    .llm-pref-panel .llm-pref-model-option-match { border-radius: 2px;
+    background: color-mix(in srgb, var(--color-accent, #2563eb) 24%,
+    transparent); font-weight: 600; } .llm-pref-panel
+    .llm-pref-model-option--custom { border-top: 1px solid
+    var(--llm-pref-stroke); } .llm-pref-panel .llm-pref-model-option-note {
+    margin-left: 6px; font-size: 11px; color: var(--fill-secondary, #888); }
+    .llm-pref-panel .llm-pref-model-list-footer { padding: 3px 8px; font-size:
+    11px; color: var(--fill-secondary, #888); border-top: 1px solid
+    var(--llm-pref-stroke); -moz-user-select: none; user-select: none; }
     .llm-pref-panel .llm-pref-advanced-rule { border-top: 1px solid
     var(--llm-pref-stroke); opacity: 0.6; margin: 2px 0; } /* ── Add-provider
-    row (AI Providers tab) ─────────────────────────────── An empty slot shaped
-    like a collapsed provider row — full width, the same 42px head height —
-    rather than a full-width button. Hovering fills it with the card surface it
-    is about to become (panel colours only, no accent) and lifts it slightly. */
+    row (Models tab) ─────────────────────────────── An empty slot shaped like a
+    collapsed provider row — full width, the same 42px head height — rather than
+    a full-width button. Hovering fills it with the card surface it is about to
+    become (panel colours only, no accent) and lifts it slightly. */
     .llm-pref-panel .llm-pref-add-card { display: grid; min-height: 42px;
     border-style: dashed; background: var(--llm-pref-head); transition:
     transform 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
@@ -301,7 +423,138 @@
     hidden; text-overflow: ellipsis; white-space: nowrap; } .llm-pref-panel
     .llm-agent-files-row-sub { font-size: 11px; opacity: 0.7; } .llm-pref-panel
     .llm-agent-files-row[data-status="gone"] .llm-agent-files-row-sub { color:
-    #c77c1e; opacity: 1; }
+    #c77c1e; opacity: 1; } /* ── Memory card (memoryPanel.ts) ── Approved design
+    B: underlined tabs, one surface, quiet links, neutral grey for library data,
+    and the map's collections drawn like Zotero's collection pane. */
+    #__addonRef__-prefs { --llm-memory-data: #8a8a8a; --llm-memory-subtle:
+    color-mix(in srgb, currentColor 7%, Field); --llm-memory-badge-ink: #ffffff;
+    } @media (prefers-color-scheme: dark) { #__addonRef__-prefs {
+    --llm-memory-data: #a8a8a8; --llm-memory-badge-ink: #1f1f1f; } }
+    .llm-memory-card { border: 1px solid var(--llm-pref-stroke); border-radius:
+    10px; background: var(--llm-pref-surface); overflow: hidden; } /* Like the
+    other cards: the head row on the head surface, the content below on the card
+    surface. */ .llm-memory-head { background: var(--llm-pref-head);
+    border-bottom: 1px solid var(--llm-pref-stroke); } /* A section opened from
+    elsewhere (preferencesStartTab.ts) is ringed briefly. */
+    [data-pref-highlight] { border-radius: 10px; animation:
+    llm-pref-section-ring 1.6s ease-out; } @keyframes llm-pref-section-ring {
+    0%, 45% { box-shadow: 0 0 0 2px var(--color-accent, #2f6fdf); } 100% {
+    box-shadow: 0 0 0 2px transparent; } } .llm-memory-head { display: flex;
+    align-items: center; gap: 10px; padding: 9px 12px 6px; } .llm-memory-head >
+    div { flex: 1; min-width: 0; } .llm-memory-name { font-size: 12.5px;
+    font-weight: 600; } .llm-memory-icon { flex: none; width: 26px; height:
+    26px; background: currentColor; mask:
+    url("chrome://__addonRef__/content/icons/action-memory.svg") center /
+    contain no-repeat; } .llm-memory-sub, .llm-memory-who, .llm-memory-hint {
+    font-size: 11px; color: var(--fill-secondary, #888); } .llm-memory-error {
+    color: #c77c1e; } .llm-memory-switch { appearance: none; -moz-appearance:
+    none; position: relative; flex: none; width: 32px; height: 18px; margin: 0;
+    border: none; border-radius: 999px; background: var(--fill-secondary,
+    #9aa1a9); cursor: pointer; transition: background 0.15s ease; }
+    .llm-memory-switch::before { content: ""; position: absolute; top: 2px;
+    inset-inline-start: 2px; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; transition: transform 0.15s ease; }
+    .llm-memory-switch:checked { background: var(--accent-green, #3aa76d); }
+    .llm-memory-switch:checked::before { transform: translateX(14px); }
+    .llm-memory-tabs { display: flex; gap: 18px; padding: 0 14px; border-bottom:
+    1px solid var(--llm-pref-stroke); } .llm-memory-tab { appearance: none;
+    -moz-appearance: none; max-height: none; min-height: 0; height: auto;
+    margin: 0 0 -1px; padding: 6px 0 7px; border: none; border-bottom: 2px solid
+    transparent; border-radius: 0; background: none; color:
+    var(--fill-secondary, #888); font: inherit; font-size: 12px; cursor:
+    pointer; } .llm-memory-tab[aria-selected="true"] { color: FieldText;
+    font-weight: 600; border-bottom-color: FieldText; } .llm-memory-body {
+    display: flex; flex-direction: column; gap: 10px; min-width: 0; padding:
+    12px 14px 10px; } .llm-memory-foot { display: flex; flex-wrap: wrap;
+    align-items: center; gap: 6px 14px; margin: 0 14px; padding: 8px 0 10px;
+    border-top: 1px solid var(--llm-pref-stroke); } .llm-memory-spacer { flex:
+    1; } .llm-memory-link { appearance: none; -moz-appearance: none; max-height:
+    none; min-height: 0; height: auto; margin: 0; padding: 0; border: none;
+    background: none; color: var(--fill-secondary, #888); font: inherit;
+    font-size: 11.5px; cursor: pointer; } .llm-memory-link:hover { color:
+    FieldText; text-decoration: underline; } .llm-memory-link[disabled] {
+    opacity: 0.6; cursor: default; text-decoration: none; } .llm-memory-btn {
+    appearance: none; -moz-appearance: none; margin: 0; padding: 3px 9px;
+    font-size: 11.5px; font-weight: 500; white-space: nowrap; border: 1px solid
+    var(--llm-pref-stroke); border-radius: 6px; background:
+    var(--llm-pref-field); color: FieldText; cursor: pointer; }
+    .llm-memory-btn:hover { background: var(--llm-memory-subtle); }
+    .llm-memory-btn-strong { background: FieldText; color: Field; border-color:
+    FieldText; } .llm-memory-editor { width: 100%; min-height: 220px;
+    box-sizing: border-box; padding: 6px 8px; font-family: monospace; font-size:
+    11.5px; line-height: 1.5; border-radius: 6px; resize: vertical; }
+    .llm-memory-rendered { font-size: 12.5px; line-height: 1.5; }
+    .llm-memory-rendered :is(h1, h2, h3, h4) { font-size: 12px; margin: 10px 0
+    4px; } .llm-memory-rendered :is(p, ul, ol) { margin: 0 0 6px; }
+    .llm-memory-rendered :is(ul, ol) { padding-inline-start: 18px; }
+    .llm-memory-summary { margin: 0; font-size: 12.5px; line-height: 1.5; }
+    .llm-memory-numbers { display: flex; flex-wrap: wrap; gap: 4px 14px;
+    font-size: 11px; color: var(--fill-secondary, #888); } .llm-memory-numbers b
+    { color: FieldText; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .llm-memory-subhead { display: flex; align-items: center; font-size: 11px;
+    font-weight: 700; } .llm-memory-seg { display: inline-flex; border: 1px
+    solid var(--llm-pref-stroke); border-radius: 6px; overflow: hidden; }
+    .llm-memory-seg .llm-memory-btn { border: none; border-radius: 0; padding:
+    2px 9px; font-size: 11px; color: var(--fill-secondary, #888); }
+    .llm-memory-seg .llm-memory-btn + .llm-memory-btn { border-inline-start: 1px
+    solid var(--llm-pref-stroke); } .llm-memory-seg
+    .llm-memory-btn[aria-pressed="true"] { background: var(--llm-memory-subtle);
+    color: FieldText; font-weight: 600; } .llm-memory-areas { display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+    .llm-memory-area { display: flex; flex-direction: column; gap: 4px; padding:
+    9px 11px; border: 1px solid var(--llm-pref-stroke); border-radius: 8px; }
+    .llm-memory-area-head { display: flex; align-items: baseline; gap: 8px; }
+    .llm-memory-area-name { font-size: 12.5px; font-weight: 600; }
+    .llm-memory-area-count { margin-inline-start: auto; font-size: 12px;
+    font-weight: 600; font-variant-numeric: tabular-nums; } .llm-memory-share {
+    height: 4px; border-radius: 2px; background: var(--llm-memory-subtle);
+    overflow: hidden; } .llm-memory-share i { display: block; height: 100%;
+    background: var(--llm-memory-data); } .llm-memory-area-desc { font-size:
+    11.5px; color: var(--fill-secondary, #888); } .llm-memory-activity {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color:
+    var(--fill-secondary, #888); } .llm-memory-activity i { flex: none; width:
+    6px; height: 6px; border-radius: 50%; background: var(--llm-pref-stroke); }
+    .llm-memory-activity-on { color: FieldText; } .llm-memory-activity-on i {
+    background: var(--accent-green, #3aa76d); } .llm-memory-fold summary {
+    font-size: 11px; font-weight: 700; cursor: pointer; } .llm-memory-rules {
+    margin: 6px 0 0; padding-inline-start: 16px; font-size: 12px; }
+    .llm-memory-history { display: flex; flex-direction: column; gap: 6px; }
+    .llm-memory-history-row { display: flex; flex-wrap: wrap; align-items:
+    center; gap: 6px 12px; } .llm-memory-history-diff { margin-top: 4px; }
+    .llm-memory-map { display: block; width: 100%; height: auto; }
+    .llm-memory-map text { font-size: 11px; fill: FieldText; } .llm-memory-map
+    .llm-memory-map-head { font-size: 9.5px; font-weight: 700; letter-spacing:
+    0.06em; fill: var(--fill-secondary, #888); } .llm-memory-map
+    .llm-memory-map-area { font-weight: 600; } .llm-memory-map-dot { fill:
+    var(--llm-memory-data); } .llm-memory-map-link { fill: none; stroke:
+    var(--llm-memory-data); opacity: 0.6; } .llm-memory-map-guide { fill: none;
+    stroke: var(--llm-pref-stroke); stroke-width: 1; } .llm-memory-map-hit {
+    fill: transparent; } .llm-memory-map-opener { cursor: pointer; }
+    .llm-memory-map-opener:hover .llm-memory-map-hit { fill:
+    var(--llm-memory-subtle); } .llm-memory-map-twisty, .llm-memory-map-folder {
+    fill: none; stroke: var(--fill-secondary, #888); stroke-width: 1.2; }
+    .llm-memory-map .llm-memory-map-sub { font-size: 10.5px; fill:
+    var(--fill-secondary, #888); } .llm-memory-map .llm-memory-map-count {
+    font-size: 10.5px; fill: var(--fill-secondary, #888); }
+    .llm-memory-map-badge circle { fill: var(--llm-memory-data); }
+    .llm-memory-map .llm-memory-map-badge-text { font-size: 9.5px; font-weight:
+    700; fill: var(--llm-memory-badge-ink); } .llm-memory-map
+    .llm-memory-map-rest { font-style: italic; fill: var(--fill-secondary,
+    #888); } /* A number field drawn as one box holding the value and its unit
+    (500 MB). The wrapper carries the field look; the input inside is bare and
+    drops the native spinner, so the value sits next to its unit instead of
+    against two tiny arrows. Arrow keys still step the value. */ .llm-num-field
+    { display: inline-flex; align-items: center; gap: 4px; height: 26px;
+    box-sizing: border-box; padding: 0 8px; border: 1px solid
+    var(--llm-pref-stroke); border-radius: 6px; background:
+    var(--llm-pref-field); color: FieldText; font-size: 12px; cursor: text; }
+    .llm-num-field:focus-within { outline: 2px solid var(--color-accent,
+    #2563eb); outline-offset: -1px; } #__addonRef__-prefs .llm-pref-fields
+    .llm-num-field > input.llm-num-input[type="number"] { -moz-appearance:
+    textfield; appearance: textfield; border: none; background: transparent;
+    color: inherit; padding: 0; margin: 0; min-width: 0; font: inherit; outline:
+    none; } .llm-num-unit { color: var(--fill-secondary, #888); font-size: 11px;
+    }
   </html:style>
   <groupbox>
     <html:div style="display: flex; flex-direction: column; padding: 10px">
@@ -337,7 +590,7 @@
             align-items: center;
             justify-content: center;
           "
-          >AI Providers</html:button
+          >Models</html:button
         >
         <html:button
           data-pref-tab="customization"
@@ -356,7 +609,7 @@
             align-items: center;
             justify-content: center;
           "
-          >Customization</html:button
+          >General</html:button
         >
         <html:button
           data-pref-tab="agent"
@@ -394,10 +647,10 @@
             align-items: center;
             justify-content: center;
           "
-          >MinerU</html:button
+          >PDF Parsing</html:button
         >
         <html:button
-          data-pref-tab="usage"
+          data-pref-tab="sync"
           type="button"
           style="
             flex: 1;
@@ -413,728 +666,508 @@
             align-items: center;
             justify-content: center;
           "
-          >Usage</html:button
+          >Sync</html:button
         >
       </html:div>
 
-      <!-- ═══ Tab 1: AI Providers ═══ -->
+      <!-- ═══ Tab 1: Models ═══
+           Providers and their models, then Usage at the bottom: what those
+           models were used for. Usage loads the first time it scrolls into
+           view (usagePanel.ts), so the tab opens as fast as before. -->
       <html:div
         id="__addonRef__-pref-panel-models"
         class="llm-pref-panel"
         data-pref-panel="models"
-        style="display: flex; flex-direction: column"
+        style="display: flex; flex-direction: column; gap: 22px"
       >
         <html:div
           id="__addonRef__-model-sections"
           style="display: flex; flex-direction: column; gap: 14px"
         ></html:div>
+
+        <!-- ── Usage ── -->
+        <html:div
+          id="__addonRef__-usage-section"
+          class="llm-pref-group llm-pref-fields"
+        >
+          <html:span class="llm-pref-group-title">Usage</html:span>
+          <html:div
+            id="__addonRef__-usage-root"
+            style="display: flex; flex-direction: column; gap: 10px"
+          ></html:div>
+        </html:div>
       </html:div>
 
-      <!-- ═══ Tab 2: Customization ═══ -->
+      <!-- ═══ Tab 2: General ═══
+           One card per subject, in the Agent tab's row style: Display, Memory,
+           Selection popup and notes, Library index, Keyboard shortcuts. A row
+           opens and closes from its head (the same wiring as the Agent tab);
+           Keyboard shortcuts starts folded, the others open. -->
       <html:div
         id="__addonRef__-pref-panel-customization"
-        class="llm-pref-fields"
+        class="llm-pref-fields llm-pref-panel"
         data-pref-panel="customization"
-        style="display: none; flex-direction: column; gap: 18px"
+        style="display: none; flex-direction: column"
       >
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            for="__addonRef__-sidebar-layout"
-            style="font-weight: 600; font-size: 12px"
-            >Sidebar layout</html:label
-          >
-          <html:select
-            id="__addonRef__-sidebar-layout"
-            style="
-              width: 220px;
-              padding: 4px 8px;
-              font-size: 12px;
-              border-radius: 6px;
-            "
-          >
-            <html:option value="independent">Independent</html:option>
-            <html:option value="stacked">Stacked (default)</html:option>
-          </html:select>
-          <html:span
-            id="__addonRef__-sidebar-layout-hint"
-            style="font-size: 11px; color: var(--fill-secondary, #888)"
-            >Show chat in its own sidebar or alongside Zotero’s other item
-            sections. Changes apply immediately.</html:span
-          >
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            for="__addonRef__-system-prompt"
-            style="
-              display: block;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-              margin-bottom: 4px;
-            "
-          >
-            Custom System Prompt (Optional)
-          </html:label>
-          <html:textarea
-            id="__addonRef__-system-prompt"
-            rows="4"
-            placeholder="Custom instructions for the AI assistant..."
-            style="
-              width: 100%;
-              padding: 6px 10px;
-              font-size: 13px;
-              border-radius: 6px;
-              box-sizing: border-box;
-              resize: vertical;
-            "
-          ></html:textarea>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 3px;
-              display: block;
-            "
-          >
-            Add custom instructions to the default system prompt (leave empty to
-            use default only)
-          </html:span>
-          <html:details style="margin-top: 6px">
-            <html:summary
-              style="
-                font-size: 11px;
-                color: var(--fill-secondary, #888);
-                cursor: pointer;
-                user-select: none;
-              "
-            >
-              View default system prompt
-            </html:summary>
-            <html:pre
-              id="__addonRef__-default-system-prompt"
-              style="
-                margin-top: 6px;
-                padding: 8px 10px;
-                font-size: 11px;
-                line-height: 1.5;
-                color: var(--fill-secondary, #666);
-                background: var(--material-background, #f5f5f5);
-                border: 1px solid var(--stroke-secondary, #ddd);
-                border-radius: 6px;
-                white-space: pre-wrap;
-                word-break: break-word;
-                user-select: text;
-                cursor: text;
-                max-height: 200px;
-                overflow-y: auto;
-              "
-            ></html:pre>
-          </html:details>
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-popup-add-text-enabled"
-              type="checkbox"
-            ></html:input>
-            Show "Add Text" in reader selection popup
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Disable this if you prefer not to show the Add Text option in
-            Zotero's text selection popup menu.
-          </html:span>
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-popup-inline-ask-enabled"
-              type="checkbox"
-            ></html:input>
-            Show "Inline Ask" in reader selection popup
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Disable this if you prefer not to show the Inline Ask option in
-            Zotero's text selection popup menu.
-          </html:span>
-        </html:div>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 10px;
-              flex-wrap: wrap;
-            "
-          >
-            <html:label
-              for="__addonRef__-panel-font-scale"
-              style="
-                font-weight: 600;
-                font-size: 12px;
-                color: var(--fill-primary, inherit);
-              "
-            >
-              Plugin Font Size
-            </html:label>
-            <html:input
-              id="__addonRef__-panel-font-scale"
-              type="range"
-              min="80"
-              max="180"
-              step="10"
-              value="120"
-              style="width: 180px; cursor: pointer; flex-shrink: 0"
-            ></html:input>
+        <!-- ── Display ── -->
+        <html:div class="llm-pref-row" data-open="true">
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
             <html:span
-              id="__addonRef__-panel-font-scale-readout"
-              style="
-                font-size: 11px;
-                color: var(--fill-secondary, #888);
-                min-width: 38px;
-              "
-              >120%</html:span
-            >
+              class="llm-pref-row-icon llm-pref-row-icon--display"
+            ></html:span>
             <html:button
-              id="__addonRef__-panel-font-scale-reset"
+              class="llm-pref-row-toggle"
               type="button"
-              style="
-                font-size: 11px;
-                padding: 2px 8px;
-                border-radius: 4px;
-                border: 1px solid var(--stroke-secondary, #c8c8c8);
-                background: transparent;
-                color: inherit;
-                cursor: pointer;
-              "
-              >Reset</html:button
+              aria-expanded="true"
+              aria-controls="__addonRef__-customization-row-display-body"
             >
+              <html:span class="llm-pref-row-name">Display</html:span>
+              <html:span class="llm-pref-row-sub">
+                <html:span class="llm-pref-row-summary"
+                  >Language, where the chat sits, and how text looks</html:span
+                >
+              </html:span>
+            </html:button>
+            <html:span></html:span>
+            <html:span class="llm-pref-row-chevron">›</html:span>
           </html:div>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Adjusts text size in the chat panel and standalone window. You can
-            also use Cmd/Ctrl + and Cmd/Ctrl − while a panel is focused
-            (Cmd/Ctrl 0 to reset).
-          </html:span>
-        </html:div>
-
-        <html:details style="display: block">
-          <html:summary
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              cursor: pointer;
-              user-select: none;
-            "
-          >
-            Message typography
-          </html:summary>
           <html:div
-            style="
-              display: flex;
-              flex-direction: column;
-              gap: 10px;
-              margin-top: 8px;
-              padding-left: 14px;
-            "
+            id="__addonRef__-customization-row-display-body"
+            class="llm-pref-row-body"
           >
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:label
-                  for="__addonRef__-message-paragraph-spacing"
-                  style="
-                    font-weight: 600;
-                    font-size: 12px;
-                    color: var(--fill-primary, inherit);
-                  "
-                  >Message Paragraph Spacing</html:label
+            <html:div class="llm-pref-field">
+              <html:label for="__addonRef__-locale-select">Language</html:label>
+              <html:div class="llm-pref-control">
+                <html:select
+                  id="__addonRef__-locale-select"
+                  class="llm-pref-select"
+                  style="width: 220px"
                 >
-                <html:input
-                  id="__addonRef__-message-paragraph-spacing"
-                  type="range"
-                  min="0"
-                  max="32"
-                  step="1"
-                  value="8"
-                  style="width: 180px; cursor: pointer; flex-shrink: 0"
-                ></html:input>
+                  <html:option value="auto">Auto (follow Zotero)</html:option>
+                  <html:option value="en-US">English</html:option>
+                  <html:option value="zh-CN">中文 (简体)</html:option>
+                </html:select>
                 <html:span
-                  id="__addonRef__-message-paragraph-spacing-readout"
-                  style="
-                    font-size: 11px;
-                    color: var(--fill-secondary, #888);
-                    min-width: 38px;
-                  "
-                  >8px</html:span
+                  id="__addonRef__-locale-restart-hint"
+                  class="llm-pref-hint"
+                  style="color: #f59e0b; display: none"
                 >
-                <html:button
-                  id="__addonRef__-message-paragraph-spacing-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
-                >
+                  Restart Zotero to apply language change.
+                </html:span>
               </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Adjusts spacing between normal rendered message paragraphs only.
-                Tables and code blocks keep their current spacing.
-              </html:span>
             </html:div>
 
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
+            <html:div class="llm-pref-field">
+              <html:label for="__addonRef__-sidebar-layout"
+                >Sidebar layout</html:label
               >
-                <html:label
-                  for="__addonRef__-message-line-spacing"
-                  style="
-                    font-weight: 600;
-                    font-size: 12px;
-                    color: var(--fill-primary, inherit);
-                  "
-                  >Message Line Spacing</html:label
+              <html:div class="llm-pref-control">
+                <html:select
+                  id="__addonRef__-sidebar-layout"
+                  class="llm-pref-select"
+                  style="width: 220px"
                 >
-                <html:input
-                  id="__addonRef__-message-line-spacing"
-                  type="range"
-                  min="150"
-                  max="250"
-                  step="5"
-                  value="150"
-                  style="width: 180px; cursor: pointer; flex-shrink: 0"
-                ></html:input>
+                  <html:option value="independent">Independent</html:option>
+                  <html:option value="stacked">Stacked (default)</html:option>
+                </html:select>
                 <html:span
-                  id="__addonRef__-message-line-spacing-readout"
-                  style="
-                    font-size: 11px;
-                    color: var(--fill-secondary, #888);
-                    min-width: 38px;
-                  "
-                  >150%</html:span
-                >
-                <html:button
-                  id="__addonRef__-message-line-spacing-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
+                  id="__addonRef__-sidebar-layout-hint"
+                  class="llm-pref-hint"
+                  >Show chat in its own sidebar or alongside Zotero’s other item
+                  sections. Changes apply immediately.</html:span
                 >
               </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Adjusts line height inside normal rendered message paragraphs.
-                Tables and code blocks keep their current spacing.
-              </html:span>
             </html:div>
 
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
+            <html:div class="llm-pref-field">
+              <html:label for="__addonRef__-panel-font-scale"
+                >Plugin font size</html:label
               >
-                <html:label
-                  for="__addonRef__-message-word-spacing"
-                  style="
-                    font-weight: 600;
-                    font-size: 12px;
-                    color: var(--fill-primary, inherit);
-                  "
-                  >Message Word Spacing</html:label
-                >
-                <html:input
-                  id="__addonRef__-message-word-spacing"
-                  type="range"
-                  min="0"
-                  max="8"
-                  step="0.5"
-                  value="0"
-                  style="width: 180px; cursor: pointer; flex-shrink: 0"
-                ></html:input>
-                <html:span
-                  id="__addonRef__-message-word-spacing-readout"
-                  style="
-                    font-size: 11px;
-                    color: var(--fill-secondary, #888);
-                    min-width: 38px;
-                  "
-                  >0px</html:span
-                >
-                <html:button
-                  id="__addonRef__-message-word-spacing-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
+              <html:div class="llm-pref-control">
+                <html:div class="llm-pref-line">
+                  <html:input
+                    id="__addonRef__-panel-font-scale"
+                    type="range"
+                    min="80"
+                    max="180"
+                    step="10"
+                    value="130"
+                    style="width: 180px; cursor: pointer; flex-shrink: 0"
+                  ></html:input>
+                  <html:span
+                    id="__addonRef__-panel-font-scale-readout"
+                    class="llm-pref-hint"
+                    style="min-width: 38px"
+                    >130%</html:span
+                  >
+                  <html:button
+                    id="__addonRef__-panel-font-scale-reset"
+                    class="llm-pref-button"
+                    type="button"
+                    >Reset</html:button
+                  >
+                </html:div>
+                <html:span class="llm-pref-hint"
+                  >Text size in the chat panel and standalone window. The zoom
+                  shortcuts change it too.</html:span
                 >
               </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
-              >
-                Adjusts spacing between words in normal rendered message text
-                only.
-              </html:span>
             </html:div>
 
-            <html:div style="display: flex; flex-direction: column; gap: 4px">
-              <html:label
-                for="__addonRef__-message-font-family"
-                style="
-                  font-weight: 600;
-                  font-size: 12px;
-                  color: var(--fill-primary, inherit);
-                "
-                >Message Font Family</html:label
-              >
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:input
-                  id="__addonRef__-message-font-family"
-                  type="text"
-                  placeholder='System default, or e.g. "Atkinson Hyperlegible", system-ui, sans-serif'
-                  style="
-                    flex: 1 1 320px;
-                    min-width: 220px;
-                    max-width: 520px;
-                    padding: 5px 8px;
-                    font-size: 12px;
-                    border-radius: 6px;
-                  "
-                />
-                <html:button
-                  id="__addonRef__-message-font-family-reset"
-                  type="button"
-                  style="
-                    font-size: 11px;
-                    padding: 2px 8px;
-                    border-radius: 4px;
-                    border: 1px solid var(--stroke-secondary, #c8c8c8);
-                    background: transparent;
-                    color: inherit;
-                    cursor: pointer;
-                  "
-                  >Reset</html:button
-                >
+            <html:details class="llm-pref-advanced llm-pref-fold">
+              <html:summary>
+                <html:span class="llm-pref-fold-chevron">›</html:span>
+                <html:span>Message typography</html:span>
+              </html:summary>
+              <html:div class="llm-pref-advanced-body">
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-paragraph-spacing"
+                    >Paragraph spacing</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-paragraph-spacing"
+                        type="range"
+                        min="0"
+                        max="32"
+                        step="1"
+                        value="8"
+                        style="width: 180px; cursor: pointer; flex-shrink: 0"
+                      ></html:input>
+                      <html:span
+                        id="__addonRef__-message-paragraph-spacing-readout"
+                        class="llm-pref-hint"
+                        style="min-width: 38px"
+                        >8px</html:span
+                      >
+                      <html:button
+                        id="__addonRef__-message-paragraph-spacing-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Between normal message paragraphs. Tables and code blocks
+                      keep their spacing.</html:span
+                    >
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-line-spacing"
+                    >Line spacing</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-line-spacing"
+                        type="range"
+                        min="150"
+                        max="250"
+                        step="5"
+                        value="150"
+                        style="width: 180px; cursor: pointer; flex-shrink: 0"
+                      ></html:input>
+                      <html:span
+                        id="__addonRef__-message-line-spacing-readout"
+                        class="llm-pref-hint"
+                        style="min-width: 38px"
+                        >150%</html:span
+                      >
+                      <html:button
+                        id="__addonRef__-message-line-spacing-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Line height inside normal message paragraphs.</html:span
+                    >
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-word-spacing"
+                    >Word spacing</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-word-spacing"
+                        type="range"
+                        min="0"
+                        max="8"
+                        step="0.5"
+                        value="0"
+                        style="width: 180px; cursor: pointer; flex-shrink: 0"
+                      ></html:input>
+                      <html:span
+                        id="__addonRef__-message-word-spacing-readout"
+                        class="llm-pref-hint"
+                        style="min-width: 38px"
+                        >0px</html:span
+                      >
+                      <html:button
+                        id="__addonRef__-message-word-spacing-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Between words in normal message text.</html:span
+                    >
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-message-font-family"
+                    >Font family</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-message-font-family"
+                        class="llm-pref-input"
+                        type="text"
+                        placeholder='System default, or e.g. "Atkinson Hyperlegible", system-ui, sans-serif'
+                      />
+                      <html:button
+                        id="__addonRef__-message-font-family-reset"
+                        class="llm-pref-button"
+                        type="button"
+                        >Reset</html:button
+                      >
+                    </html:div>
+                    <html:span class="llm-pref-hint"
+                      >Comma-separated fallback stack. Leave empty for the
+                      plugin default.</html:span
+                    >
+                  </html:div>
+                </html:div>
               </html:div>
-              <html:span
-                style="
-                  font-size: 11px;
-                  color: var(--fill-secondary, #888);
-                  margin-top: 1px;
-                  display: block;
-                "
+            </html:details>
+          </html:div>
+        </html:div>
+
+        <!-- Memory card: User, AGENTS.md and Library (memoryPanel.ts). -->
+        <html:div id="__addonRef__-memory-root"></html:div>
+
+        <!-- ── Selection popup and notes ── -->
+        <html:div class="llm-pref-row" data-open="true">
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
+            <html:span
+              class="llm-pref-row-icon llm-pref-row-icon--selection"
+            ></html:span>
+            <html:button
+              class="llm-pref-row-toggle"
+              type="button"
+              aria-expanded="true"
+              aria-controls="__addonRef__-customization-row-selection-body"
+            >
+              <html:span class="llm-pref-row-name"
+                >Selection popup and notes</html:span
               >
-                Comma-separated font family fallback stack. Leave empty to use
-                the plugin default.
+              <html:span class="llm-pref-row-sub">
+                <html:span class="llm-pref-row-summary"
+                  >What you see when you select text in a PDF, and what a saved
+                  note keeps</html:span
+                >
               </html:span>
+            </html:button>
+            <html:span></html:span>
+            <html:span class="llm-pref-row-chevron">›</html:span>
+          </html:div>
+          <html:div
+            id="__addonRef__-customization-row-selection-body"
+            class="llm-pref-row-body"
+          >
+            <html:div class="llm-pref-section">
+              <html:span class="llm-pref-section-title"
+                >When you select text in a PDF</html:span
+              >
+              <html:label class="llm-pref-toggle">
+                <html:span>Show “Add Text”</html:span>
+                <html:input
+                  id="__addonRef__-popup-add-text-enabled"
+                  class="llm-pref-switch"
+                  type="checkbox"
+                ></html:input>
+                <html:span class="llm-pref-hint"
+                  >Adds the Add Text option to Zotero’s selection
+                  popup.</html:span
+                >
+              </html:label>
+              <html:label class="llm-pref-toggle">
+                <html:span>Show “Inline Ask”</html:span>
+                <html:input
+                  id="__addonRef__-popup-inline-ask-enabled"
+                  class="llm-pref-switch"
+                  type="checkbox"
+                ></html:input>
+                <html:span class="llm-pref-hint"
+                  >Adds Ask and the screenshot button to the same
+                  popup.</html:span
+                >
+              </html:label>
+            </html:div>
+            <html:div class="llm-pref-section">
+              <html:span class="llm-pref-section-title"
+                >When you save a response as a note</html:span
+              >
+              <html:label class="llm-pref-toggle">
+                <html:span>Include your prompt</html:span>
+                <html:input
+                  id="__addonRef__-note-include-user-prompt"
+                  class="llm-pref-switch"
+                  type="checkbox"
+                ></html:input>
+                <html:span class="llm-pref-hint"
+                  >Turn this off to save only the AI response, without the
+                  question you asked.</html:span
+                >
+              </html:label>
             </html:div>
           </html:div>
-        </html:details>
-
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
-            <html:input
-              id="__addonRef__-enable-semantic-search"
-              type="checkbox"
-            ></html:input>
-            Semantic Search
-          </html:label>
-          <html:span
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Uses vector embeddings for meaning-aware search. When disabled, only
-            keyword matching (BM25) is used.
-          </html:span>
-        </html:div>
-        <html:div
-          id="__addonRef__-semantic-search-sub-settings"
-          style="display: none; flex-direction: column; gap: 10px"
-        >
-          <!-- Card rendered dynamically by preferenceScript.ts -->
-          <html:div id="__addonRef__-semantic-search-mount"></html:div>
         </html:div>
 
+        <!-- ── Library index ── -->
         <html:div
           id="__addonRef__-library-text-index-section"
-          style="display: flex; flex-direction: column; gap: 4px"
+          class="llm-pref-row"
+          data-open="true"
         >
-          <html:label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-            "
-          >
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
+            <html:span
+              class="llm-pref-row-icon llm-pref-row-icon--library-index"
+            ></html:span>
+            <html:button
+              class="llm-pref-row-toggle"
+              type="button"
+              aria-expanded="true"
+              aria-controls="__addonRef__-customization-row-library-index-body"
+            >
+              <html:span
+                id="__addonRef__-library-text-index-label"
+                class="llm-pref-row-name"
+                >Library index</html:span
+              >
+              <html:span class="llm-pref-row-sub">
+                <html:span class="llm-pref-row-summary"
+                  >A local full-text index, so library-wide questions skip
+                  re-reading PDFs</html:span
+                >
+              </html:span>
+            </html:button>
             <html:input
               id="__addonRef__-library-text-index-enabled"
+              class="llm-pref-switch"
               type="checkbox"
+              aria-label="Library index"
             ></html:input>
-            <html:span id="__addonRef__-library-text-index-label"
-              >Library index</html:span
-            >
-          </html:label>
-          <html:span
-            id="__addonRef__-library-text-index-hint"
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Keep a local full-text index of your library so library-wide
-            questions answer from the index instead of re-reading PDFs. Fills
-            from the questions you ask and, while Zotero is idle, in the
-            background.
-          </html:span>
-          <html:div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 10px;
-              flex-wrap: wrap;
-              margin-top: 6px;
-            "
-          >
-            <html:label
-              id="__addonRef__-library-text-index-budget-label"
-              for="__addonRef__-library-text-index-budget"
-              style="
-                font-weight: 600;
-                font-size: 12px;
-                color: var(--fill-primary, inherit);
-              "
-              >Index size limit (MB)</html:label
-            >
-            <html:input
-              id="__addonRef__-library-text-index-budget"
-              type="number"
-              min="50"
-              step="50"
-              style="
-                width: 90px;
-                padding: 4px 8px;
-                font-size: 12px;
-                border-radius: 6px;
-              "
-            ></html:input>
+            <html:span class="llm-pref-row-chevron">›</html:span>
           </html:div>
-          <html:span
-            id="__addonRef__-library-text-index-budget-hint"
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 1px;
-              display: block;
-            "
-          >
-            Least-recently-searched papers are dropped from the index above this
-            size.
-          </html:span>
-          <html:span
-            id="__addonRef__-library-text-index-status"
-            style="
-              font-size: 11px;
-              color: var(--fill-secondary, #888);
-              margin-top: 6px;
-              display: block;
-            "
-          ></html:span>
           <html:div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 8px;
-              flex-wrap: wrap;
-              margin-top: 2px;
-            "
+            id="__addonRef__-customization-row-library-index-body"
+            class="llm-pref-row-body"
           >
-            <html:button
-              id="__addonRef__-library-text-index-rebuild"
-              type="button"
-              style="
-                font-size: 11px;
-                padding: 2px 8px;
-                border-radius: 4px;
-                border: 1px solid var(--stroke-secondary, #c8c8c8);
-                background: transparent;
-                color: inherit;
-                cursor: pointer;
-              "
-              >Rebuild index</html:button
+            <html:span
+              id="__addonRef__-library-text-index-hint"
+              class="llm-pref-hint"
             >
-            <html:button
-              id="__addonRef__-library-text-index-clear"
-              type="button"
-              style="
-                font-size: 11px;
-                padding: 2px 8px;
-                border-radius: 4px;
-                border: 1px solid var(--stroke-secondary, #c8c8c8);
-                background: transparent;
-                color: inherit;
-                cursor: pointer;
-              "
-              >Clear index</html:button
-            >
+              Fills from the questions you ask and, while Zotero is idle, in the
+              background.
+            </html:span>
+            <html:div class="llm-pref-field">
+              <html:label
+                id="__addonRef__-library-text-index-budget-label"
+                for="__addonRef__-library-text-index-budget"
+                >Size limit</html:label
+              >
+              <html:div class="llm-pref-control">
+                <html:span class="llm-num-field" style="width: fit-content">
+                  <html:input
+                    id="__addonRef__-library-text-index-budget"
+                    class="llm-num-input"
+                    type="number"
+                    min="50"
+                    step="50"
+                    style="width: 5ch; text-align: right"
+                  ></html:input>
+                  <html:span class="llm-num-unit">MB</html:span>
+                </html:span>
+                <html:span
+                  id="__addonRef__-library-text-index-budget-hint"
+                  class="llm-pref-hint"
+                >
+                  Least-recently-searched papers are dropped above this size.
+                </html:span>
+              </html:div>
+            </html:div>
+            <html:div class="llm-pref-field">
+              <html:label>Status</html:label>
+              <html:div class="llm-pref-control">
+                <html:span
+                  id="__addonRef__-library-text-index-status"
+                  style="font-size: 12px; padding-top: 5px"
+                ></html:span>
+                <html:div class="llm-pref-line">
+                  <html:button
+                    id="__addonRef__-library-text-index-rebuild"
+                    class="llm-pref-button"
+                    type="button"
+                    >Rebuild index</html:button
+                  >
+                  <html:button
+                    id="__addonRef__-library-text-index-clear"
+                    class="llm-pref-button"
+                    type="button"
+                    >Clear index</html:button
+                  >
+                </html:div>
+              </html:div>
+            </html:div>
           </html:div>
         </html:div>
 
-        <html:div style="display: flex; flex-direction: column; gap: 4px">
-          <html:label
-            for="__addonRef__-locale-select"
-            style="
-              display: block;
-              font-weight: 600;
-              font-size: 12px;
-              color: var(--fill-primary, inherit);
-              margin-bottom: 2px;
-            "
-          >
-            Language
-          </html:label>
-          <html:select
-            id="__addonRef__-locale-select"
-            style="
-              width: 220px;
-              padding: 4px 8px;
-              font-size: 12px;
-              border-radius: 6px;
-            "
-          >
-            <html:option value="auto">Auto (follow Zotero)</html:option>
-            <html:option value="en-US">English</html:option>
-            <html:option value="zh-CN">中文 (简体)</html:option>
-          </html:select>
-          <html:span
-            id="__addonRef__-locale-restart-hint"
-            style="
-              font-size: 11px;
-              color: #f59e0b;
-              margin-top: 2px;
-              display: none;
-            "
-          >
-            Restart Zotero to apply language change.
-          </html:span>
+        <!-- ── Keyboard shortcuts (rows: keyboardShortcutsPanel.ts) ── -->
+        <html:div class="llm-pref-row" data-open="false">
+          <html:div class="llm-pref-row-head llm-pref-row-head--plain">
+            <html:span
+              class="llm-pref-row-icon llm-pref-row-icon--keyboard"
+            ></html:span>
+            <html:button
+              class="llm-pref-row-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="__addonRef__-keyboard-shortcuts-root"
+            >
+              <html:span class="llm-pref-row-name"
+                >Keyboard shortcuts</html:span
+              >
+              <html:span class="llm-pref-row-sub">
+                <html:span
+                  id="__addonRef__-keyboard-shortcuts-summary"
+                  class="llm-pref-row-summary"
+                ></html:span>
+              </html:span>
+            </html:button>
+            <html:button
+              id="__addonRef__-keyboard-shortcuts-reset-all"
+              class="llm-pref-button"
+              type="button"
+              >Reset all</html:button
+            >
+            <html:span class="llm-pref-row-chevron">›</html:span>
+          </html:div>
+          <html:div
+            id="__addonRef__-keyboard-shortcuts-root"
+            class="llm-pref-row-body"
+            hidden="hidden"
+          ></html:div>
         </html:div>
       </html:div>
 
@@ -1146,8 +1179,9 @@
         style="display: none; flex-direction: column"
       >
         <html:p class="llm-pref-intro">
-          Three runtimes can answer in the chat panel. Turn on the ones you
-          want; the runtime you pick in the chat header answers a given turn.
+          The built-in Agent is always here. Add other runtimes with + Add
+          runtime; the runtime you pick in the chat's runtime menu answers a
+          given turn.
         </html:p>
 
         <html:div class="llm-pref-group">
@@ -1395,6 +1429,51 @@
                         queries.
                       </html:span>
                     </html:div>
+                  </html:div>
+                </html:div>
+              </html:div>
+
+              <html:div class="llm-pref-section">
+                <html:span class="llm-pref-section-title">OpenAlex</html:span>
+                <html:div class="llm-pref-field">
+                  <html:label for="__addonRef__-openalex-api-key"
+                    >API key</html:label
+                  >
+                  <html:div class="llm-pref-control">
+                    <html:div class="llm-pref-line">
+                      <html:input
+                        id="__addonRef__-openalex-api-key"
+                        class="llm-pref-input"
+                        type="password"
+                        autocomplete="off"
+                      ></html:input>
+                      <html:button
+                        id="__addonRef__-openalex-test"
+                        class="llm-pref-button llm-pref-button--accent"
+                        type="button"
+                      >
+                        Test connection
+                      </html:button>
+                    </html:div>
+                    <html:a
+                      id="__addonRef__-openalex-key-link"
+                      class="llm-pref-link"
+                      href="https://openalex.org/settings/api-key"
+                    >
+                      Get a free API key
+                    </html:a>
+                    <html:span
+                      id="__addonRef__-openalex-status"
+                      class="llm-pref-hint"
+                      role="status"
+                      aria-live="polite"
+                      style="display: none; white-space: pre-line"
+                    ></html:span>
+                    <html:span class="llm-pref-hint">
+                      Optional. A free key raises OpenAlex rate limits for
+                      literature search and reading. The key stays in your local
+                      Zotero preferences.
+                    </html:span>
                   </html:div>
                 </html:div>
               </html:div>
@@ -2148,6 +2227,180 @@
               </html:div>
             </html:div>
           </html:div>
+
+          <!-- ── Antigravity ── -->
+          <html:div
+            id="__addonRef__-antigravity-card"
+            class="llm-pref-row"
+            data-llm-agent-row="antigravity"
+            data-open="false"
+          >
+            <html:div class="llm-pref-row-head">
+              <html:span
+                class="llm-pref-row-icon llm-pref-row-icon--antigravity"
+              ></html:span>
+              <html:button
+                class="llm-pref-row-toggle"
+                type="button"
+                aria-expanded="false"
+                aria-controls="__addonRef__-agent-row-antigravity-body"
+              >
+                <html:span class="llm-pref-row-name">Antigravity</html:span>
+                <html:span class="llm-pref-row-sub">
+                  <html:span
+                    class="llm-pref-row-dot"
+                    data-llm-row-dot="antigravity"
+                  ></html:span>
+                  <html:span
+                    class="llm-pref-row-summary"
+                    data-llm-row-summary="antigravity"
+                  ></html:span>
+                </html:span>
+              </html:button>
+              <html:span class="llm-pref-row-tag">Antigravity CLI</html:span>
+              <html:input
+                id="__addonRef__-antigravity-enable"
+                class="llm-pref-switch"
+                type="checkbox"
+                aria-label="Enable Antigravity"
+              ></html:input>
+              <html:span class="llm-pref-row-chevron">›</html:span>
+            </html:div>
+            <html:div
+              id="__addonRef__-agent-row-antigravity-body"
+              class="llm-pref-row-body"
+              hidden="hidden"
+            >
+              <html:span class="llm-pref-hint">
+                Runs the Antigravity CLI as a local agent (agy acp). Run
+                <html:code>agy</html:code> in a terminal and sign in before
+                turning it on. Antigravity asks before it acts according to the
+                permission level below. When enabled, Zotero adds an Antigravity
+                button to the chat header; only the selected runtime is active.
+              </html:span>
+              <html:div
+                id="__addonRef__-antigravity-settings"
+                style="display: none; flex-direction: column; gap: 12px"
+              >
+                <html:div class="llm-pref-section">
+                  <html:span class="llm-pref-section-title">Model</html:span>
+                  <html:div class="llm-pref-field">
+                    <html:label for="__addonRef__-antigravity-model">
+                      Model
+                    </html:label>
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line llm-pref-line--wrap">
+                        <html:select
+                          id="__addonRef__-antigravity-model"
+                          class="llm-pref-select"
+                          aria-describedby="__addonRef__-antigravity-model-status"
+                        >
+                          <html:option value="">Default</html:option>
+                        </html:select>
+                        <html:button
+                          id="__addonRef__-antigravity-model-refresh"
+                          class="llm-pref-button"
+                          type="button"
+                        >
+                          Refresh
+                        </html:button>
+                      </html:div>
+                      <html:span
+                        id="__addonRef__-antigravity-model-status"
+                        class="llm-pref-hint"
+                        role="status"
+                        aria-live="polite"
+                      ></html:span>
+                      <html:span class="llm-pref-hint">
+                        Models are read from your installed Antigravity CLI.
+                        Default uses Antigravity's own choice.
+                      </html:span>
+                    </html:div>
+                  </html:div>
+                  <html:div class="llm-pref-field">
+                    <html:label for="__addonRef__-antigravity-thought-level">
+                      Thinking
+                    </html:label>
+                    <html:div class="llm-pref-control">
+                      <html:select
+                        id="__addonRef__-antigravity-thought-level"
+                        class="llm-pref-select"
+                      >
+                        <html:option value="">Default</html:option>
+                      </html:select>
+                    </html:div>
+                  </html:div>
+                </html:div>
+                <html:div class="llm-pref-section">
+                  <html:span class="llm-pref-section-title"
+                    >Permissions</html:span
+                  >
+                  <html:div class="llm-pref-field">
+                    <html:label for="__addonRef__-antigravity-permission-mode">
+                      Permission level
+                    </html:label>
+                    <html:div class="llm-pref-control">
+                      <html:select
+                        id="__addonRef__-antigravity-permission-mode"
+                        class="llm-pref-select"
+                      ></html:select>
+                      <html:span class="llm-pref-hint">
+                        The same setting as the permission chip in the chat.
+                        Zotero library reads always run without asking; the
+                        Zotero tools review their own writes.
+                      </html:span>
+                    </html:div>
+                  </html:div>
+                </html:div>
+                <html:div class="llm-pref-section">
+                  <html:span class="llm-pref-section-title"
+                    >Connection</html:span
+                  >
+                  <html:div class="llm-pref-field">
+                    <html:label>Antigravity CLI</html:label>
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line">
+                        <html:button
+                          id="__addonRef__-antigravity-test"
+                          class="llm-pref-button llm-pref-button--accent"
+                          type="button"
+                        >
+                          Test connection
+                        </html:button>
+                      </html:div>
+                      <html:span
+                        id="__addonRef__-antigravity-status"
+                        class="llm-pref-hint"
+                        style="overflow-wrap: anywhere; min-width: 0"
+                      ></html:span>
+                    </html:div>
+                  </html:div>
+                </html:div>
+
+                <html:details class="llm-pref-advanced">
+                  <html:summary>Advanced</html:summary>
+                  <html:div class="llm-pref-advanced-body">
+                    <html:div class="llm-pref-field">
+                      <html:label for="__addonRef__-antigravity-path">
+                        Antigravity CLI path
+                      </html:label>
+                      <html:div class="llm-pref-control">
+                        <html:input
+                          id="__addonRef__-antigravity-path"
+                          class="llm-pref-input"
+                          type="text"
+                          placeholder="Optional absolute path to agy executable"
+                        ></html:input>
+                        <html:span class="llm-pref-hint">
+                          Leave blank to search your PATH.
+                        </html:span>
+                      </html:div>
+                    </html:div>
+                  </html:div>
+                </html:details>
+              </html:div>
+            </html:div>
+          </html:div>
         </html:div>
 
         <html:div class="llm-pref-group">
@@ -2398,16 +2651,14 @@
             </html:div>
           </html:div>
 
-          <!-- ── Zotero MCP: both clients in one panel ── -->
+          <!-- ── Zotero MCP: built-in runtimes and other AI apps ── -->
           <html:div id="__addonRef__-shared-runtime-tools" class="llm-pref-row">
             <html:div class="llm-pref-row-body" style="border-top: none">
               <html:span class="llm-pref-section-title">Zotero MCP</html:span>
               <html:span class="llm-pref-hint">
-                A curated local MCP server that exposes Zotero library and PDF
-                reading plus write operations. The calling client controls
-                approval with its own permission settings. Zotero validates
-                operations, records recovery data, and verifies changes without
-                duplicate permission prompts.
+                A local MCP server that lets AI agents read your library and,
+                where you allow it, change it. Zotero checks every change, keeps
+                recovery data, and verifies the result.
               </html:span>
 
               <html:div class="llm-pref-section">
@@ -2420,8 +2671,8 @@
                     type="checkbox"
                   ></html:input>
                   <html:span>
-                    Enable Zotero MCP tools for native Codex and Claude Code
-                    turns
+                    Enable Zotero MCP tools for native Codex, Claude Code, and
+                    Antigravity turns
                   </html:span>
                 </html:label>
                 <html:div class="llm-pref-line">
@@ -2441,17 +2692,160 @@
                 <html:span class="llm-pref-hint">
                   For Codex, Zotero writes a local bearer-token protected MCP
                   entry into Codex config and asks app-server to reload MCP
-                  servers. Claude Code receives a scoped MCP server directly for
-                  each turn. User-level Codex skills, plugins, and other MCP
-                  setup remain owned by Codex.
+                  servers. Claude Code and Antigravity receive a scoped MCP
+                  server directly for each turn. User-level Codex skills,
+                  plugins, and other MCP setup remain owned by Codex.
                 </html:span>
               </html:div>
+
+              <html:details class="llm-pref-section llm-pref-fold">
+                <html:summary
+                  ><html:span class="llm-pref-fold-chevron">›</html:span
+                  ><html:span>Other AI apps</html:span></html:summary
+                >
+                <html:div class="llm-pref-fold-body">
+                  <html:span class="llm-pref-hint">
+                    Connect an app such as Cursor, Claude Code in a terminal, or
+                    AnythingLLM. Paste the copied settings into the app's MCP
+                    configuration. Anyone with this token can use the tools
+                    allowed below.
+                  </html:span>
+                  <html:div class="llm-pref-field">
+                    <html:label for="__addonRef__-mcp-client-preset"
+                      >Settings format</html:label
+                    >
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line">
+                        <html:select
+                          id="__addonRef__-mcp-client-preset"
+                          class="llm-pref-select"
+                        >
+                          <html:option value="http"
+                            >JSON (mcpServers)</html:option
+                          >
+                          <html:option value="dsh">dsh (YAML)</html:option>
+                        </html:select>
+                        <html:button
+                          id="__addonRef__-mcp-copy-config"
+                          class="llm-pref-button llm-pref-button--accent"
+                          type="button"
+                        >
+                          Copy settings
+                        </html:button>
+                      </html:div>
+                      <html:pre
+                        id="__addonRef__-mcp-config-preview"
+                        class="llm-pref-config"
+                      ></html:pre>
+                    </html:div>
+                  </html:div>
+                  <html:div class="llm-pref-field">
+                    <html:label>Access token</html:label>
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line">
+                        <html:button
+                          id="__addonRef__-mcp-regenerate-token"
+                          class="llm-pref-button"
+                          type="button"
+                        >
+                          Regenerate token…
+                        </html:button>
+                        <html:span
+                          id="__addonRef__-mcp-regenerate-confirm"
+                          class="llm-pref-line"
+                          hidden="hidden"
+                        >
+                          <html:span class="llm-pref-hint"
+                            >Disconnect every app using the current
+                            token?</html:span
+                          >
+                          <html:button
+                            id="__addonRef__-mcp-regenerate-yes"
+                            class="llm-pref-button"
+                            type="button"
+                          >
+                            Regenerate
+                          </html:button>
+                          <html:button
+                            id="__addonRef__-mcp-regenerate-no"
+                            class="llm-pref-button"
+                            type="button"
+                          >
+                            Cancel
+                          </html:button>
+                        </html:span>
+                      </html:div>
+                      <html:span class="llm-pref-hint">
+                        A new token disconnects every outside app that uses the
+                        old one. Built-in runtimes pick up the new token on
+                        their next turn.
+                      </html:span>
+                    </html:div>
+                  </html:div>
+                  <html:span class="llm-pref-section-title"
+                    >What other apps can do</html:span
+                  >
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Search and read your library</html:span>
+                    <html:span class="llm-pref-hint">
+                      Search items, read PDFs and attachments, format citations.
+                    </html:span>
+                    <html:input
+                      class="llm-pref-switch"
+                      type="checkbox"
+                      checked="checked"
+                      disabled="disabled"
+                    ></html:input>
+                  </html:label>
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Search outside literature</html:span>
+                    <html:span class="llm-pref-hint">
+                      Look up papers that are not in your library.
+                    </html:span>
+                    <html:input
+                      id="__addonRef__-mcp-group-literature"
+                      class="llm-pref-switch"
+                      type="checkbox"
+                    ></html:input>
+                  </html:label>
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Change your library and files</html:span>
+                    <html:span class="llm-pref-hint">
+                      Edit items, write notes, import, tag, move, delete, run
+                      commands and scripts. The app's own approval prompts are
+                      the only check before a change.
+                    </html:span>
+                    <html:input
+                      id="__addonRef__-mcp-group-write"
+                      class="llm-pref-switch"
+                      type="checkbox"
+                    ></html:input>
+                  </html:label>
+                  <html:label class="llm-pref-toggle">
+                    <html:span>Agent extras</html:span>
+                    <html:span class="llm-pref-hint">
+                      Planning, skills, paper digests and opening reader tabs.
+                      Most apps don't need these.
+                    </html:span>
+                    <html:input
+                      id="__addonRef__-mcp-group-agent"
+                      class="llm-pref-switch"
+                      type="checkbox"
+                    ></html:input>
+                  </html:label>
+                  <html:span
+                    id="__addonRef__-mcp-status"
+                    class="llm-pref-hint"
+                    aria-live="polite"
+                  ></html:span>
+                </html:div>
+              </html:details>
             </html:div>
           </html:div>
         </html:div>
       </html:div>
 
-      <!-- ═══ Tab 4: MinerU ═══ -->
+      <!-- ═══ Tab 4: PDF Parsing (MinerU) ═══ -->
       <html:div
         id="__addonRef__-pref-panel-mineru"
         class="llm-pref-fields"
@@ -2500,108 +2894,58 @@
           </html:label>
 
           <html:div
+            id="__addonRef__-mineru-sync-pointer"
             style="
-              display: flex;
-              flex-direction: column;
-              gap: 8px;
-              padding: 10px 12px;
+              display: grid;
+              grid-template-columns: minmax(0, 1fr) auto;
+              gap: 2px 12px;
+              align-items: center;
+              padding: 8px 12px;
               border: 1px solid
                 var(--stroke-secondary, rgba(128, 128, 128, 0.25));
               border-radius: 6px;
             "
           >
-            <html:label
+            <html:span
               style="
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
                 font-weight: 600;
                 font-size: 12px;
                 color: var(--fill-primary, inherit);
               "
+              >Sync</html:span
             >
-              <html:input
-                id="__addonRef__-mineru-sync-enabled"
-                type="checkbox"
-              ></html:input>
-              Sync MinerU cache with Zotero file sync
-            </html:label>
+            <html:a
+              id="__addonRef__-mineru-sync-open"
+              style="
+                grid-row: 1 / span 2;
+                grid-column: 2;
+                font-size: 11px;
+                color: var(--color-accent, #2563eb);
+                cursor: pointer;
+              "
+              >Open sync settings</html:a
+            >
             <html:span
               style="
+                display: flex;
+                align-items: center;
+                gap: 6px;
                 font-size: 10.5px;
                 color: var(--fill-secondary, #888);
-                line-height: 1.45;
-                margin-left: 26px;
               "
             >
-              Creates companion ZIP attachments for MinerU full.md,
-              manifest.json, content_list.json, and PDF figure crops. Requires
-              Zotero file sync or WebDAV.
-            </html:span>
-            <html:div
-              style="
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-                margin-left: 26px;
-              "
-            >
-              <html:div
-                style="
-                  display: flex;
-                  align-items: center;
-                  gap: 8px;
-                  flex-wrap: wrap;
-                "
-              >
-                <html:button
-                  id="__addonRef__-mineru-sync-prepare"
-                  type="button"
-                  style="
-                    padding: 4px 10px;
-                    font-size: 12px;
-                    font-weight: 500;
-                    white-space: nowrap;
-                    background: transparent;
-                    color: var(--fill-primary, inherit);
-                    border: 1px solid
-                      var(--stroke-secondary, rgba(128, 128, 128, 0.45));
-                    border-radius: 5px;
-                    cursor: pointer;
-                  "
-                >
-                  Sync existing MinerU caches now
-                </html:button>
-                <html:button
-                  id="__addonRef__-mineru-sync-clean"
-                  type="button"
-                  style="
-                    padding: 4px 10px;
-                    font-size: 12px;
-                    font-weight: 500;
-                    white-space: normal;
-                    max-width: 280px;
-                    text-align: center;
-                    background: transparent;
-                    color: #dc2626;
-                    border: 1px solid #dc2626;
-                    border-radius: 5px;
-                    cursor: pointer;
-                  "
-                >
-                  Delete synced MinerU packages
-                </html:button>
-              </html:div>
               <html:span
-                id="__addonRef__-mineru-sync-status"
+                id="__addonRef__-mineru-sync-dot"
                 style="
-                  font-size: 11.5px;
-                  display: none;
-                  color: var(--fill-secondary, #888);
-                  line-height: 1.35;
+                  flex: none;
+                  width: 6px;
+                  height: 6px;
+                  border-radius: 50%;
+                  background: var(--fill-secondary, #9aa1a9);
                 "
               ></html:span>
-            </html:div>
+              <html:span id="__addonRef__-mineru-sync-summary"></html:span>
+            </html:span>
           </html:div>
 
           <html:div
@@ -2933,24 +3277,30 @@
                       margin-bottom: 2px;
                     "
                   >
-                    Idle shutdown timeout (minutes)
+                    Idle shutdown timeout
                   </html:label>
-                  <html:input
-                    id="__addonRef__-mineru-local-server-idle-minutes"
-                    type="number"
-                    min="1"
-                    step="1"
-                    value="10"
-                    placeholder="10"
+                  <html:span
+                    class="llm-num-field"
                     style="
+                      display: flex;
                       width: 100%;
-                      padding: 6px 10px;
+                      height: 30px;
+                      padding: 0 10px;
                       font-size: 13px;
-                      border-radius: 6px;
-                      box-sizing: border-box;
                     "
                   >
-                  </html:input>
+                    <html:input
+                      id="__addonRef__-mineru-local-server-idle-minutes"
+                      class="llm-num-input"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value="10"
+                      placeholder="10"
+                      style="flex: 1"
+                    ></html:input>
+                    <html:span class="llm-num-unit">min</html:span>
+                  </html:span>
                   <html:span
                     style="
                       font-size: 10.5px;
@@ -3611,21 +3961,16 @@
         </html:div>
       </html:div>
 
-      <!-- ═══ Tab 5: Usage ═══ -->
+      <!-- ═══ Tab 5: Sync ═══ -->
       <html:div
-        id="__addonRef__-pref-panel-usage"
-        class="llm-pref-fields llm-pref-panel"
-        data-pref-panel="usage"
-        style="display: none; flex-direction: column; gap: 18px"
+        id="__addonRef__-pref-panel-sync"
+        class="llm-pref-panel"
+        data-pref-panel="sync"
+        style="display: none; flex-direction: column"
       >
         <html:div
-          id="__addonRef__-usage-root"
-          style="
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            padding: 10px 12px;
-          "
+          id="__addonRef__-sync-root"
+          style="display: flex; flex-direction: column; gap: 14px"
         ></html:div>
       </html:div>
     </html:div>

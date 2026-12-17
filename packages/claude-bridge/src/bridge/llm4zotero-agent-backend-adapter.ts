@@ -7,6 +7,8 @@ import type {
   Llm4ZoteroRunTurnParams,
   Llm4ZoteroRuntimeRetentionRequest,
   Llm4ZoteroSessionInvalidationRequest,
+  Llm4ZoteroSetPermissionModeRequest,
+  Llm4ZoteroSteerTurnRequest,
 } from "./llm4zotero-contract.js";
 import { mapToLlm4ZoteroEvent } from "../event-mapper/map-to-llm4zotero-event.js";
 import { findToolByName, getToolCatalog } from "./tool-catalog.js";
@@ -15,6 +17,8 @@ import type {
   RuntimeAccountQuota,
   RuntimeModelCatalog,
   RuntimePermissionModeCatalog,
+  RuntimePermissionModeResult,
+  RuntimeSteerResult,
 } from "../runtime.js";
 
 const CATASTROPHIC_ARG_PATTERNS: RegExp[] = [
@@ -487,6 +491,34 @@ export class Llm4ZoteroAgentBackendAdapter {
       scopedConversationKey,
       invalidated: true,
     };
+  }
+
+  /** The running turn of the conversation, in the scope it runs in. */
+  async steerTurn(
+    params: Llm4ZoteroSteerTurnRequest,
+  ): Promise<RuntimeSteerResult> {
+    const scopedConversationKey = buildScopedConversationKey(
+      String(params.conversationKey),
+      toScopeInfo(params),
+    );
+    return this.adapter.steerTurn({
+      conversationKey: scopedConversationKey,
+      text: params.text,
+    });
+  }
+
+  /** The permission mode of the conversation's running turn, in its scope. */
+  async setPermissionMode(
+    params: Llm4ZoteroSetPermissionModeRequest,
+  ): Promise<RuntimePermissionModeResult> {
+    const scopedConversationKey = buildScopedConversationKey(
+      String(params.conversationKey),
+      toScopeInfo(params),
+    );
+    return this.adapter.setPermissionMode({
+      conversationKey: scopedConversationKey,
+      permissionMode: params.permissionMode,
+    });
   }
 
   async invalidateAllHotRuntimes(): Promise<{ invalidated: boolean }> {

@@ -1,4 +1,5 @@
 import type { ContextCachePlan } from "../contextCache/manager";
+import type { FigureCropRegion } from "../shared/answerFigureRecipes";
 import type { ZoteroTurnMetadataContext } from "../services/zoteroMetadata/types";
 import type {
   ChatMessage,
@@ -73,7 +74,6 @@ export type {
   AgentPostImageState,
   AgentActionOperation,
   AgentActionParameters,
-  AgentActionProofDomain,
   AgentActionProposal,
   AgentActionReceipt,
   AgentToolActionDescriptor,
@@ -81,12 +81,7 @@ export type {
 
 export type {
   ExecutionCheckpoint,
-  ExecutionCheckpointDelta,
   ExecutionCheckpointTask,
-  ExecutionTaskStatus,
-  MaterialOutcomeEntry,
-  MaterialOutcomeLedger,
-  MaterialOutcomeStatus,
 } from "./execution/types";
 
 export type AgentRequest = {
@@ -473,6 +468,24 @@ export type ToolSpec = ToolSpecBase &
     | { interaction?: never; requiresConfirmation?: never }
   );
 
+/**
+ * What a tool doing counted work inside one call (a host digest of many
+ * papers) has done so far: sent once when the work starts, then once as each
+ * unit finishes, so the trace can say "12 of 30 papers" while the call runs.
+ *
+ * `work` names the kind of work; the trace owns the words for it.
+ */
+export type AgentToolProgress = {
+  work: "summarize_papers";
+  /** Units finished, failures included. */
+  completed: number;
+  total: number;
+  /** Of `completed`, the units that failed. */
+  failed: number;
+  /** The unit that finished last; absent before the first one. */
+  latest?: { title?: string; ok: boolean };
+};
+
 export type AgentEvent =
   | {
       type: "execution_checkpoint";
@@ -596,6 +609,19 @@ export type AgentEvent =
        */
       quoteCitations?: QuoteCitation[];
     }
+  | ({
+      /**
+       * How far one running tool call has got through its counted work,
+       * reported by the tool as each unit finishes (`AgentToolProgress`).
+       *
+       * `callId` names the call's own trace row: the model's call id in the
+       * plugin Agent, the Zotero MCP activity's item id for a connected
+       * runtime. The trace reads the latest one per call into that row and
+       * draws no row of its own for it.
+       */
+      type: "tool_progress";
+      callId: string;
+    } & AgentToolProgress)
   | {
       type: "usage";
       inputTokens: number;
@@ -610,6 +636,15 @@ export type AgentEvent =
       model?: string;
     }
   | { type: "context_compacted"; automatic?: boolean }
+  | {
+      /**
+       * A message the user sent while this turn was running, delivered into
+       * the turn rather than queued behind it. Emitted once, by the runtime
+       * that delivered it, at the moment it reached the model.
+       */
+      type: "user_steering";
+      text: string;
+    }
   | { type: "fallback"; reason: string }
   | {
       /**
@@ -835,6 +870,12 @@ export type AgentSystemMessage = {
   role: "system";
   content: string | AgentModelContentPart[];
   cachePolicy?: "stable-prefix";
+  /**
+   * Source material (preloaded paper text, a side chat's background), not
+   * instructions. A transport whose instruction field is size-limited sends
+   * it as input instead.
+   */
+  sourceData?: true;
 };
 
 export type AgentUserMessage = {
@@ -849,6 +890,12 @@ export type AgentUserMessage = {
     category?: AgentWorkCategory;
     workingDirectory?: string;
   };
+  /**
+   * Marks the model-written summary of the older turns, stored in the
+   * transcript right after the last message it covers
+   * (context/conversationCompaction.ts). Prompts start from the newest one.
+   */
+  compaction?: { createdAt: number; model?: string };
   /**
    * Host state the model should see this turn and never again.
    *
@@ -906,6 +953,7 @@ export type ExhaustiveReadBackend =
   | "request_provider"
   | "codex_responses"
   | "claude_bridge"
+  | "antigravity_session"
   | "unavailable";
 
 /**
@@ -1014,7 +1062,20 @@ export type AgentRuntimeRequestInput = AgentRequest & {
   history?: ChatMessage[];
   authMode?: ModelProviderAuthMode;
   claudeEffortLevel?: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Claude Code turns: run in fast mode (the Agent SDK's `fastMode`). */
+  claudeFastMode?: boolean;
+  /**
+   * Codex Direct turns: the speed choice (codexAuth/reasoningPrefs); the
+   * request names the tier it resolves to for the model.
+   */
+  codexServiceTier?: string;
+  /** The user's instructions: the memory file AGENTS.md. */
   systemPrompt?: string;
+  /**
+   * The user's and library memory (user.md, library.md) with the rules for
+   * editing the memory files; fixed for the whole conversation.
+   */
+  userMemory?: string;
   /** Optional user-defined instructions injected between persona and tool guidance */
   customInstructions?: string;
   modelProviderLabel?: string;
@@ -1033,6 +1094,11 @@ export type AgentRuntimeRequestInput = AgentRequest & {
    * model reads. Host-set; never decoded from tool arguments.
    */
   readerSelection?: import("../shared/readerSelection").ReaderSelection;
+  /**
+   * How hard the reader thinks, picked next to the reader model; absent
+   * reads as Low. Host-set; never decoded from tool arguments.
+   */
+  readerLevel?: import("../shared/readerSelection").ReaderLevel;
 };
 
 export type LegacyPaperContextField =
@@ -1169,10 +1235,19 @@ export type AgentToolArtifact =
       mimeType: string;
       storedPath: string;
       contentHash?: string;
+      /**
+       * The host-minted id of an extracted paper figure crop. An answer
+       * places the crop with `[[figure:ID]]`; only figure extraction sets it.
+       */
+      figureId?: string;
       title?: string;
       pageIndex?: number;
       pageLabel?: string;
       paperContext?: PaperContextRef;
+      /** A figure crop's region of its PDF page (see ExtractedPdfFigure). */
+      crop?: FigureCropRegion;
+      /** A figure crop's source PDF, by content ("sha256:…"). */
+      sourceHash?: string;
     }
   | {
       kind: "file_ref";
@@ -1489,6 +1564,12 @@ export type AgentToolContext = {
   publishPaperLedgerDelta?: (
     delta: import("./context/taskPaperLedger").TaskPaperLedgerDelta,
   ) => Promise<void>;
+  /**
+   * Report how far this call's counted work has got, to the call's trace row:
+   * a `tool_progress` event in the plugin Agent, a `progress` MCP activity
+   * for a connected runtime. Set per call by the host.
+   */
+  reportProgress?: (progress: AgentToolProgress) => Promise<void>;
   /**
    * Store records in the conversation's tool-result handle store, through
    * the turn's writer, and offer context_read for them.
@@ -1855,12 +1936,13 @@ export type AgentToolDefinition<TInput = unknown, TResult = unknown> = {
   ) => Promise<AgentModelMessage | null>;
   /**
    * The view of a successful result the model reads. The UI, the paper
-   * ledger and citations keep the whole result. The host stores the view's
-   * `stored` result, with every evidence ref, under a trh_ handle that
-   * context_read pages, and sends `content` with the handle and the evidence
-   * refs of the rows it keeps; `omitted.documentEvidenceRefs` counts the
-   * rest. With no handle to hold the rest, the whole result is sent. Null
-   * sends the whole result.
+   * ledger and citations keep the whole result. The plugin Agent stores the
+   * view's `stored` result, with every evidence ref, under a trh_ handle
+   * that context_read pages, and sends `content` with the handle and the
+   * evidence refs of the rows it keeps; `omitted.documentEvidenceRefs`
+   * counts the rest. With no handle to hold the rest, the whole result is
+   * sent: the MCP server, whose clients cannot page a handle, sends the
+   * whole result. Null sends the whole result.
    */
   buildModelView?: (
     input: TInput,
@@ -1873,7 +1955,8 @@ export type AgentToolDefinition<TInput = unknown, TResult = unknown> = {
    * already shows beside each quote). Unlike `buildModelView` it stores
    * nothing: the trace event, the run's citation collector and the panel
    * read the whole result, and the plugin Agent and the MCP server both
-   * send the model this one. A tool with `buildModelView` does not use it.
+   * send the model this one. A result the plugin Agent sizes with
+   * `buildModelView` does not use it.
    */
   modelContent?: (result: TResult, input: TInput) => unknown;
   /**

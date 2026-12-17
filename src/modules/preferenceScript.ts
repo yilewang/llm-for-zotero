@@ -1,4 +1,6 @@
 import { bindMineruLocalPreferences } from "./mineruLocalPreferences";
+import { registerMemoryPreferencePanel } from "./preferences/memoryPanel";
+import { registerKeyboardShortcutsPreferencePanel } from "./preferences/keyboardShortcutsPanel";
 import { appLogger } from "../core/logging";
 import { createProviderRequestScope } from "../utils/providerTransport";
 import {
@@ -6,16 +8,27 @@ import {
   SIDEBAR_LAYOUT_PREF,
 } from "./contextPanel/sidebarLayout";
 import { config } from "../../package.json";
-import { consumeRequestedPreferencesTab } from "../utils/preferencesStartTab";
+import {
+  NOTE_INCLUDE_USER_PROMPT_PREF,
+  includeUserPromptInSavedNotes,
+} from "./contextPanel/notes";
+import {
+  consumeRequestedPreferencesTarget,
+  revealPreferencesSection,
+} from "../utils/preferencesStartTab";
 import { t } from "../utils/i18n";
 import { WEBCHAT_TARGETS } from "../webchat/types";
-import {
-  DEFAULT_SYSTEM_PROMPT,
-  DEFAULT_TEMPERATURE,
-} from "../utils/llmDefaults";
+import { DEFAULT_TEMPERATURE } from "../utils/llmDefaults";
 import { HTML_NS, createElement, el, iconBtn } from "../utils/domHelpers";
 import { registerAddonDialog } from "../utils/dialogRegistry";
-import { getTornChatWindows } from "./contextPanel/tornChatWindows";
+import {
+  getMessageTypography,
+  MESSAGE_SPACING_RANGES,
+  type MessageSpacingKey,
+  onPanelTypographyChange,
+  setMessageTypography,
+  setPanelFontScale,
+} from "./contextPanel/panelTypography";
 import {
   normalizeMaxTokens,
   normalizeOptionalInputTokenCap,
@@ -48,20 +61,15 @@ import {
   type WebChatProviderGroup,
 } from "../utils/modelProviders";
 import {
-  CUSTOMIZED_MODEL_OPTION_VALUE,
-  buildProviderModelSelectRows,
   canFetchProviderModels,
+  filterModelSuggestions,
   formatModelDiscoveryStatusHint,
+  highlightRanges,
   providerGroupRequiresApiKey,
-  createSelectRebuildGate,
-  resolveModelEntryMode,
   resolveProviderModelFetchStatus,
-  runAfterSelectChangeDispatch,
+  sortModelOptions,
 } from "../utils/providerModelPicker";
-import {
-  attachCodexDirectCatalogInteractions,
-  canOfferCodexDirectAuthMode,
-} from "../utils/codexDirectProviderCard";
+import { canOfferCodexDirectAuthMode } from "../utils/codexDirectProviderCard";
 import {
   PROVIDER_MODEL_INPUT_CLASS,
   PROVIDER_MODEL_SELECT_CLASS,
@@ -80,6 +88,7 @@ import {
   isModelCatalogExpired,
   refreshModelCatalog,
   subscribeModelCapabilities,
+  type DiscoveredModel,
   type ModelProfileOverride,
 } from "../modelCapabilities";
 import { createModelProfileEditor } from "./modelProfileEditor";
@@ -119,11 +128,7 @@ import {
   pollCopilotDeviceAuth,
   resolveCopilotAccessToken,
   fetchCopilotModelList,
-  callEmbeddings,
-  getAutoEmbeddingProviderSummary,
-  resolveSemanticSearchState,
 } from "../utils/llmClient";
-import { resetEmbeddingFailedFlags } from "../services/paperContent/pdfContext";
 import { clearRetrievalCandidateCache } from "./contextPanel/multiContextPlanner";
 import {
   DEFAULT_COPILOT_API_BASE,
@@ -134,40 +139,9 @@ import {
   type CodexDirectProviderCardController,
 } from "./preferences/providerCards/codexDirectProviderCardController";
 import { createProviderCardModeSpec } from "./preferences/providerCards/providerCardFactory";
-import {
-  FONT_SCALE_DEFAULT_PERCENT,
-  FONT_SCALE_MAX_PERCENT,
-  FONT_SCALE_MIN_PERCENT,
-  MESSAGE_LINE_SPACING_DEFAULT_PERCENT,
-  MESSAGE_LINE_SPACING_MAX_PERCENT,
-  MESSAGE_LINE_SPACING_MIN_PERCENT,
-  MESSAGE_PARAGRAPH_SPACING_DEFAULT_PX,
-  MESSAGE_PARAGRAPH_SPACING_MAX_PX,
-  MESSAGE_PARAGRAPH_SPACING_MIN_PX,
-  MESSAGE_WORD_SPACING_DEFAULT_PX,
-  MESSAGE_WORD_SPACING_MAX_PX,
-  MESSAGE_WORD_SPACING_MIN_PX,
-} from "./contextPanel/constants";
-import {
-  applyPanelFontScale,
-  getFontScalePref,
-  getMessageFontFamilyPref,
-  getMessageLineSpacingPref,
-  getMessageParagraphSpacingPref,
-  getMessageWordSpacingPref,
-  setFontScalePref,
-  setMessageFontFamilyPref,
-  setMessageLineSpacingPref,
-  setMessageParagraphSpacingPref,
-  setMessageWordSpacingPref,
-} from "./contextPanel/prefHelpers";
-import {
-  setPanelFontScalePercent,
-  setMessageFontFamily,
-  setMessageLineSpacingPercent,
-  setMessageParagraphSpacingPx,
-  setMessageWordSpacingPx,
-} from "./contextPanel/state";
+import { FONT_SCALE_DEFAULT_PERCENT } from "./contextPanel/constants";
+import { getFontScalePref } from "./contextPanel/prefHelpers";
+import { panelFontScalePercent } from "./contextPanel/state";
 import { getAgentTraceExportPath } from "../agent/store/traceStore";
 import { joinLocalPath } from "../utils/localPath";
 import {
@@ -196,8 +170,6 @@ import {
   setMineruMode,
   isGlobalAutoParseEnabled,
   setGlobalAutoParseEnabled,
-  isMineruSyncEnabled,
-  setMineruSyncEnabled,
   getMineruMaxAutoPages,
   normalizeMineruMaxAutoPages,
   setMineruMaxAutoPages,
@@ -231,9 +203,10 @@ import {
   registerMineruManagerScript,
 } from "./mineruManagerScript";
 import {
-  cleanSyncedMineruPackages,
-  repairMineruSyncPackages,
-} from "../services/mineru/sync";
+  registerMineruSyncPointer,
+  registerSyncPreferencePanel,
+} from "./preferences/syncPanel";
+import { recordProviderRemovedByUser } from "../services/sync/sections/settingsSection";
 import { getRuntimePlatformInfo } from "../utils/runtimePlatform";
 import {
   describeLegacyClaudeBridgeRemoval,
@@ -243,6 +216,7 @@ import {
   restartClaudeBridge,
   type ClaudeBridgeStatus,
 } from "../claudeCode/bridgeProcess";
+import { getConversationSystemPref } from "../shared/conversationSystemPrefs";
 import {
   getClaudeAutoCompactThresholdPercent,
   getClaudeBridgeExtraArgsPref,
@@ -263,7 +237,6 @@ import {
   getClaudeSettingSourcesByPref,
   isClaudeAutoCompactEnabled,
   isClaudeBlockStreamingEnabled,
-  getConversationSystemPref,
   getLastUsedClaudeGlobalConversationKey,
   getLastUsedClaudePaperConversationKey,
   isClaudeCodeModeEnabled,
@@ -294,6 +267,7 @@ import {
   setCodexHomePref,
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
+  resolveCodexRuntimeModel,
   isCodexAppServerModeEnabled,
   isNativeZoteroMcpToolsEnabled,
   setCodexBinaryPathPref,
@@ -333,12 +307,24 @@ import {
 } from "../claudeCode/projectSkills";
 import { applyClaudeCodeModePreferenceChange } from "../claudeCode/bootstrapGate";
 import {
+  getOrCreateZoteroMcpBearerToken,
+  getZoteroMcpServerUrl,
+  resetZoteroMcpBearerToken,
+} from "../agent/mcp/server";
+import {
   getTavilyApiKey,
   setTavilyApiKey,
+  getOpenAlexApiKey,
+  setOpenAlexApiKey,
   isWebAccessConfigured,
 } from "../webAccess/prefs";
 import { registerWebAccessPreferences } from "./preferences/webAccessPanel";
+import {
+  registerAntigravityPreferences,
+  type AntigravityPreferences,
+} from "./preferences/antigravityPanel";
 import { registerSavedFilesPreferences } from "./preferences/savedFilesPanel";
+import { registerRuntimeRows } from "./preferences/runtimeRows";
 import { getAgentFilesRoot } from "../utils/agentFilesDirectory";
 import { TavilyClient } from "../webAccess/tavilyClient";
 import {
@@ -353,24 +339,11 @@ import {
   INDEX_BUDGET_MB_DEFAULT,
   INDEX_BUDGET_MB_MIN,
 } from "../services/libraryTextIndex/constants";
-import { EMBEDDING_BATCH_TIMEOUT_MS } from "../services/retrieval/constants";
 import {
   getDefaultClaudeManagedInstructionBlock,
   readClaudeProjectManagedInstructionBlock,
   updateClaudeProjectManagedInstructionBlock,
 } from "../claudeCode/bootstrap";
-
-type PrefKey = "systemPrompt";
-
-const pref = (key: PrefKey) => `${config.prefsPrefix}.${key}`;
-
-const getPref = (key: PrefKey): string => {
-  const value = Zotero.Prefs.get(pref(key), true);
-  return typeof value === "string" ? value : "";
-};
-
-const setPref = (key: PrefKey, value: string) =>
-  Zotero.Prefs.set(pref(key), value, true);
 
 const CUSTOMIZED_API_HELPER_TEXT =
   "Choose a preset above, or switch to Customized to enter a full base URL or endpoint manually.";
@@ -378,8 +351,6 @@ const LEGACY_CODEX_AUTH_HELPER_TEXT =
   "Uses credentials from `codex login` to call the Codex backend directly through the llm-for-zotero harness. This convenient legacy mode does not provide App Server sessions, MCP or runtime management, sandbox controls, approvals, or permission settings. Use Codex App Server for the full Codex runtime experience.";
 const CODEX_APP_SERVER_HELPER_TEXT =
   "Recommended official Codex integration. Runs the local `codex app-server` CLI as the native Codex runtime. Run `codex login` first.";
-const CODEX_APP_SERVER_PROTOCOL_HELPER_TEXT =
-  "Uses Codex responses with the local codex app-server transport.";
 const CODEX_APP_SERVER_PATH_HELPER_TEXT_WINDOWS =
   "Optional. Leave blank to auto-detect native Windows Codex. WSL Codex is not supported because Zotero MCP uses Windows-local loopback. Or enter a native path such as C:\\nvm4w\\nodejs\\codex.cmd or C:\\Users\\<user>\\AppData\\Roaming\\npm\\codex.cmd.";
 const CODEX_APP_SERVER_PATH_HELPER_TEXT_MACOS =
@@ -393,8 +364,6 @@ function getCodexAppServerPathHelperText(): string {
   if (platform === "macos") return CODEX_APP_SERVER_PATH_HELPER_TEXT_MACOS;
   return CODEX_APP_SERVER_PATH_HELPER_TEXT_LINUX;
 }
-const LEGACY_CODEX_AUTH_PROTOCOL_HELPER_TEXT =
-  "Uses Codex responses with the legacy direct backend transport.";
 const COPILOT_API_HELPER_TEXT =
   "GitHub Copilot uses device-based login. Click Login to authenticate via GitHub.";
 const MAX_PROVIDER_COUNT = 10;
@@ -574,18 +543,22 @@ function registerLiveProfileEditor(entry: LiveProfileEditor) {
   });
 }
 
-// ── Provider model select (fetch & choose) ─────────────────────────
+// ── Provider model field (fetch & search) ──────────────────────────
 
 /**
- * Replace a provider-card model input with a native dropdown listing the
- * provider's live model catalog plus a trailing "Customized…" option.
- * Choosing "Customized…" reveals the classic text input for manual entry;
- * choosing a model from the list hides it again. The text input element is
- * the caller's — its existing listeners keep persisting typed values.
+ * Turn a provider-card model input into a searchable field: the input stays
+ * the one place the model name is shown and typed, and a list under the row
+ * offers the provider's live catalog filtered by what is typed. The text
+ * input element is the caller's; while no catalog exists its own `input`
+ * listener keeps saving every keystroke. Once a catalog exists, typed text is
+ * a draft (`isDraftMode()`): it only filters the list and is saved on a pick,
+ * Enter, or leaving the field.
  *
- * Returns the row container and the status line to place under the row.
+ * Returns the field container, the list (the caller puts it under the
+ * controls row, in normal flow, because the card clips overflow), and the
+ * status line to place under the row.
  */
-export function attachProviderModelSelect(args: {
+export function attachProviderModelCombobox(args: {
   doc: Document;
   input: HTMLInputElement;
   group: Exclude<ModelProviderGroup, WebChatProviderGroup>;
@@ -594,21 +567,40 @@ export function attachProviderModelSelect(args: {
   onCatalogRefreshed?: () => void;
 }): {
   container: HTMLElement;
-  refreshBtn?: HTMLButtonElement;
+  listEl: HTMLElement;
+  refreshBtn: HTMLButtonElement;
   statusEl: HTMLElement;
   refresh: (options?: { force?: boolean }) => void;
   sync: () => void;
+  isDraftMode: () => boolean;
+  commitPendingDraft: () => void;
 } {
   const { doc, input, group, modelEntry } = args;
 
   const container = createElement(doc, "div", PROVIDER_MODEL_SLOT_CLASS);
-  const select = createElement(doc, "select", PROVIDER_MODEL_SELECT_CLASS);
-  container.append(select, input);
+  const chevron = createElement(doc, "button", "llm-pref-model-chevron", {
+    type: "button",
+    tabIndex: -1,
+  });
+  chevron.title = t("Show models");
+  chevron.setAttribute("aria-label", t("Show models"));
+  container.append(input, chevron);
+
+  const idBase = `llm-model-list-${group.id}-${modelEntry.id}`.replace(
+    /[^A-Za-z0-9_-]/g,
+    "_",
+  );
+  const listEl = createElement(doc, "div", "llm-pref-model-list");
+  const optionsEl = createElement(doc, "div", "llm-pref-model-options");
+  optionsEl.id = `${idBase}-options`;
+  optionsEl.setAttribute("role", "listbox");
+  const footerEl = createElement(doc, "div", "llm-pref-model-list-footer");
+  listEl.append(optionsEl, footerEl);
+  listEl.style.display = "none";
 
   const statusEl = createElement(doc, "span", "llm-pref-hint");
   statusEl.style.display = "none";
 
-  let userCustomized = false;
   let loading = false;
   let fetchToken = 0;
 
@@ -619,16 +611,15 @@ export function attachProviderModelSelect(args: {
     });
 
   const usesOnDemandDiscovery = isOnDemandDiscovery();
-  const refreshBtn = usesOnDemandDiscovery
-    ? (doc.createElementNS(HTML_NS, "button") as HTMLButtonElement)
-    : undefined;
-  if (refreshBtn) {
-    refreshBtn.className =
-      "llm-pref-button llm-pref-btn llm-pref-btn--ghost llm-pref-model-refresh";
-    refreshBtn.type = "button";
-    refreshBtn.textContent = t("Refresh");
-    refreshBtn.title = t("Refresh models");
-  }
+  const refreshBtn = doc.createElementNS(
+    HTML_NS,
+    "button",
+  ) as HTMLButtonElement;
+  refreshBtn.className =
+    "llm-pref-button llm-pref-btn llm-pref-btn--ghost llm-pref-model-refresh";
+  refreshBtn.type = "button";
+  refreshBtn.textContent = t("Refresh");
+  refreshBtn.title = t("Refresh models");
 
   const readSnapshot = () =>
     getModelCatalogStatus(buildProviderCatalogIdentity(group));
@@ -648,126 +639,344 @@ export function attachProviderModelSelect(args: {
       requiresApiKey: requiresApiKey(),
     });
 
-  // The manual text input takes over while the catalog is unavailable, while
-  // "Customized…" is explicitly active, and while the input has focus; the
-  // dropdown returns once a catalog exists and the input is idle.
-  // For on-demand discovery providers before the first fetch attempt
-  // (readSnapshot() === null), keep the dropdown visible so focusing/clicking
-  // it triggers the on-demand catalog request.
-  const currentMode = () => {
-    const snapshot = readSnapshot();
-    if (
-      isOnDemandDiscovery() &&
-      snapshot === null &&
-      !userCustomized &&
-      doc.activeElement !== input
-    ) {
-      return "select";
+  /** A catalog is shown: typed text is a draft until committed. */
+  const isDraftMode = () => currentStatus().kind === "ready";
+
+  // Sorting 400+ IDs on every keystroke is wasted work; the snapshot's model
+  // array is replaced on each fetch, so its identity keys the cache.
+  let sortedFor: DiscoveredModel[] | null = null;
+  let sortedIds: string[] = [];
+  const catalogIds = () => {
+    const models = readSnapshot()?.models || [];
+    if (models !== sortedFor) {
+      sortedFor = models;
+      sortedIds = sortModelOptions(models).map((model) => model.id);
     }
-    return resolveModelEntryMode({
-      status: currentStatus(),
-      userCustomized,
-      inputFocused: doc.activeElement === input,
-    });
+    return sortedIds;
   };
 
-  const syncModes = () => {
-    const manual = currentMode() === "manual";
-    input.style.display = manual ? "" : "none";
-    select.style.display = manual ? "none" : "";
+  // ── List state ──
+  let isOpen = false;
+  /** Text the list is filtered by; empty shows the whole catalog. */
+  let filterQuery = "";
+  /** Model ID of the active row; CUSTOM_ROW for the "Use …" row. */
+  const CUSTOM_ROW = "\u0000custom";
+  let activeId: string | null = null;
+  let rowIds: string[] = [];
+  let renderedSignature = "";
+  /** A press outside the field closes the list on mouseup, not mousedown. */
+  let closeOnMouseUp = false;
+  let pointerDownInList = false;
+  let renderAfterPointer = false;
+
+  const optionId = (index: number) => `${idBase}-option-${index}`;
+
+  const committedValue = () => modelEntry.model;
+
+  const commit = (value: string) => {
+    // An emptied field is a cleared search, not a model name: keep the
+    // saved model. (Without a catalog each keystroke already saved it.)
+    if (!value.trim()) {
+      input.value = modelEntry.model;
+      return;
+    }
+    input.value = value;
+    if (value !== modelEntry.model) args.onModelPicked(value);
   };
 
-  let renderedOptionsSignature = "";
-  const rewriteOptions = () => {
-    const manual = currentMode() === "manual";
-    const rows = buildProviderModelSelectRows({
-      savedModel: modelEntry.model,
-      catalog: readSnapshot()?.models || [],
-      customizedActive: manual,
-    });
-    const desiredValue = manual
-      ? CUSTOMIZED_MODEL_OPTION_VALUE
-      : modelEntry.model.trim();
-    // Skip the DOM rewrite when nothing changed: a TTL-cached refresh resolves
-    // right after mousedown, and replacing options under the just-opened
-    // native popup can flicker or close it.
-    const signature =
-      rows
-        .map((row) => `${row.kind}:${row.kind === "model" ? row.id : ""}`)
-        .join("\n") + `\u0000${desiredValue}`;
-    if (signature === renderedOptionsSignature) return;
-    renderedOptionsSignature = signature;
-    select.textContent = "";
-    for (const row of rows) {
-      const option = el(doc, "option") as HTMLOptionElement;
-      if (row.kind === "placeholder") {
-        option.value = "";
-        option.textContent = t("Select a model…");
-        option.disabled = true;
-      } else if (row.kind === "model") {
-        option.value = row.id;
-        option.textContent = row.id;
-      } else {
-        option.value = CUSTOMIZED_MODEL_OPTION_VALUE;
-        option.textContent = t("Customized…");
+  const applyActive = (): HTMLElement | null => {
+    let activeEl: HTMLElement | null = null;
+    for (let index = 0; index < rowIds.length; index += 1) {
+      const row = optionsEl.children[index] as HTMLElement | undefined;
+      if (!row) continue;
+      const active = rowIds[index] === activeId;
+      row.setAttribute("aria-selected", active ? "true" : "false");
+      if (active) activeEl = row;
+    }
+    if (activeEl) input.setAttribute("aria-activedescendant", activeEl.id);
+    else input.removeAttribute("aria-activedescendant");
+    return activeEl;
+  };
+
+  const scrollRowIntoView = (row: HTMLElement | null, center: boolean) => {
+    if (!row) return;
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
+    const viewTop = optionsEl.scrollTop;
+    const viewHeight = optionsEl.clientHeight;
+    if (center) {
+      optionsEl.scrollTop = Math.max(
+        0,
+        top - (viewHeight - row.offsetHeight) / 2,
+      );
+    } else if (top < viewTop) {
+      optionsEl.scrollTop = top;
+    } else if (bottom > viewTop + viewHeight) {
+      optionsEl.scrollTop = bottom - viewHeight;
+    }
+  };
+
+  const appendHighlighted = (target: HTMLElement, id: string) => {
+    let cursor = 0;
+    for (const [start, end] of highlightRanges(id, filterQuery)) {
+      if (start > cursor)
+        target.appendChild(doc.createTextNode(id.slice(cursor, start)));
+      target.appendChild(
+        createElement(doc, "span", "llm-pref-model-option-match", {
+          textContent: id.slice(start, end),
+        }),
+      );
+      cursor = end;
+    }
+    if (cursor < id.length)
+      target.appendChild(doc.createTextNode(id.slice(cursor)));
+  };
+
+  /** Rebuild rows and footer; keeps the active row when it is still listed. */
+  const renderList = () => {
+    if (pointerDownInList) {
+      // Replacing rows between mousedown and mouseup would lose the click.
+      renderAfterPointer = true;
+      return;
+    }
+    const ids = catalogIds();
+    const result = filterModelSuggestions(ids, filterQuery);
+    const typed = filterQuery.trim();
+    const nextRowIds = result.offerCustom
+      ? [...result.matches, CUSTOM_ROW]
+      : result.matches;
+    const signature = `${filterQuery}\u0000${result.total}\u0000${nextRowIds.join("\n")}`;
+    if (activeId !== null && !nextRowIds.includes(activeId)) activeId = null;
+    if (signature !== renderedSignature) {
+      renderedSignature = signature;
+      rowIds = nextRowIds;
+      optionsEl.textContent = "";
+      rowIds.forEach((id, index) => {
+        const row = createElement(doc, "div", "llm-pref-model-option");
+        row.id = optionId(index);
+        row.setAttribute("role", "option");
+        if (id === CUSTOM_ROW) {
+          row.classList.add("llm-pref-model-option--custom");
+          row.dataset.custom = "true";
+          row.append(
+            doc.createTextNode(
+              t('Use "{text}"').replace("{text}", () => typed),
+            ),
+            createElement(doc, "span", "llm-pref-model-option-note", {
+              textContent: t("not in list"),
+            }),
+          );
+        } else {
+          row.dataset.modelId = id;
+          row.title = id;
+          appendHighlighted(row, id);
+        }
+        optionsEl.appendChild(row);
+      });
+      footerEl.textContent = typed
+        ? t("{matched} of {total} models match")
+            .replace("{matched}", String(result.matchCount))
+            .replace("{total}", String(result.total))
+        : t("{total} models").replace("{total}", String(result.total));
+    }
+    applyActive();
+  };
+
+  /** Case-insensitive exact match of the field text, if listed. */
+  const exactMatchId = () => {
+    const value = input.value.trim().toLowerCase();
+    if (!value) return null;
+    return (
+      rowIds.find((id) => id !== CUSTOM_ROW && id.toLowerCase() === value) ||
+      null
+    );
+  };
+
+  /** A press on a scrollbar part scrolls; it is not a click on content. */
+  const isScrollbarPress = (event: Event) => {
+    const name = (
+      (event as unknown as { originalTarget?: { localName?: string } })
+        .originalTarget?.localName || ""
+    ).toLowerCase();
+    return (
+      name === "scrollbar" ||
+      name === "slider" ||
+      name === "thumb" ||
+      name === "scrollbarbutton" ||
+      name === "scrollcorner"
+    );
+  };
+
+  // A scrollbar press would move focus to the nearest focusable ancestor
+  // (the pane), which blurs the field and commits the draft. Preventing
+  // default skips that focus move; the scrollbar still scrolls and drags.
+  // It is tied to focus, not to the open list: the draft outlives the list.
+  const onDocScrollbarDown = (event: Event) => {
+    if (!input.isConnected) {
+      doc.removeEventListener("mousedown", onDocScrollbarDown, true);
+      return;
+    }
+    if (isScrollbarPress(event)) event.preventDefault();
+  };
+
+  const onDocMouseDown = (event: Event) => {
+    // The card was rebuilt while the list was open; this field is gone.
+    if (!input.isConnected) {
+      closeList();
+      return;
+    }
+    // A scrollbar press neither commits nor closes; the guard above keeps focus.
+    if (isScrollbarPress(event)) return;
+    const target = event.target as Node | null;
+    if (target && (container.contains(target) || listEl.contains(target)))
+      return;
+    // Commit now so a click on Test uses the shown model; close on mouseup so
+    // content below the list does not move under the pointer mid-click.
+    if (input.value !== modelEntry.model) commit(input.value);
+    closeOnMouseUp = true;
+  };
+  const onDocMouseUp = () => {
+    if (!input.isConnected) {
+      closeList();
+      return;
+    }
+    // Flush after the click event, so a press on a row is not dropped by a
+    // re-render between mouseup and click.
+    setTimeout(() => {
+      pointerDownInList = false;
+      if (renderAfterPointer) {
+        renderAfterPointer = false;
+        if (isOpen) renderList();
       }
-      select.appendChild(option);
+    }, 0);
+    if (closeOnMouseUp) {
+      closeOnMouseUp = false;
+      closeList();
     }
-    select.value = desiredValue;
   };
-  // Rewriting the options or hiding the select while the native popup is open
-  // crashes Gecko's popup helper (SelectChild "this.element is null"), so
-  // rebuilds and mode switches triggered by an async catalog refresh wait
-  // until the popup is provably closed.
-  const rebuildGate = createSelectRebuildGate(() => {
-    syncModes();
-    rewriteOptions();
+
+  const openList = (query: string) => {
+    if (!isDraftMode()) return;
+    filterQuery = query;
+    const wasOpen = isOpen;
+    if (!wasOpen) {
+      isOpen = true;
+      closeOnMouseUp = false;
+      listEl.style.display = "";
+      input.setAttribute("aria-expanded", "true");
+      doc.addEventListener("mousedown", onDocMouseDown, true);
+      doc.addEventListener("mouseup", onDocMouseUp, true);
+    }
+    renderList();
+    activeId = exactMatchId();
+    const activeEl = applyActive();
+    if (!wasOpen) {
+      // Bring the whole list into the pane so no pane scrollbar is needed.
+      listEl.scrollIntoView({ block: "nearest" });
+      scrollRowIntoView(activeEl, true);
+    } else if (activeEl) scrollRowIntoView(activeEl, false);
+    else optionsEl.scrollTop = 0;
+  };
+
+  function closeList() {
+    if (!isOpen) return;
+    isOpen = false;
+    closeOnMouseUp = false;
+    pointerDownInList = false;
+    renderAfterPointer = false;
+    activeId = null;
+    listEl.style.display = "none";
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    doc.removeEventListener("mousedown", onDocMouseDown, true);
+    doc.removeEventListener("mouseup", onDocMouseUp, true);
+  }
+
+  const pickRow = (id: string) => {
+    commit(id === CUSTOM_ROW ? input.value : id);
+    closeList();
+  };
+
+  const moveActive = (step: 1 | -1) => {
+    if (!rowIds.length) return;
+    const index = activeId === null ? -1 : rowIds.indexOf(activeId);
+    const next =
+      index < 0
+        ? step > 0
+          ? 0
+          : rowIds.length - 1
+        : Math.min(rowIds.length - 1, Math.max(0, index + step));
+    activeId = rowIds[next];
+    scrollRowIntoView(applyActive(), false);
+  };
+
+  /** Show or hide the chevron and list to match whether a catalog exists. */
+  const syncView = () => {
+    const ready = isDraftMode();
+    chevron.style.display = ready ? "" : "none";
+    if (!ready) {
+      closeList();
+      input.removeAttribute("role");
+      input.removeAttribute("aria-autocomplete");
+      input.removeAttribute("aria-controls");
+      input.removeAttribute("aria-expanded");
+      return;
+    }
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", optionsEl.id);
+    input.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    if (isOpen) renderList();
+  };
+
+  // The list takes no focus: presses on it and on the chevron keep the caret
+  // in the input, so focus-driven opening and the chevron toggle agree.
+  listEl.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+    // A scrollbar press is not a press on a row; it must not defer renders.
+    if ((event as MouseEvent).button === 0 && !isScrollbarPress(event))
+      pointerDownInList = true;
   });
-  const rebuildOptions = rebuildGate.requestRebuild;
+  optionsEl.addEventListener("click", (event) => {
+    const row = (event.target as Element | null)?.closest?.(
+      ".llm-pref-model-option",
+    ) as HTMLElement | null;
+    if (!row || !optionsEl.contains(row)) return;
+    pointerDownInList = false;
+    pickRow(row.dataset.custom === "true" ? CUSTOM_ROW : row.dataset.modelId!);
+  });
+  chevron.addEventListener("mousedown", (event) => event.preventDefault());
+  chevron.addEventListener("click", () => {
+    const wasOpen = isOpen;
+    if (doc.activeElement !== input) input.focus();
+    if (wasOpen) closeList();
+    else openList("");
+  });
 
   const updateStatus = () => {
     const needsKey = requiresApiKey();
-    if (refreshBtn) {
-      refreshBtn.disabled = loading || (needsKey && !group.apiKey.trim());
-    }
-    if (isOnDemandDiscovery()) {
-      const hint = formatModelDiscoveryStatusHint({
-        apiKey: group.apiKey,
-        requiresApiKey: needsKey,
-        loading,
-        snapshot: readSnapshot(),
-      });
-      if (hint) {
-        statusEl.textContent = t(hint.text);
-        statusEl.style.color = hint.isError
-          ? "var(--color-error, #d93025)"
-          : "var(--fill-secondary, #888)";
-        statusEl.dataset.error = hint.isError ? "true" : "false";
-        statusEl.style.display = "block";
-      } else {
-        delete statusEl.dataset.error;
-        statusEl.style.display = "none";
-      }
-      rebuildOptions();
-      return;
-    }
-    const status = currentStatus();
-    if (status.kind === "needs_api_key") {
-      statusEl.textContent = t(
-        "Enter the API key above to fetch this provider's models.",
-      );
-      statusEl.style.color = "var(--fill-secondary, #888)";
+    refreshBtn.disabled = loading || (needsKey && !group.apiKey.trim());
+    const hint = formatModelDiscoveryStatusHint({
+      apiKey: group.apiKey,
+      requiresApiKey: needsKey,
+      loading,
+      snapshot: readSnapshot(),
+    });
+    if (hint) {
+      statusEl.textContent = t(hint.text);
+      statusEl.style.color = hint.isError
+        ? "var(--color-error, #d93025)"
+        : "var(--fill-secondary, #888)";
+      statusEl.dataset.error = hint.isError ? "true" : "false";
       statusEl.style.display = "block";
-    } else if (status.kind === "loading") {
-      statusEl.textContent = t("Fetching models…");
-      statusEl.style.color = "var(--fill-secondary, #888)";
-      statusEl.style.display = "block";
+      if (hint.detail) statusEl.title = hint.detail;
+      else statusEl.removeAttribute("title");
     } else {
-      // "manual_entry" is deliberately silent: the row already fell back to
-      // the plain text input, so an error line would only add noise.
+      delete statusEl.dataset.error;
+      statusEl.removeAttribute("title");
       statusEl.style.display = "none";
     }
-    rebuildOptions();
+    syncView();
   };
 
   const refreshCatalog = async (options?: { force?: boolean }) => {
@@ -776,6 +985,7 @@ export function attachProviderModelSelect(args: {
       return;
     }
     const token = ++fetchToken;
+    const hadCatalog = isDraftMode();
     loading = true;
     updateStatus();
     try {
@@ -785,22 +995,20 @@ export function attachProviderModelSelect(args: {
     } finally {
       if (token === fetchToken) {
         loading = false;
-        rebuildOptions();
         updateStatus();
+        // A catalog that first lands while the user is in the field opens its
+        // list; a refresh does not reopen a list the user closed.
+        if (!hadCatalog && !isOpen && doc.activeElement === input) openList("");
         args.onCatalogRefreshed?.();
       }
     }
   };
 
-  refreshBtn?.addEventListener("click", () => {
+  refreshBtn.addEventListener("click", () => {
     void refreshCatalog({ force: true });
   });
 
-  const triggerSelectorEntryFetch = () => {
-    if (!isOnDemandDiscovery()) {
-      void refreshCatalog();
-      return;
-    }
+  const triggerOnDemandFetch = () => {
     if (loading) return;
     if (requiresApiKey() && !group.apiKey.trim()) {
       updateStatus();
@@ -829,56 +1037,69 @@ export function attachProviderModelSelect(args: {
     }
   };
 
-  // The refresh is TTL-cached, so re-checking on every open stays cheap and
-  // picks up an API key the user pasted since the card rendered. Both
-  // handlers run before the popup opens, so the gate can still flush a
-  // pending rebuild into the popup the user is about to see.
-  attachCodexDirectCatalogInteractions({
-    target: select,
-    popupMayOpen: () => rebuildGate.popupMayOpen(),
-    refreshCatalog: () => triggerSelectorEntryFetch(),
-  });
   input.addEventListener("focus", () => {
-    if (isOnDemandDiscovery() && !userCustomized) {
-      triggerSelectorEntryFetch();
-    }
+    // Same function and capture flag: a repeat add is ignored.
+    doc.addEventListener("mousedown", onDocScrollbarDown, true);
+    // The refresh is TTL-cached, so re-checking on every visit stays cheap and
+    // picks up an API key the user pasted since the card rendered.
+    if (isOnDemandDiscovery()) triggerOnDemandFetch();
+    else if (isDraftMode()) void refreshCatalog();
+    openList("");
   });
-  select.addEventListener("blur", () => rebuildGate.popupClosed());
-  const applyModelChoice = (chosenValue: string) => {
-    rebuildGate.popupClosed();
-    if (chosenValue === CUSTOMIZED_MODEL_OPTION_VALUE) {
-      userCustomized = true;
-      input.value = modelEntry.model;
-      syncModes();
-      rebuildOptions();
-      input.focus();
-      return;
-    }
-    userCustomized = false;
-    input.value = chosenValue;
-    args.onModelPicked(chosenValue);
-    syncModes();
-    rebuildOptions();
-  };
-  select.addEventListener("change", () => {
-    // Hiding the select (Customized…) or rewriting its options inside the
-    // change dispatch re-enters Gecko's popup teardown and crashes it
-    // ("this.element is null" in SelectChild.sys.mjs) — same invariant as the
-    // deferred rerender() in the auth-mode/preset selects below.
-    const chosenValue = select.value;
-    runAfterSelectChangeDispatch(() => applyModelChoice(chosenValue));
+  input.addEventListener("click", () => {
+    if (!isOpen) openList("");
   });
-
-  const exitCustomized = () => {
-    userCustomized = false;
-    // With the catalog still unavailable the mode stays manual, so the typed
-    // value keeps its field; otherwise the dropdown returns with it listed.
-    syncModes();
-    rebuildOptions();
-  };
-  input.addEventListener("blur", exitCustomized);
+  input.addEventListener("input", () => {
+    if (!isDraftMode()) return;
+    openList(input.value);
+  });
+  input.addEventListener("focusout", (event) => {
+    const next = (event as FocusEvent).relatedTarget as Node | null;
+    if (next && (container.contains(next) || listEl.contains(next))) return;
+    doc.removeEventListener("mousedown", onDocScrollbarDown, true);
+    if (input.value !== modelEntry.model) commit(input.value);
+    // The card is about to re-render, or a press closes the list on mouseup.
+    if (next && (next as Element).localName === "select") closeList();
+    // A pointer press outside closes the list on its mouseup instead.
+    if (!closeOnMouseUp) closeList();
+  });
   input.addEventListener("keydown", (event) => {
-    if ((event as KeyboardEvent).key === "Enter") input.blur();
+    const keyEvent = event as KeyboardEvent;
+    if (keyEvent.isComposing) return;
+    const consume = () => {
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+    };
+    switch (keyEvent.key) {
+      case "ArrowDown":
+        if (!isDraftMode()) return;
+        consume();
+        if (!isOpen) openList("");
+        else moveActive(1);
+        return;
+      case "ArrowUp":
+        if (!isOpen) return;
+        consume();
+        moveActive(-1);
+        return;
+      case "Enter":
+        if (!isOpen) {
+          input.blur();
+          return;
+        }
+        consume();
+        if (activeId !== null) pickRow(activeId);
+        else {
+          commit(input.value);
+          closeList();
+        }
+        return;
+      case "Escape":
+        if (isOpen) consume();
+        if (isDraftMode()) input.value = committedValue();
+        closeList();
+        return;
+    }
   });
 
   const sync = () => {
@@ -891,11 +1112,6 @@ export function attachProviderModelSelect(args: {
       }
       invalidateModelCatalog(buildProviderCatalogIdentity(group));
     }
-    if (doc.activeElement !== select) {
-      rebuildGate.popupClosed();
-    }
-    syncModes();
-    rebuildOptions();
     updateStatus();
   };
 
@@ -906,10 +1122,17 @@ export function attachProviderModelSelect(args: {
 
   return {
     container,
+    listEl,
     refreshBtn,
     statusEl,
     refresh: (options?: { force?: boolean }) => void refreshCatalog(options),
     sync,
+    isDraftMode,
+    // Closing the window with a draft in the field may fire no focusout.
+    commitPendingDraft: () => {
+      if (input.isConnected && input.value !== modelEntry.model)
+        commit(input.value);
+    },
   };
 }
 
@@ -998,51 +1221,14 @@ function normalizeAuthMode(value: unknown): ModelProviderAuthMode {
 
 // ── Style tokens ───────────────────────────────────────────────────
 
-// The AI Providers tab renders from the shared `.llm-pref-*` stylesheet in
-// preferences.xhtml. These inline tokens are what is left for the surfaces
-// that stylesheet does not reach: the Embedding Provider card on the
-// Customization tab, and the GitHub device-code dialog, which mounts on
-// document.body outside any panel.
-//
-// Inputs use CSS system colors (Field / FieldText) so they automatically
-// match Zotero's native input appearance in both light and dark mode.
-// Borders use --llm-pref-stroke, defined on the prefs root: Zotero never
-// defines --stroke-secondary, so that fell back to a light #c8c8c8.
-const INPUT_STYLE =
-  "width: 100%; padding: 6px 10px; font-size: 13px;" +
-  " border: 1px solid var(--llm-pref-stroke); border-radius: 6px;" +
-  " box-sizing: border-box;";
-
-const LABEL_STYLE =
-  "display: block; font-weight: 600; font-size: 12px;" +
-  " color: var(--fill-primary, inherit); margin-bottom: 4px;";
-
-const HELPER_STYLE =
-  "font-size: 11px; color: var(--fill-secondary, #888); margin-top: 3px; display: block;";
-
+// The Models tab renders from the shared `.llm-pref-*` stylesheet in
+// preferences.xhtml. This inline token is what is left for the one surface
+// that stylesheet does not reach: the GitHub device-code dialog, which mounts
+// on document.body outside any panel.
 const PRIMARY_BTN_STYLE =
   "padding: 5px 12px; font-size: 12px; font-weight: 600;" +
   " background: var(--color-accent, #2563eb); color: #fff;" +
   " border: none; border-radius: 6px; cursor: pointer; white-space: nowrap; flex-shrink: 0;";
-
-const OUTLINE_BTN_STYLE =
-  "padding: 4px 10px; font-size: 12px; font-weight: 500; white-space: nowrap; flex-shrink: 0;" +
-  " background: transparent; color: var(--color-accent, #2563eb);" +
-  " border: 1px solid var(--color-accent, #2563eb); border-radius: 5px; cursor: pointer;";
-
-// The Embedding Provider card mirrors a provider row: a head in the chrome
-// colour over a body in the card surface, from the same tokens.
-const CARD_STYLE =
-  "border: 1px solid var(--llm-pref-stroke); border-radius: 10px;" +
-  " background: var(--llm-pref-surface); overflow: hidden;";
-
-const CARD_HEADER_STYLE =
-  "display: flex; align-items: center; justify-content: space-between;" +
-  " min-height: 42px; padding: 0 12px; background: var(--llm-pref-head);" +
-  " color: FieldText; border-bottom: 1px solid var(--llm-pref-stroke);";
-
-const CARD_BODY_STYLE =
-  "display: flex; flex-direction: column; gap: 12px; padding: 14px;";
 
 /**
  * The card's first block: how this provider authenticates and where it lives.
@@ -1086,53 +1272,6 @@ function prefHint(doc: Document, text: string): HTMLSpanElement {
   return createElement(doc, "span", "llm-pref-hint", { textContent: text });
 }
 
-async function confirmMineruSyncPackageDeletion(
-  disableSync: boolean,
-): Promise<boolean> {
-  const dialogData: { [key: string]: unknown } = {
-    loadCallback: () => {
-      return;
-    },
-    unloadCallback: () => {
-      return;
-    },
-  };
-  const message = disableSync
-    ? t(
-        "Synced MinerU ZIP packages are Zotero attachment items. MinerU sync will be disabled, then those package attachments will be deleted. Zotero may show sync conflicts while it syncs these deletions. If that happens, choose the local/deleted version to remove already-uploaded packages from Zotero sync.",
-      )
-    : t(
-        "Synced MinerU ZIP packages are Zotero attachment items. Those package attachments will be deleted. Zotero may show sync conflicts while it syncs these deletions. If that happens, choose the local/deleted version to remove already-uploaded packages from Zotero sync.",
-      );
-
-  const dialog = new ztoolkit.Dialog(1, 1)
-    .addCell(0, 0, {
-      tag: "div",
-      namespace: "html",
-      properties: { textContent: message },
-      styles: {
-        width: "420px",
-        lineHeight: "1.45",
-        whiteSpace: "pre-line",
-      },
-    })
-    .addButton(
-      t(disableSync ? "Disable sync and delete" : "Delete packages"),
-      "delete",
-    )
-    .addButton(t("Cancel"), "cancel")
-    .setDialogData(dialogData)
-    .open(t("Delete MinerU sync packages?"));
-  const unregisterDialog = registerAddonDialog(dialog);
-  try {
-    await (dialogData as { unloadLock: { promise: Promise<void> } }).unloadLock
-      .promise;
-  } finally {
-    unregisterDialog();
-  }
-  return (dialogData as { _lastButtonId?: string })._lastButtonId === "delete";
-}
-
 async function confirmCodexFullAccess(): Promise<boolean> {
   const dialogData: { [key: string]: unknown } = {
     loadCallback: () => {
@@ -1171,7 +1310,7 @@ async function confirmCodexFullAccess(): Promise<boolean> {
   return (dialogData as { _lastButtonId?: string })._lastButtonId === "enable";
 }
 
-// ── Library index section (Customization tab) ─────────────────────
+// ── Library index section (General tab) ─────────────────────
 
 const LIBRARY_TEXT_INDEX_REFRESH_MS = 5000;
 /** How long a failed action's message outlives the periodic refresh. */
@@ -1188,19 +1327,8 @@ function formatIndexMegabytes(bytes: number): string {
 /**
  * One status line for the library index: "Indexed 587 of 600 papers · 13
  * queued · 2 could not be indexed · 41 MB of 500 MB", "Building… · " first
- * while it fills, "Index is off" when disabled. Embeddings are not shown.
+ * while it fills, "Index is off" when disabled.
  */
-/**
- * The settings "Test" button for embeddings. A local model's first call
- * loads it cold, so the button allows the batch timeout rather than the
- * 30 s query default.
- */
-export async function testEmbeddingConnection(
-  call: typeof callEmbeddings = callEmbeddings,
-): Promise<void> {
-  await call(["test"], { timeoutMs: EMBEDDING_BATCH_TIMEOUT_MS });
-}
-
 export function formatLibraryTextIndexStatus(
   overview: LibraryTextIndexOverview,
   translate: (en: string) => string,
@@ -1285,12 +1413,12 @@ export function bindLibraryTextIndexSettings(
   setText("-label", "Library index");
   setText(
     "-hint",
-    "Keep a local full-text index of your library so library-wide questions answer from the index instead of re-reading PDFs. Fills from the questions you ask and, while Zotero is idle, in the background.",
+    "Fills from the questions you ask and, while Zotero is idle, in the background.",
   );
-  setText("-budget-label", "Index size limit (MB)");
+  setText("-budget-label", "Size limit");
   setText(
     "-budget-hint",
-    "Least-recently-searched papers are dropped from the index above this size.",
+    "Least-recently-searched papers are dropped above this size.",
   );
   setText("-rebuild", "Rebuild index");
   setText("-clear", "Clear index");
@@ -1405,7 +1533,7 @@ export function bindLibraryTextIndexSettings(
     const confirmed = deps.confirm(
       tr("Clear library index"),
       tr(
-        "This deletes the local index database and all embedding files. Your library and PDFs are not touched. Library questions will be slower until the index refills.",
+        "This deletes the local index database. Your library and PDFs are not touched. Library questions will be slower until the index refills.",
       ),
     );
     if (confirmed) void runAction(deps.clear, LIBRARY_TEXT_INDEX_CLEAR_FAILED);
@@ -1557,13 +1685,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     translateTextNodes(prefPanels[i]);
     translateAttributes(prefPanels[i]);
   }
-  // Translate textarea placeholder
-  const systemPrompt = doc.querySelector(
-    `#${config.addonRef}-system-prompt`,
-  ) as HTMLTextAreaElement | null;
-  if (systemPrompt?.placeholder) {
-    systemPrompt.placeholder = t(systemPrompt.placeholder);
-  }
   const mineruApiKeyEl = doc.querySelector(
     `#${config.addonRef}-mineru-api-key`,
   ) as HTMLInputElement | null;
@@ -1643,25 +1764,28 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       });
     }
     // Activate first tab
-    const requestedTab = consumeRequestedPreferencesTab();
-    switchTab(
-      requestedTab && tabBar.querySelector(`[data-pref-tab="${requestedTab}"]`)
-        ? requestedTab
-        : "models",
-    );
+    const requested = consumeRequestedPreferencesTarget();
+    const requestedTab =
+      requested && tabBar.querySelector(`[data-pref-tab="${requested.tab}"]`)
+        ? requested.tab
+        : null;
+    switchTab(requestedTab || "models");
+    if (requestedTab && requested?.section) {
+      revealPreferencesSection(doc, requested.section);
+    }
   }
 
   const modelSections = doc.querySelector(
     `#${config.addonRef}-model-sections`,
   ) as HTMLDivElement | null;
-  const systemPromptInput = doc.querySelector(
-    `#${config.addonRef}-system-prompt`,
-  ) as HTMLTextAreaElement | null;
   const popupAddTextEnabledInput = doc.querySelector(
     `#${config.addonRef}-popup-add-text-enabled`,
   ) as HTMLInputElement | null;
   const popupInlineAskEnabledInput = doc.querySelector(
     `#${config.addonRef}-popup-inline-ask-enabled`,
+  ) as HTMLInputElement | null;
+  const noteIncludeUserPromptInput = doc.querySelector(
+    `#${config.addonRef}-note-include-user-prompt`,
   ) as HTMLInputElement | null;
   const enableAgentModeInput = doc.querySelector(
     `#${config.addonRef}-enable-agent-mode`,
@@ -1677,6 +1801,18 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   ) as HTMLSpanElement | null;
   const tavilyKeyLink = doc.querySelector(
     `#${config.addonRef}-tavily-key-link`,
+  ) as HTMLAnchorElement | null;
+  const openalexApiKeyInput = doc.querySelector(
+    `#${config.addonRef}-openalex-api-key`,
+  ) as HTMLInputElement | null;
+  const openalexTestButton = doc.querySelector(
+    `#${config.addonRef}-openalex-test`,
+  ) as HTMLButtonElement | null;
+  const openalexStatus = doc.querySelector(
+    `#${config.addonRef}-openalex-status`,
+  ) as HTMLSpanElement | null;
+  const openalexKeyLink = doc.querySelector(
+    `#${config.addonRef}-openalex-key-link`,
   ) as HTMLAnchorElement | null;
   const codexAppServerEnableToggle = doc.querySelector(
     `#${config.addonRef}-codex-app-server-enable`,
@@ -1783,6 +1919,14 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   });
   // Typed provider edits notify open chat panels once the field loses focus
   // or the window closes, without waiting for the pause.
+  // One close listener commits every model field of the current render. It is
+  // registered before the flush below so the commit reaches the notifier first.
+  let modelPickerCommitters: Array<() => void> = [];
+  const commitModelDraftsOnClose = () => {
+    for (const commit of modelPickerCommitters) commit();
+  };
+  _window.addEventListener("pagehide", commitModelDraftsOnClose);
+  _window.addEventListener("unload", commitModelDraftsOnClose, { once: true });
   const flushTypedGroups = () => typedGroupsNotifier.flush();
   modelSections.addEventListener("focusout", flushTypedGroups);
   _window.addEventListener("unload", flushTypedGroups, { once: true });
@@ -1791,6 +1935,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
 
   const rerender = () => {
     disposeDirectCardControllers();
+    modelPickerCommitters = [];
     modelSections.innerHTML = "";
 
     modelSections.appendChild(
@@ -1912,6 +2057,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         openProviderIds.delete(group.id);
         groups.splice(groupIndex, 1);
         persistGroups(groups);
+        recordProviderRemovedByUser(group.id);
         rerender();
       });
 
@@ -2641,11 +2787,14 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
 
         const advGearBtn = iconBtn(doc, "⚙", t("Advanced options"));
 
-        // Status line owned by the fetch-and-select model dropdown, when used.
+        // Status line and suggestion list owned by the searchable model
+        // field, when used.
         let pickerStatusEl: HTMLElement | null = null;
+        let pickerListEl: HTMLElement | null = null;
+        let pickerIsDraftMode: () => boolean = () => false;
 
         if (canFetchProviderModels(group)) {
-          const picker = attachProviderModelSelect({
+          const picker = attachProviderModelCombobox({
             doc,
             input: modelInput,
             group,
@@ -2664,11 +2813,14 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
             },
           });
           pickerStatusEl = picker.statusEl;
+          pickerListEl = picker.listEl;
+          pickerIsDraftMode = picker.isDraftMode;
           modelPickerRefreshers.push(picker.refresh);
           modelPickerSyncers.push(picker.sync);
+          modelPickerCommitters.push(picker.commitPendingDraft);
           mainRow.append(
             picker.container,
-            ...(picker.refreshBtn ? [picker.refreshBtn] : []),
+            picker.refreshBtn,
             testBtn,
             advGearBtn,
           );
@@ -3025,6 +3177,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         });
 
         modelInput.addEventListener("input", () => {
+          // With a catalog shown, typed text is a search draft; the model
+          // field saves it on a pick, Enter, or leaving the field.
+          if (pickerIsDraftMode()) return;
           const previousModel = modelEntry.model;
           modelEntry.model = modelInput.value;
           onSelectedModelChanged(previousModel);
@@ -3103,6 +3258,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
               apiBase,
               apiKey,
               modelName,
+              profileOverride: modelEntry.profileOverride,
             });
             // The editor validates nothing about a level's meaning — the
             // model is the judge — so the test also tries every customized
@@ -3165,6 +3321,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         testBtn.addEventListener("click", () => void runTest());
         testBtn.addEventListener("command", () => void runTest());
 
+        if (pickerListEl) rowWrap.append(pickerListEl);
         if (pickerStatusEl) rowWrap.append(pickerStatusEl);
         rowWrap.append(statusLine, advRow);
         modelsWrap.appendChild(rowWrap);
@@ -3255,20 +3412,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
 
   // ── Global settings ────────────────────────────────────────────
 
-  if (systemPromptInput) {
-    systemPromptInput.value = getPref("systemPrompt") || "";
-    systemPromptInput.addEventListener("input", () => {
-      setPref("systemPrompt", systemPromptInput.value);
-    });
-
-    const defaultPromptPre = doc.querySelector(
-      `#${config.addonRef}-default-system-prompt`,
-    ) as HTMLPreElement | null;
-    if (defaultPromptPre) {
-      defaultPromptPre.textContent = DEFAULT_SYSTEM_PROMPT;
-    }
-  }
-
   if (popupAddTextEnabledInput) {
     const prefValue = Zotero.Prefs.get(
       `${config.prefsPrefix}.showPopupAddText`,
@@ -3296,6 +3439,17 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       Zotero.Prefs.set(
         `${config.prefsPrefix}.showPopupInlineAsk`,
         popupInlineAskEnabledInput.checked,
+        true,
+      );
+    });
+  }
+
+  if (noteIncludeUserPromptInput) {
+    noteIncludeUserPromptInput.checked = includeUserPromptInSavedNotes();
+    noteIncludeUserPromptInput.addEventListener("change", () => {
+      Zotero.Prefs.set(
+        `${config.prefsPrefix}.${NOTE_INCLUDE_USER_PROMPT_PREF}`,
+        noteIncludeUserPromptInput.checked,
         true,
       );
     });
@@ -3416,77 +3570,25 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     `#${config.addonRef}-message-font-family-reset`,
   ) as HTMLButtonElement | null;
 
-  const collectTypographyTargets = (): HTMLElement[] => {
-    const targets: HTMLElement[] = [];
-    const seen = new Set<HTMLElement>();
-    const push = (el: HTMLElement | null) => {
-      if (!el || seen.has(el)) return;
-      seen.add(el);
-      targets.push(el);
-    };
-    const wins = ((
-      Zotero as unknown as { getMainWindows?: () => Window[] }
-    ).getMainWindows?.() || []) as Window[];
-    for (const w of wins) {
-      const d = w?.document;
-      if (!d) continue;
-      d.querySelectorAll("#llm-main").forEach((n: Element) =>
-        push(n as HTMLElement),
-      );
-      push(
-        d.getElementById(
-          "llmforzotero-standalone-chat-root",
-        ) as HTMLElement | null,
-      );
-    }
-    const standaloneWin = addon?.data?.standaloneWindow as Window | undefined;
-    if (standaloneWin && standaloneWin.document) {
-      standaloneWin.document
-        .querySelectorAll("#llm-main")
-        .forEach((n: Element) => push(n as HTMLElement));
-      push(
-        standaloneWin.document.getElementById(
-          "llmforzotero-standalone-chat-root",
-        ) as HTMLElement | null,
-      );
-    }
-    for (const tornWin of getTornChatWindows()) {
-      const d = tornWin.document;
-      if (!d) continue;
-      d.querySelectorAll("#llm-main").forEach((n: Element) =>
-        push(n as HTMLElement),
-      );
-      push(
-        d.getElementById(
-          "llmforzotero-standalone-chat-root",
-        ) as HTMLElement | null,
-      );
-    }
-    return targets;
-  };
-
-  const applyTypographyTargets = () => {
-    for (const target of collectTypographyTargets()) {
-      applyPanelFontScale(target);
-    }
-  };
-
   if (fontScaleSlider) {
+    const showFontScale = (value: number) => {
+      fontScaleSlider.value = String(value);
+      if (fontScaleReadout) fontScaleReadout.textContent = `${value}%`;
+    };
     const applyFontScale = (value: number) => {
-      const clamped = Math.max(
-        FONT_SCALE_MIN_PERCENT,
-        Math.min(value, FONT_SCALE_MAX_PERCENT),
-      );
-      setPanelFontScalePercent(clamped);
-      setFontScalePref(clamped);
-      applyTypographyTargets();
-      fontScaleSlider.value = String(clamped);
-      if (fontScaleReadout) fontScaleReadout.textContent = `${clamped}%`;
+      // Saves the setting and updates every open panel.
+      setPanelFontScale(value);
+      showFontScale(panelFontScalePercent);
     };
 
-    const initial = getFontScalePref();
-    fontScaleSlider.value = String(initial);
-    if (fontScaleReadout) fontScaleReadout.textContent = `${initial}%`;
+    showFontScale(getFontScalePref());
+    // The composer's More menu and Cmd/Ctrl + - 0 change it too.
+    const stopFollowingFontScale = onPanelTypographyChange(() =>
+      showFontScale(panelFontScalePercent),
+    );
+    doc.defaultView?.addEventListener("unload", stopFollowingFontScale, {
+      once: true,
+    });
 
     fontScaleSlider.addEventListener("input", () => {
       const next = Number(fontScaleSlider.value);
@@ -3501,133 +3603,83 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     }
   }
 
-  if (messageLineSpacingSlider) {
-    const applyMessageLineSpacing = (value: number) => {
-      const clamped = Math.max(
-        MESSAGE_LINE_SPACING_MIN_PERCENT,
-        Math.min(value, MESSAGE_LINE_SPACING_MAX_PERCENT),
-      );
-      setMessageLineSpacingPercent(clamped);
-      setMessageLineSpacingPref(clamped);
-      applyTypographyTargets();
-      messageLineSpacingSlider.value = String(clamped);
-      if (messageLineSpacingReadout) {
-        messageLineSpacingReadout.textContent = `${clamped}%`;
-      }
-    };
-
-    const initial = getMessageLineSpacingPref();
-    messageLineSpacingSlider.value = String(initial);
-    if (messageLineSpacingReadout) {
-      messageLineSpacingReadout.textContent = `${initial}%`;
+  // Message typography: the composer's More menu changes it too, so each
+  // control shows the current value after every change.
+  const formatPx = (value: number) =>
+    `${Number.isInteger(value) ? String(value) : value.toFixed(1)}px`;
+  const spacingControls: {
+    key: MessageSpacingKey;
+    slider: HTMLInputElement | null;
+    readout: HTMLSpanElement | null;
+    reset: HTMLButtonElement | null;
+    format: (value: number) => string;
+  }[] = [
+    {
+      key: "lineSpacing",
+      slider: messageLineSpacingSlider,
+      readout: messageLineSpacingReadout,
+      reset: messageLineSpacingResetBtn,
+      format: (value) => `${value}%`,
+    },
+    {
+      key: "paragraphSpacing",
+      slider: messageParagraphSpacingSlider,
+      readout: messageParagraphSpacingReadout,
+      reset: messageParagraphSpacingResetBtn,
+      format: formatPx,
+    },
+    {
+      key: "wordSpacing",
+      slider: messageWordSpacingSlider,
+      readout: messageWordSpacingReadout,
+      reset: messageWordSpacingResetBtn,
+      format: formatPx,
+    },
+  ];
+  const showMessageTypography = () => {
+    const current = getMessageTypography();
+    for (const { key, slider, readout, format } of spacingControls) {
+      if (slider) slider.value = String(current[key]);
+      if (readout) readout.textContent = format(current[key]);
     }
-
-    messageLineSpacingSlider.addEventListener("input", () => {
-      const next = Number(messageLineSpacingSlider.value);
+    // The field is not rewritten while it is being typed in.
+    if (
+      messageFontFamilyInput &&
+      doc.activeElement !== messageFontFamilyInput &&
+      messageFontFamilyInput.value !== current.fontFamily
+    ) {
+      messageFontFamilyInput.value = current.fontFamily;
+    }
+  };
+  for (const { key, slider, reset } of spacingControls) {
+    if (!slider) continue;
+    slider.addEventListener("input", () => {
+      const next = Number(slider.value);
       if (!Number.isFinite(next)) return;
-      applyMessageLineSpacing(next);
+      setMessageTypography({ [key]: next });
     });
-
-    if (messageLineSpacingResetBtn) {
-      messageLineSpacingResetBtn.addEventListener("click", () => {
-        applyMessageLineSpacing(MESSAGE_LINE_SPACING_DEFAULT_PERCENT);
+    reset?.addEventListener("click", () => {
+      setMessageTypography({
+        [key]: MESSAGE_SPACING_RANGES[key].defaultValue,
       });
-    }
-  }
-
-  if (messageParagraphSpacingSlider) {
-    const formatParagraphSpacing = (value: number) =>
-      `${Number.isInteger(value) ? String(value) : value.toFixed(1)}px`;
-    const applyMessageParagraphSpacing = (value: number) => {
-      const clamped = Math.max(
-        MESSAGE_PARAGRAPH_SPACING_MIN_PX,
-        Math.min(value, MESSAGE_PARAGRAPH_SPACING_MAX_PX),
-      );
-      setMessageParagraphSpacingPx(clamped);
-      setMessageParagraphSpacingPref(clamped);
-      applyTypographyTargets();
-      messageParagraphSpacingSlider.value = String(clamped);
-      if (messageParagraphSpacingReadout) {
-        messageParagraphSpacingReadout.textContent =
-          formatParagraphSpacing(clamped);
-      }
-    };
-
-    const initial = getMessageParagraphSpacingPref();
-    messageParagraphSpacingSlider.value = String(initial);
-    if (messageParagraphSpacingReadout) {
-      messageParagraphSpacingReadout.textContent =
-        formatParagraphSpacing(initial);
-    }
-
-    messageParagraphSpacingSlider.addEventListener("input", () => {
-      const next = Number(messageParagraphSpacingSlider.value);
-      if (!Number.isFinite(next)) return;
-      applyMessageParagraphSpacing(next);
     });
-
-    if (messageParagraphSpacingResetBtn) {
-      messageParagraphSpacingResetBtn.addEventListener("click", () => {
-        applyMessageParagraphSpacing(MESSAGE_PARAGRAPH_SPACING_DEFAULT_PX);
-      });
-    }
   }
-
-  if (messageWordSpacingSlider) {
-    const formatWordSpacing = (value: number) =>
-      `${Number.isInteger(value) ? String(value) : value.toFixed(1)}px`;
-    const applyMessageWordSpacing = (value: number) => {
-      const clamped = Math.max(
-        MESSAGE_WORD_SPACING_MIN_PX,
-        Math.min(value, MESSAGE_WORD_SPACING_MAX_PX),
-      );
-      setMessageWordSpacingPx(clamped);
-      setMessageWordSpacingPref(clamped);
-      applyTypographyTargets();
-      messageWordSpacingSlider.value = String(clamped);
-      if (messageWordSpacingReadout) {
-        messageWordSpacingReadout.textContent = formatWordSpacing(clamped);
-      }
-    };
-
-    const initial = getMessageWordSpacingPref();
-    messageWordSpacingSlider.value = String(initial);
-    if (messageWordSpacingReadout) {
-      messageWordSpacingReadout.textContent = formatWordSpacing(initial);
-    }
-
-    messageWordSpacingSlider.addEventListener("input", () => {
-      const next = Number(messageWordSpacingSlider.value);
-      if (!Number.isFinite(next)) return;
-      applyMessageWordSpacing(next);
-    });
-
-    if (messageWordSpacingResetBtn) {
-      messageWordSpacingResetBtn.addEventListener("click", () => {
-        applyMessageWordSpacing(MESSAGE_WORD_SPACING_DEFAULT_PX);
-      });
-    }
-  }
-
   if (messageFontFamilyInput) {
-    const applyMessageFontFamily = (value: string) => {
-      setMessageFontFamily(value);
-      setMessageFontFamilyPref(value);
-      applyTypographyTargets();
-      messageFontFamilyInput.value = value;
-    };
-
-    messageFontFamilyInput.value = getMessageFontFamilyPref();
     messageFontFamilyInput.addEventListener("input", () => {
-      applyMessageFontFamily(messageFontFamilyInput.value);
+      setMessageTypography({ fontFamily: messageFontFamilyInput.value });
     });
-
-    if (messageFontFamilyResetBtn) {
-      messageFontFamilyResetBtn.addEventListener("click", () => {
-        applyMessageFontFamily("");
-      });
-    }
+    messageFontFamilyResetBtn?.addEventListener("click", () => {
+      setMessageTypography({ fontFamily: "" });
+      messageFontFamilyInput.value = "";
+    });
   }
+  showMessageTypography();
+  const stopFollowingMessageTypography = onPanelTypographyChange(
+    showMessageTypography,
+  );
+  doc.defaultView?.addEventListener("unload", stopFollowingMessageTypography, {
+    once: true,
+  });
 
   // Every collapsed Agent row carries a summary line, so the tab answers "how
   // is this set up?" without opening anything. The real implementation is
@@ -3786,6 +3838,78 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
           );
         } finally {
           tavilyTestButton.disabled = false;
+        }
+      })();
+    });
+  }
+
+  if (openalexApiKeyInput) {
+    openalexApiKeyInput.value = getOpenAlexApiKey();
+    const commitOpenAlexKey = () => {
+      setOpenAlexApiKey(openalexApiKeyInput.value);
+      openalexApiKeyInput.value = getOpenAlexApiKey();
+      if (openalexStatus) {
+        openalexStatus.style.display = "none";
+        openalexStatus.textContent = "";
+      }
+    };
+    openalexApiKeyInput.addEventListener("change", commitOpenAlexKey);
+    openalexApiKeyInput.addEventListener("blur", commitOpenAlexKey);
+  }
+
+  if (openalexKeyLink) {
+    openalexKeyLink.addEventListener("click", (event) => {
+      event.preventDefault();
+      Zotero.launchURL("https://openalex.org/settings/api-key");
+    });
+  }
+
+  if (openalexTestButton && openalexStatus) {
+    openalexTestButton.addEventListener("click", () => {
+      void (async () => {
+        const key = openalexApiKeyInput?.value.trim() || getOpenAlexApiKey();
+        openalexStatus.style.display = "inline";
+        if (!key) {
+          openalexStatus.style.color = "red";
+          openalexStatus.textContent = t("Enter an OpenAlex API key first.");
+          return;
+        }
+        setOpenAlexApiKey(key);
+        if (openalexApiKeyInput) openalexApiKeyInput.value = key;
+        openalexTestButton.disabled = true;
+        openalexStatus.style.color = "var(--fill-secondary, #888)";
+        openalexStatus.textContent = t("Testing…");
+        try {
+          const response = await fetch(
+            "https://api.openalex.org/works?per_page=1&select=id",
+            {
+              headers: {
+                Accept: "application/json",
+                Authorization: `Bearer ${key}`,
+              },
+            },
+          );
+          if (response.ok) {
+            openalexStatus.style.color = "green";
+            openalexStatus.textContent = t("Connected");
+          } else {
+            openalexStatus.style.color = "red";
+            openalexStatus.textContent =
+              response.status === 401 || response.status === 403
+                ? t("OpenAlex rejected this API key.")
+                : response.status === 429
+                  ? t("OpenAlex rate limit reached. Try again later.")
+                  : t(
+                      "Could not reach OpenAlex. Check the network connection.",
+                    );
+          }
+        } catch {
+          openalexStatus.style.color = "red";
+          openalexStatus.textContent = t(
+            "Could not reach OpenAlex. Check the network connection.",
+          );
+        } finally {
+          openalexTestButton.disabled = false;
         }
       })();
     });
@@ -4065,6 +4189,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     target.textContent = parts.filter((part) => part.length > 0).join(" · ");
   };
 
+  let antigravityPreferences: AntigravityPreferences | null = null;
   refreshAgentRowSummaries = () => {
     const originalOn = !!enableAgentModeInput?.checked;
     setAgentRowSummary(
@@ -4102,6 +4227,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         ? [claudeModel, selectedOptionLabel(agentPermissionModeSelect)]
         : [t("Off")],
     );
+    if (antigravityPreferences) {
+      const antigravity = antigravityPreferences.summary();
+      setAgentRowSummary("antigravity", antigravity.on, antigravity.parts);
+    }
     const notesPath = inputValue("obsidian-vault-path");
     setAgentRowSummary(
       "notes",
@@ -4116,9 +4245,11 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     ]);
   };
 
+  // Collapsible rows on the Agent and General tabs: the head's toggle
+  // opens and closes the body it controls.
   for (const row of Array.from(
     doc.querySelectorAll(
-      `#${config.addonRef}-pref-panel-agent [data-llm-agent-row]`,
+      `#${config.addonRef}-pref-panel-agent [data-llm-agent-row], #${config.addonRef}-pref-panel-customization .llm-pref-row`,
     ),
   ) as HTMLElement[]) {
     const toggle = row.querySelector(
@@ -4147,6 +4278,24 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     agentPanel.addEventListener("change", onAgentPanelEdit);
     agentPanel.addEventListener("input", onAgentPanelEdit);
   }
+  antigravityPreferences = registerAntigravityPreferences(doc, {
+    confirm: (title, text) => {
+      const prompt = (
+        globalThis as {
+          Services?: {
+            prompt?: {
+              confirm?: (win: Window, title: string, text: string) => boolean;
+            };
+          };
+        }
+      ).Services?.prompt;
+      return prompt?.confirm
+        ? prompt.confirm(_window, title, text)
+        : _window.confirm(text);
+    },
+    onChange: () => refreshAgentRowSummaries(),
+  });
+  registerRuntimeRows(doc);
   refreshAgentRowSummaries();
   // A DeepSeek model profile can turn web search on or off.
   _window.addEventListener(
@@ -4183,7 +4332,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     catalogReady: boolean,
   ) => {
     if (!codexAppServerModelSelect) return;
-    const stored = getCodexRuntimeModelPref().trim();
+    const stored = resolveCodexRuntimeModel(getCodexRuntimeModelPref());
     const options = models.map((entry) => {
       const option = el(doc, "option") as HTMLOptionElement;
       option.value = entry.model;
@@ -4233,7 +4382,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       mode: currentMode,
       choices: getCodexAppServerReasoningChoices({
         models,
-        selectedModel: resolveCodexModelValue() || getCodexRuntimeModelPref(),
+        selectedModel:
+          resolveCodexModelValue() ||
+          resolveCodexRuntimeModel(getCodexRuntimeModelPref()),
       }),
       catalogReady,
     });
@@ -4370,7 +4521,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
         codexAppServerStatus.textContent = t("Testing…");
         try {
           const result = await runCodexAppServerConnectionTest({
-            modelName: resolveCodexModelValue() || getCodexRuntimeModelPref(),
+            modelName:
+              resolveCodexModelValue() ||
+              resolveCodexRuntimeModel(getCodexRuntimeModelPref()),
             codexPath: getConfiguredCodexAppServerBinaryPath(),
             testZoteroMcp: isNativeZoteroMcpToolsEnabled(),
           });
@@ -4414,10 +4567,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       renderCodexMcpStatus(
         codexAppServerMcpEnableInput.checked
           ? t(
-              "Zotero MCP tools enabled for native Codex and Claude Code turns.",
+              "Zotero MCP tools enabled for native Codex, Claude Code, and Antigravity turns.",
             )
           : t(
-              "Zotero MCP tools disabled for native Codex and Claude Code turns.",
+              "Zotero MCP tools disabled for native Codex, Claude Code, and Antigravity turns.",
             ),
       );
     });
@@ -4838,6 +4991,137 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       /* ignore */
     }
   };
+
+  // ── Other AI apps: connection settings, token, and tool groups ──
+  const mcpById = <T extends Element>(suffix: string) =>
+    doc.querySelector(`#${config.addonRef}-${suffix}`) as T | null;
+  const mcpPresetSelect = mcpById<HTMLSelectElement>("mcp-client-preset");
+  const mcpConfigPreview = mcpById<HTMLPreElement>("mcp-config-preview");
+  const mcpCopyConfigButton = mcpById<HTMLButtonElement>("mcp-copy-config");
+  const mcpRegenerateButton = mcpById<HTMLButtonElement>(
+    "mcp-regenerate-token",
+  );
+  const mcpRegenerateConfirm = mcpById<HTMLElement>("mcp-regenerate-confirm");
+  const mcpStatusLine = mcpById<HTMLSpanElement>("mcp-status");
+  const mcpGroupSwitches: Array<[string, HTMLInputElement | null]> = [
+    ["literature", mcpById<HTMLInputElement>("mcp-group-literature")],
+    ["write", mcpById<HTMLInputElement>("mcp-group-write")],
+    ["agent", mcpById<HTMLInputElement>("mcp-group-agent")],
+  ];
+  const mcpToolGroupsPrefKey = `${config.prefsPrefix}.mcpToolGroups`;
+
+  const setMcpStatus = (message: string, color = "green") => {
+    if (!mcpStatusLine) return;
+    mcpStatusLine.textContent = message;
+    mcpStatusLine.style.color = color;
+  };
+
+  const readMcpToolGroups = (): string[] =>
+    String(Zotero.Prefs.get(mcpToolGroupsPrefKey, true) || "core,literature")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+  for (const [groupName, toggle] of mcpGroupSwitches) {
+    if (!toggle) continue;
+    toggle.checked = readMcpToolGroups().includes(groupName);
+    toggle.addEventListener("change", () => {
+      const groups = readMcpToolGroups().filter(
+        (name) => name !== groupName && name !== "core",
+      );
+      if (toggle.checked) groups.push(groupName);
+      Zotero.Prefs.set(
+        mcpToolGroupsPrefKey,
+        ["core", ...groups].join(","),
+        true,
+      );
+      if (groupName === "write") {
+        setMcpStatus(
+          toggle.checked
+            ? t(
+                "Other apps can now change your library. Zotero keeps undo data for each change.",
+              )
+            : t("Other apps can no longer change your library."),
+          toggle.checked ? "#b45309" : "green",
+        );
+      } else {
+        setMcpStatus(t("Saved."));
+      }
+    });
+  }
+
+  // The token appears only in what is copied; the preview masks it.
+  const buildMcpClientConfig = (preset: string, maskToken: boolean) => {
+    const fullToken = getOrCreateZoteroMcpBearerToken();
+    const token = maskToken
+      ? `${fullToken.slice(0, 4)}${"•".repeat(12)}`
+      : fullToken;
+    const url = getZoteroMcpServerUrl();
+    if (preset === "dsh") {
+      return [
+        "- id: panel-mcp-zotero",
+        '  name: "@deepseek-ai/dsh-mcp-client"',
+        "  config:",
+        "    serverName: zotero",
+        "    transport: streamable-http",
+        `    url: ${url}`,
+        "    headers:",
+        `      Authorization: Bearer ${token}`,
+      ].join("\n");
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          zotero: {
+            type: "http",
+            url,
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  };
+  const renderMcpConfigPreview = () => {
+    if (!mcpConfigPreview) return;
+    mcpConfigPreview.textContent = buildMcpClientConfig(
+      mcpPresetSelect?.value || "http",
+      true,
+    );
+  };
+  renderMcpConfigPreview();
+  mcpPresetSelect?.addEventListener("change", renderMcpConfigPreview);
+
+  mcpCopyConfigButton?.addEventListener("click", async () => {
+    await copyTextToClipboard(
+      buildMcpClientConfig(mcpPresetSelect?.value || "http", false),
+    );
+    setMcpStatus(
+      t("Settings copied. Paste them into your app's MCP configuration."),
+    );
+  });
+
+  const setMcpRegenerateAsking = (asking: boolean) => {
+    if (mcpRegenerateButton) mcpRegenerateButton.hidden = asking;
+    if (mcpRegenerateConfirm) mcpRegenerateConfirm.hidden = !asking;
+  };
+  mcpRegenerateButton?.addEventListener("click", () =>
+    setMcpRegenerateAsking(true),
+  );
+  mcpById<HTMLButtonElement>("mcp-regenerate-no")?.addEventListener(
+    "click",
+    () => setMcpRegenerateAsking(false),
+  );
+  mcpById<HTMLButtonElement>("mcp-regenerate-yes")?.addEventListener(
+    "click",
+    () => {
+      resetZoteroMcpBearerToken();
+      setMcpRegenerateAsking(false);
+      renderMcpConfigPreview();
+      setMcpStatus(t("New token made. Copy the settings again for each app."));
+    },
+  );
 
   const ensureDirectory = async (dirPath: string) => {
     const IOUtils = (globalThis as any).IOUtils as
@@ -5446,451 +5730,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   // ── Saved files: the agent's folder and its cleanup ─────────────
   registerSavedFilesPreferences(doc, () => refreshAgentRowSummaries());
 
-  // ── Semantic Search settings ───────────────────────────────────
-  // Follows the same toggle + sub-settings pattern as MinerU.
-
-  const semanticSearchToggle = doc.querySelector(
-    `#${config.addonRef}-enable-semantic-search`,
-  ) as HTMLInputElement | null;
-  const semanticSearchSubSettings = doc.querySelector(
-    `#${config.addonRef}-semantic-search-sub-settings`,
-  ) as HTMLDivElement | null;
-  const semanticSearchMount = doc.querySelector(
-    `#${config.addonRef}-semantic-search-mount`,
-  ) as HTMLDivElement | null;
-
-  if (
-    semanticSearchToggle &&
-    semanticSearchSubSettings &&
-    semanticSearchMount
-  ) {
-    const EMBEDDING_PRESETS: Record<
-      string,
-      {
-        apiBase: string;
-        defaultModel: string;
-        models: { value: string; label: string; pricing: string }[];
-      }
-    > = {
-      openai: {
-        apiBase: "https://api.openai.com/v1",
-        defaultModel: "text-embedding-3-small",
-        models: [
-          {
-            value: "text-embedding-3-small",
-            label: "text-embedding-3-small",
-            pricing: "$0.02 / 1M tokens",
-          },
-          {
-            value: "text-embedding-3-large",
-            label: "text-embedding-3-large",
-            pricing: "$0.13 / 1M tokens",
-          },
-          {
-            value: "text-embedding-ada-002",
-            label: "text-embedding-ada-002 (legacy)",
-            pricing: "$0.10 / 1M tokens",
-          },
-        ],
-      },
-      gemini: {
-        apiBase: "https://generativelanguage.googleapis.com/v1beta/openai",
-        defaultModel: "gemini-embedding-001",
-        models: [
-          {
-            value: "gemini-embedding-001",
-            label: "gemini-embedding-001",
-            pricing: "Free tier available · $0.15 / 1M tokens",
-          },
-          {
-            value: "text-embedding-004",
-            label: "text-embedding-004",
-            pricing: "$0.10 / 1M tokens",
-          },
-        ],
-      },
-    };
-
-    // Find an API key from configured provider groups matching a preset ID
-    const findProviderApiKey = (targetPresetId: string): string => {
-      const groups = getModelProviderGroups();
-      for (const group of groups) {
-        if (group.authMode !== "api_key" || !group.apiKey.trim()) continue;
-        if (detectProviderPreset(group.apiBase) === targetPresetId) {
-          return group.apiKey;
-        }
-      }
-      return "";
-    };
-
-    const readEmbPref = (key: string): string =>
-      (Zotero.Prefs.get(`${config.prefsPrefix}.${key}`, true) || "").toString();
-    const writeEmbPref = (key: string, val: string | boolean) =>
-      Zotero.Prefs.set(`${config.prefsPrefix}.${key}`, val, true);
-
-    // Read the current embedding provider; migrates legacy or unset
-    // values to a concrete provider on first open.
-    const resolveEmbeddingProvider = (): string => {
-      const stored = readEmbPref("embeddingProvider");
-      if (stored === "openai" || stored === "gemini" || stored === "custom") {
-        return stored;
-      }
-      if (stored === "ollama") {
-        writeEmbPref("embeddingProvider", "custom");
-        return "custom";
-      }
-      // "main", empty, or unset → adopt the provider semantic search already
-      // resolves automatically, so the card shows the configuration in force.
-      // With nothing to reuse, fall back to "gemini" (free tier available).
-      const auto = getAutoEmbeddingProviderSummary();
-      const provider =
-        auto && EMBEDDING_PRESETS[auto.providerId] ? auto.providerId : "gemini";
-      writeEmbPref("embeddingProvider", provider);
-      writeEmbPref("embeddingApiBase", EMBEDDING_PRESETS[provider].apiBase);
-      if (!readEmbPref("embeddingModel")) {
-        writeEmbPref(
-          "embeddingModel",
-          EMBEDDING_PRESETS[provider].defaultModel,
-        );
-      }
-      return provider;
-    };
-
-    // Toggle visibility (same pattern as MinerU)
-    const syncSemanticVisibility = () => {
-      semanticSearchSubSettings.style.display = semanticSearchToggle.checked
-        ? "flex"
-        : "none";
-    };
-
-    // Show the stored choice, not the resolved outcome: a user who turned
-    // semantic search on keeps the switch on — and the embedding card in
-    // view — while no provider is available yet. With nothing stored, the
-    // switch shows what semantic search resolves to on its own.
-    const semanticSearchState = resolveSemanticSearchState();
-    semanticSearchToggle.checked =
-      semanticSearchState.source === "pref" ||
-      (semanticSearchState.source === "auto" && semanticSearchState.enabled);
-    syncSemanticVisibility();
-
-    semanticSearchToggle.addEventListener("change", () => {
-      writeEmbPref("enableSemanticSearch", semanticSearchToggle.checked);
-      syncSemanticVisibility();
-    });
-
-    // Render the embedding config card inside sub-settings
-    const renderEmbeddingCard = () => {
-      semanticSearchMount.innerHTML = "";
-
-      // Semantic search is on by choice but nothing can run it yet: say so,
-      // instead of leaving the card to explain itself.
-      if (
-        semanticSearchState.source === "pref" &&
-        !semanticSearchState.enabled
-      ) {
-        semanticSearchMount.appendChild(
-          el(
-            doc,
-            "div",
-            `${HELPER_STYLE} margin-bottom: 8px;`,
-            t("No embedding provider is available yet; configure one below."),
-          ),
-        );
-      }
-
-      const provider = resolveEmbeddingProvider();
-      const preset = EMBEDDING_PRESETS[provider];
-      const isCustom = provider === "custom";
-
-      const card = el(doc, "div", CARD_STYLE);
-
-      // Card header
-      const cardHeader = el(doc, "div", CARD_HEADER_STYLE);
-      cardHeader.appendChild(
-        el(
-          doc,
-          "span",
-          "font-weight: 700; font-size: 13px;",
-          t("Embedding Provider"),
-        ),
-      );
-      card.appendChild(cardHeader);
-
-      // Card body
-      const cardBody = el(doc, "div", CARD_BODY_STYLE);
-
-      // Provider selector
-      const providerWrap = el(
-        doc,
-        "div",
-        "display: flex; flex-direction: column;",
-      );
-      providerWrap.appendChild(el(doc, "label", LABEL_STYLE, t("Provider")));
-      const providerSelect = el(
-        doc,
-        "select",
-        INPUT_STYLE,
-      ) as HTMLSelectElement;
-      const providerOptions: [string, string][] = [
-        ["openai", "OpenAI"],
-        ["gemini", "Google"],
-        ["custom", t("Customized")],
-      ];
-      for (const [val, label] of providerOptions) {
-        const opt = el(doc, "option") as HTMLOptionElement;
-        opt.value = val;
-        opt.textContent = label;
-        providerSelect.appendChild(opt);
-      }
-      providerSelect.value = provider;
-      providerSelect.addEventListener("change", () => {
-        const selected = providerSelect.value;
-        writeEmbPref("embeddingProvider", selected);
-        const p = EMBEDDING_PRESETS[selected];
-        if (p) {
-          writeEmbPref("embeddingApiBase", p.apiBase);
-          writeEmbPref("embeddingModel", p.defaultModel);
-          // Clear dedicated key — runtime will auto-detect from provider groups
-          writeEmbPref("embeddingApiKey", "");
-        }
-        // Reset failed-embedding flags so queries retry with the new config
-        resetEmbeddingFailedFlags();
-        // Cached retrieval candidates carry scores from the old provider
-        clearRetrievalCandidateCache();
-        // Defer re-render so Gecko finishes processing the select change event
-        // before we destroy the element (avoids "this.element is null" error).
-        doc.defaultView?.setTimeout(() => renderEmbeddingCard(), 0);
-      });
-      providerWrap.appendChild(providerSelect);
-      cardBody.appendChild(providerWrap);
-
-      // Custom mode: show API URL + API Key fields
-      if (isCustom) {
-        const apiBaseWrap = el(
-          doc,
-          "div",
-          "display: flex; flex-direction: column;",
-        );
-        apiBaseWrap.appendChild(el(doc, "label", LABEL_STYLE, t("API URL")));
-        const apiBaseInput = el(doc, "input", INPUT_STYLE) as HTMLInputElement;
-        apiBaseInput.type = "text";
-        apiBaseInput.placeholder = "https://api.openai.com/v1";
-        apiBaseInput.value = readEmbPref("embeddingApiBase");
-        apiBaseInput.addEventListener("change", () => {
-          writeEmbPref("embeddingApiBase", apiBaseInput.value.trim());
-        });
-        apiBaseWrap.appendChild(apiBaseInput);
-        cardBody.appendChild(apiBaseWrap);
-
-        const apiKeyWrap = el(
-          doc,
-          "div",
-          "display: flex; flex-direction: column;",
-        );
-        apiKeyWrap.appendChild(el(doc, "label", LABEL_STYLE, t("API Key")));
-        const apiKeyInput = el(doc, "input", INPUT_STYLE) as HTMLInputElement;
-        apiKeyInput.type = "password";
-        apiKeyInput.value = readEmbPref("embeddingApiKey");
-        apiKeyInput.addEventListener("change", () => {
-          writeEmbPref("embeddingApiKey", apiKeyInput.value.trim());
-          resetEmbeddingFailedFlags();
-          clearRetrievalCandidateCache();
-        });
-        apiKeyWrap.appendChild(apiKeyInput);
-        cardBody.appendChild(apiKeyWrap);
-      }
-
-      // OpenAI / Google: API key status hint (auto-reuse from provider groups)
-      if (!isCustom) {
-        const autoKey = findProviderApiKey(provider);
-        const explicitKey = readEmbPref("embeddingApiKey");
-        if (autoKey || explicitKey) {
-          const providerLabel = provider === "openai" ? "OpenAI" : "Google";
-          const hint =
-            autoKey && !explicitKey
-              ? t("Using API key from your %provider% provider").replace(
-                  "%provider%",
-                  providerLabel,
-                )
-              : t("API key configured");
-          cardBody.appendChild(
-            el(
-              doc,
-              "span",
-              "font-size: 11px; color: green; display: block;",
-              `✓ ${hint}`,
-            ),
-          );
-        } else {
-          // No matching key found — show API key input with guidance
-          const apiKeyWrap = el(
-            doc,
-            "div",
-            "display: flex; flex-direction: column;",
-          );
-          apiKeyWrap.appendChild(el(doc, "label", LABEL_STYLE, t("API Key")));
-          const apiKeyInput = el(doc, "input", INPUT_STYLE) as HTMLInputElement;
-          apiKeyInput.type = "password";
-          apiKeyInput.placeholder = "sk-…";
-          apiKeyInput.value = "";
-          apiKeyInput.addEventListener("change", () => {
-            writeEmbPref("embeddingApiKey", apiKeyInput.value.trim());
-            resetEmbeddingFailedFlags();
-            clearRetrievalCandidateCache();
-            doc.defaultView?.setTimeout(() => renderEmbeddingCard(), 0);
-          });
-          apiKeyWrap.appendChild(apiKeyInput);
-          const providerLabel = provider === "openai" ? "OpenAI" : "Google";
-          apiKeyWrap.appendChild(
-            el(
-              doc,
-              "span",
-              HELPER_STYLE,
-              t(
-                "No %provider% provider found. Enter an API key for embeddings.",
-              ).replace("%provider%", providerLabel),
-            ),
-          );
-          cardBody.appendChild(apiKeyWrap);
-        }
-      }
-
-      // Model + Test button (same row, consistent with AI provider layout)
-      const modelWrap = el(
-        doc,
-        "div",
-        "display: flex; flex-direction: column;",
-      );
-      modelWrap.appendChild(el(doc, "label", LABEL_STYLE, t("Model")));
-
-      const INLINE_INPUT_STYLE =
-        "flex: 1; min-width: 0; padding: 6px 10px; font-size: 13px;" +
-        " border: 1px solid var(--llm-pref-stroke); border-radius: 6px;" +
-        " box-sizing: border-box;";
-
-      const modelRow = el(
-        doc,
-        "div",
-        "display: flex; align-items: center; gap: 5px;",
-      );
-
-      // Pricing hint (shown below model row for preset providers)
-      const pricingHint = el(doc, "span", HELPER_STYLE);
-
-      const updatePricingHint = (modelValue: string) => {
-        if (!preset) return;
-        const entry = preset.models.find((m) => m.value === modelValue);
-        pricingHint.textContent = entry?.pricing
-          ? `${t("Estimated cost")}: ${entry.pricing}`
-          : "";
-      };
-
-      if (preset) {
-        // Dropdown for known providers
-        const modelSelect = el(
-          doc,
-          "select",
-          INLINE_INPUT_STYLE,
-        ) as HTMLSelectElement;
-        const currentModel =
-          readEmbPref("embeddingModel") || preset.defaultModel;
-        for (const opt of preset.models) {
-          const option = el(doc, "option") as HTMLOptionElement;
-          option.value = opt.value;
-          option.textContent = opt.label;
-          if (opt.value === currentModel) option.selected = true;
-          modelSelect.appendChild(option);
-        }
-        // Preserve a previously set model that's not in the preset list
-        if (
-          !preset.models.some((m) => m.value === currentModel) &&
-          currentModel
-        ) {
-          const customOpt = el(doc, "option") as HTMLOptionElement;
-          customOpt.value = currentModel;
-          customOpt.textContent = currentModel;
-          customOpt.selected = true;
-          modelSelect.appendChild(customOpt);
-        }
-        modelSelect.addEventListener("change", () => {
-          writeEmbPref("embeddingModel", modelSelect.value);
-          resetEmbeddingFailedFlags();
-          clearRetrievalCandidateCache();
-          updatePricingHint(modelSelect.value);
-        });
-        modelRow.appendChild(modelSelect);
-        updatePricingHint(currentModel);
-      } else {
-        // Text input for custom mode
-        const modelInput = el(
-          doc,
-          "input",
-          INLINE_INPUT_STYLE,
-        ) as HTMLInputElement;
-        modelInput.type = "text";
-        modelInput.placeholder = "text-embedding-3-small";
-        modelInput.value = readEmbPref("embeddingModel");
-        modelInput.addEventListener("change", () => {
-          writeEmbPref("embeddingModel", modelInput.value.trim());
-        });
-        modelRow.appendChild(modelInput);
-      }
-
-      // Test button on same row as model
-      const testBtn = el(
-        doc,
-        "button",
-        OUTLINE_BTN_STYLE,
-        t("Test"),
-      ) as HTMLButtonElement;
-      testBtn.type = "button";
-      modelRow.appendChild(testBtn);
-
-      modelWrap.appendChild(modelRow);
-
-      // Pricing hint (only for preset providers)
-      if (preset) {
-        modelWrap.appendChild(pricingHint);
-      }
-
-      // Test status line (below model row, same pattern as AI provider)
-      const testStatus = el(
-        doc,
-        "span",
-        "font-size: 11.5px; display: none; margin-top: 3px; white-space: pre-wrap; word-break: break-all;",
-      );
-      const runEmbeddingTest = async () => {
-        testBtn.disabled = true;
-        testStatus.style.display = "inline";
-        testStatus.textContent = t("Testing…");
-        testStatus.style.color = "var(--fill-secondary, #888)";
-        try {
-          await testEmbeddingConnection();
-          testStatus.textContent = t("✓ Connection successful");
-          testStatus.style.color = "green";
-        } catch (error) {
-          testStatus.textContent = `✗ ${(error as Error).message}`.slice(
-            0,
-            120,
-          );
-          testStatus.style.color = "red";
-        } finally {
-          testBtn.disabled = false;
-        }
-      };
-      testBtn.addEventListener("click", () => void runEmbeddingTest());
-      testBtn.addEventListener("command", () => void runEmbeddingTest());
-      modelWrap.appendChild(testStatus);
-
-      cardBody.appendChild(modelWrap);
-
-      card.appendChild(cardBody);
-      semanticSearchMount.appendChild(card);
-    };
-
-    renderEmbeddingCard();
-  }
-
   // ── MinerU settings ─────────────────────────────────────────────
 
   const mineruEnabledInput = doc.querySelector(
@@ -5934,18 +5773,6 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
   ) as HTMLButtonElement | null;
   const mineruTestStatus = doc.querySelector(
     `#${config.addonRef}-mineru-test-status`,
-  ) as HTMLSpanElement | null;
-  const mineruSyncEnabledInput = doc.querySelector(
-    `#${config.addonRef}-mineru-sync-enabled`,
-  ) as HTMLInputElement | null;
-  const mineruSyncPrepareBtn = doc.querySelector(
-    `#${config.addonRef}-mineru-sync-prepare`,
-  ) as HTMLButtonElement | null;
-  const mineruSyncCleanBtn = doc.querySelector(
-    `#${config.addonRef}-mineru-sync-clean`,
-  ) as HTMLButtonElement | null;
-  const mineruSyncStatus = doc.querySelector(
-    `#${config.addonRef}-mineru-sync-status`,
   ) as HTMLSpanElement | null;
 
   let selectedMineruMode: MineruMode = getMineruMode();
@@ -6016,146 +5843,9 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     });
   }
 
-  const isMineruSyncChecked = () =>
-    mineruSyncEnabledInput
-      ? mineruSyncEnabledInput.checked
-      : isMineruSyncEnabled();
-  const updateMineruSyncCleanupLabel = () => {
-    if (!mineruSyncCleanBtn) return;
-    mineruSyncCleanBtn.textContent = t(
-      isMineruSyncChecked()
-        ? "Disable MinerU sync and delete packages"
-        : "Delete synced MinerU packages",
-    );
-  };
-  const syncMineruSyncControls = () => {
-    const enabled = isMineruSyncChecked();
-    if (mineruSyncPrepareBtn) {
-      mineruSyncPrepareBtn.disabled = !enabled;
-    }
-    updateMineruSyncCleanupLabel();
-  };
-
-  if (mineruSyncEnabledInput) {
-    mineruSyncEnabledInput.checked = isMineruSyncEnabled();
-    syncMineruSyncControls();
-    mineruSyncEnabledInput.addEventListener("change", () => {
-      const enabled = mineruSyncEnabledInput.checked;
-      setMineruSyncEnabled(enabled);
-      syncMineruSyncControls();
-      if (!mineruSyncStatus) return;
-      mineruSyncStatus.style.display = "block";
-      mineruSyncStatus.style.color = "var(--fill-secondary, #888)";
-      if (!enabled) {
-        mineruSyncStatus.textContent = t(
-          "MinerU sync disabled. Existing synced packages are kept until deleted.",
-        );
-        return;
-      }
-      mineruSyncStatus.textContent = t(
-        "MinerU sync enabled. Existing local caches sync only when requested.",
-      );
-    });
-  } else {
-    syncMineruSyncControls();
-  }
-
-  if (mineruSyncPrepareBtn && mineruSyncStatus) {
-    mineruSyncPrepareBtn.addEventListener("click", () => {
-      if (!isMineruSyncEnabled()) {
-        mineruSyncStatus.style.display = "block";
-        mineruSyncStatus.style.color = "#b45309";
-        mineruSyncStatus.textContent = t(
-          "Enable MinerU sync before preparing packages.",
-        );
-        return;
-      }
-
-      mineruSyncPrepareBtn.disabled = true;
-      if (mineruSyncCleanBtn) mineruSyncCleanBtn.disabled = true;
-      mineruSyncStatus.style.display = "block";
-      mineruSyncStatus.style.color = "var(--fill-secondary, #888)";
-      mineruSyncStatus.textContent = t("Syncing existing MinerU caches…");
-      void (async () => {
-        try {
-          const result = await repairMineruSyncPackages({
-            onProgress: (progress) => {
-              mineruSyncStatus.textContent =
-                t("Syncing existing MinerU caches") +
-                `: ${progress.scanned} scanned, ` +
-                `${progress.published} package(s), ` +
-                `${progress.restored} restored.`;
-            },
-          });
-          mineruSyncStatus.textContent =
-            t("Existing MinerU caches synced") +
-            `: ${result.published} package(s), ` +
-            `${result.restored} restored, ${result.upToDate} up to date, ` +
-            `${result.skipped} skipped.`;
-          mineruSyncStatus.style.color =
-            result.failed > 0 || result.diverged > 0 ? "#b45309" : "green";
-        } catch (error) {
-          mineruSyncStatus.textContent = `\u2717 ${
-            error instanceof Error ? error.message : String(error)
-          }`;
-          mineruSyncStatus.style.color = "red";
-        } finally {
-          mineruSyncPrepareBtn.disabled = !isMineruSyncEnabled();
-          if (mineruSyncCleanBtn) mineruSyncCleanBtn.disabled = false;
-        }
-      })();
-    });
-  }
-
-  if (mineruSyncCleanBtn && mineruSyncStatus) {
-    const runMineruSyncCleanup = async () => {
-      const shouldDisableSync = isMineruSyncChecked();
-      const confirmed =
-        await confirmMineruSyncPackageDeletion(shouldDisableSync);
-      if (!confirmed) return;
-
-      mineruSyncCleanBtn.disabled = true;
-      if (shouldDisableSync) {
-        setMineruSyncEnabled(false);
-        if (mineruSyncEnabledInput) {
-          mineruSyncEnabledInput.checked = false;
-        }
-        syncMineruSyncControls();
-      }
-      mineruSyncStatus.style.display = "block";
-      mineruSyncStatus.style.color = "var(--fill-secondary, #888)";
-      mineruSyncStatus.textContent = shouldDisableSync
-        ? t("MinerU sync disabled. Deleting synced MinerU packages…")
-        : t("Deleting synced MinerU packages…");
-      try {
-        const result = await cleanSyncedMineruPackages();
-        const deletedPrefix = shouldDisableSync
-          ? t("MinerU sync disabled. Deleted synced MinerU packages")
-          : t("Deleted synced MinerU packages");
-        mineruSyncStatus.textContent =
-          result.failed > 0
-            ? `${deletedPrefix}: ${result.deleted}, ${result.failed} failed.`
-            : `${deletedPrefix}: ${result.deleted}.`;
-        mineruSyncStatus.style.color = result.failed > 0 ? "#b45309" : "green";
-      } catch (error) {
-        mineruSyncStatus.textContent = `\u2717 ${
-          error instanceof Error ? error.message : String(error)
-        }`;
-        mineruSyncStatus.style.color = "red";
-      } finally {
-        mineruSyncCleanBtn.disabled = false;
-        syncMineruSyncControls();
-      }
-    };
-    mineruSyncCleanBtn.addEventListener(
-      "click",
-      () => void runMineruSyncCleanup(),
-    );
-    mineruSyncCleanBtn.addEventListener(
-      "command",
-      () => void runMineruSyncCleanup(),
-    );
-  }
+  // MinerU results sync with the rest of the plugin data; the PDF Parsing tab
+  // only says whether they do and points to the Sync tab.
+  if (_window) registerMineruSyncPointer(_window);
 
   const mineruGlobalAutoParseInput = doc.querySelector(
     `#${config.addonRef}-mineru-global-auto-parse`,
@@ -6564,10 +6254,25 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     void registerMineruManagerScript(_window, config.addonRef);
   }
 
-  // ── Usage tab ────────────────────────────────────────────────────
-  // Registration only wires the tab; the ledger is read the first time the
-  // tab is opened, so the preferences window still opens immediately.
+  // ── Usage (bottom of the Models tab) ─────────────────────────
+  // Registration only wires the section; the ledger is read the first time
+  // it scrolls into view, so the preferences window still opens immediately.
   if (_window) {
     registerUsagePreferencePanel(_window);
+  }
+
+  // ── Sync tab ─────────────────────────────────────────────────────
+  if (_window) {
+    registerSyncPreferencePanel(_window);
+  }
+
+  // ── Memory card (General tab) ─────────────────────────────
+  if (_window) {
+    registerMemoryPreferencePanel(_window);
+  }
+
+  // ── Keyboard shortcuts (General tab) ──────────────────────
+  if (_window) {
+    registerKeyboardShortcutsPreferencePanel(_window);
   }
 }

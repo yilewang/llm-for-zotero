@@ -31,14 +31,7 @@ import {
   writeMineruSourceProvenanceForAttachment,
 } from "../../src/services/mineru/mineruCache";
 import { joinLocalPath } from "../../src/utils/localPath";
-import {
-  checkEmbeddingAvailability,
-  getEmbeddingUnavailableReason,
-} from "../../src/utils/llmClient";
-import {
-  resolveLiveAgentCredentials,
-  stringPrefFromContents,
-} from "./liveAgentCredentials";
+import { resolveLiveAgentCredentials } from "./liveAgentCredentials";
 declare const Zotero: any;
 declare const IOUtils: any;
 declare const Services: any;
@@ -52,7 +45,6 @@ const acquisitionOnly = suite === "acquisition";
 // and erases nothing when it finishes.
 const realLibrary = suite === "real";
 const realPaper = env("LLM_FOR_ZOTERO_QA_REAL_PAPER") === "1" && !realLibrary;
-const semanticSearch = env("LLM_FOR_ZOTERO_QA_SEMANTIC") === "1";
 type EvaluationCase = QaCase | AcquisitionCase | RealCase;
 const evaluationCases: EvaluationCase[] = realLibrary
   ? realCases
@@ -105,58 +97,6 @@ const deliveredSectionsOf = (content: any): string[] => {
     ),
   ];
 };
-
-const SEMANTIC_PREF_KEYS = [
-  "embeddingApiBase",
-  "embeddingModel",
-  "embeddingApiKey",
-  "embeddingProvider",
-  // The dev profile leaves embeddingApiKey empty: the plugin resolves the key
-  // from a provider group that serves embeddings, so the groups must travel
-  // with the embedding settings or the scaffold has no key to embed with.
-  "modelProviderGroups",
-];
-/** Fixes the retrieval setting for the run.
- *
- * Semantic retrieval is opt-in because it needs the user's own embedding
- * account, which the scaffold profile does not carry. The values are copied
- * from the live profile's prefs.js straight into Zotero.Prefs; none of them is
- * returned, reported or logged. Returns the names that were copied. */
-async function applyRetrievalPrefs(): Promise<string[]> {
-  Zotero.Prefs.set(`${prefix}.enableSemanticSearch`, semanticSearch, true);
-  if (!semanticSearch) return [];
-  const profilePath = env("LLM_FOR_ZOTERO_LIVE_PROFILE_PATH");
-  assert.isNotEmpty(
-    profilePath,
-    "LLM_FOR_ZOTERO_QA_SEMANTIC=1 needs LLM_FOR_ZOTERO_LIVE_PROFILE_PATH: the embedding settings are read from that profile",
-  );
-  const contents = String(await Zotero.File.getContentsAsync(profilePath));
-  const copied: string[] = [];
-  for (const key of SEMANTIC_PREF_KEYS) {
-    const value = stringPrefFromContents(contents, `${prefix}.${key}`);
-    if (!value) continue;
-    Zotero.Prefs.set(`${prefix}.${key}`, value, true);
-    copied.push(key);
-  }
-  // Without a base and a model the run would fall back to lexical retrieval
-  // while reporting itself as a semantic run.
-  for (const required of ["embeddingApiBase", "embeddingModel"])
-    assert.include(
-      copied,
-      required,
-      `a semantic run needs ${required} in the live profile prefs.js`,
-    );
-  // The prefs can all be present and still resolve no usable endpoint, so the
-  // plugin's own availability check has the last word. The reason it returns
-  // names a provider and a setting, never a credential.
-  assert.isTrue(
-    checkEmbeddingAvailability(),
-    `the copied settings cannot embed: ${
-      getEmbeddingUnavailableReason() || "no reason reported"
-    }`,
-  );
-  return copied;
-}
 
 /** True when this attachment already has a parsed MinerU document on disk. */
 async function hasMineruCache(attachment: any): Promise<boolean> {
@@ -333,7 +273,6 @@ describe("adaptive QA framework native evaluation", function () {
     Zotero.Prefs.set(`${prefix}.mineruGlobalAutoParse`, false, true);
     Zotero.Prefs.set(`${prefix}.mineruSyncEnabled`, false, true);
     Zotero.Prefs.set(`${prefix}.mineruEnabled`, true, true);
-    const embeddingPrefs = await applyRetrievalPrefs();
     const sources = realLibrary
       ? // The snapshot library supplies the papers; nothing is created here.
         []
@@ -453,9 +392,6 @@ describe("adaptive QA framework native evaluation", function () {
           : realPaper
             ? "real paper with existing extraction"
             : "authored fictional fixtures",
-        semanticSearch,
-        // Names only: an embedding credential is never written to a report.
-        embeddingPrefs,
         suite: realLibrary
           ? "real"
           : acquisitionOnly
@@ -520,11 +456,7 @@ describe("adaptive QA framework native evaluation", function () {
           );
           const record: any = {
             index: requests.length,
-            kind: /embed/i.test(url)
-              ? "embedding"
-              : body.tools?.length
-                ? "agent"
-                : "utility",
+            kind: body.tools?.length ? "agent" : "utility",
             model: body.model || null,
             startedMs: Date.now() - start,
           };

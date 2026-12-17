@@ -130,6 +130,12 @@ describe("workflow: Plan trace presentation", function () {
       const root = doc.querySelector<HTMLElement>(
         `[data-workflow-panel-id="${panel.panelId}"] .llm-panel`,
       )!;
+      // A row's details are built when the reader opens the row.
+      root
+        .querySelector<HTMLElement>(
+          ".llm-agent-process-action-expandable > summary",
+        )
+        ?.click();
       const card = root.querySelector<HTMLElement>(
         ".llm-agent-trace-code .llm-codeblock-shell",
       )!;

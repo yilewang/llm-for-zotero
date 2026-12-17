@@ -1,23 +1,9 @@
 import { fnv1a32 } from "../../utils/fnv1a";
 import { paperKey } from "../../shared/paperKey";
 import { appLogger } from "../../core/logging";
-import {
-  callEmbeddings,
-  EmbeddingUnsupportedError,
-  getResolvedEmbeddingConfig,
-  getEmbeddingUnavailableReason,
-  resolveSemanticSearchState,
-} from "../../utils/llmClient";
 import { estimateTextTokens } from "../../utils/modelInputCap";
 import {
-  computeChunkHash,
-  loadCachedEmbeddings,
-  saveCachedEmbeddings,
-} from "../retrieval/embeddingCache";
-import {
   CHUNK_OVERLAP,
-  EMBEDDING_BATCH_SIZE,
-  EMBEDDING_BATCH_TIMEOUT_MS,
   CHUNK_TARGET_LENGTH,
   RETRIEVAL_TOP_K_PER_PAPER,
   RRF_K,
@@ -34,7 +20,6 @@ import {
   buildPaperQuoteCitationGuidance,
   formatAttachmentSourceType,
   formatPaperAttachmentTitle,
-  formatPaperCitationLabel,
   formatPaperSourceLabel,
   isTextLikeAttachmentSourceMode,
 } from "./paperAttribution";
@@ -109,6 +94,7 @@ import type {
   ProjectedPaperMetadata,
   ZoteroMetadataResolver,
 } from "../../services/zoteroMetadata/types";
+import { escapeRegExp } from "../../core/values";
 
 // ── HTML table → Markdown table conversion ──────────────────────────────────
 // MinerU sometimes emits tables as raw <table> HTML in the markdown.
@@ -126,19 +112,21 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   "&nbsp;": " ",
 };
 
+const NAMED_ENTITY_PATTERN =
+  /&(?:amp|lt|gt|quot|#39|#x27|apos|nbsp);|&#(\d+);|&#x([0-9a-fA-F]+);/g;
+
 function decodeHtmlEntities(text: string): string {
-  let result = text;
-  for (const [entity, char] of Object.entries(HTML_ENTITY_MAP)) {
-    result = result.split(entity).join(char);
-  }
-  // Decode numeric entities: &#123; and &#x1A;
-  result = result.replace(/&#(\d+);/g, (_, code) =>
-    String.fromCharCode(Number(code)),
+  if (!text.includes("&")) return text;
+  return text.replace(
+    NAMED_ENTITY_PATTERN,
+    (match, dec?: string, hex?: string) => {
+      if (dec !== undefined) return String.fromCharCode(Number(dec));
+      if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+      return Object.prototype.hasOwnProperty.call(HTML_ENTITY_MAP, match)
+        ? HTML_ENTITY_MAP[match]
+        : match;
+    },
   );
-  result = result.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) =>
-    String.fromCharCode(parseInt(hex, 16)),
-  );
-  return result;
 }
 
 function htmlTableToMarkdown(tableHtml: string): string {
@@ -820,17 +808,6 @@ export function ensureNoteTextCached(item: Zotero.Item): Promise<void> {
   return paperTextStore.loadNote(item, cacheNoteText);
 }
 
-/**
- * Reset embedding failure markers on all cached PdfContexts.
- * Called when the user changes embedding provider config in preferences,
- * so subsequent queries re-attempt embeddings with the new settings.
- */
-export function resetEmbeddingFailedFlags(): void {
-  paperTextStore.forEach((ctx) => {
-    ctx.embeddingFailureKey = undefined;
-  });
-}
-
 export function invalidateCachedContextText(itemId: number): void {
   paperTextStore.invalidate(itemId);
 }
@@ -1465,10 +1442,6 @@ function sanitizePdfText(value: string): string {
   return (value || "").replace(/\r\n?/g, "\n").trim();
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function sectionLabelPatternSource(sectionLabel: string): string {
   return escapeRegExp(sectionLabel).replace(/\s+/g, "\\s+");
 }
@@ -1708,28 +1681,6 @@ function resolveSectionedChunkKind(
   if (looksLikeFigureCaption(chunkText)) return "figure-caption";
   if (looksLikeTableCaption(chunkText)) return "table-caption";
   return normalizeEvidenceText(chunkText) ? "body" : "unknown";
-}
-
-function getSupportLevelLabel(chunkKind: PdfChunkKind | undefined): string {
-  switch (chunkKind) {
-    case "abstract":
-    case "results":
-    case "discussion":
-    case "conclusion":
-      return "likely direct";
-    case "methods":
-    case "introduction":
-    case "body":
-    case "figure-caption":
-    case "table-caption":
-      return "contextual";
-    case "references":
-      return "background only";
-    case "appendix":
-      return "weak or peripheral";
-    default:
-      return "contextual";
-  }
 }
 
 export function buildChunkMetadata(
@@ -2180,60 +2131,6 @@ export function chunkPlainPdfText(
   };
 }
 
-function buildCompactPaperSourceLabel(ref: PaperContextRef): string {
-  const verbose = normalizeEvidenceText(formatPaperCitationLabel(ref));
-  if (verbose && !/^paper\b/i.test(verbose)) {
-    return verbose
-      .replace(/\set al\.,?/gi, "")
-      .replace(/,/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-  if (ref.citationKey) {
-    return normalizeEvidenceText(ref.citationKey);
-  }
-  return /^paper\b/i.test(verbose) ? verbose : "Paper";
-}
-
-function buildEvidenceAnchor(
-  chunkText: string,
-  sectionLabel?: string,
-  chunkKind: PdfChunkKind = "body",
-  fallbackAnchor?: string,
-): string {
-  if (fallbackAnchor) {
-    return fallbackAnchor;
-  }
-  const textWithoutHeading = trimLeadingSectionHeading(chunkText, sectionLabel);
-  const cleaned = cleanLeadingEvidenceNoise(textWithoutHeading, chunkKind);
-  return buildEvidenceAnchorFromText(cleaned.text);
-}
-
-export function formatSuggestedEvidenceCitation(
-  paper: PaperContextRef,
-  candidate: Pick<
-    PaperContextCandidate,
-    "chunkText" | "sectionLabel" | "chunkKind" | "anchorText"
-  >,
-): string {
-  const citationParts = [buildCompactPaperSourceLabel(paper)];
-  const sectionLabel =
-    candidate.sectionLabel || matchSectionHeading(candidate.chunkText)?.label;
-  if (sectionLabel) {
-    citationParts.push(sectionLabel);
-  }
-  const anchor = buildEvidenceAnchor(
-    candidate.chunkText,
-    sectionLabel,
-    candidate.chunkKind || "body",
-    candidate.anchorText,
-  );
-  if (anchor) {
-    citationParts.push(`"${anchor}"`);
-  }
-  return `(${citationParts.join(", ")})`;
-}
-
 /** A chunk's BM25 terms: index terms (stems of plain English words). */
 function tokenizeText(text: string): string[] {
   return tokenizeRetrievalText(text, { stem: true });
@@ -2334,218 +2231,38 @@ export function scoreChunkBM25(
   totalChunks: number,
   avgChunkLength: number,
 ): number {
-  if (!terms.length || !chunk.length) return 0;
+  if (
+    !terms.length ||
+    !chunk.length ||
+    !Number.isFinite(avgChunkLength) ||
+    avgChunkLength <= 0 ||
+    !Number.isFinite(totalChunks) ||
+    totalChunks <= 0
+  ) {
+    return 0;
+  }
   const k1 = 1.2;
   const b = 0.75;
+  const lengthNorm = k1 * (1 - b + (b * chunk.length) / avgChunkLength);
   let score = 0;
 
   for (const term of toRetrievalIndexTerms(terms)) {
-    const tf = chunk.tf[term] || 0;
-    if (!tf) continue;
-    const df = docFreq[term] || 0;
-    const idf = Math.log(1 + (totalChunks - df + 0.5) / (df + 0.5));
-    const norm =
-      (tf * (k1 + 1)) /
-      (tf + k1 * (1 - b + (b * chunk.length) / avgChunkLength));
+    const tf = Object.prototype.hasOwnProperty.call(chunk.tf, term)
+      ? chunk.tf[term]
+      : 0;
+    if (!tf || !Number.isFinite(tf) || tf <= 0) continue;
+    const rawDf = Object.prototype.hasOwnProperty.call(docFreq, term)
+      ? docFreq[term]
+      : 0;
+    const df = Number.isFinite(rawDf) && rawDf > 0 ? rawDf : 0;
+    const ratio = (totalChunks - df + 0.5) / (df + 0.5);
+    const idf = ratio > 0 ? Math.log(1 + ratio) : 0;
+    if (idf <= 0) continue;
+    const norm = (tf * (k1 + 1)) / (tf + lengthNorm);
     score += idf * norm;
   }
 
-  return score;
-}
-
-export function cosineSimilarity(
-  a: readonly number[],
-  b: readonly number[],
-): number {
-  if (!a.length || !b.length || a.length !== b.length) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    const av = a[i];
-    const bv = b[i];
-    dot += av * bv;
-    normA += av * av;
-    normB += bv * bv;
-  }
-  if (!normA || !normB) return 0;
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
-}
-
-/**
- * Embeds a paper's chunks in batches. Each batch gets the longer batch timeout,
- * not the query default: a slow local provider may need well over 30 s for
- * 16 chunks. `embed` is injectable for tests.
- */
-export async function embedTexts(
-  texts: string[],
-  embed: typeof callEmbeddings = callEmbeddings,
-): Promise<number[][]> {
-  const all: number[][] = [];
-  for (let i = 0; i < texts.length; i += EMBEDDING_BATCH_SIZE) {
-    const batch = texts.slice(i, i + EMBEDDING_BATCH_SIZE);
-    const batchEmbeddings = await embed(batch, {
-      timeoutMs: EMBEDDING_BATCH_TIMEOUT_MS,
-    });
-    all.push(...batchEmbeddings);
-  }
-  return all;
-}
-
-async function ensureEmbeddings(
-  pdfContext: PdfContext,
-  itemId?: number,
-): Promise<boolean> {
-  let embeddingConfig: ReturnType<typeof getResolvedEmbeddingConfig>;
-  try {
-    embeddingConfig = getResolvedEmbeddingConfig();
-  } catch {
-    return false;
-  }
-  const embeddingModel = embeddingConfig.model;
-  const providerKey = embeddingConfig.providerKey;
-  const embeddingCacheKey = embeddingConfig.cacheKey;
-  const embeddingAttemptKey = embeddingConfig.attemptKey;
-
-  // Previously failed — don't retry until the effective embedding config changes.
-  if (pdfContext.embeddingFailureKey === embeddingAttemptKey) return false;
-
-  // Layer 1: In-memory — already loaded for this provider/model combination
-  if (
-    pdfContext.embeddings &&
-    pdfContext.embeddings.length &&
-    pdfContext.embeddingCacheKey === embeddingCacheKey
-  ) {
-    return pdfContext.embeddings.length === pdfContext.chunks.length;
-  }
-
-  // Dedup concurrent calls: join existing in-flight promise
-  if (
-    pdfContext.embeddingPromise &&
-    pdfContext.embeddingPromiseKey === embeddingAttemptKey
-  ) {
-    const result = await pdfContext.embeddingPromise;
-    if (result) {
-      pdfContext.embeddings = result;
-      pdfContext.embeddingCacheKey = embeddingCacheKey;
-      pdfContext.embeddingFailureKey = undefined;
-      return result.length === pdfContext.chunks.length;
-    }
-    return false;
-  }
-
-  // Layers 2+3: assign the promise slot FIRST (atomically) so concurrent
-  // callers join this promise instead of starting a duplicate API call.
-  const chunkHash = computeChunkHash(pdfContext.chunks);
-  const chunkCount = pdfContext.chunks.length;
-  const promise = (async () => {
-    // Layer 2: Disk cache — check before calling the API
-    if (itemId != null) {
-      try {
-        const cached = await loadCachedEmbeddings(
-          itemId,
-          chunkHash,
-          embeddingModel,
-          providerKey,
-        );
-        if (cached && cached.length === chunkCount) return cached;
-      } catch {
-        /* disk cache miss or read error — continue to API */
-      }
-    }
-
-    // Layer 3: API call
-    try {
-      return await embedTexts(pdfContext.chunks);
-    } catch (err) {
-      if (err instanceof EmbeddingUnsupportedError) {
-        appLogger.info(
-          `[Semantic Search] Provider "${(err as EmbeddingUnsupportedError).providerLabel}" does not support embeddings. ` +
-            "Configure a separate embedding provider in Settings → Customization. Falling back to keyword search.",
-        );
-      } else {
-        appLogger.warn("[Semantic Search] Embedding generation failed:", err);
-      }
-      return null;
-    }
-  })();
-  pdfContext.embeddingPromise = promise;
-  pdfContext.embeddingPromiseKey = embeddingAttemptKey;
-
-  const result = await promise;
-  const ownsPromiseSlot = pdfContext.embeddingPromise === promise;
-  if (ownsPromiseSlot) {
-    pdfContext.embeddingPromise = undefined;
-    pdfContext.embeddingPromiseKey = undefined;
-  }
-  if (result) {
-    pdfContext.embeddings = result;
-    pdfContext.embeddingCacheKey = embeddingCacheKey;
-    pdfContext.embeddingFailureKey = undefined;
-    // Persist to disk cache in background (fire-and-forget)
-    if (itemId != null && result.length > 0) {
-      const dims = result[0].length;
-      saveCachedEmbeddings(
-        itemId,
-        chunkHash,
-        embeddingModel,
-        providerKey,
-        dims,
-        result,
-      ).catch((err) =>
-        appLogger.debug("[Semantic Search] Embedding cache write failed:", err),
-      );
-    }
-    return result.length === chunkCount;
-  }
-  // Only mark failure if we still own the slot — a newer call with a
-  // different config should not be blocked by this failure.
-  if (ownsPromiseSlot) {
-    pdfContext.embeddingFailureKey = embeddingAttemptKey;
-  }
-  return false;
-}
-
-/**
- * Pre-generate embeddings for a paper in the background.
- * Called from the multi-context planner so embeddings are cached even when
- * the system uses full-text mode (which skips the retrieval pipeline).
- * Fire-and-forget — callers should NOT await this.
- */
-export function preGenerateEmbeddings(
-  pdfContext: PdfContext | undefined,
-  itemId: number,
-): void {
-  if (!pdfContext || !pdfContext.chunks.length) return;
-  if (!shouldTryEmbeddings()) return;
-  let embeddingConfig: ReturnType<typeof getResolvedEmbeddingConfig>;
-  try {
-    embeddingConfig = getResolvedEmbeddingConfig();
-  } catch {
-    return;
-  }
-  // Already loaded or in-flight for this exact embedding config — nothing to do
-  if (
-    pdfContext.embeddings?.length &&
-    pdfContext.embeddingCacheKey === embeddingConfig.cacheKey
-  ) {
-    return;
-  }
-  if (
-    pdfContext.embeddingPromise &&
-    pdfContext.embeddingPromiseKey === embeddingConfig.attemptKey
-  ) {
-    return;
-  }
-
-  ensureEmbeddings(pdfContext, itemId).catch((err) => {
-    if (typeof ztoolkit !== "undefined") {
-      appLogger.debug(
-        "[Semantic Search] Background embedding pre-generation failed:",
-        err,
-      );
-    }
-  });
+  return Number.isFinite(score) && score > 0 ? score : 0;
 }
 
 export function buildPaperKey(ref: PaperContextRef): string {
@@ -2736,20 +2453,47 @@ export function buildTruncatedFullPaperContext(
     "",
     isSelectedAttachment ? "Selected Attachment Text:" : "Paper Text:",
   ];
-  let text = parts.join("\n");
-  let estimatedTokens = estimateTextTokens(text);
+  const headerText = parts.join("\n");
+  const countCjkQuarterWeight = (value: string): number => {
+    // Matches estimateTextTokens exactly: CJK-like chars = 2/4 token, others = 1/4 token.
+    // Derive from estimateTextTokens-compatible CJK scan in O(|chunk|) so
+    // accumulating C chunks is O(total chars) instead of O(C^2).
+    let q = value.length;
+    for (let i = 0; i < value.length; i += 1) {
+      const code = value.charCodeAt(i);
+      if (
+        (code >= 0x3000 && code <= 0x30ff) ||
+        (code >= 0x3400 && code <= 0x4dbf) ||
+        (code >= 0x4e00 && code <= 0x9fff) ||
+        (code >= 0xac00 && code <= 0xd7af) ||
+        (code >= 0xf900 && code <= 0xfaff) ||
+        (code >= 0xff00 && code <= 0xffef)
+      ) {
+        q += 1;
+      }
+    }
+    return q;
+  };
+  const acceptedChunks: string[] = [headerText];
+  let totalQuarters = countCjkQuarterWeight(headerText);
+  let estimatedTokens = Math.ceil(totalQuarters / 4);
   let includedChunks = 0;
 
   for (const chunk of pdfContext.chunks) {
-    const nextText = `${text}\n\n${chunk}`;
-    const nextTokens = estimateTextTokens(nextText);
+    // "\n\n" contributes 2 non-CJK quarter-tokens.
+    const nextQuarters = totalQuarters + 2 + countCjkQuarterWeight(chunk);
+    const nextTokens = Math.ceil(nextQuarters / 4);
     if (nextTokens > maxTokens) {
       break;
     }
-    text = nextText;
+    acceptedChunks.push(chunk);
+    totalQuarters = nextQuarters;
     estimatedTokens = nextTokens;
     includedChunks += 1;
   }
+  let text = acceptedChunks.join("\n\n");
+  // Confirm exact parity with estimateTextTokens (e.g. if extended CJK block differs).
+  estimatedTokens = estimateTextTokens(text);
 
   const truncated = includedChunks < pdfContext.chunks.length;
   if (!includedChunks) {
@@ -2769,25 +2513,6 @@ export function buildTruncatedFullPaperContext(
     truncated,
     fullLength: pdfContext.fullLength,
   };
-}
-
-function shouldTryEmbeddings(): boolean {
-  // Semantic search runs whenever an embedding config resolves; an explicit
-  // "off" always wins. llmClient owns both decisions.
-  const state = resolveSemanticSearchState();
-  if (
-    !state.enabled &&
-    state.source === "pref" &&
-    typeof ztoolkit !== "undefined"
-  ) {
-    // Only the user who asked for semantic search needs to hear that it is
-    // unavailable; under auto there is simply nothing to reuse.
-    const reason = getEmbeddingUnavailableReason();
-    if (reason) {
-      appLogger.info(`[Semantic Search] Embeddings unavailable: ${reason}`);
-    }
-  }
-  return state.enabled;
 }
 
 // ── Evidence section heuristics ──────────────────────────────────────────────
@@ -3033,7 +2758,7 @@ export function selectStructuredCandidates(params: {
 }
 
 /**
- * Nothing matched lexically and no embeddings ran: deliver one chunk per
+ * Nothing matched lexically: deliver one chunk per
  * section in document order instead of the front of the document.
  */
 function selectSectionDiverseFallback(
@@ -3362,10 +3087,6 @@ export async function buildPaperRetrievalCandidates(
     apiKey?: string;
     topK?: number;
     mode?: "general" | "evidence";
-    /** Pre-computed query embedding to avoid redundant API calls in multi-paper loops. */
-    precomputedQueryEmbedding?: number[];
-    /** Disable semantic embeddings even when the global semantic-search preference is enabled. */
-    disableEmbeddings?: boolean;
     /** Shared retrieval query plan with bounded variants and lexical terms. */
     queryPlan?: RetrievalQueryPlan;
     /** Chunk indexes that must remain available for locked retrieval selection. */
@@ -3378,10 +3099,6 @@ export async function buildPaperRetrievalCandidates(
   compatibilityOptions?: {
     topK?: number;
     mode?: "general" | "evidence";
-    /** Pre-computed query embedding to avoid redundant API calls in multi-paper loops. */
-    precomputedQueryEmbedding?: number[];
-    /** Disable semantic embeddings even when the global semantic-search preference is enabled. */
-    disableEmbeddings?: boolean;
     /** Shared retrieval query plan with bounded variants and lexical terms. */
     queryPlan?: RetrievalQueryPlan;
     /** Chunk indexes that must remain available for locked retrieval selection. */
@@ -3397,7 +3114,6 @@ export async function buildPaperRetrievalCandidates(
     compatibilityOptions ||
     ("topK" in (apiOverridesOrOptions || {}) ||
     "mode" in (apiOverridesOrOptions || {}) ||
-    "precomputedQueryEmbedding" in (apiOverridesOrOptions || {}) ||
     "queryPlan" in (apiOverridesOrOptions || {}) ||
     "preferredChunkIndexes" in (apiOverridesOrOptions || {}) ||
     "sectionIds" in (apiOverridesOrOptions || {}) ||
@@ -3418,7 +3134,6 @@ export async function buildPaperRetrievalCandidates(
 
   const queryPlan = options?.queryPlan;
   const terms = queryPlanTerms(question, queryPlan);
-  const semanticQuery = queryPlan?.semanticQuery || question;
   const referenceMatches = resolveDocumentReferenceMatches(
     queryPlan?.references || parseDocumentReferences(question),
     chunkMeta,
@@ -3448,54 +3163,13 @@ export async function buildPaperRetrievalCandidates(
     bm25Rank[idx] = rank + 1;
   });
 
-  // Compute embedding ranks if available
-  let embedRank: number[] | null = null;
-  let rawEmbeddingScores: number[] | null = null;
-  if (
-    semanticQuery.trim() &&
-    !options?.disableEmbeddings &&
-    shouldTryEmbeddings()
-  ) {
-    const embeddingsReady = await ensureEmbeddings(
-      pdfContext,
-      paperContext.contextItemId,
-    );
-    if (embeddingsReady && pdfContext.embeddings) {
-      try {
-        const queryEmbedding =
-          options?.precomputedQueryEmbedding ||
-          (await callEmbeddings([semanticQuery]))[0] ||
-          [];
-        if (queryEmbedding.length) {
-          rawEmbeddingScores = pdfContext.embeddings.map((vec) =>
-            cosineSimilarity(queryEmbedding, vec),
-          );
-          const embedRanked = chunkStats
-            .map((_, i) => i)
-            .sort((a, b) => rawEmbeddingScores![b] - rawEmbeddingScores![a]);
-          embedRank = new Array<number>(chunkStats.length);
-          embedRanked.forEach((idx, rank) => {
-            embedRank![idx] = rank + 1;
-          });
-        }
-      } catch (err) {
-        appLogger.warn("Query embedding failed:", err);
-      }
-    }
-  }
-
-  // Reciprocal Rank Fusion (RRF) — rank-based fusion that avoids
-  // normalization sensitivity and fixed weight tuning.
+  // A rank-based score (reciprocal rank, as in RRF), so later stages compare
+  // ranks rather than raw BM25 values.
   const retrievalMode = options?.mode || "general";
 
   const candidates = chunkStats.map((chunk, idx) => {
     const bm25Score = bm25Scores[idx] || 0;
-    const embeddingScore = rawEmbeddingScores
-      ? rawEmbeddingScores[idx] || 0
-      : 0;
-    const hybridScore = embedRank
-      ? 1 / (RRF_K + bm25Rank[idx]) + 1 / (RRF_K + embedRank[idx])
-      : 1 / (RRF_K + bm25Rank[idx]);
+    const hybridScore = 1 / (RRF_K + bm25Rank[idx]);
     const meta = chunkMeta[chunk.index];
     const matchedQueryVariants = matchedQueryVariantsForText(
       chunks[chunk.index],
@@ -3527,7 +3201,6 @@ export async function buildPaperRetrievalCandidates(
       pageEnd: meta?.pageEnd,
       estimatedTokens: Math.max(1, estimateTextTokens(chunks[chunk.index])),
       bm25Score,
-      embeddingScore,
       hybridScore,
       evidenceScore: hybridScore,
       matchedQueryVariant: matchedQueryVariants[0],
@@ -3537,9 +3210,7 @@ export async function buildPaperRetrievalCandidates(
       referenceConfidence: referenceConfidenceByChunk.get(chunk.index),
       why: {
         bm25Rank: bm25Rank[idx],
-        querySignal:
-          bm25Score > 0 ? "lexical" : embedRank ? "semantic" : "none",
-        embeddingRank: embedRank ? embedRank[idx] : undefined,
+        querySignal: bm25Score > 0 ? "lexical" : "none",
         // A general read never reorders by section: the prior exists to break
         // ties inside an evidence read, nothing more.
         ...(retrievalMode === "evidence"
@@ -3621,7 +3292,7 @@ export async function buildPaperRetrievalCandidates(
     sections: buildSectionSummaries(chunkMeta),
     sectionIds: options?.sectionIds,
     chunkIndexes: options?.chunkIndexes,
-    hasSignal: bm25Scores.some((score) => score > 0) || embedRank !== null,
+    hasSignal: bm25Scores.some((score) => score > 0),
   });
   const selectionOrder = new Map(
     selected.map((candidate, index) => [candidate, index] as const),
@@ -3789,7 +3460,9 @@ function sectionLabelForDigest(candidate: PaperContextCandidate): string {
   );
 }
 
-function candidateHasBodyEvidence(candidate: PaperContextCandidate): boolean {
+export function candidateHasBodyEvidence(
+  candidate: PaperContextCandidate,
+): boolean {
   return isBodyEvidenceSection(candidate.sectionLabel, candidate.chunkKind);
 }
 
@@ -4019,63 +3692,4 @@ export function buildEvidencePack(params: {
     quoteCitations: normalizedQuoteCitations,
     quoteAnchorDiagnostics,
   };
-}
-
-export function renderEvidencePack(params: {
-  papers: PaperContextRef[];
-  candidates: PaperContextCandidate[];
-}): string {
-  return buildEvidencePack(params).contextText;
-}
-
-export function renderClaimEvidencePack(params: {
-  paper: PaperContextRef;
-  candidates: PaperContextCandidate[];
-}): string {
-  const { paper, candidates } = params;
-  if (!candidates.length) return "";
-  const quoteCitations = mergeQuoteCitations(
-    candidates
-      .map((candidate) =>
-        buildQuoteCitation({
-          quoteText: buildEvidenceQuoteText(candidate),
-          citationLabel: formatPaperSourceLabel(paper),
-          contextItemId: paper.contextItemId,
-          itemId: paper.itemId,
-        }),
-      )
-      .filter((entry): entry is QuoteCitation => Boolean(entry)),
-  );
-  const quoteAnchorGuidance = buildQuoteAnchorPromptBlock(quoteCitations);
-  const hasSelectedAttachmentSource = isTextLikeAttachmentSourceMode(
-    paper.contentSourceMode,
-  );
-  const lines = [
-    "Claim Evidence:",
-    "",
-    ...quoteAnchorGuidance,
-    ...(quoteAnchorGuidance.length ? [""] : []),
-    ...(hasSelectedAttachmentSource
-      ? buildGenericSourceQuoteCitationGuidance()
-      : buildPaperQuoteCitationGuidance()),
-    hasSelectedAttachmentSource
-      ? "The full paper or selected attachment source remains available in paper chat."
-      : "The full paper remains available in paper chat.",
-    "Use the evidence snippets below as the primary grounding for this claim assessment.",
-    "Do not treat references or background citations as direct empirical evidence.",
-    "If the evidence is indirect or mixed, say so explicitly.",
-    "",
-  ];
-  candidates.forEach((candidate, index) => {
-    lines.push(`Evidence snippet ${index + 1}`);
-    lines.push(
-      `Support level: ${getSupportLevelLabel(candidate.chunkKind).toLowerCase()}`,
-    );
-    lines.push(`Section: ${candidate.sectionLabel || "Unlabeled body text"}`);
-    lines.push(`Source label: ${formatPaperSourceLabel(paper)}`);
-    lines.push("Quoted evidence:");
-    lines.push(formatMarkdownBlockquote(buildEvidenceQuoteText(candidate)));
-    lines.push("");
-  });
-  return lines.join("\n").trimEnd();
 }

@@ -74,7 +74,8 @@ describe("workflow: switching papers keeps the mounted library panel", function 
       panel()?.querySelectorAll(".llm-selected-context-text") || [],
     ).map((node: any) => node.textContent || "");
 
-  // Open each paper's chat once and seed it under the key the panel uses.
+  // Open each paper's chat once and seed it under the key the panel uses,
+  // once the panel has registered that key.
   let seeded = false;
   async function seedPaperChats() {
     if (seeded) return;
@@ -88,7 +89,7 @@ describe("workflow: switching papers keeps the mounted library panel", function 
         `panel is on paper ${index}`,
       );
       const timestamp = Date.now() - 10000 + index * 10;
-      await api.seedStoredConversationTurns(Number(panel()!.dataset.itemId), [
+      await api.seedMountedPanelConversationTurns(panel()!.parentElement!, [
         { role: "user", text: `Question for paper ${index}`, timestamp },
         {
           role: "assistant",
@@ -132,6 +133,28 @@ describe("workflow: switching papers keeps the mounted library panel", function 
     await api.reset();
     if (originalLayout === undefined) Zotero.Prefs.clear(layoutPref, true);
     else Zotero.Prefs.set(layoutPref, originalLayout as string, true);
+  });
+
+  it("keeps the composer when Zotero requests the same pane twice during opening", async function () {
+    const itemID = fixtures[0].parentItemId;
+    await win.ZoteroPane.selectItem(itemID);
+    await openChatPane();
+    await until(
+      () => panel()?.dataset.basePaperItemId === String(itemID),
+      "the first paper is mounted",
+    );
+    // The rail and tab selection can both request a refresh before the
+    // first load finishes. Use the native section callbacks for both.
+    const pane = section() as Element & { _forceRenderAll(): Promise<void> };
+    const composer = input()!;
+    const draft = "Typing while the paper opens";
+    composer.focus();
+    typeDraft(draft);
+    await Promise.all([pane._forceRenderAll(), pane._forceRenderAll()]);
+    assert.strictEqual(input(), composer, "the focused composer stays mounted");
+    assert.strictEqual(win.document.activeElement, composer);
+    assert.equal(input()?.value, draft);
+    typeDraft("");
   });
 
   it("moves the same panel between papers and keeps each paper's draft", async function () {

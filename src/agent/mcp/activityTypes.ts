@@ -5,14 +5,31 @@ import type {
   TrustedReadObservation,
   VerifiedReadSource,
 } from "../context/readObservationTypes";
-import type { AgentToolArtifact, AgentWorkCategory } from "../types";
+import type {
+  AgentToolArtifact,
+  AgentToolProgress,
+  AgentWorkCategory,
+} from "../types";
 import type { OutsidePaperRecord } from "../context/outsidePaperRecords";
 
-export type ZoteroMcpToolActivityEvent = {
+export type ZoteroMcpToolActivityEvent = ZoteroMcpToolActivityBase &
+  (
+    | { phase: "started" | "completed"; progress?: never }
+    | {
+        /**
+         * Between the two, while a call doing counted work runs: once when
+         * the work starts and once per unit after.
+         */
+        phase: "progress";
+        /** How far the call's counted work has got. */
+        progress: AgentToolProgress;
+      }
+  );
+
+type ZoteroMcpToolActivityBase = {
   requestId: string;
   runId?: string;
   conversationGeneration?: number;
-  phase: "started" | "completed";
   toolName: string;
   toolLabel?: string;
   serverName: string;

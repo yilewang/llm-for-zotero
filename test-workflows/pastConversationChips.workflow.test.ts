@@ -4,6 +4,7 @@ import type {
   WorkflowTestFixture,
   WorkflowTestSeededHistoryConversation,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 function getWorkflowTestApi(): WorkflowTestApi {
   const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
@@ -85,6 +86,7 @@ async function seedShortPastChat(
  * harness cannot mount without a live bridge.
  */
 describe("workflow: add past conversation", function () {
+  usePlainChatMode();
   this.timeout(60000);
 
   let api: WorkflowTestApi;

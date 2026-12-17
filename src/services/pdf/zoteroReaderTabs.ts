@@ -141,6 +141,21 @@ export function getZoteroTabsState(): ZoteroTabsState | null {
   return getZoteroTabsStateWithSource().tabs;
 }
 
+/**
+ * The attachment ids of the open reader tabs, in tab-bar order. Unloaded
+ * reader tabs (restored but not yet shown) count as open.
+ */
+export function getOpenReaderTabAttachmentIds(): number[] {
+  const ids: number[] = [];
+  for (const tab of getZoteroTabsState()?._tabs || []) {
+    if (!tab?.type?.startsWith("reader")) continue;
+    const itemId = Number(tab.data?.itemID);
+    if (!Number.isFinite(itemId) || itemId <= 0) continue;
+    if (!ids.includes(itemId)) ids.push(Math.floor(itemId));
+  }
+  return ids;
+}
+
 export function selectZoteroTab(tabId: string | number): boolean {
   const { tabs, source } = getZoteroTabsStateWithSource();
   if (!tabs) return false;

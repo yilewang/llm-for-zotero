@@ -214,6 +214,9 @@ export const BUILTIN_BOOTSTRAP_RAW_HASHES: Partial<
     "17qzhal",
     // v11 at 4c20d86d, between releases, canonical.
     "anx7h1",
+    // v12 as released in v3.9.10–v3.9.21 (8dc332b3), shipped and canonical.
+    "1ae660e",
+    "ljls6h",
   ],
   "evidence-based-qa.md": [
     "en0khz",
@@ -755,6 +758,8 @@ export const BUILTIN_BOOTSTRAP_BODY_HASHES: Partial<
     "1h3eb3q",
     // v10 at 2e9bb879, between releases; at 4c20d86d, between releases.
     "1nv7jv9",
+    // v12 as released in v3.9.10–v3.9.21 (8dc332b3).
+    "17ns9s8",
   ],
   "import-cited-reference.md": [
     // Every shipped body but the current one, from

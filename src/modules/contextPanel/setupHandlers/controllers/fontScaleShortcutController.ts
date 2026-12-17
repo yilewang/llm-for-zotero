@@ -1,21 +1,17 @@
-import {
-  FONT_SCALE_DEFAULT_PERCENT,
-  FONT_SCALE_MAX_PERCENT,
-  FONT_SCALE_MIN_PERCENT,
-  FONT_SCALE_STEP_PERCENT,
-} from "../../constants";
-import { applyPanelFontScale } from "../../prefHelpers";
-import { panelFontScalePercent, setPanelFontScalePercent } from "../../state";
-import { clampNumber } from "../../textUtils";
+import { stepPanelFontScale } from "../../panelTypography";
+import { isDefaultShortcut, matchesShortcut } from "../../../keyboardShortcuts";
+import { holdDocumentHandlers } from "./documentHandlers";
 
-export function attachFontScaleShortcutController(panelDoc: Document): void {
-  if (
-    (panelDoc as unknown as { __llmFontScaleShortcut?: boolean })
-      .__llmFontScaleShortcut
-  ) {
-    return;
-  }
+/** Attaches the zoom keys to `panelDoc`; returns the panel's release. */
+export function attachFontScaleShortcutController(
+  panelDoc: Document,
+): () => void {
+  return holdDocumentHandlers(panelDoc, "fontScaleShortcut", () =>
+    attachToDocument(panelDoc),
+  );
+}
 
+function attachToDocument(panelDoc: Document): () => void {
   const isEventWithinActivePanel = (event: Event) => {
     const panel = panelDoc.querySelector("#llm-main") as HTMLElement | null;
     if (!panel) return null;
@@ -32,101 +28,58 @@ export function attachFontScaleShortcutController(panelDoc: Document): void {
     return inPanel ? panel : null;
   };
 
-  const applyDelta = (
-    event: Event,
-    delta: number | null,
-    reset: boolean = false,
-  ) => {
-    if (!reset && delta === null) return;
-    const panel = isEventWithinActivePanel(event);
-    if (!panel) return;
-    setPanelFontScalePercent(
-      reset
-        ? FONT_SCALE_DEFAULT_PERCENT
-        : clampNumber(
-            panelFontScalePercent + (delta || 0),
-            FONT_SCALE_MIN_PERCENT,
-            FONT_SCALE_MAX_PERCENT,
-          ),
-    );
+  /** 1 larger, -1 smaller, 0 back to the default; every panel follows. */
+  const applyStep = (event: Event, direction: number) => {
+    if (!isEventWithinActivePanel(event)) return;
     event.preventDefault();
     event.stopPropagation();
-    applyPanelFontScale(panel);
-    const standaloneRoot = panelDoc.getElementById(
-      "llmforzotero-standalone-chat-root",
-    ) as HTMLElement | null;
-    if (standaloneRoot) {
-      // The window's side panel mounts more chat panels (read-only view,
-      // side chat); they follow the same scale as the main one.
-      panelDoc.querySelectorAll("#llm-main").forEach((other) => {
-        if (other !== panel) applyPanelFontScale(other as HTMLElement);
-      });
-      applyPanelFontScale(standaloneRoot);
-    }
+    stepPanelFontScale(direction);
   };
 
-  panelDoc.addEventListener(
-    "keydown",
-    (event: Event) => {
-      const keyboardEvent = event as KeyboardEvent;
-      if (
-        !(keyboardEvent.metaKey || keyboardEvent.ctrlKey) ||
-        keyboardEvent.altKey
-      ) {
-        return;
-      }
+  // Zoom in, zoom out and reset: the keys set in Settings (Cmd/Ctrl + - 0
+  // by default; keyboardShortcuts.ts).
+  const onKeyDown = (event: Event) => {
+    const keyboardEvent = event as KeyboardEvent;
+    if (matchesShortcut("zoomIn", keyboardEvent)) {
+      applyStep(keyboardEvent, 1);
+    } else if (matchesShortcut("zoomOut", keyboardEvent)) {
+      applyStep(keyboardEvent, -1);
+    } else if (matchesShortcut("zoomReset", keyboardEvent)) {
+      applyStep(keyboardEvent, 0);
+    }
+  };
+  panelDoc.addEventListener("keydown", onKeyDown, true);
 
-      if (
-        keyboardEvent.key === "+" ||
-        keyboardEvent.key === "=" ||
-        keyboardEvent.code === "Equal" ||
-        keyboardEvent.code === "NumpadAdd"
-      ) {
-        applyDelta(keyboardEvent, FONT_SCALE_STEP_PERCENT);
-      } else if (
-        keyboardEvent.key === "-" ||
-        keyboardEvent.key === "_" ||
-        keyboardEvent.code === "Minus" ||
-        keyboardEvent.code === "NumpadSubtract"
-      ) {
-        applyDelta(keyboardEvent, -FONT_SCALE_STEP_PERCENT);
-      } else if (
-        keyboardEvent.key === "0" ||
-        keyboardEvent.code === "Digit0" ||
-        keyboardEvent.code === "Numpad0"
-      ) {
-        applyDelta(keyboardEvent, null, true);
-      }
-    },
-    true,
-  );
+  // Zotero's View › Zoom commands (its own Cmd/Ctrl + - 0 keys) zoom the
+  // panel too, but only while that zoom shortcut is the default: a changed
+  // shortcut means the user wants those keys for something else.
+  const onCommand = (event: Event) => {
+    const target = event.target as Element | null;
+    const commandId = target?.id || "";
+    if (
+      (commandId === "cmd_fullZoomEnlarge" ||
+        commandId === "cmd_textZoomEnlarge") &&
+      isDefaultShortcut("zoomIn")
+    ) {
+      applyStep(event, 1);
+    } else if (
+      (commandId === "cmd_fullZoomReduce" ||
+        commandId === "cmd_textZoomReduce") &&
+      isDefaultShortcut("zoomOut")
+    ) {
+      applyStep(event, -1);
+    } else if (
+      (commandId === "cmd_fullZoomReset" ||
+        commandId === "cmd_textZoomReset") &&
+      isDefaultShortcut("zoomReset")
+    ) {
+      applyStep(event, 0);
+    }
+  };
+  panelDoc.addEventListener("command", onCommand, true);
 
-  panelDoc.addEventListener(
-    "command",
-    (event: Event) => {
-      const target = event.target as Element | null;
-      const commandId = target?.id || "";
-      if (
-        commandId === "cmd_fullZoomEnlarge" ||
-        commandId === "cmd_textZoomEnlarge"
-      ) {
-        applyDelta(event, FONT_SCALE_STEP_PERCENT);
-      } else if (
-        commandId === "cmd_fullZoomReduce" ||
-        commandId === "cmd_textZoomReduce"
-      ) {
-        applyDelta(event, -FONT_SCALE_STEP_PERCENT);
-      } else if (
-        commandId === "cmd_fullZoomReset" ||
-        commandId === "cmd_textZoomReset"
-      ) {
-        applyDelta(event, null, true);
-      }
-    },
-    true,
-  );
-
-  (
-    panelDoc as unknown as { __llmFontScaleShortcut?: boolean }
-  ).__llmFontScaleShortcut = true;
+  return () => {
+    panelDoc.removeEventListener("keydown", onKeyDown, true);
+    panelDoc.removeEventListener("command", onCommand, true);
+  };
 }

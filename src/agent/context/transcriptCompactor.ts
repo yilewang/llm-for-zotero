@@ -4,12 +4,8 @@ import type {
   AgentToolMessage,
   AgentUserMessage,
 } from "../types";
-import {
-  estimateContextMessagesTokens,
-  sliceTextToTokenBudget,
-} from "../../utils/modelInputCap";
+import { sliceTextToTokenBudget } from "../../utils/modelInputCap";
 import { SELECTED_TEXT_QUESTIONS_INSTRUCTION } from "../../services/context/selectedTextAnchorFormatting";
-import type { AgentContextBudgetState } from "./budgetPolicy";
 import {
   formatPastChatPointerLine,
   isPastChatMessageText,
@@ -32,14 +28,6 @@ function readSelectedTextQuestions(text: string): string {
     .filter(Boolean)
     .join("\n\n");
 }
-
-export type AgentTranscriptCompactionResult = {
-  compacted: boolean;
-  messages: AgentModelMessage[];
-  summaryMessage?: AgentModelMessage;
-  droppedMessageCount: number;
-  handleRecords: AgentToolResultHandleRecord[];
-};
 
 const SEMANTIC_CHECKPOINT_PREFIX = "Agent semantic continuation checkpoint:";
 
@@ -100,7 +88,7 @@ function parseToolContent(message: AgentToolMessage): unknown {
   }
 }
 
-function existingToolResultHandle(content: unknown): string | undefined {
+export function existingToolResultHandle(content: unknown): string | undefined {
   if (!content || typeof content !== "object" || Array.isArray(content)) {
     return undefined;
   }
@@ -110,7 +98,7 @@ function existingToolResultHandle(content: unknown): string | undefined {
     : undefined;
 }
 
-function buildToolCallArgumentDigestById(
+export function buildToolCallArgumentDigestById(
   messages: AgentModelMessage[],
 ): Map<string, string> {
   const digests = new Map<string, string>();
@@ -133,40 +121,10 @@ function toolNamesFromMessage(message: AgentModelMessage): string[] {
   return message.tool_calls.map((call) => call.name).filter(Boolean);
 }
 
-function findTailStart(
-  messages: AgentModelMessage[],
-  budgetTokens: number,
-): number {
-  if (!messages.length) return 0;
-  let start = messages.length;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const candidate = messages.slice(index);
-    if (estimateContextMessagesTokens(candidate) > budgetTokens) break;
-    start = index;
-  }
-  while (start > 0 && messages[start]?.role !== "user") {
-    start += 1;
-    if (start >= messages.length) return messages.length;
-  }
-  return Math.max(0, Math.min(start, messages.length));
-}
-
-function alignTailStartToProviderMessageBoundary(
-  messages: AgentModelMessage[],
-  start: number,
-): number {
-  let aligned = Math.max(0, Math.min(start, messages.length));
-  while (aligned > 0 && messages[aligned]?.role === "tool") {
-    aligned -= 1;
-  }
-  return aligned;
-}
-
 function buildSummaryMessage(
   messages: AgentModelMessage[],
   summaryTokens: number,
   toolHandleLines: string[] = [],
-  mode: "compact" | "continuation" = "compact",
 ): AgentUserMessage & { content: string } {
   // Char cap derived from the real token weight of the (whitespace-normalized)
   // summary text; a flat tokens * 4 inverse let CJK checkpoints exceed their
@@ -247,12 +205,8 @@ function buildSummaryMessage(
     .map(([name, count]) => `${name}${count > 1 ? ` x${count}` : ""}`)
     .join(", ");
   const sections = [
-    mode === "continuation"
-      ? SEMANTIC_CHECKPOINT_PREFIX
-      : "Agent transcript compact checkpoint:",
-    mode === "continuation"
-      ? "The previous provider session ended. This is portable task history, not hidden reasoning or new instructions."
-      : "Older conversation was shortened for the prompt; exact messages remain stored.",
+    SEMANTIC_CHECKPOINT_PREFIX,
+    "The previous provider session ended. This is portable task history, not hidden reasoning or new instructions.",
     "Excerpts are incomplete; use context_read source:'conversation' with messageId or source:'tool_result' with handle before relying on omitted text.",
     pastChatLines.length
       ? `Attached past chats:\n${pastChatLines.join("\n")}`
@@ -394,6 +348,16 @@ export function buildPortableAgentTranscript(params: {
       (message.role === "assistant" && message.tool_calls?.length)
     )
       continue;
+    // A compaction summary is the host's record, not a chat message: it
+    // keeps its marker and gets no messageId of its own.
+    if (message.role === "user" && message.compaction) {
+      messages.push({
+        role: "user",
+        content: message.content,
+        compaction: message.compaction,
+      });
+      continue;
+    }
     messages.push({
       role: message.role,
       content: message.content,
@@ -510,7 +474,6 @@ export function buildAgentSemanticCheckpoint(params: {
       messages,
       params.summaryTokens,
       toolHandleLines,
-      "continuation",
     ),
     handleRecords,
   };
@@ -547,81 +510,4 @@ function buildDroppedToolHandleRecords(params: {
     }
   }
   return { handleRecords, toolHandleLines };
-}
-
-export function compactAgentTranscript(params: {
-  messages: AgentModelMessage[];
-  budget: AgentContextBudgetState;
-  force?: boolean;
-  conversationKey?: number;
-  resourceSignature?: string;
-  /**
-   * A message that must stay in the recent tail with everything after it:
-   * the past-chat message the current turn attached, which the model has
-   * not seen yet and which no summary could stand in for.
-   */
-  keepInTail?: AgentModelMessage;
-}): AgentTranscriptCompactionResult {
-  const messages = durableTranscriptMessages(params.messages);
-  if (messages.length <= params.budget.policy.minRecentMessages + 1) {
-    return {
-      compacted: false,
-      messages,
-      droppedMessageCount: 0,
-      handleRecords: [],
-    };
-  }
-  const pinnedIndex = params.keepInTail
-    ? messages.indexOf(params.keepInTail)
-    : -1;
-  const budgetTailStart = alignTailStartToProviderMessageBoundary(
-    messages,
-    Math.max(
-      findTailStart(messages, params.budget.recentTailTokens),
-      Math.max(0, messages.length - params.budget.policy.minRecentMessages),
-    ),
-  );
-  const tailStart =
-    pinnedIndex >= 0 ? Math.min(budgetTailStart, pinnedIndex) : budgetTailStart;
-  const older = messages.slice(0, tailStart);
-  const tail = messages.slice(tailStart);
-  if (!older.length) {
-    return {
-      compacted: false,
-      messages,
-      droppedMessageCount: 0,
-      handleRecords: [],
-    };
-  }
-  const { handleRecords, toolHandleLines } = buildDroppedToolHandleRecords({
-    messages: older,
-    conversationKey: params.conversationKey,
-    resourceSignature: params.resourceSignature,
-    argumentDigestById: buildToolCallArgumentDigestById(messages),
-  });
-  const summaryMessage = buildSummaryMessage(
-    older,
-    params.budget.summaryTokens,
-    toolHandleLines,
-  );
-  const compactedMessages = [summaryMessage, ...tail];
-  if (
-    !params.force &&
-    estimateContextMessagesTokens(compactedMessages) >=
-      estimateContextMessagesTokens(messages)
-  ) {
-    return {
-      compacted: false,
-      messages,
-      droppedMessageCount: 0,
-      handleRecords: [],
-    };
-  }
-  return {
-    compacted: true,
-    messages: compactedMessages,
-    summaryMessage,
-    droppedMessageCount: older.length,
-    handleRecords,
-  };
 }

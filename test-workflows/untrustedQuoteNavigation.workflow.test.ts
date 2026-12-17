@@ -236,7 +236,11 @@ describe("workflow: library chat citation navigation", function () {
       },
       {
         role: "assistant",
-        text: "Place fields drift over weeks while decoding stays accurate (Fixture, 2024), which constrains readout models.",
+        text: [
+          "Place fields drift over weeks while decoding stays accurate (Fixture, 2024), which constrains readout models.",
+          "Fixture (2024) also found drift. Another reference is Fixture,\u200b 2024.",
+          "Code `(Fixture, 2024)` and a [link (Fixture, 2024)](https://example.org) stay literal.",
+        ].join("\n\n"),
       },
     ]);
 
@@ -246,6 +250,13 @@ describe("workflow: library chat citation navigation", function () {
       () => Boolean(findButton()),
       "the inline citation renders a source control",
     );
+    const icons = Array.from(
+      win.document.querySelectorAll(".llm-citation-icon-inline"),
+    ) as Element[];
+    assert.lengthOf(icons, 3, "all three prose citations have source controls");
+    for (const icon of icons) {
+      assert.isNull(icon.closest("code, pre, a"), "code and links stay intact");
+    }
     assert.equal(
       findButton()!.dataset.citationNavigationMode,
       "inline-citation",

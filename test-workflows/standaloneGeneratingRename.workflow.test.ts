@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * The standalone sidebar's rename refuses a conversation that is still
@@ -12,6 +13,7 @@ const GENERATING_STATUS = "History is unavailable while generating";
 const TITLE_AFTER_REPLY = "Renamed after the reply";
 
 describe("workflow: standalone sidebar rename while generating", function () {
+  usePlainChatMode();
   this.timeout(60000);
   let api: WorkflowTestApi;
   let fixture: Awaited<
@@ -154,5 +156,20 @@ describe("workflow: standalone sidebar rename while generating", function () {
       titleAfter = await storedTitle(sendingKey);
     }
     assert.equal(titleAfter, TITLE_AFTER_REPLY);
+    const heading = doc.querySelector<HTMLElement>(
+      ".llm-standalone-content-wrapper > .llm-standalone-content-title .llm-standalone-content-title-text",
+    )!;
+    await waitFor(
+      () => heading.textContent === TITLE_AFTER_REPLY,
+      "the active library title to reflect its rename",
+    );
+    assert.isAbove(heading.getBoundingClientRect().width, 0);
+    await api.clickStandaloneTab("paper");
+    assert.equal(heading.textContent, "Standalone generating rename");
+    await api.clickStandaloneTab("open");
+    await waitFor(
+      () => heading.textContent === TITLE_AFTER_REPLY,
+      "the library title after switching back",
+    );
   });
 });

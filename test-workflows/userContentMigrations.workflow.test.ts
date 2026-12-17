@@ -170,6 +170,18 @@ describe("workflow: user-content migrations", function () {
       );
     });
 
+    it("leaves the Claude mode unset without a legacy choice, so the shipped Auto default applies", function () {
+      migrateClaudePermissionMode();
+      assert.isFalse(hasUserPref(`${P}claudeCodePermissionMode`));
+      assert.equal(
+        Zotero.Prefs.get(`${P}claudeCodePermissionMode`, true),
+        "auto",
+      );
+      assert.isTrue(
+        Zotero.Prefs.get(`${P}claudeCodePermissionModeMigrationDone`, true),
+      );
+    });
+
     it("maps the legacy Claude mode once", function () {
       Zotero.Prefs.set(`${P}agentPermissionMode`, "yolo", true);
       migrateClaudePermissionMode();
@@ -186,13 +198,15 @@ describe("workflow: user-content migrations", function () {
         "the second run does nothing",
       );
 
-      // A non-yolo legacy value maps to the default mode.
+      // A legacy "safe" equals that pref's shipped default, so it is no
+      // saved choice and the shipped Auto default applies.
       clearPrefs(keys);
       Zotero.Prefs.set(`${P}agentPermissionMode`, "safe", true);
       migrateClaudePermissionMode();
+      assert.isFalse(hasUserPref(`${P}claudeCodePermissionMode`));
       assert.equal(
         Zotero.Prefs.get(`${P}claudeCodePermissionMode`, true),
-        "default",
+        "auto",
       );
     });
 

@@ -29,10 +29,7 @@ import {
   getActiveReaderForSelectedTab,
   getZoteroTabsState,
 } from "../../services/pdf/zoteroReaderTabs";
-import {
-  resolveActiveNoteSession,
-  resolveDisplayConversationKind,
-} from "./portalScope";
+import { resolveDisplayConversationKind } from "./portalScope";
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import {
   formatPaperCitationLabel,
@@ -77,7 +74,6 @@ type CreateNoteChipOptions = {
   expanded: boolean;
   pinned?: boolean;
   removableIndex?: number;
-  noteChipKind: "active" | "selected";
 };
 
 function parseItemID(value: unknown): number | null {
@@ -210,8 +206,7 @@ function sourceNeedsAsyncBestAttachmentResolution(
     source.sourceKind === "active-reader" ||
     source.sourceKind === "selected-child" ||
     source.sourceKind === "direct-attachment" ||
-    source.sourceKind === "best-attachment" ||
-    source.sourceKind === "note"
+    source.sourceKind === "best-attachment"
   ) {
     return false;
   }
@@ -249,7 +244,7 @@ export function resolvePanelContextLifecycleState(
   };
 }
 
-function getFirstPdfChildAttachment(
+export function getFirstPdfChildAttachment(
   item: Zotero.Item | null | undefined,
 ): Zotero.Item | null {
   if (!item || item.isAttachment()) return null;
@@ -352,55 +347,21 @@ function enrichResolvedContextSource(
   };
 }
 
-function resolveContextSourceItemBase(
+function resolveDirectContextSource(
   panelItem: Zotero.Item,
-): ResolvedContextSource {
-  const activeNoteSession = resolveActiveNoteSession(panelItem);
-  if (activeNoteSession?.noteKind === "standalone") {
-    return {
-      contextItem: null,
-      statusText: `Using note: ${activeNoteSession.title}`,
-      sourceKind: "note",
-    };
-  }
-  if (
-    activeNoteSession?.noteKind === "item" &&
-    activeNoteSession.parentItemId
-  ) {
-    const activeItem = getActiveContextAttachmentFromTabs();
-    if (activeItem?.parentID === activeNoteSession.parentItemId) {
-      const label = getContextItemLabel(activeItem);
-      return {
-        contextItem: activeItem,
-        statusText: `Using note: ${activeNoteSession.title} with parent paper context ${label}`,
-        sourceKind: "active-reader",
-      };
-    }
-    const parentItem = Zotero.Items.get(activeNoteSession.parentItemId) || null;
-    const firstPdfChild = getFirstPdfChildAttachment(parentItem);
-    if (firstPdfChild) {
-      const label = getContextItemLabel(firstPdfChild);
-      return {
-        contextItem: firstPdfChild,
-        statusText: `Using note: ${activeNoteSession.title} with parent paper context ${label}`,
-        sourceKind: "first-child",
-      };
-    }
-    return {
-      contextItem: null,
-      statusText: `Using note: ${activeNoteSession.title}; parent item has no supported attachment context`,
-      sourceKind: "none",
-    };
-  }
-
+):
+  | { resolved: ResolvedContextSource }
+  | { panelParentItem: Zotero.Item | null } {
   if (
     isGlobalPortalItem(panelItem) ||
     resolveDisplayConversationKind(panelItem) === "global"
   ) {
     return {
-      contextItem: null,
-      statusText: "No active paper context. Type / to add papers.",
-      sourceKind: "none",
+      resolved: {
+        contextItem: null,
+        statusText: "No active paper context. Type / to add papers.",
+        sourceKind: "none",
+      },
     };
   }
 
@@ -412,9 +373,11 @@ function resolveContextSourceItemBase(
   if (resolveContextAttachmentSupport(panelItem)) {
     const label = getContextItemLabel(panelItem);
     return {
-      contextItem: panelItem,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "direct-attachment",
+      resolved: {
+        contextItem: panelItem,
+        statusText: `using the selected ${label} as context`,
+        sourceKind: "direct-attachment",
+      },
     };
   }
 
@@ -427,9 +390,11 @@ function resolveContextSourceItemBase(
   ) {
     const label = getContextItemLabel(selectedPanelAttachment);
     return {
-      contextItem: selectedPanelAttachment,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "selected-child",
+      resolved: {
+        contextItem: selectedPanelAttachment,
+        statusText: `using the selected ${label} as context`,
+        sourceKind: "selected-child",
+      },
     };
   }
 
@@ -445,13 +410,23 @@ function resolveContextSourceItemBase(
   if (activeItem) {
     const label = getContextItemLabel(activeItem);
     return {
-      contextItem: activeItem,
-      statusText: `Using context: ${label} (active tab)`,
-      sourceKind: "active-reader",
+      resolved: {
+        contextItem: activeItem,
+        statusText: `Using context: ${label} (active tab)`,
+        sourceKind: "active-reader",
+      },
     };
   }
 
-  const parentItem = panelParentItem;
+  return { panelParentItem };
+}
+
+function resolveContextSourceItemBase(
+  panelItem: Zotero.Item,
+): ResolvedContextSource {
+  const direct = resolveDirectContextSource(panelItem);
+  if ("resolved" in direct) return direct.resolved;
+  const parentItem = direct.panelParentItem;
   const firstPdfChild = getFirstPdfChildAttachment(parentItem);
   if (firstPdfChild && parentItem) {
     const parentTitle =
@@ -485,102 +460,9 @@ function resolveContextSourceItemBase(
 async function resolveContextSourceItemAsyncBase(
   panelItem: Zotero.Item,
 ): Promise<ResolvedContextSource> {
-  const activeNoteSession = resolveActiveNoteSession(panelItem);
-  if (activeNoteSession?.noteKind === "standalone") {
-    return {
-      contextItem: null,
-      statusText: `Using note: ${activeNoteSession.title}`,
-      sourceKind: "note",
-    };
-  }
-  if (
-    activeNoteSession?.noteKind === "item" &&
-    activeNoteSession.parentItemId
-  ) {
-    const activeItem = getActiveContextAttachmentFromTabs();
-    if (activeItem?.parentID === activeNoteSession.parentItemId) {
-      const label = getContextItemLabel(activeItem);
-      return {
-        contextItem: activeItem,
-        statusText: `Using note: ${activeNoteSession.title} with parent paper context ${label}`,
-        sourceKind: "active-reader",
-      };
-    }
-    const parentItem = Zotero.Items.get(activeNoteSession.parentItemId) || null;
-    const bestAttachment = await getBestSupportedContextAttachment(parentItem);
-    if (bestAttachment) {
-      const label = getContextItemLabel(bestAttachment);
-      return {
-        contextItem: bestAttachment,
-        statusText: `Using note: ${activeNoteSession.title} with parent paper context ${label}`,
-        sourceKind: "best-attachment",
-      };
-    }
-    return {
-      contextItem: null,
-      statusText: `Using note: ${activeNoteSession.title}; parent item has no supported attachment context`,
-      sourceKind: "none",
-    };
-  }
-
-  if (
-    isGlobalPortalItem(panelItem) ||
-    resolveDisplayConversationKind(panelItem) === "global"
-  ) {
-    return {
-      contextItem: null,
-      statusText: "No active paper context. Type / to add papers.",
-      sourceKind: "none",
-    };
-  }
-
-  const selectedAttachment = getSelectedSupportedAttachmentFromLibraryPane();
-  const panelParentItem =
-    panelItem.isAttachment() && panelItem.parentID
-      ? Zotero.Items.get(panelItem.parentID) || null
-      : panelItem;
-  if (resolveContextAttachmentSupport(panelItem)) {
-    const label = getContextItemLabel(panelItem);
-    return {
-      contextItem: panelItem,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "direct-attachment",
-    };
-  }
-
-  const selectedPanelAttachment = selectedAttachment as Zotero.Item | null;
-  if (
-    selectedPanelAttachment &&
-    (selectedPanelAttachment.id === panelItem.id ||
-      (panelParentItem &&
-        selectedPanelAttachment.parentID === panelParentItem.id))
-  ) {
-    const label = getContextItemLabel(selectedPanelAttachment);
-    return {
-      contextItem: selectedPanelAttachment,
-      statusText: `using the selected ${label} as context`,
-      sourceKind: "selected-child",
-    };
-  }
-
-  const activeTabItem = getActiveContextAttachmentFromTabs();
-  // A regular panel item (a torn-off window's paper) only accepts a reader
-  // that shows its own attachment, never another paper's.
-  const activeItem =
-    activeTabItem &&
-    (activeTabItem.id === panelItem.id ||
-      (panelParentItem && activeTabItem.parentID === panelParentItem.id))
-      ? activeTabItem
-      : null;
-  if (activeItem) {
-    const label = getContextItemLabel(activeItem);
-    return {
-      contextItem: activeItem,
-      statusText: `Using context: ${label} (active tab)`,
-      sourceKind: "active-reader",
-    };
-  }
-
+  const direct = resolveDirectContextSource(panelItem);
+  if ("resolved" in direct) return direct.resolved;
+  const { panelParentItem } = direct;
   const bestAttachment =
     await getBestSupportedContextAttachment(panelParentItem);
   if (bestAttachment && panelParentItem) {
@@ -618,25 +500,6 @@ export async function resolveContextSourceItemAsync(
     panelItem,
     await resolveContextSourceItemAsyncBase(panelItem),
   );
-}
-
-export function resolveContextSourceItemId(
-  panelItem: Zotero.Item | null | undefined,
-): number {
-  if (!panelItem) return 0;
-  const contextItem = resolveContextSourceItem(panelItem).contextItem;
-  const parsed = Number(contextItem?.id || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
-
-export async function resolveContextSourceItemIdAsync(
-  panelItem: Zotero.Item | null | undefined,
-): Promise<number> {
-  if (!panelItem) return 0;
-  const contextItem = (await resolveContextSourceItemAsync(panelItem))
-    .contextItem;
-  const parsed = Number(contextItem?.id || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
 }
 
 export function getItemSelectionCacheKeys(
@@ -736,14 +599,6 @@ export function getSelectedTextContextEntries(
   return deduped.contexts;
 }
 
-export function setSelectedTextContexts(itemId: number, texts: string[]): void {
-  const normalized = texts
-    .map((text) => normalizeSelectedText(text))
-    .filter(Boolean)
-    .map((text) => ({ text, source: "pdf" as const }));
-  setSelectedTextContextEntries(itemId, normalized);
-}
-
 function resolveNoteItemFromContext(
   noteContext?: NoteContextRef | null,
 ): Zotero.Item | null {
@@ -762,18 +617,8 @@ function resolveNoteItemFromContext(
     noteContext.noteItemKey.trim()
       ? noteContext.noteItemKey.trim().toUpperCase()
       : "";
-  const getByLibraryAndKey = (
-    items as unknown as {
-      getByLibraryAndKey?: (
-        libraryID: number,
-        key: string,
-      ) => Zotero.Item | null | undefined;
-    }
-  ).getByLibraryAndKey;
-  if (libraryID && noteItemKey && typeof getByLibraryAndKey === "function") {
-    return getByLibraryAndKey(libraryID, noteItemKey) || null;
-  }
-  return null;
+  if (!libraryID || !noteItemKey) return null;
+  return items.getByLibraryAndKey(libraryID, noteItemKey) || null;
 }
 
 function syncNoteBackedSelectedTextContexts(contexts: SelectedTextContext[]): {
@@ -890,6 +735,7 @@ function buildSelectedTextContext(
   paperContext?: PaperContextRef | null,
   location?: SelectedTextPageLocation | null,
   noteContext?: NoteContextRef | null,
+  answerWords?: string,
 ): SelectedTextContext {
   const normalizedPaperContext = normalizePaperContextRefs([paperContext])[0];
   const normalizedLocation = normalizeSelectedTextPageLocation(location);
@@ -904,6 +750,7 @@ function buildSelectedTextContext(
     contextItemId: normalizedLocation?.contextItemId,
     pageIndex: normalizedLocation?.pageIndex,
     pageLabel: normalizedLocation?.pageLabel,
+    ...(answerWords ? { answerWords } : {}),
   };
 }
 
@@ -936,80 +783,6 @@ export function setSelectedTextContextEntries(
     return;
   }
   composeContextStore.selectedTexts.set(itemId, normalized);
-}
-
-function areSelectedTextContextsEquivalent(
-  left: SelectedTextContext,
-  right: SelectedTextContext,
-): boolean {
-  const leftPaperKey = left.paperContext
-    ? `${left.paperContext.itemId}:${left.paperContext.contextItemId}`
-    : "";
-  const rightPaperKey = right.paperContext
-    ? `${right.paperContext.itemId}:${right.paperContext.contextItemId}`
-    : "";
-  return (
-    left.text === right.text &&
-    left.source === right.source &&
-    leftPaperKey === rightPaperKey &&
-    buildNoteContextIdentityKey(left.noteContext) ===
-      buildNoteContextIdentityKey(right.noteContext) &&
-    (left.contextItemId || 0) === (right.contextItemId || 0) &&
-    (left.pageIndex ?? -1) === (right.pageIndex ?? -1) &&
-    (left.pageLabel || "") === (right.pageLabel || "")
-  );
-}
-
-export function syncSelectedTextContextForSource(
-  itemId: number,
-  text: string,
-  source: SelectedTextSource,
-  options?: {
-    paperContext?: PaperContextRef | null;
-    location?: SelectedTextPageLocation | null;
-    noteContext?: NoteContextRef | null;
-  },
-): boolean {
-  const normalizedSource = normalizeSelectedTextSource(source);
-  const existingContexts = getSelectedTextContextEntries(itemId);
-  const retainedContexts = existingContexts.filter(
-    (entry) => entry.source !== normalizedSource,
-  );
-  const normalizedText = normalizeSelectedText(text || "", normalizedSource);
-  if (!normalizedText) {
-    if (retainedContexts.length === existingContexts.length) {
-      return false;
-    }
-    setSelectedTextContextEntries(itemId, retainedContexts);
-    composeContextStore.selectedTextExpandedIndex.delete(itemId);
-    return true;
-  }
-
-  const nextContext = buildSelectedTextContext(
-    normalizedText,
-    normalizedSource,
-    options?.paperContext,
-    options?.location,
-    options?.noteContext,
-  );
-  const existingContext = existingContexts.find(
-    (entry) => entry.source === normalizedSource,
-  );
-  if (
-    existingContext &&
-    retainedContexts.length === existingContexts.length - 1 &&
-    areSelectedTextContextsEquivalent(existingContext, nextContext)
-  ) {
-    return false;
-  }
-
-  const nextContexts =
-    normalizedSource === "note-edit"
-      ? [nextContext, ...retainedContexts]
-      : [...retainedContexts, nextContext];
-  setSelectedTextContextEntries(itemId, nextContexts);
-  composeContextStore.selectedTextExpandedIndex.delete(itemId);
-  return true;
 }
 
 /**
@@ -1047,6 +820,7 @@ export function appendSelectedTextContextForItemDetailed(
   paperContext?: PaperContextRef | null,
   location?: SelectedTextPageLocation | null,
   noteContext?: NoteContextRef | null,
+  answerWords?: string,
 ): AppendSelectedTextOutcome {
   const normalizedText = normalizeSelectedText(text || "", source);
   if (!normalizedText) return "empty";
@@ -1057,6 +831,7 @@ export function appendSelectedTextContextForItemDetailed(
     paperContext,
     location,
     noteContext,
+    answerWords,
   );
   const incomingNoteKey = getSelectedNoteContextIdentityKey(incomingEntry);
   if (
@@ -1079,6 +854,40 @@ export function appendSelectedTextContextForItemDetailed(
   setSelectedTextContextEntries(itemId, [...existingContexts, incomingEntry]);
   composeContextStore.selectedTextExpandedIndex.delete(itemId);
   return "added";
+}
+
+/**
+ * The whole-note chip of the note open beside a chat. It is the chat's own
+ * context, not a selection the user added, so the selected-text limit does
+ * not keep it out. Returns false when the note's chip is already there.
+ */
+export function appendOpenNoteContextForItem(
+  itemId: number,
+  text: string,
+  noteContext: NoteContextRef,
+  noteItemId: number,
+): boolean {
+  const normalizedText = normalizeSelectedText(text || "", "note");
+  if (!normalizedText) return false;
+  const incomingEntry = buildSelectedTextContext(
+    normalizedText,
+    "note",
+    undefined,
+    { contextItemId: noteItemId },
+    noteContext,
+  );
+  const incomingNoteKey = getSelectedNoteContextIdentityKey(incomingEntry);
+  const existingContexts = getSelectedTextContextEntries(itemId);
+  if (
+    existingContexts.some(
+      (entry) => getSelectedNoteContextIdentityKey(entry) === incomingNoteKey,
+    )
+  ) {
+    return false;
+  }
+  setSelectedTextContextEntries(itemId, [...existingContexts, incomingEntry]);
+  composeContextStore.selectedTextExpandedIndex.delete(itemId);
+  return true;
 }
 
 /** Boolean form for callers that only need to know whether a chip was added. */
@@ -1312,21 +1121,6 @@ export function setSelectedTextExpandedIndex(
   composeContextStore.selectedTextExpandedIndex.set(itemId, Math.floor(index));
 }
 
-export function isNoteContextExpanded(itemId: number): boolean {
-  return composeContextStore.notePreviewExpanded.get(itemId) === true;
-}
-
-export function setNoteContextExpanded(
-  itemId: number,
-  expanded: boolean | null,
-): void {
-  if (expanded !== true) {
-    composeContextStore.notePreviewExpanded.delete(itemId);
-    return;
-  }
-  composeContextStore.notePreviewExpanded.set(itemId, true);
-}
-
 type AddSelectedTextContextOptions = {
   noSelectionStatusText?: string;
   successStatusText?: string;
@@ -1335,6 +1129,8 @@ type AddSelectedTextContextOptions = {
   paperContext?: PaperContextRef | null;
   location?: SelectedTextPageLocation | null;
   noteContext?: NoteContextRef | null;
+  /** For text selected in a chat answer: see `SelectedTextContext`. */
+  answerWords?: string;
 };
 
 export function addSelectedTextContext(
@@ -1359,6 +1155,7 @@ export function addSelectedTextContext(
     options.paperContext,
     options.location,
     options.noteContext,
+    options.answerWords,
   );
   if (outcome === "duplicate") {
     if (status) setStatus(status, t("Selected text already included"), "ready");
@@ -1429,7 +1226,6 @@ export function createNoteContextChip(
     noteChip.classList.add("llm-selected-context-pinned");
   }
   noteChip.dataset.noteChip = "true";
-  noteChip.dataset.noteChipKind = options.noteChipKind;
   noteChip.dataset.noteId = snapshot.noteId ? `${snapshot.noteId}` : "";
   noteChip.dataset.contextOwnerId = `${options.ownerId}`;
   noteChip.dataset.pinned = options.pinned ? "true" : "false";
@@ -1523,40 +1319,15 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
 
   const selectedContexts = getSelectedTextContextEntries(itemId);
   const panelRoot = body.querySelector("#llm-main") as HTMLDivElement | null;
-  // Show the active-note chip whenever the panel is in note-editing mode,
-  // regardless of whether the user has selected any text in the editor.
-  const showActiveNoteChip = Boolean(panelRoot?.dataset.noteId);
-  const activeNoteChipData = (() => {
-    if (!panelRoot || !showActiveNoteChip) return null;
-    const noteId = Number(panelRoot.dataset.noteId || 0);
-    const snapshot = resolveNoteChipSnapshot(noteId, {
-      title: panelRoot.dataset.noteTitle || "",
-    });
-    if (!snapshot) return null;
-    const title =
-      `${snapshot.title || panelRoot.dataset.noteTitle || ""}`.trim();
-    if (snapshot.title) {
-      panelRoot.dataset.noteTitle = snapshot.title;
-    }
-    return {
-      noteId: snapshot.noteId,
-      title,
-      text: snapshot.text,
-    };
-  })();
-  if (!showActiveNoteChip) {
-    composeContextStore.notePreviewExpanded.delete(itemId);
-  }
   prunePinnedSelectedTextKeys(
     composeContextStore.pinnedKeys.selectedTexts,
     itemId,
     selectedContexts,
   );
-  if (!selectedContexts.length && !activeNoteChipData) {
+  if (!selectedContexts.length) {
     previewList.style.display = "none";
     previewList.innerHTML = "";
     composeContextStore.selectedTextExpandedIndex.delete(itemId);
-    composeContextStore.notePreviewExpanded.delete(itemId);
     if (selectTextBtn) {
       selectTextBtn.classList.remove("llm-action-btn-active");
     }
@@ -1570,21 +1341,9 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
     itemId,
     selectedContexts.length,
   );
-  const isNoteExpanded = isNoteContextExpanded(itemId);
   const isGlobalConversation = panelRoot?.dataset.conversationKind === "global";
   previewList.style.display = "contents";
   previewList.innerHTML = "";
-
-  if (activeNoteChipData) {
-    previewList.appendChild(
-      createNoteContextChip(ownerDoc, activeNoteChipData, {
-        ownerId: itemId,
-        expanded: isNoteExpanded,
-        pinned: true,
-        noteChipKind: "active",
-      }),
-    );
-  }
 
   for (const [index, selectedContext] of selectedContexts.entries()) {
     const selectedText = selectedContext.text;
@@ -1610,7 +1369,6 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
             expanded: isExpanded,
             pinned,
             removableIndex: index,
-            noteChipKind: "selected",
           }),
         );
         continue;
@@ -1719,13 +1477,15 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
       (selectedContext.pageIndex as number) >= 0;
     previewMeta.title = isJumpablePdfContext
       ? `Jump to ${pageLabel || "page"}`
-      : selectedSource === "note-edit"
-        ? isExpanded
-          ? "Collapse editing focus"
-          : "Expand editing focus"
-        : isExpanded
-          ? "Collapse text context"
-          : "Expand text context";
+      : selectedSource === "model"
+        ? t("Show in answer")
+        : selectedSource === "note-edit"
+          ? isExpanded
+            ? "Collapse editing focus"
+            : "Expand editing focus"
+          : isExpanded
+            ? "Collapse text context"
+            : "Expand text context";
     previewMeta.setAttribute(
       "aria-expanded",
       isJumpablePdfContext ? "false" : isExpanded ? "true" : "false",
@@ -1784,33 +1544,4 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
       selectedContexts.length > 0,
     );
   }
-}
-
-export function refreshActiveNoteChipPreview(body: Element): void {
-  const panelRoot = body.querySelector("#llm-main") as HTMLDivElement | null;
-  const previewList = body.querySelector(
-    "#llm-selected-context-list",
-  ) as HTMLDivElement | null;
-  if (!panelRoot || !previewList) return;
-  const noteChip = previewList.querySelector(
-    "[data-note-chip='true'][data-note-chip-kind='active']",
-  ) as HTMLDivElement | null;
-  if (!noteChip) return;
-  const noteId = Number(
-    panelRoot.dataset.noteId || noteChip.dataset.noteId || 0,
-  );
-  const snapshot = resolveNoteChipSnapshot(noteId);
-  if (!snapshot) return;
-  panelRoot.dataset.noteTitle = snapshot.title;
-  refreshNoteChipPreview(noteChip);
-  const contextOwnerId = Number(
-    noteChip.dataset.contextOwnerId || panelRoot.dataset.itemId || 0,
-  );
-  const noteMeta = noteChip.querySelector(
-    ".llm-note-context-meta",
-  ) as HTMLButtonElement | null;
-  noteMeta?.setAttribute(
-    "aria-expanded",
-    isNoteContextExpanded(contextOwnerId) ? "true" : "false",
-  );
 }

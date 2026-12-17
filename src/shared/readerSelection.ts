@@ -11,18 +11,23 @@
  * "model:<name>".
  */
 import type { ConversationSystem } from "./types";
+import {
+  isRuntimeConversationSystem,
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
+} from "../core/conversations/conversationSystems";
 
 export type ReaderSelection =
   | { kind: "entry"; entryId: string }
   | { kind: "model"; model: string };
 
 /** The runtimes that keep a reader selection of their own. */
-export type ReaderRuntimeKey = "agent" | "codex" | "claude";
+export type ReaderRuntimeKey = "agent" | "codex" | "claude" | "antigravity";
 
 export const READER_RUNTIME_KEYS: readonly ReaderRuntimeKey[] = [
   "agent",
   "codex",
   "claude",
+  "antigravity",
 ];
 
 export function isReaderRuntimeKey(value: unknown): value is ReaderRuntimeKey {
@@ -36,9 +41,9 @@ export function isReaderRuntimeKey(value: unknown): value is ReaderRuntimeKey {
 export function readerRuntimeKeyForSystem(
   system: ConversationSystem | null | undefined,
 ): ReaderRuntimeKey {
-  if (system === "codex") return "codex";
-  if (system === "claude_code") return "claude";
-  return "agent";
+  return isRuntimeConversationSystem(system)
+    ? RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS[system].readerRuntimeKey
+    : "agent";
 }
 
 const ENTRY_PREFIX = "entry:";
@@ -82,4 +87,30 @@ export function sameReaderSelection(
   b: ReaderSelection | null | undefined,
 ): boolean {
   return encodeReaderSelection(a) === encodeReaderSelection(b);
+}
+
+/**
+ * How hard the reader thinks, picked on the subagent page next to its model:
+ * one level per runtime, kept across chats. Low is each reader model's
+ * lowest level it is safe to send (none for a model whose levels are not
+ * known), so a reader is fast unless the user asks for more; Medium and High
+ * are that level, or the nearest lower one the model has.
+ */
+export type ReaderLevel = "low" | "medium" | "high";
+
+export const READER_LEVELS: readonly ReaderLevel[] = ["low", "medium", "high"];
+
+export const DEFAULT_READER_LEVEL: ReaderLevel = "low";
+
+export function isReaderLevel(value: unknown): value is ReaderLevel {
+  return (
+    typeof value === "string" &&
+    (READER_LEVELS as readonly string[]).includes(value)
+  );
+}
+
+/** A stored level in its canonical form; Low for anything unknown. */
+export function normalizeReaderLevel(raw: unknown): ReaderLevel {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return isReaderLevel(value) ? value : DEFAULT_READER_LEVEL;
 }

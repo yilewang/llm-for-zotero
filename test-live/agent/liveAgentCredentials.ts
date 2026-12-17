@@ -147,3 +147,58 @@ export async function resolveLiveAgentCredentials(
     return null;
   }
 }
+
+/**
+ * Codex Direct for any model: the profile's Codex Direct provider (it signs
+ * in through ~/.codex/auth.json, so it holds no key) with `model`, whether
+ * or not that provider lists the model yet.
+ */
+export async function resolveCodexDirectCredentials(
+  model: string,
+  options: { profilePath?: string } = {},
+): Promise<LiveAgentCredentials | null> {
+  if (!model) return null;
+  const fromGroups = (serialized: string): LiveAgentCredentials | null => {
+    try {
+      const groups = JSON.parse(serialized || "[]") as Array<{
+        apiBase?: unknown;
+        authMode?: unknown;
+        providerProtocol?: unknown;
+      }>;
+      const group = groups.find(
+        (entry) =>
+          entry.authMode === "codex_auth" &&
+          String(entry.apiBase || "").trim() &&
+          String(entry.providerProtocol || "").trim(),
+      );
+      if (!group) return null;
+      const reasoningLevel = environmentValue("LLM_FOR_ZOTERO_LIVE_REASONING");
+      return {
+        model,
+        apiBase: String(group.apiBase).trim(),
+        apiKey: "",
+        providerProtocol: String(group.providerProtocol).trim(),
+        authMode: "codex_auth",
+        ...(reasoningLevel ? { reasoningLevel } : {}),
+      };
+    } catch {
+      return null;
+    }
+  };
+  const active = fromGroups(
+    String(Zotero.Prefs.get(`${PREF_PREFIX}.modelProviderGroups`, true) || ""),
+  );
+  if (active) return active;
+  const profilePath =
+    options.profilePath ?? environmentValue("LLM_FOR_ZOTERO_LIVE_PROFILE_PATH");
+  if (!profilePath) return null;
+  try {
+    const contents = await Zotero.File.getContentsAsync(profilePath);
+    if (typeof contents !== "string") return null;
+    return fromGroups(
+      stringPrefFromContents(contents, `${PREF_PREFIX}.modelProviderGroups`),
+    );
+  } catch {
+    return null;
+  }
+}

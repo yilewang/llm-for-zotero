@@ -1,0 +1,69 @@
+name: PDF Figure Check
+
+# Runs the figure extractor with the published managed runtime on each
+# operating system, so a platform-only failure (like the Windows one in
+# issue #588) is caught before it ships.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - addon/scripts/pdf_figure_extract.py
+      - scripts/check_pdf_figure_extraction.py
+      - .github/workflows/pdf-figure-check.yml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - addon/scripts/pdf_figure_extract.py
+      - scripts/check_pdf_figure_extraction.py
+      - .github/workflows/pdf-figure-check.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PDF_FIGURE_RUNTIME_VERSION: "1"
+  PDF_FIGURE_RUNTIME_RELEASE_TAG: "pdf-figure-runtime-v1"
+
+jobs:
+  check:
+    name: Figure extraction on ${{ matrix.platform_key }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_key: windows-x64
+            runner: windows-latest
+          - platform_key: macos-arm64
+            runner: macos-latest
+          - platform_key: linux-x64
+            runner: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download the published runtime
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zip_name="llm-for-zotero-pdf-figure-runtime-v${PDF_FIGURE_RUNTIME_VERSION}-${{ matrix.platform_key }}.zip"
+          gh release download "${PDF_FIGURE_RUNTIME_RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "${zip_name}" \
+            --dir "${RUNNER_TEMP}"
+          python -m zipfile --extract "${RUNNER_TEMP}/${zip_name}" "${RUNNER_TEMP}/runtime"
+
+      - name: Extract a figure
+        shell: bash
+        run: python scripts/check_pdf_figure_extraction.py --runtime-dir "${RUNNER_TEMP}/runtime"

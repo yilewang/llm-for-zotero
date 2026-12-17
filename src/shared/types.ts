@@ -49,6 +49,19 @@ export type GeneratedChatImage = {
   label?: string;
   path?: string;
   src?: string;
+  /**
+   * The file's content, by which it travels to the other computers (sync
+   * names files by content, never by this computer's path).
+   */
+  contentHash?: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  /**
+   * The picture's own file name, kept when its file moves into the store
+   * (whose copies are named by content), so the caption and "Save as" still
+   * show it on every computer.
+   */
+  fileName?: string;
   revisedPrompt?: string;
   figure?: GeneratedChatImageFigure;
 };
@@ -157,18 +170,36 @@ export type NoteContextRef = {
   title: string;
 };
 
+/**
+ * Which occurrence of a text in a note (1-based, in reading order), out of
+ * how many the note held when it was counted.
+ */
+export type NoteTextOccurrence = { index: number; count: number };
+
 /** Stable user-selected text state persisted with a conversation turn. */
 export type SelectedTextContext = {
   text: string;
   source: SelectedTextSource;
   paperContext?: PaperContextRef;
   noteContext?: NoteContextRef;
+  /**
+   * For a note selection whose place in the note is known: which of the
+   * note's occurrences of `text` it is. An edit of the selection changes
+   * that one; without it, `text` must occur exactly once.
+   */
+  noteOccurrence?: NoteTextOccurrence;
   /** Zotero attachment or note item that owns the selected text. */
   contextItemId?: number;
   /** Zero-based PDF page index used for machine operations. */
   pageIndex?: number;
   /** User-facing PDF page label, which may be non-numeric. */
   pageLabel?: string;
+  /**
+   * Text selected in a chat answer: its words as the chat draws them
+   * (folded, no spaces), so the chip finds the selection again; `text`
+   * keeps it as Markdown for the model.
+   */
+  answerWords?: string;
   /**
    * The user's question about this text, attached from the inline box.
    * Trimmed, whitespace-collapsed, at most 2000 characters; absent when empty.
@@ -251,7 +282,6 @@ export type ActiveNoteSession = {
   libraryID: number;
   title: string;
   parentItemId?: number;
-  conversationKind: "paper" | "global";
 };
 
 export type ActiveNoteContext = {
@@ -265,7 +295,14 @@ export type ActiveNoteContext = {
   noteHtml?: string;
 };
 
-export type ConversationSystem = "upstream" | "claude_code" | "codex";
+import type { ConversationSystem } from "../core/conversations/conversationSystems";
+export type { ConversationSystem };
+
+/**
+ * The order a history list reads its chats in: by latest activity, or by
+ * when each chat was made. Both newest first.
+ */
+export type ConversationCatalogOrder = "recent" | "created";
 
 export type GlobalConversationSummary = {
   conversationID: string;
@@ -338,4 +375,13 @@ export type CodexConversationSummary = {
   model?: string;
   effort?: string;
   userTurnCount: number;
+};
+
+/** A stored message as text: what a reader of a past chat needs. */
+export type StoredMessageText = {
+  role: string;
+  text: string;
+  timestamp: number;
+  /** A compaction marker row (runtime stores only). */
+  compactMarker?: boolean;
 };

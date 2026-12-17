@@ -143,6 +143,9 @@ export function mapToLlm4ZoteroEvent(
         automatic: payload.automatic === true,
       };
     }
+    case "user_steering": {
+      return { type: "user_steering", text: asString(payload.text) };
+    }
     case "codex_progress": {
       const steps = Array.isArray(payload.steps)
         ? payload.steps.map((step) => {

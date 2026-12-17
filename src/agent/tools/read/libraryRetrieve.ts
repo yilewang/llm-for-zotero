@@ -39,7 +39,6 @@ const VALID_METHOD = new Set<LibraryRetrieveMethod>([
   "abstract",
   "exact",
   "fts",
-  "semantic",
 ]);
 
 const VALID_INTENT = new Set<LibraryRetrieveIntent>([
@@ -307,7 +306,7 @@ export function createLibraryRetrieveTool(
             type: "array",
             items: {
               type: "string",
-              enum: ["metadata", "abstract", "exact", "fts", "semantic"],
+              enum: ["metadata", "abstract", "exact", "fts"],
             },
           },
           maxMetadataItems: {
@@ -350,7 +349,7 @@ export function createLibraryRetrieveTool(
       buildLibraryRetrieveModelView({
         input,
         result,
-        roomTokens: modelViewRoomTokens(context.request),
+        roomTokens: modelViewRoomTokens(context),
       }),
     presentation: {
       label: "Retrieve Library",

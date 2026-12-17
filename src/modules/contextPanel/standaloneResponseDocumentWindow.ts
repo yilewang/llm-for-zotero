@@ -8,6 +8,7 @@ import { sanitizeText } from "../../utils/textSanitization";
 import { renderAssistantRichText } from "./assistantRichText";
 import { renderAssistantGeneratedImagesInto } from "./generatedImageRender";
 import { openStandaloneDocumentWindow } from "./standaloneDocumentWindow";
+import { attachResponseSelectionCopy } from "./responseClipboard";
 
 const ROOT_ID = "llmforzotero-standalone-response-document-root";
 
@@ -68,6 +69,7 @@ function renderResponseMarkdownInto(params: {
     assistantMessage: buildAssistantMessage(params.target),
     pairedUserMessage: buildPairedUserMessage(params.target),
     webSourceAnchors: params.target.webSourceAnchors || [],
+    answerFigures: params.target.answerFigures,
   });
 }
 
@@ -96,6 +98,11 @@ function renderResponseDocument(
     content.className = "llm-response-document-markdown";
     markStandaloneFlatScope(content);
     renderResponseMarkdownInto({ body: root, bubble: content, target });
+    attachResponseSelectionCopy(content, (selectedText) => ({
+      contentText: selectedText,
+      quoteCitations: target.quoteCitations,
+      answerFigures: target.answerFigures,
+    }));
     article.appendChild(content);
   }
 

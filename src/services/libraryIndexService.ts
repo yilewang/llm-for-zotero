@@ -2,7 +2,6 @@ import {
   zoteroChangeDispatcher,
   type ZoteroChangeEvent,
 } from "./zoteroChangeDispatcher";
-import { patchMap, patchSet } from "./libraryIndex/readonlyCollections";
 import { SnapshotDraft } from "./libraryIndex/snapshotDraft";
 import { reconcileItems } from "./libraryIndex/itemReconciler";
 import { reconcileCollections } from "./libraryIndex/collectionReconciler";
@@ -10,30 +9,22 @@ import { libraryIndexTagItemIds } from "./libraryIndex/paperScope";
 import type {
   LibraryIndexAttachment,
   LibraryIndexChildNote,
-  LibraryIndexCollection,
   LibraryIndexItem,
   LibraryIndexMetrics,
   LibraryIndexSearchableFields,
   LibraryIndexSnapshot,
-  LibraryIndexTag,
 } from "./libraryIndex/contracts";
 import {
   normalizeLibraryIndexTagIdentity,
-  positiveIds,
   projectItem,
   rebuildDerived,
   resolveLibraryName,
-  sameNumberMembers,
-  sameStringMembers,
   searchable,
   text,
 } from "./libraryIndex/projection";
 
 export * from "./libraryIndex/contracts";
-export {
-  normalizeLibraryIndexTagIdentity,
-  normalizeLibraryIndexText,
-} from "./libraryIndex/projection";
+export { normalizeLibraryIndexText } from "./libraryIndex/projection";
 
 type MutableMetrics = {
   -readonly [K in keyof LibraryIndexMetrics]: number;
@@ -156,18 +147,6 @@ export class LibraryIndexService {
     private readonly yieldEvery = 250,
     private readonly reconciliationDelayMs = 100,
   ) {}
-
-  getMetrics(): LibraryIndexMetrics {
-    return Object.freeze({ ...this.metrics });
-  }
-
-  resetMetricsForTests(): void {
-    for (const key of Object.keys(this.metrics) as Array<
-      keyof MutableMetrics
-    >) {
-      this.metrics[key] = 0;
-    }
-  }
 
   peekSnapshot(libraryID: number): LibraryIndexSnapshot | undefined {
     return this.states.get(Math.floor(libraryID))?.snapshot;
@@ -545,15 +524,6 @@ export class LibraryIndexService {
       state.epoch += 1;
       state.snapshot = undefined;
     }
-  }
-
-  clearForTests(): void {
-    for (const state of this.states.values()) {
-      if (state.rebuildTimer) clearTimeout(state.rebuildTimer);
-      if (state.pendingChanges) this.completeChanges(state.pendingChanges);
-    }
-    this.states.clear();
-    this.resetMetricsForTests();
   }
 
   private async buildSnapshot(
@@ -938,15 +908,6 @@ export class LibraryIndexService {
         }
       }
     }
-  }
-
-  orderedItemIds(
-    snapshot: LibraryIndexSnapshot,
-    candidates?: ReadonlySet<number>,
-  ): number[] {
-    return candidates
-      ? snapshot.topLevelItemOrder.filter((id) => candidates.has(id))
-      : [...snapshot.topLevelItemOrder];
   }
 
   tagItemIds(

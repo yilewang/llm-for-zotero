@@ -18,23 +18,19 @@ export type SidebarChatModeToggleState = {
 };
 
 /**
- * The sidebar header's Paper chat | Library chat control. WebChat occupies the paper
- * slot and cannot switch mode; a note conversation navigates only within its
- * own history, so Library chat is unreachable from it.
+ * The sidebar header's Paper chat | Library chat control. WebChat occupies the
+ * paper slot and cannot switch mode.
  */
 export function resolveSidebarChatModeToggleState(input: {
   isGlobalMode: boolean;
-  isNoteSession: boolean;
   isWebChat: boolean;
 }): SidebarChatModeToggleState {
   const isWebChat = Boolean(input.isWebChat);
-  const isNoteSession = Boolean(input.isNoteSession);
   return {
-    activeTab:
-      !isWebChat && !isNoteSession && input.isGlobalMode ? "library" : "paper",
-    paperTabLabel: resolveStandalonePaperTabLabel({ isWebChat, isNoteSession }),
+    activeTab: !isWebChat && input.isGlobalMode ? "library" : "paper",
+    paperTabLabel: resolveStandalonePaperTabLabel({ isWebChat }),
     libraryTabLabel: "Library chat",
-    disabled: isWebChat || isNoteSession,
+    disabled: isWebChat,
     showWebChatDot: isWebChat,
   };
 }

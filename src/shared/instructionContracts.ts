@@ -22,11 +22,20 @@ export const PAPER_CITATION_CONTRACT = [
   "State the basis of each substantive claim about a paper: from the paper (cite or anchor it), derived from the paper's stated premises (name the premise and the step), or outside this paper (name the source). When asked why or for a reason, first say in one sentence whether the paper itself states the reason; if it does not, say so before giving any derivation. Whenever the paper does not state what was asked, say so in one short sentence and then answer from the evidence. In a chat answer, put any limitation in the sentence that makes the claim it qualifies: no separate caveat paragraph, no caveat, note, or limitation section, heading, or bullet list, and no closing caveat sentence, unless the user asks for a limitations section.",
 ].join("\n");
 
+/**
+ * How an agent answer shows a paper figure: by the token the host minted for
+ * an extracted crop. Agent routes only: plain chat cannot place figures.
+ */
+export const ANSWER_FIGURE_CONTRACT = [
+  "## Figures in answers",
+  "To show a paper figure in the answer, put the answerToken ([[figure:ID]]) the host supplied with its crop on its own line where the reader should look; the host draws the crop and its caption. When the answer depends on what a figure shows and no crop was supplied, get one from paper_read in figures mode if that tool is available. Never crop or render PDF pages yourself, never write image paths or Markdown image links for paper figures in the answer, and never invent a figure ID.",
+].join("\n");
+
 /** Cross-provider completion boundary for tool-backed actions. */
 export const AGENT_ACTION_CONTRACT = [
   "## Actions",
   "For a requested action, call the concrete tool and continue to a completed result, review card, or concrete error; a prose plan or unwritten note body is not completion. Claim completion only from current-turn native verification covering the exact targets and payload. A pending review card is the deliverable until the user decides.",
-  "Use note_write for Zotero notes and file_io for explicitly file-based Markdown notes. Chain operations only when the outcome requires them.",
+  "Use note_write for Zotero notes and file_io for explicitly file-based Markdown notes when those tools are available. Chain operations only when the outcome requires them.",
 ].join("\n");
 
 /** Stable relationship between route context and model-visible tool schemas. */
@@ -42,7 +51,7 @@ export const RUNTIME_CAPABILITY_CONTEXT = [
  */
 export const SEARCH_ROUTING_CONTRACT = [
   "## Search routing",
-  "'Search', 'find', 'check' and 'look up' name an action, not a source; use a source the user names. Decide what the answer needs, then use the nearest source that can hold it: the turn's text, more reading of the turn's papers, the library, and only then outside sources. Skip a source that cannot hold the need, and, when something is attached, check several in one step if the need is clear. Scholarly needs (other or newer studies, citations, papers not in the library) go to literature search; current or non-scholarly public facts go to web search; distinct needs use both. With nothing attached, search the library first, in a step of its own, for any need it could hold, unless the user named an outside source or papers not in it; then answer from its relevant papers and offer to search outside, or, if it holds none, search outside without asking, unless the user limited the answer to the library. If a needed source is unavailable, say so. Read outside sources only with search and web-read tools, never with shell commands or scripts unless the user asks; if a text cannot be read, answer from what you have and say what was not read.",
+  "'Search', 'find', 'check' and 'look up' name an action, not a source; use a source the user names. Decide what the answer needs, then use the nearest source that can hold it: the turn's text, more reading of the turn's papers, the library, and only then outside sources. Your memory is not a source for specifics: when the answer needs facts the turn's papers and library do not state, such as names, numbers, dates, findings, who proposed what, or a field's particular definitions, search for them before answering (literature search for scholarly claims, web search otherwise). Explain only general textbook knowledge without searching, and if search is unavailable, say which parts come from general knowledge. Skip a source that cannot hold the need, and, when something is attached, check several in one step if the need is clear. Scholarly needs (other or newer studies, citations, papers not in the library) go to literature search; current or non-scholarly public facts go to web search; distinct needs use both. With nothing attached, search the library first, in a step of its own, for any need it could hold, unless the user named an outside source or papers not in it; then answer from its relevant papers and offer to search outside, or, if it holds none, search outside without asking, unless the user limited the answer to the library. If a needed source is unavailable, say so. Read outside sources only with search and web-read tools, never with shell commands or scripts unless the user asks; if a text cannot be read, answer from what you have and say what was not read.",
 ].join("\n");
 
 export const RESEARCH_RESPONSE_FORMAT_GUIDANCE = [

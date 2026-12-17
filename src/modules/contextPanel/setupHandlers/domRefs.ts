@@ -41,9 +41,6 @@ export type PanelDomRefs = {
   historyUndoText: HTMLSpanElement | null;
   historyUndoBtn: HTMLButtonElement | null;
   topToast: HTMLDivElement | null;
-  runtimeSystemControls: HTMLDivElement | null;
-  codexSystemToggleBtn: HTMLButtonElement | null;
-  claudeSystemToggleBtn: HTMLButtonElement | null;
   selectTextBtn: HTMLButtonElement | null;
   screenshotBtn: HTMLButtonElement | null;
   uploadBtn: HTMLButtonElement | null;
@@ -55,6 +52,7 @@ export type PanelDomRefs = {
   slashPdfPageOption: HTMLButtonElement | null;
   slashPdfMultiplePagesOption: HTMLButtonElement | null;
   slashSideChatOption: HTMLButtonElement | null;
+  slashSideQuestionOption: HTMLButtonElement | null;
   imagePreview: HTMLDivElement | null;
   contextPreviews: HTMLDivElement | null;
   selectedContextList: HTMLDivElement | null;
@@ -99,6 +97,7 @@ export type PanelDomRefs = {
   tokenUsageEl: HTMLElement | null;
   chatBox: HTMLDivElement | null;
   panelRoot: HTMLDivElement | null;
+  textSizeBtn: HTMLButtonElement | null;
 };
 
 export function getPanelDomRefs(body: Element): PanelDomRefs {
@@ -109,6 +108,9 @@ export function getPanelDomRefs(body: Element): PanelDomRefs {
     ) as HTMLDivElement | null,
     sendBtn: body.querySelector("#llm-send") as HTMLButtonElement | null,
     cancelBtn: body.querySelector("#llm-cancel") as HTMLButtonElement | null,
+    textSizeBtn: body.querySelector(
+      "#llm-text-size",
+    ) as HTMLButtonElement | null,
     modelBtn: body.querySelector(
       "#llm-model-toggle",
     ) as HTMLButtonElement | null,
@@ -203,15 +205,6 @@ export function getPanelDomRefs(body: Element): PanelDomRefs {
       "#llm-history-undo-btn",
     ) as HTMLButtonElement | null,
     topToast: body.querySelector("#llm-top-toast") as HTMLDivElement | null,
-    runtimeSystemControls: body.querySelector(
-      "#llm-runtime-system-controls",
-    ) as HTMLDivElement | null,
-    codexSystemToggleBtn: body.querySelector(
-      "#llm-codex-system-toggle",
-    ) as HTMLButtonElement | null,
-    claudeSystemToggleBtn: body.querySelector(
-      "#llm-claude-system-toggle",
-    ) as HTMLButtonElement | null,
     selectTextBtn: body.querySelector(
       "#llm-select-text",
     ) as HTMLButtonElement | null,
@@ -242,6 +235,9 @@ export function getPanelDomRefs(body: Element): PanelDomRefs {
     ) as HTMLButtonElement | null,
     slashSideChatOption: body.querySelector(
       "#llm-slash-side-chat-option",
+    ) as HTMLButtonElement | null,
+    slashSideQuestionOption: body.querySelector(
+      "#llm-slash-btw-option",
     ) as HTMLButtonElement | null,
     imagePreview: body.querySelector(
       "#llm-image-preview",

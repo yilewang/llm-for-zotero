@@ -7,9 +7,9 @@
 import type { SelectedTextContext } from "../../../shared/types";
 import { t } from "../../../utils/i18n";
 import type {
-  SeedPaperConversationFailure,
-  SeedPaperConversationInput,
-  SeedPaperConversationResult,
+  SeedConversationFailure,
+  SeedConversationInput,
+  SeedConversationResult,
   SeededConversationModel,
 } from "../seededConversation";
 import type {
@@ -20,14 +20,15 @@ import type { InlineAskPopupSnapshot } from "./inlineAskSnapshot";
 
 /** Runs the request in the reader's panel; null when no panel was reached. */
 export type InlineAskPanelReach = (
-  input: SeedPaperConversationInput,
-) => Promise<SeedPaperConversationResult | null>;
+  input: SeedConversationInput,
+) => Promise<SeedConversationResult | null>;
 
 export function buildInlineAskContinueInput(
   snapshot: InlineAskPopupSnapshot,
   model: SeededConversationModel | null,
   turns: InlineAskContinueTurn[],
-): SeedPaperConversationInput {
+  images?: readonly string[],
+): SeedConversationInput {
   const selectedTextContext: SelectedTextContext = {
     text: snapshot.selectedText,
     source: "pdf",
@@ -40,10 +41,13 @@ export function buildInlineAskContinueInput(
   if (snapshot.paperContext) {
     selectedTextContext.paperContext = { ...snapshot.paperContext };
   }
-  const input: SeedPaperConversationInput = {
+  const input: SeedConversationInput = {
+    origin: "inlineask",
+    kind: "paper",
     selectedTextContext,
     turns: turns.map((turn) => ({ role: turn.role, text: turn.text })),
   };
+  if (images?.length) input.images = [...images];
   if (snapshot.paperContext) input.paperItemId = snapshot.paperContext.itemId;
   if (model) input.model = { ...model };
   return input;
@@ -51,7 +55,7 @@ export function buildInlineAskContinueInput(
 
 /** "unreachable": no panel answered (none mounted, even after revealing). */
 export function inlineAskContinueFailureText(
-  reason: SeedPaperConversationFailure | "unreachable",
+  reason: SeedConversationFailure | "unreachable",
 ): string {
   switch (reason) {
     case "busy":
@@ -73,10 +77,17 @@ export function createInlineAskContinueInSidebar(params: {
   /** The model that answered, read when the user continues. */
   getModel: () => SeededConversationModel | null;
   reachPanel: InlineAskPanelReach;
+  /** A screenshot card's picture, carried into the sidebar chat. */
+  images?: readonly string[];
 }): InlineAskContinueInSidebar {
   return async (turns) => {
     const result = await params.reachPanel(
-      buildInlineAskContinueInput(params.snapshot, params.getModel(), turns),
+      buildInlineAskContinueInput(
+        params.snapshot,
+        params.getModel(),
+        turns,
+        params.images,
+      ),
     );
     if (!result)
       return { ok: false, error: inlineAskContinueFailureText("unreachable") };

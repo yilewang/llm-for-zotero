@@ -2,7 +2,7 @@
  * Data source for the "Add past conversation" picker and for the chips that
  * show an attached past chat.
  *
- * The picker lists chats of all three conversation systems for one library.
+ * The picker lists chats of every conversation system for one library.
  * Pure merge, filter, and sort rules are exported so they can be unit tested.
  * The async loaders read the catalog and the search index.
  */
@@ -10,6 +10,10 @@ import type { ConversationCatalogEntry } from "../../core/conversations/reposito
 import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
 import type { ConversationSearchIndexMatch } from "../../shared/conversationSearchIndex";
 import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
+import {
+  getRuntimeConversationSystemDescriptor,
+  isConversationSystem,
+} from "../../core/conversations/conversationSystems";
 import type {
   AttachedConversationRef,
   ConversationSystem,
@@ -17,10 +21,12 @@ import type {
 import { normalizeAttachedConversationRefs } from "../../services/context/normalizers";
 import { findPastConversationCatalogEntry } from "../../services/pastConversations/pastConversationLoader";
 import {
-  PAST_CONVERSATION_SYSTEMS,
+  countPastConversationCatalog,
+  isCountedPastConversation,
   listPastConversationCatalog,
   searchPastConversationIndex,
 } from "../../services/pastConversations/pastConversationSearch";
+import type { HistoryPage } from "./unifiedHistorySource";
 import { t } from "../../utils/i18n";
 import {
   formatGlobalHistoryTimestamp,
@@ -35,8 +41,6 @@ import {
   type HistorySearchResult,
 } from "./setupHandlers/controllers/historySearchController";
 
-export { PAST_CONVERSATION_SYSTEMS };
-
 /** A picker row: the popup's entry plus the system the chat belongs to. */
 export type PastConversationEntry = ConversationHistoryEntry & {
   system: ConversationSystem;
@@ -46,18 +50,15 @@ export type PastConversationEntry = ConversationHistoryEntry & {
 export function getPastConversationSystemLabel(
   system: ConversationSystem,
 ): string {
-  if (system === "codex") return "Codex";
-  if (system === "claude_code") return "Claude Code";
-  return t("Chat");
+  if (system === "upstream") return t("Chat");
+  return getRuntimeConversationSystemDescriptor(system).label;
 }
 
 export function isPastConversationEntry(
   entry: ConversationHistoryEntry | null | undefined,
 ): entry is PastConversationEntry {
   const system = (entry as { system?: unknown } | null | undefined)?.system;
-  return (
-    system === "upstream" || system === "claude_code" || system === "codex"
-  );
+  return isConversationSystem(system);
 }
 
 type EntrySource = {
@@ -256,6 +257,56 @@ export async function listPastConversationEntries(params: {
   ).slice(0, limit);
 }
 
+/**
+ * The picker's list before anything is typed: the newest `limit` attachable
+ * past chats of all systems, and how many are left.
+ */
+export async function listPastConversationPage(params: {
+  libraryID: number;
+  excludeConversationKey?: number | null;
+  limit: number;
+}): Promise<HistoryPage<PastConversationEntry>> {
+  const excludedKey = Math.floor(Number(params.excludeConversationKey));
+  const [catalog, total, excluded] = await Promise.all([
+    // Two rows past the page: one tells whether a chat is left, and the
+    // open chat, left out below, may be the other.
+    listPastConversationCatalog({
+      libraryID: params.libraryID,
+      limit: params.limit + 2,
+      includeEmpty: false,
+    }),
+    countPastConversationCatalog({ libraryID: params.libraryID }),
+    excludedKey > 0
+      ? isCountedPastConversation({
+          libraryID: params.libraryID,
+          conversationKey: excludedKey,
+        }).catch(() => false)
+      : Promise.resolve(false),
+  ]);
+  const listed = sortPastConversationEntries(
+    filterPastConversationEntries(
+      catalog
+        .filter((entry) => entry.webchatSession !== true)
+        .map(catalogEntryToPastEntry),
+      {
+        excludeConversationKey: params.excludeConversationKey,
+        isPendingDeletion,
+      },
+    ),
+  );
+  const entries = listed.slice(0, params.limit);
+  // The count holds the open chat when it has a turn; the list never shows
+  // it. Whether a chat is left comes from the rows read past the page.
+  const excludedCounted = excluded ? 1 : 0;
+  return {
+    entries,
+    remaining:
+      listed.length > params.limit
+        ? Math.max(1, total - excludedCounted - entries.length)
+        : 0,
+  };
+}
+
 /** Searches the chat index of all systems; an empty query lists instead. */
 export async function searchPastConversationEntries(params: {
   libraryID: number;
@@ -334,18 +385,6 @@ export function formatAttachedConversationLabel(
     ? t("Deleted chat")
     : ref.title;
   return `${title} \u00B7 ${getPastConversationSystemLabel(ref.system)}`;
-}
-
-/** Seeds or clears the cache; for tests. */
-export function setAttachedConversationExistenceForTests(
-  ref: AttachedConversationRef | null,
-  exists?: boolean,
-): void {
-  if (!ref) {
-    existenceCache.clear();
-    return;
-  }
-  existenceCache.set(existenceKey(ref), exists !== false);
 }
 
 /**

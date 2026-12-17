@@ -93,21 +93,15 @@ const SCHEMA_SQL = [
      next_attempt_at INTEGER NOT NULL DEFAULT 0,
      last_error TEXT
    )`,
-  `CREATE TABLE IF NOT EXISTS vector_documents (
-     attachment_id INTEGER NOT NULL,
-     namespace TEXT NOT NULL,
-     dims INTEGER NOT NULL,
-     chunk_count INTEGER NOT NULL,
-     path TEXT NOT NULL,
-     source_fingerprint TEXT NOT NULL,
-     indexed_at INTEGER NOT NULL,
-     PRIMARY KEY (attachment_id, namespace)
-   )`,
+  `CREATE INDEX IF NOT EXISTS queue_dequeue_idx ON queue (attempts, priority DESC, enqueued_at ASC, next_attempt_at)`,
+  `CREATE INDEX IF NOT EXISTS queue_library_idx ON queue (library_id, attempts)`,
 ];
 const TABLES = [
   "postings",
   "document_tokenizer",
   "chunks",
+  // No longer created; listed so a schema rebuild drops it from an index
+  // made while the vector stage existed.
   "vector_documents",
   "queue",
   "documents",
@@ -143,6 +137,10 @@ export async function ensureLibraryTextIndexSchema(
     for (const table of TABLES) await q(`DROP TABLE IF EXISTS ${table}`);
   }
   for (const sql of SCHEMA_SQL) await q(sql);
+  // Only a new or rebuilt index gets the stamp. Rewriting an unchanged one
+  // would modify the file at every Zotero start (#576); the CREATE ... IF NOT
+  // EXISTS statements above write nothing when the schema is already there.
+  if (recorded === LIBRARY_TEXT_INDEX_SCHEMA_VERSION) return;
   await q(
     `INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)`,
     [String(LIBRARY_TEXT_INDEX_SCHEMA_VERSION)],
@@ -216,10 +214,6 @@ export async function openLibraryTextIndexDb(): Promise<LibraryTextIndexDb | nul
  */
 export function refuseLibraryTextIndexOpensForQuit(): void {
   quitting = true;
-}
-
-export function resetLibraryTextIndexQuitForTests(): void {
-  quitting = false;
 }
 
 export async function closeLibraryTextIndexDb(): Promise<void> {

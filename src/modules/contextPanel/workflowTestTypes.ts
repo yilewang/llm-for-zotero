@@ -1,16 +1,20 @@
 import type { ResolvedContextSource, SendQuestionOptions } from "./types";
 import type { ConversationSystem, QuoteCitation } from "../../shared/types";
 import type { WorkflowTestFinalRequestSnapshot } from "./workflowTestHooks";
-import type { RuntimeConversationSystem } from "./runtimeSystemControls";
+import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import type { resolveRetrievalQueryPlan } from "../../services/retrieval/retrievalQueryPlan";
 import type { RetrievalTimingReport } from "../../services/retrieval/retrievalTiming";
 import type { LibraryTextIndexStatus } from "../../services/libraryTextIndex/scheduler";
 import type { LibraryRetrieveResult } from "../../agent/services/libraryRetrieveService";
 import type { CodexAppServerModelCatalogEntry } from "../../codexAppServer/modelCatalog";
+import type { AntigravityModelCatalog } from "../../antigravity/modelCatalog";
 import type { TornChatIdentity } from "./tornChatWindows";
+import type { ProviderProtocol } from "../../utils/providerProtocol";
 
 export type WorkflowTestCodexModelCatalogResponse = {
   models?: CodexAppServerModelCatalogEntry[];
+  /** The `service_tier` the scripted Codex config sets. */
+  configServiceTier?: string;
   error?: string;
   delayed?: boolean;
 };
@@ -84,7 +88,9 @@ export type WorkflowTestStandaloneSidePanelControl =
   | "panel-confirm-keep"
   | "panel-confirm-discard"
   | "readonly-add-paper"
-  | "readonly-open-main";
+  | "readonly-open-main"
+  /** The shown side chat's "Continue as main chat" button. */
+  | "sidechat-continue-main";
 
 export type WorkflowTestTextMetrics = {
   fontSize: string;
@@ -142,6 +148,31 @@ export type WorkflowTestComposerMetrics = {
   statusColor: string;
   /** The model button shows its name (not the icon-only fallback). */
   modelNameShown: boolean | null;
+};
+
+/** The @ picker as drawn: its Open tabs section and the active row. */
+export type WorkflowTestAtPickerSnapshot = {
+  open: boolean;
+  pickerHeight: number;
+  /** The picker's top edge can be grabbed to resize it. */
+  topEdgeHandle: boolean;
+  /** The top edge draws a divider line over the picker's own border. */
+  topEdgeLine: boolean;
+  /** Folded library panels, of "folders", "items" and "tags". */
+  foldedSections: string[];
+  /** Null when the picker draws no Open tabs section. */
+  openTabs: {
+    /** The section is the picker's first panel (above Folders). */
+    isFirstPanel: boolean;
+    collapsed: boolean;
+    count: string;
+    /** Null when the header has no Add all button. */
+    addAllLabel: string | null;
+    addAllDisabled: boolean;
+    rows: Array<{ title: string; meta: string; selected: boolean }>;
+  } | null;
+  activeRowTitle: string | null;
+  activeRowIsOpenTab: boolean;
 };
 
 /** One animation frame sampled while the side panel opens or closes. */
@@ -240,13 +271,13 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
       /** Bottom of the 32px ⇤ sidebar toggle; null when it is hidden. */
       navToggleBottomPx: number | null;
       /** Top of Paper chat | Library chat; the tabs start on this line. */
-      mainSwitchTopPx: number;
+      mainSwitchTopPx: number | null;
       /** Middle lines (y of the box's centre) of the strip and its parts. */
       centres: {
         /** The main tab row, the →| toggle and Paper chat | Library chat. */
         tabRow: number;
         toggle: number;
-        mainSwitch: number;
+        mainSwitch: number | null;
         strip: number;
         /** The "+" button and the panel's close button. */
         newTabButton: number;
@@ -329,7 +360,7 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     placeholder: string;
     actionButtons: string[];
     statusText: string;
-    editableBubbles: number;
+    editButtons: number;
     retryButtons: number;
     deleteButtons: number;
     forkButtons: number;
@@ -347,7 +378,7 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     inputHeightPx: number;
     sendMainButtons: number;
     retryButtons: number;
-    editableBubbles: number;
+    editButtons: number;
     forkButtons: number;
     deleteButtons: number;
     contextNotes: string[];
@@ -355,6 +386,7 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     confirmVisible: boolean;
     confirmText: string;
     clearDisabled: boolean;
+    continueDisabled: boolean;
     composer: WorkflowTestComposerMetrics | null;
   } | null;
   main: {
@@ -364,8 +396,21 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     selectedContextSources: string[];
     selectedContextTexts: string[];
     askSideButtons: number;
+    /** The command row's chip ("/btw", a skill, a command), or "". */
+    commandChip: string;
+    inputValue: string;
+    /** Whether the main chat shows a "Forked from" marker. */
+    forkMarkers: number;
     composer: WorkflowTestComposerMetrics | null;
   };
+};
+
+export type WorkflowTestStandaloneSlashMenuState = {
+  open: boolean;
+  /** The id of the selected item (what Enter picks), or "". */
+  activeItemId: string;
+  /** The ids of the items that show. */
+  visibleItemIds: string[];
 };
 
 export type WorkflowTestBox = {
@@ -458,6 +503,18 @@ export type WorkflowTestReaderInlineAskCard = {
     coveredControls: number;
     arcOpacity: number;
   }>;
+  /**
+   * The floating close button: whether it is shown (it fades in only while
+   * the pointer is near the top-left corner), and its center's offset
+   * from the card's top-left corner in pixels (null when it is absent).
+   */
+  closeButton: {
+    shown: boolean;
+    label: string;
+    disabled: boolean;
+    offsetX: number;
+    offsetY: number;
+  } | null;
   /** The message actions under the latest answer, in order. */
   messageActions: string[];
   modelLabel: string;
@@ -530,6 +587,7 @@ export type WorkflowTestReaderInlineAskMath = {
   /** True when a `$` shows in the answer text outside code. */
   literalDollarOutsideCode: boolean;
   codeTexts: string[];
+  katexStyleCount: number;
   katexLinkCount: number;
   mathStyleCount: number;
   /** Rules in the KaTeX stylesheet; 0 means it did not load. */
@@ -696,12 +754,15 @@ export type WorkflowTestEphemeralConversationRowCounts = {
   usageEvents: number;
 };
 
-export type WorkflowTestRuntimeSystemToggle = {
+/** A runtime's entry in the composer's runtime menu. */
+export type WorkflowTestRuntimeMenuEntry = {
   system: RuntimeConversationSystem;
+  /** The menu offers it (the runtime is added and on). */
   visible: boolean;
+  /** The panel runs it. */
   active: boolean;
+  /** Refused because a runtime switch is under way. */
   disabled: boolean;
-  ariaPressed: boolean;
 };
 
 /** The composer's runtime badge and its menu, as a reader sees them. */
@@ -846,20 +907,6 @@ export type WorkflowTestWebChatPdfToggleDiagnostics = {
   } | null;
 };
 
-export type WorkflowTestRuntimeGeometry = {
-  containerWidth: number;
-  fontScale: number;
-  runtimeWidth: number;
-  runtimeButtonWidths: number[];
-  runtimeIntersectsLeadingContent: boolean;
-  runtimeIntersectsTrailingContent: boolean;
-  runtimeTrailingOverlapPx: number;
-  runtimeWithinContainer: boolean;
-  trailingContentWithinContainer: boolean;
-  deleteButtonIconOnly: boolean;
-  centeredContentOffset: number;
-};
-
 export type WorkflowTestFooterLayout = {
   statusHeight: number;
   statusLineHeight: number;
@@ -876,15 +923,12 @@ export type WorkflowTestFooterLayout = {
   spaceAboveStatus: number;
 };
 
-export type WorkflowTestStandaloneComposerResizeDiagnostics = {
+export type WorkflowTestStandaloneComposerDiagnostics = {
   oneLineHeight: number;
-  resizeHandleTargets: string[];
+  composerHeight: number;
+  resizeHandleCount: number;
   textOffsetFromModeLabel: number | null;
   nativeResize: string;
-  heightBeforeDrag: number;
-  heightAfterDrag: number;
-  heightAfterInput: number;
-  manualHeightMarked: boolean;
 };
 
 export type WorkflowTestDiagnostics = {
@@ -895,9 +939,8 @@ export type WorkflowTestDiagnostics = {
   conversationKind?: string;
   runtimeMode?: string;
   conversationSystem?: string;
-  noteId?: number;
-  noteKind?: string;
-  noteParentItemId?: number;
+  /** The open note the panel's chat carries (its chip), if any. */
+  openNoteId?: number;
   contextSnapshot?: ResolvedContextSource | null;
   chipText: string[];
   composerPaperContextKeys: string[];
@@ -909,7 +952,7 @@ export type WorkflowTestDiagnostics = {
   sentContextItemLabels: string[];
   historyNewVisible?: boolean;
   historyToggleVisible?: boolean;
-  runtimeSystemToggles: WorkflowTestRuntimeSystemToggle[];
+  runtimeMenuEntries: WorkflowTestRuntimeMenuEntry[];
   runtimeBadge?: WorkflowTestRuntimeBadge;
   webChatMode?: boolean;
   modelButtonDisabled?: boolean;
@@ -1015,7 +1058,7 @@ export type WorkflowTestStandaloneDiagnostics = {
   paperTabText?: string;
   openTabText?: string;
   statusText?: string;
-  runtimeSystemToggles: WorkflowTestRuntimeSystemToggle[];
+  runtimeMenuEntries: WorkflowTestRuntimeMenuEntry[];
   runtimeBadge?: WorkflowTestRuntimeBadge;
   lastSend: SendQuestionOptions | null;
   lastFinalRequest: WorkflowTestFinalRequestSnapshot | null;
@@ -1117,6 +1160,33 @@ export type WorkflowTestHistoryRow = {
   runtimeLabel?: string;
   /** The row's time text ("Draft" for an empty draft). */
   isDraft?: boolean;
+  /** The row's scope chip ("Library chat" or a paper's label). */
+  scopeLabel?: string;
+};
+
+/**
+ * One history list, for reading or clicking its "Show older chats" row.
+ * "panel-popup" is whichever popup of the panel is open: its Search history
+ * popup or its past-chat picker. A "window-sidebar" `section` is a runtime's
+ * section of the window's list (the first section when left out).
+ */
+export type WorkflowTestHistoryList =
+  | { list: "panel-menu"; panelId: string }
+  | { list: "panel-popup"; panelId: string }
+  | { list: "window-sidebar"; section?: ConversationSystem }
+  | { list: "window-popup" }
+  | { list: "side-panel-history" };
+
+/** A list's "Show older chats" row as the reader sees it. */
+export type WorkflowTestHistoryShowMore = {
+  /** "Show 50 older chats". */
+  label: string;
+  /** The number the row says is left ("6 more" is 6). */
+  remaining: number;
+  /** Chat rows the list (or the sidebar section) shows. */
+  rowCount: number;
+  /** A sidebar section's header count; absent for other lists. */
+  sectionTotal?: number;
 };
 
 /** A chat written straight into one runtime's catalog and message store. */
@@ -1204,6 +1274,13 @@ export type WorkflowTestConversationHistoryTexts = {
   stored: Array<{ role: string; text: string }>;
 };
 
+/** One plain turn a workflow test stores for an ordinary conversation. */
+export type WorkflowTestStoredTurn = {
+  role: "user" | "assistant";
+  text: string;
+  timestamp: number;
+};
+
 /**
  * One library retrieval run by the workflow bench: wall-clock time, the
  * phase report the service recorded, and what came back.
@@ -1219,7 +1296,40 @@ export type LibraryRetrieveBenchResult = {
   queryCoverage: LibraryRetrieveResult["resourcePool"]["queryCoverage"];
 };
 
+/** One plain-chat request with document context, built without a panel. */
+export type WorkflowTestDocumentContextRequest = {
+  conversationKey: number;
+  model: string;
+  apiBase: string;
+  apiKey: string;
+  providerProtocol:
+    | "openai_chat_compat"
+    | "anthropic_messages"
+    | "responses_api";
+  prompt: string;
+  context: string;
+  history?: import("../../shared/llm").ChatMessage[];
+  /**
+   * The context planner's assembly mode. The context's placement and the
+   * provider cache plan follow from it exactly as in a paper chat.
+   */
+  contextMode: "full" | "retrieval";
+  inputTokenCap?: number;
+  images?: string[];
+};
+
 export type WorkflowTestApi = {
+  /**
+   * The plugin's own Antigravity storage (a test bundle cannot import it: its
+   * dependency graph reaches modules only the plugin build can load).
+   */
+  antigravityStorage: {
+    /** Runs the store's startup step, as plugin startup does. */
+    init(): Promise<void>;
+    createGlobalConversation(libraryID: number): Promise<number | null>;
+    listGlobalConversationKeys(libraryID: number): Promise<number[]>;
+    deleteConversation(conversationKey: number): Promise<void>;
+  };
   planRetrievalQuery: typeof resolveRetrievalQueryPlan;
   libraryRetrieveBench: (input: {
     query: string;
@@ -1282,13 +1392,66 @@ export type WorkflowTestApi = {
     providerProtocol:
       | "openai_chat_compat"
       | "anthropic_messages"
-      | "responses_api";
+      | "responses_api"
+      | "codex_responses";
+    /** Codex Direct: "codex_auth", with the speed choice below. */
+    authMode?: "codex_auth";
+    serviceTier?: string;
   }) => Promise<{
     chat: string;
     stream: string;
     agent: string;
     continuation: string;
   }>;
+  /**
+   * Runs one agent model step through the provider's adapter and returns the
+   * reply with each text and reasoning fragment the adapter streamed.
+   */
+  streamAgentModelStep: (params: {
+    conversationKey: number;
+    model: string;
+    apiBase: string;
+    apiKey: string;
+    providerProtocol: ProviderProtocol;
+  }) => Promise<{ text: string; textDeltas: string[]; reasoning: string[] }>;
+  /**
+   * Renders one turn's prompt for the original agent and every external
+   * runtime from the same request, through each runtime's own prompt
+   * assembly (runtimePromptParity.workflow.test.ts).
+   */
+  renderRuntimePromptParity: (
+    params: RuntimePromptParityInput,
+  ) => Promise<RuntimePromptParityResult>;
+  /**
+   * Builds the original agent's first Responses request (Codex Direct and
+   * the OpenAI Responses API) for papers attached in full, through the
+   * runtime's own paper preload, prompt envelope and Responses input builder.
+   */
+  renderAgentResponsesRequest: (params: {
+    papers: import("../../shared/types").PaperContextRef[];
+    model: string;
+    inputTokenCap: number;
+    userText: string;
+  }) => Promise<{
+    instructions: string;
+    inputText: string;
+    paperBlocks: string[];
+  }>;
+  /**
+   * Sends one plain-chat request that carries document context, the way a
+   * paper chat does, once through callLLM and once through callLLMStream.
+   */
+  sendDocumentContextRequest: (
+    params: WorkflowTestDocumentContextRequest,
+  ) => Promise<{ chat: string; stream: string }>;
+  /** The messages and input-cap result that same request is prepared with. */
+  prepareDocumentContextRequest: (
+    params: WorkflowTestDocumentContextRequest,
+  ) => {
+    messages: import("../../shared/llm").ChatMessage[];
+    capped: boolean;
+    effects: import("../../utils/modelInputCap").InputCapEffects;
+  };
   mountPublicationTrace(
     documentId: string,
     text: string,
@@ -1297,6 +1460,16 @@ export type WorkflowTestApi = {
     deliver(conversationKey: number): Promise<void>;
     dispose(): void;
   };
+  /**
+   * Builds a run's activity list the way the panel does and returns its
+   * streamed-text entries, with how long the build took. A message marked
+   * streaming goes through the live path; otherwise the completed one.
+   */
+  projectAgentActivityText(
+    events: import("../../agent/types").AgentRunEventRecord[],
+    message: import("./types").Message,
+    userMessage?: import("./types").Message,
+  ): { ms: number; inlineTexts: string[] };
   mountAgentActivityTrace(message: import("./types").Message): {
     root: HTMLElement;
     render(
@@ -1396,6 +1569,23 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./interruptedContractReplay").exerciseInterruptedLegacyContract
   >;
+  /** A Codex mode picked mid-turn (codexLiveModeReplay.ts). */
+  exerciseCodexLivePermissionMode: (input: {
+    panelId: string;
+    conversationKey: number;
+    itemId: number;
+  }) => ReturnType<
+    typeof import("./codexLiveModeReplay").exerciseCodexLivePermissionMode
+  >;
+  /**
+   * How Codex and Antigravity answer an edit of `paths` (the memory-file
+   * rule): Codex's automatic decision for a file-change approval, or null
+   * when it would show a card; whether agy's edit request is approved.
+   */
+  memoryEditApprovals: (paths: string[]) => Promise<{
+    codex: { approved: boolean; reason: string } | null;
+    antigravity: boolean;
+  }>;
   exerciseCodexApprovalFailClosed: (input: {
     panelId: string;
     itemId: number;
@@ -1404,8 +1594,19 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./codexApprovalReplay").exerciseCodexApprovalFailClosed
   >;
+  /**
+   * The Codex mode a turn runs with for a saved state (or none), given
+   * whether Codex auto-review is on: the footer's selected row and the
+   * state the turn applies.
+   */
+  resolveCodexPermissionDefault: (input: {
+    guardianApprovalEnabled: boolean;
+    savedState?: string;
+  }) => { selectedKey: string; executionState: unknown };
   /** Runs the plugin's own `initUserSkills` against the real skills folder. */
   runUserSkillsInit: () => Promise<void>;
+  /** Reads the skills folder into the skill catalog, as startup does. */
+  reloadUserSkills: () => Promise<void>;
   /** The skill files shipped in this build, by filename. */
   readBuiltinSkillFiles: () => Record<string, string>;
   exercisePlanHistoryReplay: (input: {
@@ -1416,12 +1617,50 @@ export type WorkflowTestApi = {
       ReturnType<typeof import("./planHistoryReplay").exercisePlanHistoryReplay>
     >
   >;
+  /** One Antigravity turn through the real panel against a fake agy. */
+  /** One read through the Antigravity reader against a stand-in agy. */
+  readWithAntigravityReader: (
+    input: Parameters<
+      typeof import("./antigravityTurnReplay").readWithAntigravityReader
+    >[0],
+  ) => ReturnType<
+    typeof import("./antigravityTurnReplay").readWithAntigravityReader
+  >;
+  exerciseAntigravityTurn: (input: {
+    panelId: string;
+    scenario: import("./antigravityTurnReplay").AntigravityTurnScenario;
+  }) => Promise<import("./antigravityTurnReplay").AntigravityTurnResult>;
+  /** Stops the fake agy processes the Antigravity turn tests started. */
+  resetAntigravityReplay: () => Promise<void>;
+  /** What a chat's last fast-mode Claude Code turn reported about Fast. */
+  getClaudeFastModeReport: (
+    conversationKey: number,
+  ) =>
+    | import("../../claudeCode/fastModeStatus").ClaudeFastModeReport
+    | undefined;
+  /** One Claude Code turn through the real panel against a scripted bridge. */
+  exerciseClaudeBridgeTurn: (input: {
+    panelId: string;
+    scenario: import("./externalTurnReplay").ExternalTurnScenario;
+  }) => Promise<import("./externalTurnReplay").ExternalTurnResult>;
   exerciseAgentDeliveryReplay: (input: {
     panelId: string;
     failFinalRefresh?: boolean;
   }) => ReturnType<
     typeof import("./agentDeliveryReplay").exerciseAgentDeliveryReplay
   >;
+  /**
+   * A native turn the user steers through the composer's Steer button;
+   * only the model is scripted.
+   */
+  exerciseSteeringReplay: (input: {
+    panelId: string;
+    /**
+     * The turn makes one model call, during which the queued message is
+     * steered: it cannot reach the turn and must go back to the queue.
+     */
+    steerDuringOnlyCall?: boolean;
+  }) => ReturnType<typeof import("./steeringReplay").exerciseSteeringReplay>;
   /** A long job over a folder's papers; only the model is scripted. */
   exerciseLongJobReplay: (input: {
     panelId: string;
@@ -1465,6 +1704,41 @@ export type WorkflowTestApi = {
   }) => ReturnType<
     typeof import("./paperDecisionsReplay").callScopedMcpToolForConversation
   >;
+  /**
+   * The owners a long call's progress passes through, as the plugin runs
+   * them: each runtime's mapping of a Zotero MCP activity, the Codex trace
+   * controller, and the plugin Agent's digest host.
+   */
+  toolProgress: {
+    claudeEvent: typeof import("../../agent/externalRuntimeTurnHost").buildMcpToolActivityEvent;
+    codexJournalEvent: typeof import("../../codexAppServer/nativeClient").buildCodexMcpToolActivityEvent;
+    createCodexTrace: typeof import("./codexNativeTrace/controller").createCodexNativeActivityTraceController;
+    runDigestParts: typeof import("../../agent/digests/digestJobHost").runDigestParts;
+  };
+  /**
+   * One tools/call through the plugin's MCP endpoint under `scope`, with
+   * every activity the call's observers received, progress included.
+   */
+  callScopedMcpTool: (
+    input: Parameters<
+      typeof import("./paperDecisionsReplay").callScopedMcpTool
+    >[0],
+  ) => ReturnType<typeof import("./paperDecisionsReplay").callScopedMcpTool>;
+  /**
+   * Registers a scope token in the plugin's MCP server, as a connected
+   * runtime's turn does, so several tools/call requests that send it in the
+   * scope header share one turn's read observations. The token lasts until
+   * clearScopedMcpScope.
+   */
+  registerScopedMcpScope: (
+    scope: import("../../agent/mcp/server").ZoteroMcpActiveScope,
+  ) => { token: string };
+  clearScopedMcpScope: (token: string) => void;
+  /** Multi-turn compaction scenarios with a scripted model (compactionReplay.ts). */
+  exerciseAgentCompaction: (input: {
+    panelId: string;
+    scenario: import("./compactionReplay").CompactionScenario;
+  }) => ReturnType<typeof import("./compactionReplay").exerciseAgentCompaction>;
   exerciseAgentStopRules: (input: {
     panelId: string;
     scenario: import("./stopRulesReplay").StopRuleScenario;
@@ -1731,6 +2005,47 @@ export type WorkflowTestApi = {
     >,
   ) => Promise<{ conversationKey: number; sendSettledSequenceBefore: number }>;
   /**
+   * Loads a scripted past chat of these messages through the real loader
+   * and renders its attached-chat section for the built-in agent with this
+   * full-text budget (pastConversationLoader.renderPastChatSections).
+   */
+  renderPastChatSectionForTests: (input: {
+    messages: Array<{ role: "user" | "assistant"; text: string }>;
+    fullTextBudgetTokens: number;
+  }) => Promise<{ section: string; tokens: number }>;
+  /**
+   * Resets the runtime session of the panel's chat as a Retry or Edit does
+   * (runtimeSessionReset.detachRuntimeSessionForResend); resolves with
+   * whether it could.
+   */
+  resetPanelRuntimeSessionForTests: (panelId: string) => Promise<boolean>;
+  /**
+   * Removes the provider cleanup jobs of these conversations, so one a test
+   * left (a failed scripted archive) is never retried against a real
+   * runtime later. Other conversations' jobs stay.
+   */
+  clearCleanupJobsForTests: (conversationKeys: number[]) => Promise<void>;
+  /**
+   * Makes this conversation's pending provider cleanup jobs due and runs the
+   * background cleanup worker once (processPendingConversationCleanupJobs).
+   */
+  runCleanupJobsNowForTests: (conversationKey: number) => Promise<void>;
+  /**
+   * Stores a provider cleanup job naming `providerSessionId` for the
+   * conversation, as a reset that did not reach the provider leaves one.
+   */
+  enqueueSessionCleanupJobForTests: (input: {
+    system: "codex" | "claude_code";
+    conversationKey: number;
+    providerSessionId: string;
+  }) => Promise<void>;
+  /**
+   * Lets every panel Send continue into the real `sendQuestion` until the
+   * next `reset`, which captures sends again. For tests that drive the
+   * panel's own buttons against a real or scripted runtime.
+   */
+  passPanelSendsThrough: () => void;
+  /**
    * Runs the real `retryLatestAssistantResponse` for the panel with
    * `entryId` (default: the selected model entry), as the retry model menu
    * does, and resolves with its return value when the retry ends.
@@ -1760,6 +2075,53 @@ export type WorkflowTestApi = {
    * picker rows, and clicks the row with `input.rowIndex`, or the first row
    * whose title contains `input.title`.
    */
+  /**
+   * Types "@" (and a query) into the composer and reads the picker; can then
+   * press Add all, one open-tab row, or the Open tabs header.
+   */
+  openAtPickerInPanel: (
+    panelId: string,
+    input?: {
+      query?: string;
+      addAllOpenTabs?: boolean;
+      pressOpenTabTitle?: string;
+      toggleOpenTabsSection?: boolean;
+      /** ArrowDown key presses in the composer, after the picker opens. */
+      arrowDownPresses?: number;
+      /** Drags the picker's top edge by this many pixels: up if positive. */
+      dragTopEdgeBy?: number;
+    },
+  ) => Promise<{
+    before: WorkflowTestAtPickerSnapshot;
+    after: WorkflowTestAtPickerSnapshot;
+    /** Panels a top-edge drag resized: openTabs, folders, items, tags. */
+    draggedPanels: string[];
+  }>;
+  /** Clears the composer so the @ picker closes. */
+  closeAtPickerInPanel: (panelId: string) => Promise<void>;
+  /**
+   * Types `text` (such as "/" or "$compare") into the composer and reads the
+   * slash menu: the skill rows it shows, by skill id. With `pickSkillId`,
+   * then clicks that skill's row, as the reader does, and reads the
+   * composer's command chip.
+   */
+  openSlashMenuInPanel: (
+    panelId: string,
+    input: { text: string; pickSkillId?: string },
+  ) => Promise<{
+    open: boolean;
+    skillIds: string[];
+    /**
+     * The menu's shown rows, top to bottom: a section label as
+     * "section:<text>", a skill as "skill:<id>", a base item as "base", and
+     * any other row as "item".
+     */
+    rows: string[];
+    /** Every shown command or action row's title, such as "/compact". */
+    titles: string[];
+    /** After a pick: the command chip's label, or "" when none shows. */
+    commandChip: string;
+  }>;
   pickPastConversationInPanel: (
     panelId: string,
     input?: { title?: string; rowIndex?: number },
@@ -1789,7 +2151,8 @@ export type WorkflowTestApi = {
     storedRefs: import("../../shared/types").AttachedConversationRef[];
     diagnostics: WorkflowTestDiagnostics;
   }>;
-  clickPanelSystemToggle: (
+  /** Picks `system` in the runtime menu, or Agent if the panel runs it. */
+  togglePanelRuntime: (
     panelId: string,
     system: RuntimeConversationSystem,
   ) => Promise<WorkflowTestDiagnostics>;
@@ -1800,20 +2163,45 @@ export type WorkflowTestApi = {
     panelId: string,
     system: ConversationSystem,
   ) => Promise<WorkflowTestDiagnostics>;
-  clickPanelSystemTogglesRapidly: (
+  /** Picks each system in the runtime menu without waiting between picks. */
+  pickPanelRuntimesRapidly: (
     panelId: string,
-    systems: RuntimeConversationSystem[],
+    systems: ConversationSystem[],
   ) => Promise<WorkflowTestDiagnostics>;
-  measurePanelRuntimeGeometry: (
-    panelId: string,
-    input: { width: number; fontScale: number },
-  ) => Promise<WorkflowTestRuntimeGeometry>;
   measurePanelFooterLayout: (
     panelId: string,
     input: { width: number; statusText: string },
   ) => Promise<WorkflowTestFooterLayout>;
   selectNoteEditorText: (panelId: string, text: string) => Promise<void>;
+  /** Adds reader text chips to the panel's composer, as Add Text does. */
+  seedPanelTextContexts: (panelId: string, texts: string[]) => Promise<void>;
   ask: (panelId: string, text: string) => Promise<SendQuestionOptions>;
+  /**
+   * Sends `text` from the composer for a command the panel runs itself
+   * (/autocompact): whether a send reached the model boundary, the chat's
+   * divider lines, and the composer's text afterwards.
+   */
+  runComposerCommandInPanel: (
+    panelId: string,
+    text: string,
+  ) => Promise<{
+    reachedModel: boolean;
+    dividers: Array<{ label: string; hint: string }>;
+    composer: string;
+    /** The status line under the composer once the command settled. */
+    statusText: string;
+  }>;
+  /**
+   * Drops the panel chat's in-memory history and loads it again from its
+   * store, as reopening the chat does; returns its divider lines.
+   */
+  reloadPanelChatFromStore: (
+    panelId: string,
+  ) => Promise<Array<{ label: string; hint: string }>>;
+  /** The chat's divider lines (/compact, /autocompact), top to bottom. */
+  readChatDividersInPanel: (
+    panelId: string,
+  ) => Array<{ label: string; hint: string }>;
   renderAssistantForPanel: (
     panelId: string,
     input: {
@@ -1858,17 +2246,13 @@ export type WorkflowTestApi = {
   pickStandaloneRuntime: (
     system: ConversationSystem,
   ) => Promise<WorkflowTestStandaloneDiagnostics>;
-  clickStandaloneSystemToggle: (
+  toggleStandaloneRuntime: (
     system: RuntimeConversationSystem,
   ) => Promise<WorkflowTestStandaloneDiagnostics>;
-  clickStandaloneSystemTogglesRapidly: (
-    systems: RuntimeConversationSystem[],
+  pickStandaloneRuntimesRapidly: (
+    systems: ConversationSystem[],
   ) => Promise<WorkflowTestStandaloneDiagnostics>;
-  measureStandaloneRuntimeGeometry: (input: {
-    width: number;
-    fontScale: number;
-  }) => Promise<WorkflowTestRuntimeGeometry>;
-  exerciseStandaloneComposerManualResize: () => Promise<WorkflowTestStandaloneComposerResizeDiagnostics>;
+  inspectStandaloneComposer: () => Promise<WorkflowTestStandaloneComposerDiagnostics>;
   askStandalone: (text: string) => Promise<SendQuestionOptions>;
   withPendingStandaloneSend: (
     text: string,
@@ -1883,16 +2267,23 @@ export type WorkflowTestApi = {
   ) => Promise<WorkflowTestConversationHistoryTexts>;
   /**
    * Stores turns for an ordinary conversation, and adds them to its
-   * in-memory chat when a panel already loaded it. Draws nothing.
+   * in-memory chat when a panel already loaded it. Draws nothing. The
+   * conversation's key must already be registered in the store; for the
+   * conversation a mounted pane shows, use seedMountedPanelConversationTurns.
    */
   seedStoredConversationTurns: (
     conversationKey: number,
-    turns: Array<{
-      role: "user" | "assistant";
-      text: string;
-      timestamp: number;
-    }>,
+    turns: WorkflowTestStoredTurn[],
   ) => Promise<void>;
+  /**
+   * Stores turns for the conversation a mounted pane shows, once that pane's
+   * load of the conversation has finished, and adds them to its in-memory
+   * chat. Draws nothing. Resolves to that conversation's key.
+   */
+  seedMountedPanelConversationTurns: (
+    body: Element,
+    turns: WorkflowTestStoredTurn[],
+  ) => Promise<number>;
   seedStandaloneUserMessage: (
     text: string,
   ) => Promise<WorkflowTestStandaloneDiagnostics>;
@@ -2006,6 +2397,18 @@ export type WorkflowTestApi = {
   }>;
   /** Clicks the main chat's "Add side chat" item (menu already open). */
   clickStandaloneSlashSideChatItem: () => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
+  /** Types into the main chat's composer and reads its "/" menu. */
+  typeStandaloneMainComposer: (
+    text: string,
+  ) => Promise<WorkflowTestStandaloneSlashMenuState>;
+  /** Presses a key in the main chat's composer. */
+  pressStandaloneMainComposerKey: (
+    key: string,
+  ) => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
+  /** Clicks the main chat's send button. */
+  clickStandaloneMainSend: () => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
+  /** Adds a selected-text chip to the main chat's composer. */
+  addStandaloneMainTextContext: (text: string) => Promise<boolean>;
   getLastSend: () => SendQuestionOptions | null;
   getDiagnostics: (panelId?: string) => Promise<WorkflowTestDiagnostics>;
   configurePermissionCatalogs: (input?: { delayFirstCodex?: boolean }) => void;
@@ -2014,9 +2417,36 @@ export type WorkflowTestApi = {
     liveAuthPath?: string;
   }) => void;
   getCodexDirectCatalogRequests: () => string[];
+  /** Loads Codex Direct's model list from the stub configureCodexDirectCatalog set. */
+  loadCodexDirectCatalog: () => Promise<void>;
+  /** Stubs the provider `/models` fetch with an HTTP status and JSON body. */
+  configureModelCatalogFetch: (input: {
+    status: number;
+    body?: unknown;
+  }) => void;
+  getModelCatalogRequests: () => string[];
+  /** Request headers of each stubbed `/models` fetch, in call order. */
+  getModelCatalogRequestHeaders: () => Record<string, string>[];
   configureCodexModelCatalogs: (
     responses: WorkflowTestCodexModelCatalogResponse[],
   ) => void;
+  /**
+   * Routes Codex app-server spawns to `launch` (a scripted app server, see
+   * test/helpers/fakeCodexAppServer.ts); no argument restores codex. Stops
+   * the cached app servers either way, so the next turn starts a new one.
+   */
+  useCodexAppServerChildForTests: (launch?: () => unknown) => Promise<void>;
+  /**
+   * Sets the Antigravity model catalog the pickers read, so a test never
+   * starts agy; null forgets it.
+   */
+  configureAntigravityModelCatalog: (
+    catalog: AntigravityModelCatalog | null,
+  ) => void;
+  /** Loads the installed agy's model catalog (live tests only). */
+  loadAntigravityModelCatalogForTests: () => Promise<AntigravityModelCatalog>;
+  /** Stops every agy process the plugin started (picker and chats). */
+  stopAntigravityProcesses: () => Promise<void>;
   getCodexModelCatalogRequests: () => string[];
   resolveDelayedCodexModelCatalog: () => Promise<void>;
   resolveDelayedCodexPermissionCatalog: () => Promise<void>;
@@ -2249,9 +2679,9 @@ export type WorkflowTestApi = {
     /** Add Text's question box is open in the reader. */
     addTextPromptOpen: boolean;
   }>;
-  /** Closes the card (Discard, Escape in the card, or Escape on the page) and the reader. */
+  /** Closes the card (Discard, the floating close button, Escape in the card, or Escape on the page) and the reader. */
   endReaderInlineAsk: (input: {
-    via: "discard" | "escape" | "escape_page";
+    via: "discard" | "close" | "escape" | "escape_page";
   }) => Promise<{ cardRemoved: boolean }>;
   /** Closes the reader tab under the card (the card goes with it). */
   closeReaderInlineAskReaderTab: () => Promise<{ readerClosed: boolean }>;
@@ -2318,16 +2748,23 @@ export type WorkflowTestApi = {
   hoverReaderInlineAskPassage: (
     on: boolean,
   ) => Promise<WorkflowTestReaderInlineAskCard>;
+  /**
+   * Moves the pointer onto the card `distance` px in from its top-left
+   * corner (where the close button shows when near), or off the card (null).
+   */
+  hoverReaderInlineAskCloseCorner: (
+    distance: number | null,
+  ) => Promise<WorkflowTestReaderInlineAskCard>;
   /** Moves the pointer onto or off one corner's hit area. */
   hoverReaderInlineAskCorner: (
-    corner: "top-left" | "top-right" | "bottom-left" | "bottom-right",
+    corner: "top-right" | "bottom-left" | "bottom-right",
     on: boolean,
   ) => Promise<WorkflowTestReaderInlineAskCard>;
   /** Drags a blank point of the card ("card") or its corner grip ("resize"). */
   dragReaderInlineAsk: (input: {
     part: "card" | "resize";
     /** The corner to drag for a resize; the default is bottom-right. */
-    corner?: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+    corner?: "top-right" | "bottom-left" | "bottom-right";
     dx: number;
     dy: number;
   }) => Promise<WorkflowTestReaderInlineAskCard>;
@@ -2355,6 +2792,8 @@ export type WorkflowTestApi = {
   ) => Promise<WorkflowTestPanelChatMessages>;
   /** Total rows in the conversation catalogs, message, registry and usage tables. */
   getConversationStoreRowTotals: () => Promise<WorkflowTestConversationStoreRowTotals>;
+  /** Creates a paper's default upstream chat as a blank draft; returns its key. */
+  provisionPaperDraftConversation: (paperItemId: number) => Promise<number>;
   exerciseHighlightAwareContextRetrieval: (input: {
     panelId: string;
     attachmentItemId: number;
@@ -2380,6 +2819,44 @@ export type WorkflowTestApi = {
     /** Whether elementFromPoint at the card center lands in the card. */
     hitIsCard: boolean;
     hitDescription: string;
+  }>;
+  /**
+   * Draws two answers (each a run of paragraphs), quotes `quote` as a model
+   * response chip, and clicks the chip.
+   */
+  exerciseModelQuoteChipShowInAnswer: (input: {
+    panelId: string;
+    answers: string[][];
+    quote: string;
+  }) => Promise<{
+    /** Text of what was lit, in reading order, joined by "|". */
+    litText: string;
+    /** Index in `answers` of the answer holding the light, or -1. */
+    litAnswerIndex: number;
+    statusText: string;
+    /** Whether the chip expanded instead (the fallback when not found). */
+    chipExpanded: boolean;
+  }>;
+  /**
+   * Renders `markdown` as an answer, selects from the start of `startText`
+   * to the end of `endText` (its `endOccurrence`, zero-based) in the drawn
+   * answer, quotes it with the selection popup, then clicks its chip. With
+   * `sideChatPanelId`, quotes it into that side chat with "Quote in side
+   * chat" and clicks the chip there.
+   */
+  exerciseAssistantSelectionShowInAnswer: (input: {
+    panelId: string;
+    markdown: string;
+    startText: string;
+    endText: string;
+    endOccurrence?: number;
+    sideChatPanelId?: string;
+  }) => Promise<{
+    /** The chip's text, as the model receives it. */
+    chipText: string;
+    /** The lit words, in reading order. */
+    litText: string;
+    statusText: string;
   }>;
   exerciseAssistantSelectionInlinePrompt: (input: {
     panelId: string;
@@ -2420,6 +2897,26 @@ export type WorkflowTestApi = {
     sentBubbleChipQuestions: string[];
     sentBubbleBarCount: number;
   }>;
+  exerciseAssistantSelectionModEnterSend: (input: {
+    panelId: string;
+    assistantText: string;
+    selectedText: string;
+    prompt: string;
+    /** Use "Quote in side chat", quoting into this side chat panel. */
+    sideChatPanelId?: string;
+  }) => Promise<{
+    promptExpanded: boolean;
+    /** The box's hint line. */
+    hint: string;
+    /** Whether Cmd/Ctrl+Enter sent within 3 s (it must). */
+    sent: boolean;
+    /** Whether the send came from the side chat panel. */
+    sentFromSideChat: boolean;
+    popupHidden: boolean;
+    sentQuestion: string;
+    sentDisplayQuestion: string;
+    sentSelectedTexts: string[];
+  }>;
   exerciseAssistantSelectionNoteSave: (input: {
     panelId: string;
     assistantText: string;
@@ -2437,6 +2934,21 @@ export type WorkflowTestApi = {
     extracted: string;
     /** HTML of the child note that "Save as note" created, read from Zotero. */
     noteHtml: string;
+  }>;
+  /**
+   * Selects an answer from its first to its last paragraph, presses Copy
+   * (Cmd/Ctrl+C), then right-clicks it and uses the menu's Copy.
+   */
+  exerciseAssistantSelectionKeyboardCopy: (input: {
+    panelId: string;
+    assistantText: string;
+  }) => Promise<{
+    /** Whether the copy command ran. */
+    commandRan: boolean;
+    keyboardText: string;
+    keyboardHtml: string;
+    /** What the response menu's Copy put on the clipboard for the same selection. */
+    menuText: string;
   }>;
   exerciseAssistantSelectionPromptDismissal: (input: {
     panelId: string;
@@ -2476,6 +2988,14 @@ export type WorkflowTestApi = {
     options?: { reopen?: boolean },
   ) => Promise<WorkflowTestHistoryRow[]>;
   /**
+   * Opens the panel's Search history popup from its History menu (unless a
+   * popup of the panel is open already); the rows it lists before anything
+   * is typed.
+   */
+  listPanelHistorySearchPopup: (
+    panelId: string,
+  ) => Promise<WorkflowTestHistoryRow[]>;
+  /**
    * Writes a chat (one user turn and one answer) into a runtime's catalog
    * and message store directly, as a finished chat of that runtime would be
    * stored; no Codex or Claude Code process takes part.
@@ -2488,6 +3008,43 @@ export type WorkflowTestApi = {
     userText: string;
     assistantText?: string;
   }) => Promise<WorkflowTestSeededHistoryConversation>;
+  /**
+   * Saves `count` more messages to a seeded chat through the save path a
+   * finished turn uses, so the upkeep that runs after every save runs too.
+   * Message `i` reads `<textPrefix> <i>`; `attachmentAt` gives that one a
+   * file attachment with `attachmentHash`.
+   */
+  saveSeededHistoryMessages: (input: {
+    seeded: WorkflowTestSeededHistoryConversation;
+    count: number;
+    textPrefix: string;
+    attachmentAt?: number;
+    attachmentHash?: string;
+  }) => Promise<void>;
+  /** The text the panel's "copy chat" export produces, and its message count. */
+  readPanelWholeChatExport: (
+    panelId: string,
+  ) => Promise<{ loadedMessages: number; messages: number; text: string }>;
+  /**
+   * Scrolls the panel's chat to the top, as a reader would, and waits for
+   * any read of older messages to end. `anchorShiftPx` is how far the message
+   * that was at the top moved on screen (0 when the reader's place held).
+   */
+  scrollPanelChatToTop: (panelId: string) => Promise<{
+    loadedBefore: number;
+    loadedAfter: number;
+    drawnMessages: number;
+    firstDrawnText: string;
+    sawLoadingLine: boolean;
+    lineState: string;
+    lineText: string;
+    lineIsFirst: boolean;
+    /** Size, colour and display of the line's left rule, or "". */
+    lineRule: string;
+    anchorShiftPx: number | null;
+    scrollTop: number;
+    viewportHeight: number;
+  }>;
   /** Removes a seeded chat's local rows (catalog, messages, index). */
   deleteSeededHistoryConversation: (
     seeded: WorkflowTestSeededHistoryConversation,
@@ -2502,6 +3059,17 @@ export type WorkflowTestApi = {
    * that open to fail, waits for the open to settle, and clears the hook.
    * `interceptorHit` records whether the hook was consulted for that key.
    */
+  /**
+   * Picks a runtime from the badge menu while opening its library chat fails;
+   * resolves with where the panel settled.
+   */
+  pickPanelRuntimeWithForcedOpenFailure: (
+    panelId: string,
+    system: ConversationSystem,
+  ) => Promise<{
+    diagnostics: WorkflowTestDiagnostics;
+    interceptorHit: boolean;
+  }>;
   clickPanelHistoryRowWithForcedOpenFailure: (
     panelId: string,
     conversationKey: number,
@@ -2535,6 +3103,26 @@ export type WorkflowTestApi = {
   ) => Promise<Record<ConversationSystem, string | null>>;
   /** Rows of the standalone window's own history list (left sidebar). */
   listStandaloneSidebarHistory: () => Promise<WorkflowTestHistoryRow[]>;
+  /**
+   * Opens the window's Search history popup (left open) and reads the rows
+   * it lists before anything is typed.
+   */
+  listStandaloneSearchPopup: () => Promise<WorkflowTestHistoryRow[]>;
+  /** The list's "Show older chats" row, or null when it shows none. */
+  readHistoryShowMore: (
+    target: WorkflowTestHistoryList,
+  ) => Promise<WorkflowTestHistoryShowMore | null>;
+  /**
+   * Clicks the list's "Show older chats" row and waits for the added rows;
+   * the row afterwards, or null once every chat is shown.
+   */
+  clickHistoryShowMore: (
+    target: WorkflowTestHistoryList,
+  ) => Promise<WorkflowTestHistoryShowMore | null>;
+  /** Chat rows the list shows; null when the list is not open. */
+  readHistoryRowCount: (
+    target: WorkflowTestHistoryList,
+  ) => Promise<number | null>;
   /** Clicks a row of the window's history list; waits for the mount. */
   clickStandaloneSidebarHistoryRow: (
     conversationKey: number,
@@ -2634,4 +3222,61 @@ export type WorkflowTestApi = {
     entryId: string,
     inputTokenCap: number,
   ) => Promise<WorkflowTestDiagnostics>;
+};
+
+/** One turn for the runtime prompt parity check. */
+export type RuntimePromptParityInput = {
+  userText: string;
+  conversationKind: "global" | "paper";
+  /** The paper chat's item, or the reader's attachment. */
+  activeItemId?: number;
+  selectedTextContexts?: import("../../shared/types").SelectedTextContext[];
+  selectedPaperContexts?: import("../../shared/types").PaperContextRef[];
+  selectedCollectionContexts?: import("../../shared/types").CollectionContextRef[];
+  activeNoteContext?: import("../../shared/types").ActiveNoteContext;
+  clarificationHistory?: Array<{ question: string; answer: string }>;
+  /** The user's instructions (the memory file AGENTS.md). */
+  systemPrompt?: string;
+  /** The user's and library memory text (user.md, library.md). */
+  userMemory?: string;
+  /** Sets the notes directory for this render; restored after. */
+  notesDirectoryPath?: string;
+  /** Renders the turn in a temporary side chat. */
+  sideChat?: boolean;
+  /** A raw-PDF turn on this PDF. */
+  localPdf?: {
+    itemId: number;
+    contextItemId: number;
+    title: string;
+    path: string;
+  };
+  /** Renders the turn with the Zotero MCP switch off. */
+  zoteroToolsOff?: boolean;
+  /** Skills picked from the slash menu for this turn. */
+  forcedSkillIds?: string[];
+};
+
+/** A runtime's decision about one block (turnPromptBlocks.ts). */
+export type RuntimePromptParityDelivery = {
+  kind: "send" | "transport" | "replaced" | "notApplicable";
+  placement?: "standing" | "turn";
+  /** For a text block: the shared renderer has text for external runtimes. */
+  rendered?: boolean;
+};
+
+export type RuntimePromptParityRuntime = {
+  deliveries: Record<string, RuntimePromptParityDelivery>;
+  /** Each `send` block's text for this turn. */
+  blocks: Record<string, string>;
+  /** The standing instructions the runtime's transport sends. */
+  standing: string;
+  /** The text the runtime's transport sends with the turn. */
+  turn: string;
+};
+
+export type RuntimePromptParityResult = {
+  textBlockIds: string[];
+  transportBlockIds: string[];
+  native: { system: string; turn: string };
+  runtimes: Record<RuntimeConversationSystem, RuntimePromptParityRuntime>;
 };

@@ -1049,7 +1049,6 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       ".llm-standalone-conv-group-new",
       ".llm-standalone-pinned-region",
       ".llm-standalone-icon-pin",
-      ".llm-standalone-runtime-system-controls",
     ]) {
       assert.lengthOf(
         shownIn(torn, selector),
@@ -1057,11 +1056,13 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
         `the follower shows no ${selector}`,
       );
     }
-    assert.isAbove(
-      shownIn(standalone, ".llm-standalone-runtime-system-controls button")
-        .length,
-      0,
-      "the leader shows its runtime controls",
+    assert.isFalse(
+      (
+        bodyOf(standalone)?.querySelector(
+          "#llm-runtime-mode-toggle",
+        ) as HTMLButtonElement | null
+      )?.disabled ?? true,
+      "the leader's runtime badge switches runtime",
     );
     // The composer's runtime badge names the runtime but switches nothing.
     const badge = bodyOf(torn)?.querySelector(
@@ -1945,61 +1946,10 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
 
   // ── W14 ──────────────────────────────────────────────────────────────────
 
-  it("W14: WebChat rows and note chats are not draggable and have no Open in New Window item", async function () {
-    // A note chat.
-    const note = await api.createStandaloneNoteFixture({
-      noteHtml: "<p>Torn W14 note</p><p>Body.</p>",
-    });
-    fixtures.push(note as unknown as WorkflowTestFixture);
-    await api.openStandaloneForItem(note.noteItemId);
-    await until(
-      () => stateOf(standaloneWin()).conversationKey > 0,
-      () =>
-        `the standalone window shows the note chat: ${JSON.stringify(stateOf(standaloneWin()))}`,
-    );
-    await api.seedStandaloneConversation([
-      { role: "user", text: "Torn W14 note question" },
-      { role: "assistant", text: "Torn W14 note answer" },
-    ]);
-    let standalone = standaloneWin()!;
-    const noteKey = stateOf(standalone).conversationKey;
-    await until(
-      () => Boolean(rowOf(standaloneWin(), noteKey)),
-      () =>
-        `the note chat ${noteKey} is listed: ${JSON.stringify(listedConversationKeys(standaloneWin()))}`,
-    );
-    for (const row of listRows(standalone)) {
-      assert.notEqual(
-        row.getAttribute("draggable"),
-        "true",
-        `note chat row ${row.dataset.conversationKey} is not draggable`,
-      );
-    }
-    assert.isNull(
-      titleOf(standalone)!.getAttribute("draggable"),
-      "the note chat title is not draggable",
-    );
-    const noteRow = rowOf(standalone, noteKey)!;
-    openRowMenu(standalone, noteRow);
-    assert.isFalse(isConvMenuShown(standalone), "a note chat row has no menu");
-    let transfer = startDrag(standalone, noteRow);
-    assert.notInclude(Array.from(transfer.types), TEAR_OFF_MIME);
-    endDrag(standalone, noteRow, transfer, pointOutsideEveryWindow());
-    transfer = startDrag(standalone, titleOf(standalone)!);
-    assert.notInclude(Array.from(transfer.types), TEAR_OFF_MIME);
-    endDrag(
-      standalone,
-      titleOf(standalone)!,
-      transfer,
-      pointOutsideEveryWindow(),
-    );
-    await Zotero.Promise.delay(500);
-    assert.lengthOf(api.getTornChatWindowsForTest(), 0);
-
-    // WebChat.
+  it("W14: WebChat rows are not draggable and have no Open in New Window item", async function () {
     setModelProviderGroups([apiModelGroup(), webChatModelGroup()] as any);
     const { key } = await setupStandaloneOnA("Torn W14");
-    standalone = standaloneWin()!;
+    let standalone = standaloneWin()!;
     assert.equal(rowOf(standalone, key)?.getAttribute("draggable"), "true");
     const body = bodyOf(standalone)!;
     const toggle = body.querySelector(
@@ -2046,7 +1996,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
         "a WebChat row has no Open in New Window item",
       );
     }
-    transfer = startDrag(standalone, titleOf(standalone)!);
+    const transfer = startDrag(standalone, titleOf(standalone)!);
     assert.notInclude(Array.from(transfer.types), TEAR_OFF_MIME);
     endDrag(
       standalone,

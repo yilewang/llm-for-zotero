@@ -19,10 +19,8 @@ import {
  *
  * The messages are stored all or nothing: a failed write removes the rows it
  * stored, the card stays open with the user's turns and says why, and a
- * retry stores exactly one copy. A failed title write is not fatal: the
- * messages are stored, Continue succeeds, and the chat keeps its default
- * title. The faults are injected on one real INSERT or UPDATE statement
- * through Zotero.DB.queryAsync; every check reads the plugin's tables.
+ * retry stores exactly one copy. The faults are injected on one real INSERT
+ * statement through Zotero.DB.queryAsync; every check reads the plugin's tables.
  */
 
 declare const Zotero: any;
@@ -328,7 +326,9 @@ describe("workflow: Inline Ask continue when the store fails partway", function 
       assert.lengthOf(withTurns, 1, JSON.stringify(chats));
       assert.equal(withTurns[0].messageCount, 4, JSON.stringify(chats));
       assert.equal(withTurns[0].userTurnCount, 2, JSON.stringify(chats));
-      assert.match(withTurns[0].title, /^Explain this passage/);
+      // No title of its own is seeded: the row shows the first question
+      // until the generated title is stored.
+      assert.notMatch(withTurns[0].title, /^Explain this passage/);
       assert.deepEqual(
         await storedMessages(withTurns[0].conversationKey),
         expected,
@@ -336,45 +336,4 @@ describe("workflow: Inline Ask continue when the store fails partway", function 
       assert.equal(panelShown.conversationKey, withTurns[0].conversationKey);
     });
   }
-
-  it("counts the chat as stored when only the title write fails, and a second Continue is not offered", async function () {
-    const fixture = await createFixture("Inline Ask rollback title");
-    const { panel, expected } = await askTwoTurns(fixture, "rollback-title");
-
-    let titleWrites = 0;
-    wrapQuery((sql) => {
-      if (
-        !sql.includes(`UPDATE ${PAPER_CHATS_TABLE}`) ||
-        !/SET\s+title\s*=\s*\?/.test(sql)
-      )
-        return null;
-      titleWrites += 1;
-      return async () => {
-        throw new Error("Injected title failure");
-      };
-    });
-    const moved = await api.continueReaderInlineAskInSidebar();
-    unwrapQuery();
-    assert.isAtLeast(titleWrites, 1, "the title write hit the fault");
-    assert.isFalse(moved.cardOpen, JSON.stringify(moved));
-    assert.equal(moved.error, "");
-
-    let shown = await api.readPanelChatMessages(panel.panelId);
-    await waitFor(async () => {
-      shown = await api.readPanelChatMessages(panel.panelId);
-      return shown.rendered.length === 4;
-    }, "the panel draws the stored messages");
-    const chats = await paperChats(fixture.parentItemId);
-    const withTurns = chats.filter((chat) => chat.messageCount > 0);
-    assert.lengthOf(withTurns, 1, JSON.stringify(chats));
-    assert.equal(withTurns[0].messageCount, 4, JSON.stringify(chats));
-    assert.equal(withTurns[0].userTurnCount, 2, JSON.stringify(chats));
-    assert.equal(withTurns[0].title, "", "the chat keeps the default title");
-    assert.deepEqual(
-      await storedMessages(withTurns[0].conversationKey),
-      expected,
-    );
-    // The card closed on success, so there is no second Continue to repeat.
-    assert.isFalse(api.readReaderInlineAsk().mounted);
-  });
 });

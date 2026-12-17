@@ -24,6 +24,7 @@ import {
 } from "../../utils/attachmentRefStore";
 import { initRecentlyDeletedConversationTombstones } from "../../core/conversations/recentlyDeletedConversations";
 import { clearCodexConversationSessionMetadata } from "../../codexAppServer/store";
+import { antigravityConversationStore } from "../../antigravity/store";
 import { archiveCodexAppServerThread } from "../../codexAppServer/nativeClient";
 import {
   buildClaudeScope,
@@ -54,7 +55,7 @@ type PendingDeletionMaintenanceEnv = {
   sweepTraces: () => Promise<void>;
 };
 
-const defaultMaintenanceEnv: PendingDeletionMaintenanceEnv = {
+const maintenanceEnv: PendingDeletionMaintenanceEnv = {
   now: Date.now,
   setTimer: (callback, delayMs) => setTimeout(callback, delayMs),
   clearTimer: (timer) => clearTimeout(timer),
@@ -71,7 +72,6 @@ const defaultMaintenanceEnv: PendingDeletionMaintenanceEnv = {
   sweepTraces: sweepOrphanedAgentTraceExports,
 };
 
-let maintenanceEnv = defaultMaintenanceEnv;
 let lifecycleGeneration = 0;
 let providerTimer: MaintenanceTimer | null = null;
 let providerLoop: Promise<void> | null = null;
@@ -278,17 +278,6 @@ function scheduleSlowMaintenance(delayMs = EVENT_MAINTENANCE_DELAY_MS): void {
   unrefTimer(slowTimer);
 }
 
-export function configurePendingDeletionMaintenanceEnvForTests(
-  overrides: Partial<PendingDeletionMaintenanceEnv>,
-): void {
-  maintenanceEnv = { ...defaultMaintenanceEnv, ...overrides };
-}
-
-export async function flushPendingDeletionMaintenanceForTests(): Promise<void> {
-  await providerLoop;
-  await slowSweep;
-}
-
 /**
  * A queued deletion (conversation or turn) hides the conversation now, so
  * its Task progress record goes now too; Undo rebuilds it from history.
@@ -378,11 +367,15 @@ export function configurePendingDeletionSubsystem(): void {
                 throw attempt.error;
               }
             }
-            await clearCodexConversationSessionMetadata(
-              turn.conversationKey,
-              providerSessionId || undefined,
-              turn.instanceID,
-            );
+            // Only the session the deleted turn ran on; with none, the chat
+            // may name a later session, which is not this turn's to drop.
+            if (providerSessionId) {
+              await clearCodexConversationSessionMetadata(
+                turn.conversationKey,
+                providerSessionId,
+                turn.instanceID,
+              );
+            }
             return;
           }
           if (turn.system === "claude_code") {
@@ -453,7 +446,28 @@ export function configurePendingDeletionSubsystem(): void {
                 },
               );
             }
+            return;
           }
+          if (turn.system === "antigravity") {
+            // ACP cannot delete a session or its turns, so there is no
+            // provider job.  Detach the catalog from the session instead, so
+            // the next turn starts a fresh ACP session that never saw the
+            // deleted turn.
+            const providerSessionId = String(
+              turn.providerSessionId || "",
+            ).trim();
+            await antigravityConversationStore.clearConversationSessionMetadata(
+              turn.conversationKey,
+              providerSessionId || undefined,
+              turn.instanceID,
+            );
+            return;
+          }
+          // The built-in runtime has no provider session to detach.  The
+          // check is compile-time only: queued rows are read back from disk
+          // unvalidated, and an unknown system must stay a silent no-op.
+          if (turn.system === "upstream") return;
+          turn.system satisfies never;
         },
       });
     },
@@ -483,11 +497,4 @@ export function disposePendingDeletionSubsystem(): void {
   unsubscribeProviderChanges = null;
   unsubscribeBackgroundCleanup?.();
   unsubscribeBackgroundCleanup = null;
-}
-
-export function resetPendingDeletionSubsystemForTests(): void {
-  disposePendingDeletionSubsystem();
-  forcedTurnFinalizeFailures = 0;
-  providerFailureDelayMs = PROVIDER_DISCOVERY_RETRY_MIN_MS;
-  maintenanceEnv = defaultMaintenanceEnv;
 }

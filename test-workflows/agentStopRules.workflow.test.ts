@@ -154,7 +154,7 @@ describe("workflow: agent stop rules", function () {
     });
   });
 
-  it("7. a long job that keeps settling papers runs past every per-turn limit, its clock included", async function () {
+  it("7. a long job that keeps settling papers runs past every per-turn limit", async function () {
     const libraryID = Zotero.Libraries.userLibraryID;
     const folder = new Zotero.Collection();
     (folder as { libraryID: number }).libraryID = libraryID;
@@ -171,7 +171,7 @@ describe("workflow: agent stop rules", function () {
         papers.push(paper);
       }
       await withPanel(async (panelId) => {
-        const result = (await scenario(panelId, "long_job_clock", {
+        const result = (await scenario(panelId, "long_job_limits", {
           collection: { collectionId: folder.id, name: folder.name, libraryID },
           papers: papers.map((paper) => ({
             itemId: paper.id,
@@ -182,22 +182,36 @@ describe("workflow: agent stop rules", function () {
           steady: { ...result.steady, prompts: undefined },
           stalled: { ...result.stalled, prompts: undefined },
         });
-        // Ten requests and 100 minutes, past both the 4-call limit set for
-        // this test and the 30-minute clock: never budget_reached.
+        // Ten requests and 100 minutes, past the 4-call limit set for this
+        // test: never budget_reached.
         assert.equal(result.steady.steps, papers.length + 2, report);
         assert.isAbove(result.steadyElapsedMinutes, 30, report);
         assert.equal(result.steady.stopRule, "final_answer", report);
         assert.equal(result.steady.runStatus, "completed", report);
-        // The same job that stops settling papers pauses at 30 minutes.
+        // The same job that stops settling papers pauses at the call limit:
+        // its one read settles the first paper and restarts the count, then
+        // four requests settle nothing.
         assert.equal(result.stalled.stopRule, "budget_reached", report);
         assert.equal(result.stalled.end, "interrupted", report);
         assert.include(result.stalled.chatText, "continue", report);
-        assert.isAtMost(result.stalled.steps, 5, report);
+        assert.equal(result.stalled.steps, 6, report);
+        assert.include(result.stalled.chatText, "(4 model requests)", report);
       });
     } finally {
       for (const paper of papers) await paper.eraseTx().catch(() => undefined);
       await folder.eraseTx().catch(() => undefined);
     }
+  });
+
+  it("7b. a turn has no time limit: two hours of slow requests still end with the answer", async function () {
+    await withPanel(async (panelId) => {
+      const result = (await scenario(panelId, "long_turn_no_clock")) as any;
+      const report = JSON.stringify({ ...result.turn, prompts: undefined });
+      assert.equal(result.turn.steps, 6, report);
+      assert.equal(result.turn.stopRule, "final_answer", report);
+      assert.equal(result.turn.runStatus, "completed", report);
+      assert.equal(result.turn.chatText, "The review, written slowly.", report);
+    });
   });
 
   it("8. final_only over an Anthropic tool history keeps the tools and sets tool_choice none", async function () {

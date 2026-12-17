@@ -38,6 +38,7 @@ import {
 import { joinLocalPath } from "../../utils/localPath";
 import { patchSkillFrontmatter } from "./frontmatterPatcher";
 import { appLogger } from "../../core/logging";
+import { recordUserDeletion } from "../../services/sync/syncEngine";
 import {
   getCanonicalSkillDir,
   getCanonicalSkillFilePath,
@@ -46,10 +47,7 @@ import {
   getZoteroAgentRuntimeRootDir,
   NATIVE_SKILL_FILE_NAME,
 } from "./nativeSkillPaths";
-
-// Re-export for callers that previously imported these from this module.
-export { extractManagedBlock, spliceManagedBlock } from "./managedBlock";
-export { patchSkillFrontmatter } from "./frontmatterPatcher";
+import { getIOUtils, type GeckoIOUtils } from "../../utils/geckoFs";
 
 // ---------------------------------------------------------------------------
 // Body hash tracking — detect user modifications to skill files
@@ -209,25 +207,6 @@ const BUILTIN_FRONTMATTER_PATCH_OPTIONS: Partial<
 // Gecko runtime helpers (mirrors patterns from mineruCache.ts)
 // ---------------------------------------------------------------------------
 
-type IOUtilsLike = {
-  exists?: (path: string) => Promise<boolean>;
-  read?: (path: string) => Promise<Uint8Array | ArrayBuffer>;
-  write?: (path: string, data: Uint8Array) => Promise<number>;
-  makeDirectory?: (
-    path: string,
-    options?: { createAncestors?: boolean; ignoreExisting?: boolean },
-  ) => Promise<void>;
-  getChildren?: (path: string) => Promise<string[]>;
-  remove?: (
-    path: string,
-    options?: { recursive?: boolean; ignoreAbsent?: boolean },
-  ) => Promise<void>;
-};
-
-function getIOUtils(): IOUtilsLike | undefined {
-  return (globalThis as unknown as { IOUtils?: IOUtilsLike }).IOUtils;
-}
-
 /** Returns the directory path where user skill files are stored. */
 export function getUserSkillsDir(): string {
   return getCanonicalUserSkillsDir();
@@ -286,7 +265,7 @@ function ensureNativeSkillName(raw: string, skill: AgentSkill): string {
 }
 
 async function readSkillFile(
-  io: IOUtilsLike,
+  io: GeckoIOUtils,
   filePath: string,
 ): Promise<{ raw: string; skill: AgentSkill } | null> {
   const raw = await readFileText(io, filePath);
@@ -298,7 +277,7 @@ async function readSkillFile(
   }
 }
 
-async function listCanonicalSkillFiles(io: IOUtilsLike): Promise<string[]> {
+async function listCanonicalSkillFiles(io: GeckoIOUtils): Promise<string[]> {
   if (!io.exists || !io.getChildren) return [];
   const skillsDir = getUserSkillsDir();
   try {
@@ -319,7 +298,7 @@ async function listCanonicalSkillFiles(io: IOUtilsLike): Promise<string[]> {
 }
 
 async function normalizeCanonicalSkillFrontmatter(
-  io: IOUtilsLike,
+  io: GeckoIOUtils,
 ): Promise<void> {
   if (!io.read || !io.write) return;
   for (const filePath of await listCanonicalSkillFiles(io)) {
@@ -332,7 +311,7 @@ async function normalizeCanonicalSkillFrontmatter(
 }
 
 async function migrateLegacyFlatSkills(
-  io: IOUtilsLike,
+  io: GeckoIOUtils,
   seeded: Set<string>,
 ): Promise<void> {
   if (
@@ -443,12 +422,52 @@ function setSeededSkillsDir(value: string): void {
   }
 }
 
+// The copies of the user's own skills that this profile still owes: from the
+// folders its earlier starts used (its own seededSkillsDir records, newest
+// first) to the folder of its current path. Only this profile's own records
+// name a source, so the folder of another profile that shares the data
+// directory never is one. A source leaves the list once all its skills are in
+// the current folder; one not copied yet follows the profile to its next path.
+const OWN_SKILLS_COPY_PREF_KEY = "extensions.zotero.llmForZotero.ownSkillsCopy";
+
+type OwnSkillsCopy = { from: string[]; to: string };
+
+function getOwnSkillsCopy(): OwnSkillsCopy | undefined {
+  try {
+    const raw = Zotero.Prefs?.get(OWN_SKILLS_COPY_PREF_KEY, true);
+    if (typeof raw !== "string" || !raw) return undefined;
+    const parsed = JSON.parse(raw);
+    if (
+      Array.isArray(parsed?.from) &&
+      parsed.from.every((source: unknown) => typeof source === "string") &&
+      typeof parsed?.to === "string"
+    ) {
+      return { from: parsed.from, to: parsed.to };
+    }
+  } catch {
+    /* */
+  }
+  return undefined;
+}
+
+function setOwnSkillsCopy(value: OwnSkillsCopy | undefined): void {
+  try {
+    if (value) {
+      Zotero.Prefs?.set(OWN_SKILLS_COPY_PREF_KEY, JSON.stringify(value), true);
+    } else {
+      Zotero.Prefs?.clear(OWN_SKILLS_COPY_PREF_KEY, true);
+    }
+  } catch {
+    /* */
+  }
+}
+
 // ---------------------------------------------------------------------------
 // File I/O helper
 // ---------------------------------------------------------------------------
 
 async function readFileText(
-  io: IOUtilsLike,
+  io: GeckoIOUtils,
   path: string,
 ): Promise<string | null> {
   if (!io.read) return null;
@@ -528,7 +547,7 @@ function upgradeKnownCopy(
  * `.agents/skills/<id>/SKILL.md`.
  */
 async function skillIdsInOtherProfileFolders(
-  io: IOUtilsLike,
+  io: GeckoIOUtils,
   skillIds: ReadonlyArray<string>,
 ): Promise<Set<string>> {
   const found = new Set<string>();
@@ -560,6 +579,105 @@ async function skillIdsInOtherProfileFolders(
   return found;
 }
 
+/**
+ * Copies the user's own skills (not the built-ins) from the skills folder
+ * this profile used before its path changed into the current folder. Without
+ * it, a profile that was moved, restored or copied to another path shows only
+ * the built-ins: its own skills stay in the earlier folder, which the plugin
+ * no longer reads.
+ *
+ * A skill is copied whole (every file in its folder), and only when neither
+ * its folder name nor its id is here yet. Each copy is made in a temporary
+ * folder first and moved into place only once complete, so a failed copy
+ * never leaves a partial skill that looks finished. The earlier folder is
+ * only read.
+ *
+ * The recorded path is absolute, so when the whole data directory moved, the
+ * source is looked up again under the same profile folder name in the
+ * current data directory.
+ *
+ * Returns false when the source was not found or a skill could not be
+ * copied, so the next start tries again.
+ */
+async function copyOwnSkillsFromFolder(
+  io: GeckoIOUtils,
+  recordedSource: string,
+): Promise<boolean> {
+  if (!io.exists || !io.getChildren || !io.copy || !io.move) return true;
+  const dir = getUserSkillsDir();
+  // <data>/agent-runtime/profile-<hash>/.agents/skills
+  const sameFolderInThisDataDir = joinLocalPath(
+    dirname(getZoteroAgentRuntimeRootDir()),
+    basename(dirname(dirname(recordedSource))),
+    ".agents",
+    "skills",
+  );
+  let folders: string[];
+  try {
+    let source = recordedSource;
+    if (!(await io.exists(source))) {
+      source = sameFolderInThisDataDir;
+      // The data directory moved, and with it this very folder.
+      if (source === dir) return true;
+      if (!(await io.exists(source))) {
+        appLogger.warn(
+          `[llm-for-zotero] Skills folder ${recordedSource} is missing; its skills will be copied once it is back`,
+        );
+        return false;
+      }
+    }
+    folders = await io.getChildren(source);
+  } catch {
+    return false;
+  }
+  const idsHere = new Set<string>();
+  for (const filePath of await listCanonicalSkillFiles(io)) {
+    const loaded = await readSkillFile(io, filePath);
+    if (loaded) idsHere.add(loaded.skill.id);
+  }
+  let allCopied = true;
+  for (const folder of folders) {
+    const id = (
+      await readSkillFile(io, joinLocalPath(folder, NATIVE_SKILL_FILE_NAME))
+    )?.skill.id;
+    if (
+      !id ||
+      id === "unknown" ||
+      resolveBuiltinFilenameForSkillId(id) ||
+      OBSOLETE_SKILL_IDS.has(id)
+    ) {
+      continue;
+    }
+    const target = joinLocalPath(dir, basename(folder));
+    try {
+      if (idsHere.has(id) || (await io.exists(target))) {
+        appLogger.info(
+          `[llm-for-zotero] Kept skill ${id} in ${folder} only: ${dir} already has one with that name`,
+        );
+        continue;
+      }
+      // Outside the skills folder, so a copy that fails part way is never
+      // loaded as a skill. A failed one is left where it is.
+      const staging = joinLocalPath(
+        dirname(dir),
+        `.skill-copy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      );
+      await io.copy(folder, staging, { recursive: true, noOverwrite: true });
+      await io.move(staging, target, { noOverwrite: true });
+      idsHere.add(id);
+      appLogger.info(
+        `[llm-for-zotero] Copied skill ${id} from ${folder} to ${target}`,
+      );
+    } catch (err) {
+      allCopied = false;
+      appLogger.warn(
+        `[llm-for-zotero] Could not copy skill ${id} from ${folder}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  return allCopied;
+}
+
 // ---------------------------------------------------------------------------
 // Initialization
 // ---------------------------------------------------------------------------
@@ -584,9 +702,27 @@ export async function initUserSkills(): Promise<void> {
   try {
     const dirExisted = await io.exists(dir);
     folderKnown = seededDir === dir || (seededDir === undefined && dirExisted);
-    // Mark the first start in this folder until it finishes, so a start
-    // interrupted after it made the folder runs again in full.
-    if (!folderKnown) setSeededSkillsDir(`pending:${dir}`);
+    if (!folderKnown) {
+      // This profile's last finished start used another folder, so its path
+      // changed: owe a copy of its own skills from that folder, ahead of any
+      // earlier folder still owed, which comes along to this one. Recorded
+      // before the record below is replaced, which a retry then keeps.
+      const sources = (getOwnSkillsCopy()?.from ?? []).filter(
+        (source) => source !== dir,
+      );
+      if (
+        seededDir !== undefined &&
+        seededDir !== dir &&
+        !seededDir.startsWith("pending:") &&
+        !sources.includes(seededDir)
+      ) {
+        sources.unshift(seededDir);
+      }
+      if (sources.length) setOwnSkillsCopy({ from: sources, to: dir });
+      // Mark the first start in this folder until it finishes, so a start
+      // interrupted after it made the folder runs again in full.
+      setSeededSkillsDir(`pending:${dir}`);
+    }
     if (!dirExisted) {
       await io.makeDirectory(dir, {
         createAncestors: true,
@@ -607,6 +743,18 @@ export async function initUserSkills(): Promise<void> {
   // known. Every later start leaves it alone, so a skill the user deletes
   // from a known folder stays deleted although its legacy copy remains.
   if (!folderKnown) await migrateLegacyFlatSkills(io, seeded);
+  // Newest folder first: a skill already here is never overwritten, so the
+  // latest version of a skill held by several earlier folders wins.
+  const owedCopy = getOwnSkillsCopy();
+  if (owedCopy?.to === dir) {
+    const stillOwed: string[] = [];
+    for (const source of owedCopy.from) {
+      if (!(await copyOwnSkillsFromFolder(io, source))) stillOwed.push(source);
+    }
+    setOwnSkillsCopy(
+      stillOwed.length ? { from: stillOwed, to: dir } : undefined,
+    );
+  }
 
   // A profile from before the folder record may already have lost built-ins
   // to the old profile-wide record: a profile that moved got a new folder in
@@ -988,12 +1136,6 @@ export async function loadUserSkills(): Promise<AgentSkill[]> {
 // Skill file management (used by the skills popup UI)
 // ---------------------------------------------------------------------------
 
-export async function listSkillFiles(): Promise<string[]> {
-  const io = getIOUtils();
-  if (!io?.exists || !io?.getChildren) return [];
-  return listCanonicalSkillFiles(io);
-}
-
 export async function deleteSkillFile(filePath: string): Promise<boolean> {
   const io = getIOUtils();
   if (!io?.remove) return false;
@@ -1003,6 +1145,11 @@ export async function deleteSkillFile(filePath: string): Promise<boolean> {
       ? dirname(filePath)
       : filePath;
     await io.remove(target, { recursive: true, ignoreAbsent: true });
+    // A skill folder the user deleted is deleted on their other computers
+    // too (sync names a skill by its folder).
+    if (dirname(target) === getUserSkillsDir()) {
+      await recordUserDeletion("skills", [basename(target)]);
+    }
     return true;
   } catch (err) {
     appLogger.warn(
@@ -1180,6 +1327,36 @@ export async function getSkillListing(): Promise<SkillListingEntry[]> {
  * Returns true on success, false if the file is not a known built-in
  * or I/O failed.
  */
+/**
+ * The exact text of a built-in skill's SKILL.md as the plugin writes it, or
+ * null for a skill that is not built in.
+ */
+export function builtinSkillText(filenameOrSkillId: string): string | null {
+  const filename = resolveBuiltinFilename(filenameOrSkillId);
+  const shippedContent = filename ? BUILTIN_SKILL_FILES[filename] : undefined;
+  if (shippedContent === undefined) return null;
+  return ensureNativeSkillName(shippedContent, parseSkill(shippedContent));
+}
+
+/**
+ * Records that a built-in skill's folder holds the shipped text again (the
+ * caller wrote it), so upgrades treat it as the default.
+ */
+export function noteSkillRestoredToDefault(filenameOrSkillId: string): void {
+  const filename = resolveBuiltinFilename(filenameOrSkillId);
+  const shippedContent = filename ? BUILTIN_SKILL_FILES[filename] : undefined;
+  if (!filename || shippedContent === undefined) return;
+  const bodyHashes = getBodyHashes();
+  bodyHashes[filename] = hashSkillForUpgrade(
+    shippedContent,
+    parseSkill(shippedContent).instruction,
+  );
+  setBodyHashes(bodyHashes);
+  const seeded = getSeededSkills();
+  seeded.add(filename);
+  setSeededSkills(seeded);
+}
+
 export async function restoreSkillToDefault(
   filenameOrSkillId: string,
 ): Promise<boolean> {
@@ -1203,10 +1380,6 @@ export async function restoreSkillToDefault(
   }
 
   const filePath = getCanonicalSkillFilePath(shippedSkill.id);
-  const shippedHash = hashSkillForUpgrade(
-    shippedContent,
-    shippedSkill.instruction,
-  );
 
   try {
     await io.write(
@@ -1215,12 +1388,7 @@ export async function restoreSkillToDefault(
         ensureNativeSkillName(shippedContent, shippedSkill),
       ),
     );
-    const bodyHashes = getBodyHashes();
-    bodyHashes[filename] = shippedHash;
-    setBodyHashes(bodyHashes);
-    const seeded = getSeededSkills();
-    seeded.add(filename);
-    setSeededSkills(seeded);
+    noteSkillRestoredToDefault(filename);
     appLogger.info(`[llm-for-zotero] Restored skill to default: ${filename}`);
     return true;
   } catch (err) {
@@ -1228,53 +1396,5 @@ export async function restoreSkillToDefault(
       `[llm-for-zotero] Failed to restore skill ${filename}: ${err instanceof Error ? err.message : String(err)}`,
     );
     return false;
-  }
-}
-
-/**
- * Return the on-disk and shipped content of a built-in skill for diff
- * preview. Returns null if the skill is not a built-in or I/O failed.
- */
-export async function getSkillDiff(
-  filenameOrSkillId: string,
-): Promise<{ onDisk: string; shipped: string } | null> {
-  const filename = resolveBuiltinFilename(filenameOrSkillId);
-  if (!filename) return null;
-  const shippedContent = BUILTIN_SKILL_FILES[filename];
-  if (shippedContent === undefined) return null;
-
-  const io = getIOUtils();
-  if (!io?.exists || !io?.read) return null;
-
-  const shippedSkill = parseSkill(shippedContent);
-  const filePath = getCanonicalSkillFilePath(shippedSkill.id);
-  try {
-    if (!(await io.exists(filePath))) return null;
-    const onDisk = await readFileText(io, filePath);
-    if (onDisk === null) return null;
-    return { onDisk, shipped: shippedContent };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Open a skill file in the OS default editor.
- */
-export async function openSkillFile(filePath: string): Promise<void> {
-  try {
-    const fileModule = Zotero as unknown as {
-      File?: { reveal?: (path: string) => void };
-      launchFile?: (path: string) => void;
-    };
-    if (typeof fileModule.launchFile === "function") {
-      fileModule.launchFile(filePath);
-    } else if (fileModule.File?.reveal) {
-      fileModule.File.reveal(filePath);
-    }
-  } catch (err) {
-    appLogger.warn(
-      `[llm-for-zotero] Failed to open skill file ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
-    );
   }
 }

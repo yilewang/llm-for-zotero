@@ -38,6 +38,8 @@ import {
   needsPreviewThemeSheet,
   previewSurfaceFor,
 } from "./previewTheme";
+import { isAbsoluteLocalPath, toFileUrl } from "./localPath";
+import { collapseWhitespace, escapeRegExp } from "../core/values";
 
 // =============================================================================
 // Types
@@ -89,11 +91,21 @@ hljs.registerLanguage("yaml", yaml);
 // Constants
 // =============================================================================
 
+const KATEX_SAFE_URL_PROTOCOLS = /^(?:https?:|mailto:|#)/i;
+
 const KATEX_OPTIONS: katex.KatexOptions = {
   throwOnError: false,
   errorColor: "#cc0000",
   strict: false,
-  trust: true,
+  // Never allow javascript:/vbscript:/data: URLs or raw DOM attribute/style
+  // injection (\htmlData, \htmlStyle, \includegraphics) from untrusted LaTeX.
+  trust: (context) => {
+    if (context.command === "\\href" || context.command === "\\url") {
+      const url = typeof context.url === "string" ? context.url.trim() : "";
+      return Boolean(url) && KATEX_SAFE_URL_PROTOCOLS.test(url);
+    }
+    return false;
+  },
   macros: {
     "\\R": "\\mathbb{R}",
     "\\N": "\\mathbb{N}",
@@ -291,7 +303,12 @@ function renderSafeRawHtmlTag(
   const tagName =
     target === "zotero-note" && /^h[1-6]$/.test(rawTagName)
       ? rawTagName
-      : SAFE_RAW_HTML_TAG_ALIASES[rawTagName] || null;
+      : Object.prototype.hasOwnProperty.call(
+            SAFE_RAW_HTML_TAG_ALIASES,
+            rawTagName,
+          )
+        ? SAFE_RAW_HTML_TAG_ALIASES[rawTagName]
+        : null;
   if (!tagName) return null;
 
   if (tagMatch[1]) {
@@ -377,7 +394,7 @@ function restoreEscapedSafeRawHtmlTagsInSegment(
   target: MarkdownRenderTarget = getCurrentMarkdownRenderTarget(),
 ): string {
   const state: RawHtmlRenderState = { stack: [] };
-  return text.replace(
+  const rendered = text.replace(
     ESCAPED_RAW_HTML_TAG_PATTERN,
     (
       match,
@@ -391,13 +408,24 @@ function restoreEscapedSafeRawHtmlTagsInSegment(
       return renderSafeRawHtmlTag(rawTag, state, target) ?? match;
     },
   );
+  if (!state.stack.length) return rendered;
+  return `${rendered}${state.stack
+    .reverse()
+    .map((tagName) => `</${tagName}>`)
+    .join("")}`;
 }
 
 function restoreEscapedSafeRawHtmlTags(
   text: string,
   target: MarkdownRenderTarget = getCurrentMarkdownRenderTarget(),
 ): string {
-  if (!/&lt;\s*\/?\s*[a-z][a-z0-9-]*[\s\S]*?&gt;/i.test(text)) {
+  if (!text.includes("&lt;") || !text.includes("&gt;")) {
+    return text;
+  }
+  if (
+    !/&lt;\s*\/?\s*[a-z][a-z0-9-]*[^&]*?&gt;/i.test(text) &&
+    !/&lt;\s*\/?\s*[a-z][a-z0-9-]*[\s\S]{0,2000}?&gt;/i.test(text)
+  ) {
     return text;
   }
 
@@ -451,14 +479,9 @@ function wrapCopyable(
 function countOccurrences(text: string, pattern: string | RegExp): number {
   const regex =
     typeof pattern === "string"
-      ? new RegExp(escapeRegex(pattern), "g")
+      ? new RegExp(escapeRegExp(pattern), "g")
       : pattern;
   return (text.match(regex) || []).length;
-}
-
-/** Escape special regex characters */
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function normalizeFenceLanguage(raw: string | undefined): string {
@@ -495,7 +518,9 @@ function highlightLanguageForFence(lang: string): string | null {
     yaml: "yaml",
     yml: "yaml",
   };
-  const language = aliases[normalized] || "";
+  const language = Object.prototype.hasOwnProperty.call(aliases, normalized)
+    ? aliases[normalized]
+    : "";
   return language && hljs.getLanguage(language) ? language : null;
 }
 
@@ -566,7 +591,7 @@ function computeCodeHtml(trimmedCode: string, lang: string): string {
 
 function renderCodeHtml(code: string, lang: string): string {
   const trimmedCode = code.trim();
-  const cacheKey = `${lang} ${trimmedCode}`;
+  const cacheKey = `${lang}\u0000${trimmedCode}`;
   const cached = codeHighlightCache.get(cacheKey);
   if (cached !== undefined) {
     // Refresh recency for LRU ordering.
@@ -598,26 +623,7 @@ function renderCodeHtml(code: string, lang: string): string {
   return html;
 }
 
-export function __getCodeHighlightCacheStatsForTest(): {
-  size: number;
-  hits: number;
-  misses: number;
-} {
-  return {
-    size: codeHighlightCache.size,
-    hits: codeHighlightCacheHits,
-    misses: codeHighlightCacheMisses,
-  };
-}
-
-export function __resetCodeHighlightCacheForTest(): void {
-  codeHighlightCache.clear();
-  codeHighlightCacheBytes = 0;
-  codeHighlightCacheHits = 0;
-  codeHighlightCacheMisses = 0;
-}
-
-function trimSvgLeadingMetadata(svg: string): string {
+export function trimSvgLeadingMetadata(svg: string): string {
   let result = svg.trim().replace(/^\uFEFF/, "");
   let previous = "";
   while (previous !== result) {
@@ -629,12 +635,39 @@ function trimSvgLeadingMetadata(svg: string): string {
   return result;
 }
 
+function findOpeningSvgTagEnd(svg: string): number {
+  let quote: string | null = null;
+  for (let i = 4; i < svg.length; i += 1) {
+    const ch = svg[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
 function hasUnsafeSvgUrl(svg: string): boolean {
-  const attrPattern = /\b(?:href|src|xlink:href)\s*=\s*(["'])([\s\S]*?)\1/gi;
+  const attrPattern =
+    /\b(?:(?:[a-z_][\w.-]*:)?href|src|to|from|values)\s*=\s*(?:(["'])([\s\S]*?)\1|([^\s>"']+))/gi;
   let attrMatch: RegExpExecArray | null;
   while ((attrMatch = attrPattern.exec(svg)) !== null) {
-    const value = attrMatch[2].trim();
-    if (value && !value.startsWith("#")) return true;
+    const attrName = attrMatch[0].split("=")[0].trim().toLowerCase();
+    const rawValue = (attrMatch[2] ?? attrMatch[3] ?? "").trim();
+    if (!rawValue) continue;
+    const isUrlAttr =
+      attrName === "src" || attrName === "href" || attrName.endsWith(":href");
+    if (isUrlAttr) {
+      if (!rawValue.startsWith("#")) return true;
+    } else if (
+      /(?:javascript|vbscript|data)\s*:/i.test(rawValue) ||
+      /&#(?:x0*6a|0*106)/i.test(rawValue)
+    ) {
+      return true;
+    }
   }
 
   const cssUrlPattern = /url\(\s*(["']?)([^)"']+)\1\s*\)/gi;
@@ -647,7 +680,7 @@ function hasUnsafeSvgUrl(svg: string): boolean {
   return false;
 }
 
-function encodeBase64Utf8(value: string): string {
+export function encodeBase64Utf8(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
   const chunkSize = 0x8000;
@@ -665,21 +698,26 @@ export function buildSafeSvgMarkup(
 ): string | null {
   if (!code || code.length > maxChars) return null;
 
-  let svg = trimSvgLeadingMetadata(code);
-  if (!/^<svg\b[\s\S]*(?:<\/svg>|\/>)\s*$/i.test(svg)) return null;
+  let svg = trimSvgLeadingMetadata(code).trimEnd();
+  if (!/^<svg(?=[\s/>])/i.test(svg)) return null;
+  const openTagEnd = findOpeningSvgTagEnd(svg);
+  if (openTagEnd < 0) return null;
+  const openingTag = svg.slice(0, openTagEnd);
+  const isSelfClosingRoot =
+    openingTag.endsWith("/>") && openTagEnd === svg.length;
+  if (!isSelfClosingRoot && !/<\/svg\s*>$/i.test(svg)) return null;
 
   const unsafePatterns = [
     /<!doctype\b/i,
     /<!entity\b/i,
-    /<\s*(?:script|foreignObject|iframe|object|embed|link|meta|base)\b/i,
-    /\bon[a-z]+\s*=/i,
-    /\bjavascript\s*:/i,
+    /<\s*(?:[a-z_][\w.-]*:)?(?:script|foreignObject|iframe|object|embed|link|meta|base|handler|set|animate|animateTransform|animateMotion)\b/i,
+    /[\s/]on[a-z]+\s*=/i,
+    /\b(?:javascript|vbscript)\s*:/i,
     /@import\b/i,
   ];
   if (unsafePatterns.some((pattern) => pattern.test(svg))) return null;
   if (hasUnsafeSvgUrl(svg)) return null;
 
-  const openingTag = svg.match(/^<svg\b[^>]*>/i)?.[0] || "";
   if (!/\sxmlns\s*=/.test(openingTag)) {
     svg = svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
   }
@@ -690,15 +728,6 @@ export function buildSafeSvgMarkup(
 /** An already safe drawing as an image URI. */
 export function svgMarkupToDataUri(svg: string): string {
   return `data:image/svg+xml;base64,${encodeBase64Utf8(svg)}`;
-}
-
-export function buildSafeSvgDataUri(
-  code: string,
-  maxChars = SVG_PREVIEW_MAX_CHARS,
-): string | null {
-  const svg = buildSafeSvgMarkup(code, maxChars);
-  if (!svg) return null;
-  return svgMarkupToDataUri(svg);
 }
 
 function renderMermaidPreview(code: string): string {
@@ -737,13 +766,32 @@ function isInsidePipeTableCell(text: string, markerIndex: number): boolean {
   );
 }
 
-/** Render LaTeX to HTML using KaTeX */
+const LATEX_RENDER_CACHE_MAX_ENTRIES = 1024;
+const latexRenderCache = new Map<string, string>();
+
+/** Render LaTeX to HTML using KaTeX (bounded LRU cache for streaming/repeated math). */
 function renderLatex(latex: string, displayMode: boolean): string {
-  try {
-    return katex.renderToString(latex, { ...KATEX_OPTIONS, displayMode });
-  } catch {
-    return `<span class="math-error" title="LaTeX error">${escapeHtml(latex)}</span>`;
+  const key = `${displayMode ? "1" : "0"}\u0000${latex}`;
+  const cached = latexRenderCache.get(key);
+  if (cached !== undefined) {
+    latexRenderCache.delete(key);
+    latexRenderCache.set(key, cached);
+    return cached;
   }
+  let html: string;
+  try {
+    html = katex.renderToString(latex, { ...KATEX_OPTIONS, displayMode });
+  } catch {
+    html = `<span class="math-error" title="LaTeX error">${escapeHtml(latex)}</span>`;
+  }
+  if (latex.length <= 8192) {
+    if (latexRenderCache.size >= LATEX_RENDER_CACHE_MAX_ENTRIES) {
+      const oldest = latexRenderCache.keys().next().value;
+      if (oldest !== undefined) latexRenderCache.delete(oldest);
+    }
+    latexRenderCache.set(key, html);
+  }
+  return html;
 }
 
 function findPreviousNonSpace(text: string, index: number): string {
@@ -917,7 +965,11 @@ function canOpenInlineDollarMath(text: string, index: number): boolean {
   return Boolean(next && !/\s/.test(next));
 }
 
-function canCloseInlineDollarMath(text: string, index: number): boolean {
+function canCloseInlineDollarMath(
+  text: string,
+  index: number,
+  openIndex: number,
+): boolean {
   if (text[index] !== "$") return false;
   if (isEscapedDelimiter(text, index)) return false;
   if (text[index - 1] === "$") return false;
@@ -925,15 +977,18 @@ function canCloseInlineDollarMath(text: string, index: number): boolean {
   const next = text[index + 1] || "";
   if (!previous || /\s/.test(previous)) return false;
   // In prose, a dollar sign followed by a digit is almost always another
-  // currency amount, not the closing delimiter for math.
-  if (/\d/.test(next)) return false;
+  // currency amount, not the closing delimiter for math; unless what it
+  // closes holds a TeX command ("$\le$70%"), which no amount of money does.
+  if (/\d/.test(next)) {
+    return /\\[a-zA-Z]/.test(text.slice(openIndex + 1, index));
+  }
   return true;
 }
 
 function findClosingInlineDollarMath(text: string, openIndex: number): number {
   for (let index = openIndex + 1; index < text.length; index++) {
     if (text[index] !== "$") continue;
-    if (canCloseInlineDollarMath(text, index)) return index;
+    if (canCloseInlineDollarMath(text, index, openIndex)) return index;
   }
   return -1;
 }
@@ -1258,7 +1313,6 @@ function hasBalancedInlineDelimiter(text: string, delimiter: string): boolean {
 /** Split text into independent blocks for isolated rendering */
 function splitIntoBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
-  const remaining = text;
 
   // First, extract fenced code blocks (they're atomic)
   const codeBlockRegex = /```[ \t]*([^\s`]*)[^\n`]*\n?([\s\S]*?)```/g;
@@ -1538,10 +1592,6 @@ function hasExpectedTableCells(row: string, expectedCells: number): boolean {
   return readTableCells(row).length >= expectedCells;
 }
 
-function normalizeTableLine(line: string): string {
-  return line.trim().replace(/\s+/g, " ");
-}
-
 function collectTableBlock(
   lines: string[],
   startIndex: number,
@@ -1549,10 +1599,10 @@ function collectTableBlock(
   const dividerIndex = findTableDividerIndex(lines, startIndex);
   if (dividerIndex < 0) return null;
 
-  const header = normalizeTableLine(
+  const header = collapseWhitespace(
     lines.slice(startIndex, dividerIndex).join(" "),
   );
-  const divider = normalizeTableLine(lines[dividerIndex] || "");
+  const divider = collapseWhitespace(lines[dividerIndex] || "");
   const expectedCells = Math.max(
     readTableCells(header).length,
     readTableCells(divider).length,
@@ -1564,7 +1614,7 @@ function collectTableBlock(
   let i = dividerIndex + 1;
 
   while (i < lines.length) {
-    const trimmed = normalizeTableLine(lines[i] || "");
+    const trimmed = collapseWhitespace(lines[i] || "");
     if (!trimmed) break;
     if (
       !currentRow &&
@@ -2273,13 +2323,19 @@ function renderInline(text: string): string {
       // Try resolver first for callers that provide a safe image mapping.
       if (activeImageResolver) {
         const resolved = activeImageResolver(trimmedSrc);
-        if (resolved) {
+        const safeResolved = resolved
+          ? sanitizeMarkdownUrl(resolved, "image")
+          : null;
+        if (safeResolved) {
           return protect(
-            `<img src="${escapeHtml(resolved)}" alt="${escapeHtml(alt)}" class="llm-chat-inline-figure" style="max-width:100%; border-radius:4px; margin:4px 0;" />`,
+            `<img src="${escapeAttribute(safeResolved)}" alt="${escapeAttribute(alt)}" class="llm-chat-inline-figure" style="max-width:100%; border-radius:4px; margin:4px 0;" />`,
           );
         }
       }
-      const safeSrc = sanitizeMarkdownUrl(trimmedSrc, "image");
+      const safeSrc = sanitizeMarkdownUrl(
+        markdownImageSource(trimmedSrc),
+        "image",
+      );
       if (!safeSrc) return escapeHtml(alt || trimmedSrc);
       // Always render as <img> — works for file://, data:, and http(s):// URLs
       return protect(
@@ -2311,6 +2367,92 @@ function renderInline(text: string): string {
   return result;
 }
 
+/**
+ * The address a Markdown picture loads from. A picture the reply names by its
+ * place on this computer (`![plot](/Users/me/plot.png)`, as an agent does for a
+ * file it saved) loads through a file: URL; anything else is left as written.
+ */
+function markdownImageSource(src: string): string {
+  return isAbsoluteLocalPath(src) ? toFileUrl(src) || src : src;
+}
+
+/**
+ * `![caption](/a folder/plot.png)`: a picture named by a local path that has
+ * spaces in it. Marked reads a link target only up to its first space, and the
+ * folders agents save into are named "KEY - Title", so without this the reply
+ * would show the raw Markdown. A trailing `"title"` stays a title.
+ */
+/**
+ * Linear-time parser for `![caption](/a folder/plot.png "title")` replacing
+ * the backtracking regex that exhibited O(n^3) ReDoS on unclosed whitespace runs.
+ */
+function matchLocalImageWithSpaces(src: string): {
+  raw: string;
+  alt: string;
+  href: string;
+  title: string | null;
+} | null {
+  if (!src.startsWith("![")) return null;
+  const lineEnd = src.indexOf("\n");
+  const limit = lineEnd >= 0 ? lineEnd : src.length;
+  const closeBracket = src.indexOf("]", 2);
+  if (closeBracket < 0 || closeBracket >= limit) return null;
+  if (src[closeBracket + 1] !== "(") return null;
+  const closeParen = src.indexOf(")", closeBracket + 2);
+  if (closeParen < 0 || closeParen >= limit) return null;
+  const alt = src.slice(2, closeBracket);
+  const inner = src.slice(closeBracket + 2, closeParen).trim();
+  if (!inner) return null;
+  let href = inner;
+  let title: string | null = null;
+  if (inner.endsWith('"')) {
+    const openQuote = inner.lastIndexOf('"', inner.length - 2);
+    if (openQuote > 0 && /\s/.test(inner[openQuote - 1])) {
+      title = inner.slice(openQuote + 1, -1);
+      href = inner.slice(0, openQuote).trimEnd();
+    }
+  }
+  if (href.includes('"')) return null;
+  const isLocal = href.startsWith("/") || /^[A-Za-z]:[\\/]/.test(href);
+  if (!isLocal || !/\s/.test(href)) return null;
+  return {
+    raw: src.slice(0, closeParen + 1),
+    alt,
+    href,
+    title,
+  };
+}
+
+function createLocalImageExtension(target: MarkdownRenderTarget) {
+  return {
+    name: "llmLocalImage",
+    level: "inline" as const,
+    start(src: string) {
+      const index = src.indexOf("![");
+      return index >= 0 ? index : undefined;
+    },
+    tokenizer(src: string) {
+      const match = matchLocalImageWithSpaces(src);
+      if (!match) return undefined;
+      return {
+        type: "llmLocalImage",
+        raw: match.raw,
+        alt: match.alt,
+        href: match.href,
+        title: match.title,
+      };
+    },
+    renderer(token: { alt?: string; href?: string; title?: string | null }) {
+      return renderMarkdownImage(
+        token.alt || "",
+        token.href || "",
+        token.title,
+        target,
+      );
+    },
+  };
+}
+
 function renderMarkdownImage(
   alt: string,
   href: string,
@@ -2322,7 +2464,10 @@ function renderMarkdownImage(
   if (activeImageResolver) {
     resolvedSrc = activeImageResolver(trimmedHref);
   }
-  const safeSrc = sanitizeMarkdownUrl(resolvedSrc || trimmedHref, "image");
+  const safeSrc = sanitizeMarkdownUrl(
+    resolvedSrc || markdownImageSource(trimmedHref),
+    "image",
+  );
   if (!safeSrc) return escapeHtml(alt || trimmedHref);
 
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
@@ -2332,9 +2477,9 @@ function renderMarkdownImage(
 
 function createMarkedRenderer(
   target: MarkdownRenderTarget,
+  rawHtmlRenderState: RawHtmlRenderState = { stack: [] },
 ): Renderer<string, string> {
   const renderer = new Renderer<string, string>();
-  const rawHtmlRenderState: RawHtmlRenderState = { stack: [] };
   const parseInlineTokens = (
     parser: { parseInline: (tokens: Tokens.Generic[]) => string },
     tokens: Tokens.Generic[],
@@ -2504,14 +2649,38 @@ const literalTildeExtension = {
   },
 };
 
-function createMarkedMarkdownRenderer(target: MarkdownRenderTarget): Marked {
+const cachedMarkedRenderers: Partial<
+  Record<MarkdownRenderTarget, { marked: Marked; state: RawHtmlRenderState }>
+> = {};
+
+function getCachedMarkedMarkdownRenderer(target: MarkdownRenderTarget): {
+  marked: Marked;
+  state: RawHtmlRenderState;
+} {
+  let entry = cachedMarkedRenderers[target];
+  if (!entry) {
+    const state: RawHtmlRenderState = { stack: [] };
+    entry = { marked: createMarkedMarkdownRenderer(target, state), state };
+    cachedMarkedRenderers[target] = entry;
+  }
+  return entry;
+}
+
+function createMarkedMarkdownRenderer(
+  target: MarkdownRenderTarget,
+  rawHtmlRenderState: RawHtmlRenderState = { stack: [] },
+): Marked {
   const mathExtensions = createMathExtensions();
   return new Marked({
     async: false,
     breaks: false,
     gfm: true,
-    renderer: createMarkedRenderer(target),
-    extensions: [...mathExtensions, literalTildeExtension],
+    renderer: createMarkedRenderer(target, rawHtmlRenderState),
+    extensions: [
+      ...mathExtensions,
+      literalTildeExtension,
+      createLocalImageExtension(target),
+    ],
     tokenizer: {
       lheading(src) {
         const heading = Tokenizer.prototype.lheading.call(this, src);
@@ -2631,11 +2800,6 @@ function reportMarkedMarkdownFailure(err: unknown): void {
   );
 }
 
-export function __setMarkdownParserDisabledForTest(disabled: boolean): void {
-  markedMarkdownDisabled = disabled;
-  markedMarkdownFailureReported = false;
-}
-
 // =============================================================================
 // Main Export
 // =============================================================================
@@ -2670,7 +2834,15 @@ export function renderMarkdown(
     const normalized = normalizeMarkdownForMarked(
       restoreEscapedSafeRawHtmlTags(text, target),
     );
-    const rendered = createMarkedMarkdownRenderer(target).parse(normalized);
+    const { marked: markedInstance, state: htmlState } =
+      getCachedMarkedMarkdownRenderer(target);
+    htmlState.stack.length = 0;
+    let rendered: string | Promise<string>;
+    try {
+      rendered = markedInstance.parse(normalized);
+    } finally {
+      htmlState.stack.length = 0;
+    }
     if (typeof rendered === "string") {
       return rendered.trim();
     }
@@ -2743,25 +2915,6 @@ export function renderMarkdownMemoized(text: string): string {
     renderedMarkdownCacheChars -= oldestKey.length + oldest.length;
   }
   return html;
-}
-
-export function __getRenderedMarkdownCacheStatsForTest(): {
-  size: number;
-  hits: number;
-  misses: number;
-} {
-  return {
-    size: renderedMarkdownCache.size,
-    hits: renderedMarkdownCacheHits,
-    misses: renderedMarkdownCacheMisses,
-  };
-}
-
-export function __resetRenderedMarkdownCacheForTest(): void {
-  renderedMarkdownCache.clear();
-  renderedMarkdownCacheChars = 0;
-  renderedMarkdownCacheHits = 0;
-  renderedMarkdownCacheMisses = 0;
 }
 
 /**

@@ -88,7 +88,7 @@ function assertDualRuntimeControls(
   diagnostics: WorkflowTestStandaloneDiagnostics,
   activeSystem?: "codex" | "claude_code",
 ): void {
-  const visible = diagnostics.runtimeSystemToggles.filter(
+  const visible = diagnostics.runtimeMenuEntries.filter(
     (toggle) => toggle.visible,
   );
   const active = visible.filter((toggle) => toggle.active);
@@ -103,7 +103,6 @@ function assertDualRuntimeControls(
     diagnosticsMessage(diagnostics),
   );
   for (const toggle of visible) {
-    assert.equal(toggle.active, toggle.ariaPressed);
     assert.isFalse(toggle.disabled);
   }
 }
@@ -165,17 +164,17 @@ describe("workflow: standalone document chat", function () {
     }
     assert.deepEqual(
       expanded.sidebarActionOrder,
-      ["new-chat", "search-history", "skills", "preferences"],
+      ["new-chat", "search-history", "skills", "memory", "preferences"],
       diagnosticsMessage(expanded),
     );
     assert.deepEqual(
       expanded.sidebarPrimaryActionOrder,
-      ["new-chat", "search-history", "skills"],
+      ["new-chat", "search-history", "skills", "memory"],
       diagnosticsMessage(expanded),
     );
     assert.deepEqual(
       expanded.titleActionLabels,
-      ["Pin this paper", "Show task progress", "Export", "Delete conversation"],
+      ["Pin this paper", "Show task progress", "Export", "More actions"],
       diagnosticsMessage(expanded),
     );
     assert.isDefined(expanded.alignment, diagnosticsMessage(expanded));
@@ -200,7 +199,6 @@ describe("workflow: standalone document chat", function () {
       0.5,
       diagnosticsMessage(expanded),
     );
-
     const collapsedSidebar = await api.toggleStandaloneSidebar();
     assert.equal(
       collapsedSidebar.sidebarState,
@@ -228,6 +226,25 @@ describe("workflow: standalone document chat", function () {
     assert.equal(
       collapsedSidebar.sidebarFlyout,
       "closed",
+      diagnosticsMessage(collapsedSidebar),
+    );
+
+    assert.isAtMost(
+      collapsedSidebar.alignment?.titleCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(collapsedSidebar),
+    );
+    assert.isAtMost(
+      collapsedSidebar.alignment?.toolbarControlCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
+      diagnosticsMessage(collapsedSidebar),
+    );
+    assert.isAtMost(
+      collapsedSidebar.alignment?.titleTextCenterDeltaPx ??
+        Number.POSITIVE_INFINITY,
+      0.5,
       diagnosticsMessage(collapsedSidebar),
     );
 
@@ -457,7 +474,7 @@ describe("workflow: standalone document chat", function () {
     );
   });
 
-  it("starts the standalone composer at one line with only its own resize handle", async function () {
+  it("starts the standalone composer at one line with no resize handle", async function () {
     const fixture = await api.createPaperWithPdfFixture({
       title: "Workflow One Line Composer",
       pdfTitle: "Workflow One Line Composer PDF",
@@ -465,31 +482,16 @@ describe("workflow: standalone document chat", function () {
     fixtures.push(fixture);
     await api.openStandaloneForItem(fixture.parentItemId);
 
-    const resize = await api.exerciseStandaloneComposerManualResize();
+    const composer = await api.inspectStandaloneComposer();
 
-    assert.deepEqual(resize.resizeHandleTargets, ["input"]);
-    assert.closeTo(resize.heightBeforeDrag, resize.oneLineHeight, 1);
+    assert.closeTo(composer.composerHeight, composer.oneLineHeight, 1);
     // The composer text starts where the mode label above it starts.
-    if (resize.textOffsetFromModeLabel !== null) {
-      assert.closeTo(resize.textOffsetFromModeLabel, 0, 0.5);
+    if (composer.textOffsetFromModeLabel !== null) {
+      assert.closeTo(composer.textOffsetFromModeLabel, 0, 0.5);
     }
-    // Only the window-aware handle resizes the standalone composer.
-    assert.equal(resize.nativeResize, "none");
-  });
-
-  it("preserves a manually resized standalone composer while typing", async function () {
-    const fixture = await api.createPaperWithPdfFixture({
-      title: "Workflow Manual Composer Resize",
-      pdfTitle: "Workflow Manual Composer Resize PDF",
-    });
-    fixtures.push(fixture);
-    await api.openStandaloneForItem(fixture.parentItemId);
-
-    const resize = await api.exerciseStandaloneComposerManualResize();
-
-    assert.isAbove(resize.heightAfterDrag, resize.heightBeforeDrag);
-    assert.equal(resize.heightAfterInput, resize.heightAfterDrag);
-    assert.isTrue(resize.manualHeightMarked);
+    // Users resize the window itself: no corner handle, no native grip.
+    assert.equal(composer.resizeHandleCount, 0);
+    assert.equal(composer.nativeResize, "none");
   });
 
   it("keeps unsupported standalone attachments in Library Chat with status feedback", async function () {
@@ -653,17 +655,7 @@ describe("workflow: standalone document chat", function () {
         assert.equal(initial.conversationSystem, "upstream");
         assert.equal(initial.conversationKind, "global");
         assertDualRuntimeControls(initial);
-        const geometry = await api.measureStandaloneRuntimeGeometry({
-          width: 500,
-          fontScale: 1.8,
-        });
-        assert.closeTo(geometry.containerWidth, 500, 1);
-        assert.isAtLeast(geometry.runtimeWidth, 50, JSON.stringify(geometry));
-        assert.isFalse(geometry.runtimeIntersectsLeadingContent);
-        assert.isTrue(geometry.runtimeWithinContainer);
-        assert.closeTo(geometry.centeredContentOffset, 0, 1);
-
-        const rapid = await api.clickStandaloneSystemTogglesRapidly([
+        const rapid = await api.pickStandaloneRuntimesRapidly([
           "codex",
           "claude_code",
         ]);
@@ -673,11 +665,10 @@ describe("workflow: standalone document chat", function () {
           "the standalone generation guard must let the final click win",
         );
         assertDualRuntimeControls(rapid, "claude_code");
-        const resetUpstream =
-          await api.clickStandaloneSystemToggle("claude_code");
+        const resetUpstream = await api.toggleStandaloneRuntime("claude_code");
         assert.equal(resetUpstream.conversationSystem, "upstream");
 
-        const codex = await api.clickStandaloneSystemToggle("codex");
+        const codex = await api.toggleStandaloneRuntime("codex");
         assert.equal(codex.conversationSystem, "codex");
         assert.isTrue(
           isConversationKeyForKind(
@@ -692,7 +683,7 @@ describe("workflow: standalone document chat", function () {
         const codexMarker = "nonblank standalone Codex library chat";
         await api.seedStandaloneUserMessage(codexMarker);
 
-        const claude = await api.clickStandaloneSystemToggle("claude_code");
+        const claude = await api.toggleStandaloneRuntime("claude_code");
         assert.equal(claude.conversationSystem, "claude_code");
         assert.isTrue(
           isConversationKeyForKind(
@@ -704,7 +695,7 @@ describe("workflow: standalone document chat", function () {
         );
         assertDualRuntimeControls(claude, "claude_code");
 
-        const upstream = await api.clickStandaloneSystemToggle("claude_code");
+        const upstream = await api.toggleStandaloneRuntime("claude_code");
         assert.equal(upstream.conversationSystem, "upstream");
         assert.isTrue(
           isConversationKeyForKind(
@@ -716,7 +707,7 @@ describe("workflow: standalone document chat", function () {
         );
         assertDualRuntimeControls(upstream);
 
-        const freshCodex = await api.clickStandaloneSystemToggle("codex");
+        const freshCodex = await api.toggleStandaloneRuntime("codex");
         assert.equal(freshCodex.conversationSystem, "codex");
         assert.notEqual(
           freshCodex.conversationKey,
@@ -735,7 +726,7 @@ describe("workflow: standalone document chat", function () {
         const inactiveClaudeDisabled = await api.getStandaloneDiagnostics();
         assert.equal(inactiveClaudeDisabled.conversationSystem, "codex");
         assert.deepEqual(
-          inactiveClaudeDisabled.runtimeSystemToggles
+          inactiveClaudeDisabled.runtimeMenuEntries
             .filter((toggle) => toggle.visible)
             .map((toggle) => toggle.system),
           ["codex"],
@@ -752,7 +743,7 @@ describe("workflow: standalone document chat", function () {
         const activeCodexDisabled = await api.getStandaloneDiagnostics();
         assert.equal(activeCodexDisabled.conversationSystem, "upstream");
         assert.deepEqual(
-          activeCodexDisabled.runtimeSystemToggles
+          activeCodexDisabled.runtimeMenuEntries
             .filter((toggle) => toggle.visible)
             .map((toggle) => toggle.system),
           ["claude_code"],

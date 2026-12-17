@@ -1,3 +1,15 @@
+# Startup and opening chat
+
+Run these measurements separately in a disposable scaffold profile. Save each JSON file from `.scaffold/test/data/` before launching the next workflow. Use the same Zotero version, initial data, and window size for both builds.
+
+```sh
+LLM_FOR_ZOTERO_STARTUP_BENCH=1 LLM_FOR_ZOTERO_TEST_ENTRIES=test-isolated/perf/startup npm run test:workflow
+LLM_FOR_ZOTERO_OPENING_BENCH=1 LLM_FOR_ZOTERO_TEST_ENTRIES=test-isolated/perf/opening npm run test:workflow
+```
+
+- `startup-bench.json` contains the logged lifecycle phases and five separate compilation samples of the test bundle. The phase sum includes waiting for Zotero. Compiling the test bundle is a diagnostic only. Time the packaged script at bootstrap to evaluate release build changes.
+- `chat-opening.json` measures the first frame with a visible, enabled composer bound to the selected paper. Each surface opens six times. Run zero is the first open in the workflow. Subsequent opens reuse the same paper. The workflow injects one letter per frame and checks the draft after each input and again after opening has settled. `inputMs` measures synchronous dispatch and `frameMs` includes waiting for the next frame.
+
 # Native Chat memory comparison
 
 This opt-in workload uses a fresh scaffold profile and synthetic PDF/chat fixtures.
@@ -30,6 +42,14 @@ The sampled RSS maximum is a lower bound on the true peak, not a continuous prof
 Resident memory includes Zotero/PDF rendering and native allocations; it is not plugin-exclusive RAM.
 Refresh-call timing excludes scheduled rendering work, while frame latency includes scheduling but does not establish compositor completion.
 The default native suite separately checks ordinary Chat's rendering and lifecycle invariants in `chatRenderingReuse.workflow.test.ts`.
+
+# Chat history search
+
+```sh
+LLM_FOR_ZOTERO_HISTORY_SEARCH_BENCH=1 LLM_FOR_ZOTERO_HISTORY_SEARCH_SIZES=100,500,1000 LLM_FOR_ZOTERO_TEST_ENTRIES=test-isolated/perf/historySearch npm run test:workflow
+```
+
+This measures the panel's search over synthetic saved chats, including result preparation. It checks that a common term returns every matching conversation even when the result exceeds the cache size and that a missing term clears the results. The timed searches use a warmed index. See `history-search-bench.json` in the scaffold data directory. Menu painting and the typing debounce are outside this measurement.
 
 # Library search latency
 
@@ -97,13 +117,15 @@ node scripts/measure-paper-switch.mjs after 3
 ```
 
 The runner's arguments are `<label> [runs=3] [switches=20] [turns=20]`.
-Each switch records:
+The runner measures each part of a switch independently.
 
-- `selectMs`: how long the `selectItem` call itself blocked;
-- `visibleMs`: until the panel shows the other paper's full conversation;
-- `settledMs`: until the panel's last change (the panel then stays unchanged for 400 ms);
-- `panelRebuilds`: how many times a new panel root was inserted;
-- `chatDraws`: how many times the whole conversation was drawn.
+- `selectMs` measures the time spent awaiting `selectItem`.
+- `latestMs` ends when the newest answer first appears in the DOM, which can precede paint.
+- In schema 2, `visibleMs` ends when the newest answer intersects the chat viewport. Schema 1 waited for the entire history.
+- `drawnMessages` records how many messages are mounted after settling. The workflow checks every question is available in the turn navigator and requests the first turn after timing to verify the full conversation.
+- `settledMs` ends at the last panel mutation before 400 ms of quiet.
+- `panelRebuilds` counts insertions of a new panel root.
+- `chatDraws` counts insertions of the newest answer. Progressive insertion of older batches does not inflate it.
 
 Results are saved under `tmp/paper-switch-bench/<label>/`, with `summary.json` holding the median, minimum and maximum of each value over all runs.
 
@@ -118,5 +140,7 @@ The test skips itself unless `LLM_FOR_ZOTERO_STANDALONE_SWITCH_BENCH=1`.
 LLM_FOR_ZOTERO_STANDALONE_SWITCH_BENCH=1 LLM_FOR_ZOTERO_TEST_ENTRIES=test-isolated/perf/standaloneSwitch npm run test:workflow
 ```
 
-The test asserts no timing.
+The test records when the newest answer appears and waits for 300 ms of quiet before switching again. It verifies that the navigator has every question. Older messages wait until the reader scrolls or jumps to them. `messagesBeforeClick` and `drawnMessages` record how many messages were mounted before and after switching. After the last timed switch the test jumps to the first turn, checks the full message count and returns to the bottom.
+After the final 120-turn paper switch, `resizes` records 16 changes between one and six lines. Each sample includes handler time, four frame intervals, and the actual composer height. Compare the longest interval per resize to catch work that runs after the input handler returns.
+The test checks content, draft text, and resizing without asserting machine-specific timings.
 Results are saved to `standalone-switch-timing.json` in the scaffold data directory (`.scaffold/test/data/`).

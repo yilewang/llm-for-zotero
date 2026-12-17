@@ -13,6 +13,7 @@ import {
   syncTaskAnswerCitations,
   taskTurnIndexFor,
 } from "../taskProgress/store";
+import { readPermissionModeWithdrawal } from "../../../agent/steering/livePermissionMode";
 /**
  * Agent mode execution engine.
  *
@@ -29,6 +30,7 @@ import {
 import { ExecutionCheckpointFold } from "../../../agent/execution/checkpointEvents";
 import { unansweredTurnError } from "../../../agent/execution/unansweredTurn";
 import { taskProgressEffect } from "../taskProgress/runFold";
+import { recordTurnMemoryEdits } from "../memoryChangeNote";
 import type {
   AgentEvent,
   AgentPendingAction,
@@ -135,13 +137,16 @@ import {
   type BuildAgentRuntimeRequestParams,
   type EffectiveRequestConfig,
 } from "../requestContext";
-import type { UsageStats } from "../../../shared/llm";
 import type { ReasoningConfig as LLMReasoningConfig } from "../../../utils/llmClient";
 import type { ChatMessage } from "../../../utils/llmClient";
 import type { StoredChatMessage } from "../../../utils/chatStore";
 import type { Message } from "../types";
 import { isClaudeBlockStreamingEnabled } from "../../../claudeCode/prefs";
-import { recordContextCacheTelemetry } from "../../../contextCache/manager";
+import {
+  isRuntimeConversationSystem,
+  isRuntimeProviderLabel,
+  sendsLocalPdfFiles,
+} from "../../../core/conversations/conversationSystems";
 import {
   buildSelectedTextQuoteCitations,
   extractQuoteCitationsFromToolContent,
@@ -152,62 +157,6 @@ import { synthesizeSelectedTextContexts } from "../../../services/context/normal
 import { resolveSelectedTextAnchors } from "../selectedTextAnchors";
 import { getPanelHandle } from "../panelHandle";
 import { flushPendingChatRender } from "../progressiveChatRender";
-
-function readUsageNumber(record: Record<string, unknown>, key: string): number {
-  const value = record[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.max(0, value)
-    : 0;
-}
-
-function normalizeAgentUsageForCacheTelemetry(
-  event: Extract<AgentEvent, { type: "usage" }>,
-): UsageStats {
-  const record = event as unknown as Record<string, unknown>;
-  const promptTokens =
-    readUsageNumber(record, "promptTokens") ||
-    readUsageNumber(record, "inputTokens") ||
-    readUsageNumber(record, "contextTokens");
-  const completionTokens =
-    readUsageNumber(record, "completionTokens") ||
-    readUsageNumber(record, "outputTokens");
-  const totalTokens =
-    readUsageNumber(record, "totalTokens") || promptTokens + completionTokens;
-  return {
-    promptTokens,
-    completionTokens,
-    totalTokens,
-    cacheReadTokens:
-      typeof record.cacheReadTokens === "number"
-        ? Math.max(0, record.cacheReadTokens)
-        : undefined,
-    cacheWriteTokens:
-      typeof record.cacheWriteTokens === "number"
-        ? Math.max(0, record.cacheWriteTokens)
-        : undefined,
-    cacheMissTokens:
-      typeof record.cacheMissTokens === "number"
-        ? Math.max(0, record.cacheMissTokens)
-        : undefined,
-    cacheHitRatio:
-      typeof record.cacheHitRatio === "number"
-        ? Math.max(0, Math.min(1, record.cacheHitRatio))
-        : undefined,
-    cacheProvider:
-      typeof record.cacheProvider === "string"
-        ? record.cacheProvider
-        : undefined,
-    contextTokens:
-      typeof record.contextTokens === "number"
-        ? Math.max(0, record.contextTokens)
-        : undefined,
-    contextWindow:
-      typeof record.contextWindow === "number"
-        ? Math.max(0, record.contextWindow)
-        : undefined,
-    contextWindowIsAuthoritative: record.contextWindowIsAuthoritative === true,
-  };
-}
 
 function shouldSyncVisibleRollbackText(message: Message): boolean {
   return (
@@ -399,10 +348,6 @@ export function createAgentTurnEventHandler(
         break;
       case "usage": {
         const usageEvent = event as Extract<AgentEvent, { type: "usage" }>;
-        recordContextCacheTelemetry(
-          runtimeRequest.contextCache,
-          normalizeAgentUsageForCacheTelemetry(usageEvent),
-        );
         if (ui.tokenUsageEl) {
           const previous = deps.getContextUsageSnapshot?.(conversationKey);
           const usageRecord = usageEvent as unknown as Record<string, unknown>;
@@ -596,10 +541,18 @@ export function createAgentTurnEventHandler(
         settledConfirmationIds.add(event.requestId);
         closeInlineConfirmationCard(body, ui, event.requestId);
         queueRefresh();
-        setStatusSafely(
-          event.approved ? "Approval sent" : "Action denied",
-          "sending",
-        );
+        {
+          // A card a mode change withdrew or allowed is no refusal.
+          const modeChange = readPermissionModeWithdrawal(event);
+          setStatusSafely(
+            modeChange
+              ? `Re-checking under ${modeChange.modeLabel}`
+              : event.approved
+                ? "Approval sent"
+                : "Action denied",
+            "sending",
+          );
+        }
         return;
       case "message_delta": {
         // The answer is streaming: the row says so and an open overlay
@@ -772,6 +725,7 @@ function startAgentTurnRun(
  * leaves the turn, as it did when the run threw instead of returning.
  */
 async function settleAgentTurn(ctx: {
+  conversationKey: number;
   run: () => Promise<AgentRuntimeOutcome>;
   finalize: (
     outcome: Exclude<AgentRuntimeOutcome, AgentRuntimeUnansweredOutcome>,
@@ -782,7 +736,11 @@ async function settleAgentTurn(ctx: {
 }): Promise<void> {
   let unanswered: AgentRuntimeUnansweredOutcome | undefined;
   try {
-    const outcome = await ctx.run();
+    // However the run ended, the agent's memory edits are recorded as its
+    // own before the reply is finalized and shown.
+    const outcome = await ctx
+      .run()
+      .finally(() => recordTurnMemoryEdits(ctx.conversationKey));
     if (outcome.kind === "cancelled" || outcome.kind === "failed") {
       unanswered = outcome;
     } else {
@@ -863,6 +821,12 @@ async function finalizeAgentTurnOutcome(ctx: {
     assistantMessage.pendingFinalText ||
     assistantMessage.text ||
     "No response.";
+  if (outcome.kind === "completed" && outcome.quoteCitations?.length) {
+    assistantMessage.quoteCitations = mergeQuoteCitations(
+      assistantMessage.quoteCitations,
+      outcome.quoteCitations,
+    );
+  }
   await deps.finalizeAssistantQuoteCitations(
     assistantMessage,
     pairedUserMessage,
@@ -1211,9 +1175,6 @@ function extractPaperContextCandidatesFromToolContent(
   return out;
 }
 
-export const extractPaperContextCandidatesFromToolContentForTests =
-  extractPaperContextCandidatesFromToolContent;
-
 type LatestRetryPairShape = {
   userIndex: number;
   userMessage: Message;
@@ -1399,6 +1360,11 @@ export type AgentEngineDeps = {
     activePaperContext?: PaperContextRef;
   };
   findLatestRetryPair: (history: Message[]) => LatestRetryPairShape | null;
+  /**
+   * Detaches the conversation's runtime session before a retry re-sends the
+   * turn it holds (runtimeSessionReset.ts); false when it could not be.
+   */
+  detachRuntimeSessionForResend: (conversationKey: number) => Promise<boolean>;
   reconstructRetryPayload: (userMessage: Message) => ReconstructedRetryPayload;
   isReasoningExpandedByDefault: () => boolean;
   createQueuedRefresh: (refresh: () => void) => () => void;
@@ -1784,16 +1750,16 @@ export async function sendAgentTurn(
     modelEntryId: effectiveRequestConfig.modelEntryId,
     modelProviderLabel: effectiveRequestConfig.modelProviderLabel,
     streaming: true,
-    waitingAnimationStartedAt:
-      effectiveRequestConfig.modelProviderLabel === "Claude Code" ||
-      effectiveRequestConfig.modelProviderLabel === "Codex"
-        ? Date.now()
-        : undefined,
-    pendingAgentTraceEvents:
-      effectiveRequestConfig.modelProviderLabel === "Claude Code" ||
-      effectiveRequestConfig.modelProviderLabel === "Codex"
-        ? buildPendingAgentTraceEvents(body)
-        : undefined,
+    waitingAnimationStartedAt: isRuntimeProviderLabel(
+      effectiveRequestConfig.modelProviderLabel,
+    )
+      ? Date.now()
+      : undefined,
+    pendingAgentTraceEvents: isRuntimeProviderLabel(
+      effectiveRequestConfig.modelProviderLabel,
+    )
+      ? buildPendingAgentTraceEvents(body)
+      : undefined,
     reasoningOpen: deps.isReasoningExpandedByDefault(),
     quoteCitations: selectedTextQuoteCitationsForMessage.length
       ? selectedTextQuoteCitationsForMessage
@@ -2061,6 +2027,7 @@ export async function sendAgentTurn(
   try {
     let compactEventHandled = false;
     await settleAgentTurn({
+      conversationKey,
       run: () => {
         if (ui.inputBox) ui.inputBox.disabled = false;
         opts.onProviderDispatch?.();
@@ -2134,6 +2101,21 @@ export async function sendAgentTurn(
       }
     }
   }
+}
+
+/**
+ * Whether a retry sends the turn's PDFs as local files to its runtime, as
+ * the first send does (sendsLocalPdfFiles). A Codex conversation runs on
+ * the Codex runtime only through the app server.
+ */
+function runtimeUsesLocalPdfTransport(
+  conversationSystem: string,
+  authMode: string | undefined,
+): boolean {
+  if (!isRuntimeConversationSystem(conversationSystem)) return false;
+  if (conversationSystem === "codex" && authMode !== "codex_app_server")
+    return false;
+  return sendsLocalPdfFiles(conversationSystem);
 }
 
 // ---------------------------------------------------------------------------
@@ -2251,6 +2233,22 @@ export async function retryAgentTurn(
     releaseRequest();
     return;
   }
+  // The runtime's session holds the turn this retry replaces.
+  if (
+    isRuntimeConversationSystem(deps.getConversationSystem()) &&
+    !(await deps.detachRuntimeSessionForResend(conversationKey))
+  ) {
+    if (ui.status) {
+      ui.status.textContent =
+        "Could not reset the conversation's session for the retry.";
+    }
+    releaseRequest();
+    return;
+  }
+  if (!requestIsActive()) {
+    releaseRequest();
+    return;
+  }
   const reconstructedRetryPayload = deps.reconstructRetryPayload(
     retryPair.userMessage,
   );
@@ -2267,10 +2265,10 @@ export async function retryAgentTurn(
     advanced,
   });
   const conversationSystem = deps.getConversationSystem();
-  const usesLocalPdfTransport =
-    conversationSystem === "claude_code" ||
-    (conversationSystem === "codex" &&
-      effectiveRequestConfig.authMode === "codex_app_server");
+  const usesLocalPdfTransport = runtimeUsesLocalPdfTransport(
+    conversationSystem,
+    effectiveRequestConfig.authMode,
+  );
 
   let retryLocalDocuments: readonly LocalDocumentResource[] | undefined;
   try {
@@ -2352,19 +2350,19 @@ export async function retryAgentTurn(
   assistantMessage.modelEntryId = effectiveRequestConfig.modelEntryId;
   assistantMessage.modelProviderLabel =
     effectiveRequestConfig.modelProviderLabel;
-  assistantMessage.waitingAnimationStartedAt =
-    assistantMessage.modelProviderLabel === "Claude Code" ||
-    assistantMessage.modelProviderLabel === "Codex"
-      ? Date.now()
-      : undefined;
+  assistantMessage.waitingAnimationStartedAt = isRuntimeProviderLabel(
+    assistantMessage.modelProviderLabel,
+  )
+    ? Date.now()
+    : undefined;
   assistantMessage.reasoningSummary = undefined;
   assistantMessage.reasoningDetails = undefined;
   assistantMessage.reasoningOpen = deps.isReasoningExpandedByDefault();
-  assistantMessage.pendingAgentTraceEvents =
-    assistantMessage.modelProviderLabel === "Claude Code" ||
-    assistantMessage.modelProviderLabel === "Codex"
-      ? buildPendingAgentTraceEvents(body)
-      : undefined;
+  assistantMessage.pendingAgentTraceEvents = isRuntimeProviderLabel(
+    assistantMessage.modelProviderLabel,
+  )
+    ? buildPendingAgentTraceEvents(body)
+    : undefined;
 
   const { refreshChatSafely, refreshAssistantMessageSafely, setStatusSafely } =
     deps.createPanelUpdateHelpers(body, item, conversationKey, ui);
@@ -2618,6 +2616,7 @@ export async function retryAgentTurn(
   const agentRuntime = deps.getAgentRuntime();
   try {
     await settleAgentTurn({
+      conversationKey,
       run: () => {
         if (ui.inputBox) ui.inputBox.disabled = false;
         onProviderDispatch?.();

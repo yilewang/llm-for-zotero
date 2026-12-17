@@ -25,6 +25,7 @@ import {
   listTaskPaperScope,
   type TaskPaperScopeListing,
 } from "../../../agent/context/taskPaperScopeListing";
+import { isRuntimeConversationSystem } from "../../../core/conversations/conversationSystems";
 import { libraryIndexService } from "../../../services/libraryIndexService";
 import { t } from "../../../utils/i18n";
 import { reconcileChatScroll } from "../chatScrollSnapshots";
@@ -178,14 +179,13 @@ function userChoiceFor(
   return undefined;
 }
 
-/** Whether the row can show at all: a conversation, not WebChat or a note. */
+/** Whether the row can show at all: a conversation, not WebChat. */
 function toggleApplies(input: TaskProgressViewInput): boolean {
-  const { conversationKind, isWebChat, isNoteSession } = input.visibility;
+  const { conversationKind, isWebChat } = input.visibility;
   return (
     Boolean(input.conversationKey) &&
     (conversationKind === "global" || conversationKind === "paper") &&
-    !isWebChat &&
-    !isNoteSession
+    !isWebChat
   );
 }
 
@@ -390,12 +390,10 @@ function resolvePanelInput(body: Element): TaskProgressViewInput | null {
     Number(panelRoot.dataset.basePaperItemId || 0),
   );
   const isWebChat = panelRoot.dataset.webchatMode === "true";
-  const isNoteSession = Boolean(panelRoot.dataset.noteKind);
   const system = panelRoot.dataset.conversationSystem || "";
   const recordsReads =
     panelRoot.dataset.runtimeMode === "agent" ||
-    system === "codex" ||
-    system === "claude_code";
+    isRuntimeConversationSystem(system);
   if (!(conversationKey > 0)) {
     return {
       conversationKey: null,
@@ -404,7 +402,6 @@ function resolvePanelInput(body: Element): TaskProgressViewInput | null {
       visibility: {
         conversationKind: "",
         isWebChat,
-        isNoteSession,
         collectionCount: 0,
         tagCount: 0,
         paperCount: 0,
@@ -413,7 +410,7 @@ function resolvePanelInput(body: Element): TaskProgressViewInput | null {
   }
   // A conversation shown again rebuilds its record from what it persisted,
   // then its panels sync once more (the row may now apply).
-  if (!isWebChat && !isNoteSession) {
+  if (!isWebChat) {
     ensureTaskProgressHydrated(conversationKey, libraryID || undefined, () =>
       syncTaskProgressPanelsForConversation(conversationKey),
     );
@@ -429,7 +426,6 @@ function resolvePanelInput(body: Element): TaskProgressViewInput | null {
   const visibility = {
     conversationKind,
     isWebChat,
-    isNoteSession,
     collectionCount: scope.collectionCount,
     tagCount: scope.tagCount,
     paperCount: scope.paperCount,
@@ -697,12 +693,6 @@ export function syncTaskProgressPanelsForConversation(
     if (mounted.conversationKey === conversationKey)
       syncTaskProgressPanel(body);
   }
-}
-
-export function getTaskProgressPanelView(
-  body: Element,
-): TaskProgressView | null {
-  return panels.get(body)?.view || null;
 }
 
 /**

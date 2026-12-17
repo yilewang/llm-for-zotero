@@ -1,5 +1,9 @@
 import { appLogger } from "../../core/logging";
 import {
+  normalizeFigureCropRegion,
+  type FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
+import {
   ensureAttachmentBlobFromPath,
   persistAttachmentBlob,
 } from "../../services/attachmentStorage";
@@ -12,13 +16,12 @@ import {
   PDF_PAGE_MODEL_RENDER_SCALE,
   capturePdfPageToBytes,
 } from "../../services/pdf/pdfJsPageRenderer";
-import type { ChatAttachment, PaperContextRef } from "../../shared/types";
+import type { PaperContextRef } from "../../shared/types";
 import {
   warmPageTextCache,
   warmPageTextCacheForAttachment,
 } from "../../services/pdf/livePdfSelectionLocator";
 import type {
-  PdfFigureBox,
   PdfFigureCandidateSource,
   PdfFigureRect,
 } from "../../services/pdf/pdfFigureGeometry";
@@ -34,10 +37,33 @@ import { findAttachment } from "../tools/shared";
 import { fileUrlToPath, joinLocalPath } from "../../utils/localPath";
 import {
   resolvePdfFigureExtractionRuntime,
-  resolveSystemPdfFigurePdftohtmlPath as resolvePdftohtmlPath,
   resolveSystemPdfFigurePdftoppmPath as resolvePdftoppmPath,
+  resolvePdfFigureRegionPdftoppmPath,
   type PdfFigureExtractionRuntime,
 } from "./pdfFigureRuntimeService";
+import { collapseWhitespace, positiveIntOrUndefined } from "../../core/values";
+import {
+  getCloneInto,
+  getPdfRenderWindow,
+  getPdfViewerApplication,
+  getReaderDocument,
+  type WindowConstructors,
+  unwrapWrappedJsObject,
+} from "../../services/pdf/pdfPageCapture";
+
+export type PdfFigureHeadlessCropResult = {
+  bytes: Uint8Array;
+  rect: PdfFigureRect;
+  dpi: number;
+  warnings: string[];
+};
+
+type PdfFigurePageSize = {
+  width: number;
+  height: number;
+};
+
+const HEADLESS_FIGURE_CROP_DPI = 216;
 
 export type PdfVisualMode = "general" | "figure" | "equation";
 
@@ -88,12 +114,6 @@ type PreparePdfPagesParams = ResolvePdfTargetInput & {
   neighborPages?: number;
 };
 
-type PreparePdfFigurePagesParams = ResolvePdfTargetInput & {
-  request: AgentRuntimeRequest;
-  pages: number[];
-  renderScale?: number;
-};
-
 type PreparePdfFileParams = ResolvePdfTargetInput & {
   request: AgentRuntimeRequest;
 };
@@ -123,339 +143,6 @@ export type SourcePdfFigureExtractionResult = {
   warnings: string[];
 };
 
-type RenderablePdfPage = {
-  getViewport: (params: { scale: number }) => {
-    width: number;
-    height: number;
-    viewBox?: number[];
-    scale?: number;
-    rotation?: number;
-    offsetX?: number;
-    offsetY?: number;
-    transform?: number[];
-    rawDims?: {
-      pageWidth: number;
-      pageHeight: number;
-      pageX: number;
-      pageY: number;
-    };
-    userUnit?: number;
-    dontFlip?: boolean;
-  };
-  getTextContent?: () => Promise<{
-    items?: Array<{
-      str?: unknown;
-      transform?: unknown;
-      width?: unknown;
-      height?: unknown;
-    }>;
-  }>;
-  render: (params: { canvasContext: unknown; viewport: unknown }) =>
-    | Promise<unknown>
-    | {
-        promise?: Promise<unknown>;
-      };
-};
-
-type CloneIntoFn = <T extends object>(
-  value: T,
-  targetScope: unknown,
-  options?: {
-    cloneFunctions?: boolean;
-    wrapReflectors?: boolean;
-  },
-) => T;
-
-type WindowConstructors = {
-  Object?: ObjectConstructor;
-  Array?: ArrayConstructor;
-};
-
-export type PdfFigurePageRender = {
-  pageIndex: number;
-  pageLabel: string;
-  width: number;
-  height: number;
-  pdfWidth?: number;
-  pdfHeight?: number;
-  textBoxes: PdfFigureBox[];
-  imageBoxes: PdfFigureBox[];
-  inkBoxes: PdfFigureBox[];
-  cropToPngBytes: (rect: PdfFigureRect) => Promise<Uint8Array>;
-};
-
-export type PdfFigureHeadlessCropResult = {
-  bytes: Uint8Array;
-  rect: PdfFigureRect;
-  dpi: number;
-  warnings: string[];
-};
-
-type PdfFigurePageSize = {
-  width: number;
-  height: number;
-};
-
-type CropPdfFigureRegionParams = ResolvePdfTargetInput & {
-  request: AgentRuntimeRequest;
-  pageIndex: number;
-  rect: PdfFigureRect;
-  dpi?: number;
-  sourcePageSize?: PdfFigurePageSize;
-};
-
-const HEADLESS_FIGURE_CROP_DPI = 216;
-
-function sanitizeText(value: unknown): string {
-  return `${value ?? ""}`.replace(/\s+/g, " ").trim();
-}
-
-function decodeXmlText(value: string): string {
-  return value
-    .replace(/<[^>]+>/g, "")
-    .replace(/&#(\d+);/g, (_match, code) =>
-      String.fromCodePoint(Number(code) || 0),
-    )
-    .replace(/&#x([0-9a-f]+);/gi, (_match, code) =>
-      String.fromCodePoint(Number.parseInt(code, 16) || 0),
-    )
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function parseXmlAttributes(value: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const pattern = /([A-Za-z_:][\w:.-]*)="([^"]*)"/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(value)) !== null) {
-    attrs[match[1]] = match[2];
-  }
-  return attrs;
-}
-
-function rectFromPdfXmlAttributes(
-  attrs: Record<string, string>,
-): PdfFigureRect | null {
-  const left = Number(attrs.left);
-  const top = Number(attrs.top);
-  const width = Number(attrs.width);
-  const height = Number(attrs.height);
-  if (
-    !Number.isFinite(left) ||
-    !Number.isFinite(top) ||
-    !Number.isFinite(width) ||
-    !Number.isFinite(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return null;
-  }
-  return { left, top, width, height };
-}
-
-function unwrapWrappedJsObject<T>(value: T): T {
-  if (!value || (typeof value !== "object" && typeof value !== "function")) {
-    return value;
-  }
-  try {
-    return (value as T & { wrappedJSObject?: T }).wrappedJSObject || value;
-  } catch (_error) {
-    return value;
-  }
-}
-
-function getCloneInto(): CloneIntoFn | undefined {
-  const globalWithClone = globalThis as unknown as {
-    cloneInto?: CloneIntoFn;
-    Components?: { utils?: { cloneInto?: CloneIntoFn } };
-  };
-  return (
-    globalWithClone.cloneInto || globalWithClone.Components?.utils?.cloneInto
-  );
-}
-
-function getPdfRenderWindow(canvasDoc: Document, reader: any): Window | null {
-  try {
-    const canvasWindow = unwrapWrappedJsObject(
-      canvasDoc.defaultView || null,
-    ) as Window | null;
-    const iframeWindow = unwrapWrappedJsObject(
-      reader?._iframeWindow || null,
-    ) as Window | null;
-    return canvasWindow || iframeWindow || null;
-  } catch {
-    return null;
-  }
-}
-
-function getWindowConstructors(windowObject: Window | null | undefined) {
-  const unwrapped = unwrapWrappedJsObject(windowObject || null) as
-    | (Window & WindowConstructors)
-    | null;
-  return {
-    Object: unwrapped?.Object,
-    Array: unwrapped?.Array,
-  };
-}
-
-function scopeViewportForRender(
-  viewport: ReturnType<RenderablePdfPage["getViewport"]>,
-  canvasDoc: Document,
-  reader: any,
-): ReturnType<RenderablePdfPage["getViewport"]> {
-  try {
-    const renderWindow = getPdfRenderWindow(canvasDoc, reader);
-    const cloneIntoFn = getCloneInto();
-    const payload = {
-      viewBox: Array.isArray(viewport.viewBox)
-        ? [...viewport.viewBox]
-        : viewport.viewBox,
-      scale: viewport.scale,
-      rotation: viewport.rotation,
-      offsetX: viewport.offsetX,
-      offsetY: viewport.offsetY,
-      transform: Array.isArray(viewport.transform)
-        ? [...viewport.transform]
-        : viewport.transform,
-      width: viewport.width,
-      height: viewport.height,
-      rawDims: viewport.rawDims
-        ? {
-            pageWidth: viewport.rawDims.pageWidth,
-            pageHeight: viewport.rawDims.pageHeight,
-            pageX: viewport.rawDims.pageX,
-            pageY: viewport.rawDims.pageY,
-          }
-        : viewport.rawDims,
-      userUnit: viewport.userUnit,
-      dontFlip: viewport.dontFlip,
-    };
-
-    if (renderWindow && typeof cloneIntoFn === "function") {
-      try {
-        return cloneIntoFn(payload, renderWindow, {
-          cloneFunctions: false,
-          wrapReflectors: true,
-        }) as ReturnType<RenderablePdfPage["getViewport"]>;
-      } catch {
-        // Fall back to manual scoping below.
-      }
-    }
-
-    const renderConstructors = getWindowConstructors(renderWindow);
-    const canvasConstructors = getWindowConstructors(canvasDoc.defaultView);
-    const ScopedObject = renderConstructors.Object || canvasConstructors.Object;
-    const ScopedArray = renderConstructors.Array || canvasConstructors.Array;
-    if (
-      typeof ScopedObject !== "function" ||
-      typeof ScopedArray !== "function"
-    ) {
-      return viewport;
-    }
-    const scopedViewport = new ScopedObject() as ReturnType<
-      RenderablePdfPage["getViewport"]
-    >;
-    scopedViewport.width = payload.width;
-    scopedViewport.height = payload.height;
-    scopedViewport.viewBox = Array.isArray(payload.viewBox)
-      ? ScopedArray.from(payload.viewBox)
-      : payload.viewBox;
-    scopedViewport.scale = payload.scale;
-    scopedViewport.rotation = payload.rotation;
-    scopedViewport.offsetX = payload.offsetX;
-    scopedViewport.offsetY = payload.offsetY;
-    scopedViewport.transform = Array.isArray(payload.transform)
-      ? ScopedArray.from(payload.transform)
-      : payload.transform;
-    scopedViewport.rawDims = payload.rawDims
-      ? {
-          pageWidth: payload.rawDims.pageWidth,
-          pageHeight: payload.rawDims.pageHeight,
-          pageX: payload.rawDims.pageX,
-          pageY: payload.rawDims.pageY,
-        }
-      : payload.rawDims;
-    scopedViewport.userUnit = payload.userUnit;
-    scopedViewport.dontFlip = payload.dontFlip;
-    return scopedViewport;
-  } catch {
-    return viewport;
-  }
-}
-
-function buildPdfRenderParamsForCanvas(params: {
-  canvasContext: CanvasRenderingContext2D;
-  viewport: ReturnType<RenderablePdfPage["getViewport"]>;
-  canvasDoc: Document;
-  reader: any;
-}) {
-  const rawContext = unwrapWrappedJsObject(params.canvasContext);
-  const rawViewport = unwrapWrappedJsObject(params.viewport);
-  const renderViewport = scopeViewportForRender(
-    rawViewport,
-    params.canvasDoc,
-    params.reader,
-  );
-  const renderParams = {
-    canvasContext: rawContext,
-    viewport: renderViewport,
-  };
-  const renderWindow = getPdfRenderWindow(params.canvasDoc, params.reader);
-  const cloneIntoFn = getCloneInto();
-  if (renderWindow && typeof cloneIntoFn === "function") {
-    try {
-      return cloneIntoFn(renderParams, renderWindow, {
-        cloneFunctions: false,
-        wrapReflectors: true,
-      });
-    } catch {
-      // Fall through to unwrapped render params.
-    }
-  }
-  return renderParams;
-}
-
-export function resolveRenderablePdfPage(
-  value: unknown,
-): RenderablePdfPage | null {
-  const queue: unknown[] = [value];
-  const seen = new Set<unknown>();
-  while (queue.length) {
-    const current = queue.shift();
-    if (!current || seen.has(current)) continue;
-    seen.add(current);
-    const candidate = unwrapWrappedJsObject(current as Record<string, unknown>);
-    if (
-      typeof (candidate as Partial<RenderablePdfPage>).getViewport ===
-        "function" &&
-      typeof (candidate as Partial<RenderablePdfPage>).render === "function"
-    ) {
-      return candidate as RenderablePdfPage;
-    }
-    if (typeof candidate === "object") {
-      const record = candidate as Record<string, unknown>;
-      queue.push(
-        record.pdfPage,
-        record._pdfPage,
-        record.page,
-        record.pageProxy,
-      );
-    }
-  }
-  return null;
-}
-
-function normalizePositiveInt(value: unknown): number | undefined {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-  return Math.floor(parsed);
-}
-
 /**
  * Every page of a range from 1, in order. No cap: a read too large for the
  * context returns its page map, as a page list given as an array does.
@@ -481,7 +168,7 @@ const BARE_PAGE_TOKEN = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/;
  * other text, or for a page 0.
  */
 function parseBarePageList(text: string): ParsedPageSelection | null {
-  const tokens = sanitizeText(text)
+  const tokens = collapseWhitespace(text)
     .split(",")
     .map((token) => token.trim());
   if (!tokens.length || tokens.some((token) => !BARE_PAGE_TOKEN.test(token)))
@@ -502,7 +189,7 @@ function parseBarePageList(text: string): ParsedPageSelection | null {
 }
 
 function extractNumericPageRanges(text: string): number[] {
-  const normalized = sanitizeText(text).toLowerCase();
+  const normalized = collapseWhitespace(text).toLowerCase();
   if (!normalized) return [];
   const out: number[] = [];
   const seen = new Set<number>();
@@ -565,7 +252,7 @@ export function parsePageSelectionValue(
 ): ParsedPageSelection | null {
   if (Array.isArray(value)) {
     const pageIndexes = value
-      .map((entry) => normalizePositiveInt(entry))
+      .map((entry) => positiveIntOrUndefined(entry))
       .filter((entry): entry is number => Number.isFinite(entry))
       .map((entry) => Math.max(0, entry - 1));
     if (!pageIndexes.length) return null;
@@ -617,7 +304,7 @@ export function formatPageSelectionValue(pageIndexes: number[]): string {
 }
 
 function extractSearchTokens(text: string): string[] {
-  return sanitizeText(text)
+  return collapseWhitespace(text)
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
@@ -626,7 +313,7 @@ function extractSearchTokens(text: string): string[] {
 }
 
 function getPageLabel(pageIndex: number, pageLabel?: string): string {
-  const trimmed = sanitizeText(pageLabel);
+  const trimmed = collapseWhitespace(pageLabel);
   return trimmed || `${pageIndex + 1}`;
 }
 
@@ -643,12 +330,12 @@ function getPdfPath(item: Zotero.Item | null | undefined): string {
   const directPath =
     typeof (item as { getFilePath?: () => string | undefined }).getFilePath ===
     "function"
-      ? sanitizeText(
+      ? collapseWhitespace(
           (item as { getFilePath?: () => string | undefined }).getFilePath?.(),
         )
       : "";
   if (directPath) return directPath;
-  const fallbackPath = sanitizeText(
+  const fallbackPath = collapseWhitespace(
     (item as unknown as { attachmentPath?: string }).attachmentPath,
   );
   return fallbackPath;
@@ -673,33 +360,6 @@ function getReaderItemId(reader: any): number {
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
 }
 
-function getPdfViewerApplication(reader: any): any | null {
-  const candidates = [
-    reader?._internalReader?._lastView,
-    reader?._internalReader?._primaryView,
-    reader?._internalReader?._secondaryView,
-    reader,
-  ];
-  for (const candidate of candidates) {
-    const direct =
-      candidate?._iframeWindow?.PDFViewerApplication ||
-      candidate?._iframe?.contentWindow?.PDFViewerApplication ||
-      candidate?._window?.PDFViewerApplication;
-    if (direct?.pdfDocument) return direct;
-    try {
-      const wrapped =
-        candidate?._iframeWindow?.wrappedJSObject?.PDFViewerApplication ||
-        candidate?._iframe?.contentWindow?.wrappedJSObject
-          ?.PDFViewerApplication ||
-        candidate?._window?.wrappedJSObject?.PDFViewerApplication;
-      if (wrapped?.pdfDocument) return wrapped;
-    } catch (_error) {
-      void _error;
-    }
-  }
-  return null;
-}
-
 async function waitForReaderForItem(targetItemId: number): Promise<any | null> {
   const normalizedTargetItemId = Math.floor(targetItemId);
   const startedAt = Date.now();
@@ -720,7 +380,7 @@ async function navigateReaderToPage(
 ): Promise<boolean> {
   if (typeof reader?.navigate !== "function") return false;
   const normalizedPageIndex = Math.max(0, Math.floor(pageIndex));
-  const normalizedPageLabel = sanitizeText(pageLabel);
+  const normalizedPageLabel = collapseWhitespace(pageLabel);
   try {
     await reader.navigate(
       normalizedPageLabel
@@ -761,7 +421,7 @@ function toReaderApiLocation(
       annotationID: location.annotationKey,
     } as unknown as _ZoteroTypes.Reader.Location;
   }
-  const pageLabel = sanitizeText(location.pageLabel);
+  const pageLabel = collapseWhitespace(location.pageLabel);
   if (location.pageIndex !== undefined) {
     return {
       pageIndex: Math.max(0, Math.floor(location.pageIndex)),
@@ -873,13 +533,13 @@ export async function waitForReaderPageLabel(
   expected: string,
   timeoutMs = 3000,
 ): Promise<{ verified: boolean; shown: string }> {
-  const wanted = sanitizeText(expected);
+  const wanted = collapseWhitespace(expected);
   const startedAt = Date.now();
   let shown = "";
   do {
     const viewer = getPdfViewerApplication(reader)?.pdfViewer;
     if (viewer && Number(viewer.pagesCount) > 0) {
-      shown = sanitizeText(
+      shown = collapseWhitespace(
         viewer.currentPageLabel ?? String(viewer.currentPageNumber),
       );
       if (shown === wanted) return { verified: true, shown };
@@ -931,263 +591,6 @@ async function waitForPdfDocument(
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   return null;
-}
-
-function getReaderDocument(reader: any): Document | null {
-  return (
-    reader?._iframeWindow?.document ||
-    reader?._iframe?.contentDocument ||
-    reader?._internalReader?._lastView?._iframeWindow?.document ||
-    null
-  );
-}
-
-async function canvasToBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  if (typeof canvas.toBlob === "function") {
-    const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((value) => resolve(value), "image/png");
-    });
-    if (blob) {
-      return new Uint8Array(await blob.arrayBuffer());
-    }
-  }
-  const dataUrl = canvas.toDataURL("image/png");
-  const base64 = dataUrl.split(",")[1] || "";
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-function extractTextBoxesFromPdfTextContent(params: {
-  textContent: Awaited<
-    ReturnType<NonNullable<RenderablePdfPage["getTextContent"]>>
-  >;
-  scale: number;
-  scaleX?: number;
-  scaleY?: number;
-  pageHeight: number;
-}): PdfFigureBox[] {
-  const boxes: PdfFigureBox[] = [];
-  const scaleX = Number.isFinite(params.scaleX) ? params.scaleX! : params.scale;
-  const scaleY = Number.isFinite(params.scaleY) ? params.scaleY! : params.scale;
-  for (const item of params.textContent.items || []) {
-    const transform = Array.isArray(item.transform) ? item.transform : [];
-    const text = sanitizeText(item.str);
-    if (!text || transform.length < 6) continue;
-    const rawX = Number(transform[4]);
-    const rawY = Number(transform[5]);
-    const rawWidth = Number(item.width);
-    const rawHeight = Number(item.height);
-    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue;
-    const width = Math.max(
-      1,
-      Number.isFinite(rawWidth) ? rawWidth * scaleX : text.length * 4,
-    );
-    const height = Math.max(
-      1,
-      Number.isFinite(rawHeight) ? rawHeight * scaleY : 10,
-    );
-    boxes.push({
-      left: rawX * scaleX,
-      top: params.pageHeight - rawY * scaleY - height,
-      width,
-      height,
-      role: "text",
-      text,
-    });
-  }
-  return boxes;
-}
-
-function detectInkBoxesFromCanvas(canvas: HTMLCanvasElement): PdfFigureBox[] {
-  const context = canvas.getContext("2d");
-  if (!context || !canvas.width || !canvas.height) return [];
-  let imageData: ImageData;
-  try {
-    imageData = context.getImageData(0, 0, canvas.width, canvas.height);
-  } catch {
-    return [];
-  }
-  const step = Math.max(
-    1,
-    Math.ceil(Math.max(canvas.width, canvas.height) / 900),
-  );
-  const minRun = Math.max(3, Math.ceil(18 / step));
-  const rowHasInk: boolean[] = [];
-  const colHasInk: boolean[] = [];
-  for (let y = 0; y < canvas.height; y += step) {
-    let rowInk = false;
-    for (let x = 0; x < canvas.width; x += step) {
-      const offset = (y * canvas.width + x) * 4;
-      const r = imageData.data[offset] || 255;
-      const g = imageData.data[offset + 1] || 255;
-      const b = imageData.data[offset + 2] || 255;
-      const a = imageData.data[offset + 3] || 255;
-      const darkness = 255 - Math.max(r, g, b);
-      const colorfulness = Math.max(r, g, b) - Math.min(r, g, b);
-      if (a > 12 && (darkness > 28 || colorfulness > 24)) {
-        rowInk = true;
-        colHasInk[Math.floor(x / step)] = true;
-      }
-    }
-    rowHasInk[Math.floor(y / step)] = rowInk;
-  }
-
-  const ranges = (values: boolean[], max: number): Array<[number, number]> => {
-    const out: Array<[number, number]> = [];
-    let start = -1;
-    for (let index = 0; index <= values.length; index += 1) {
-      if (values[index]) {
-        if (start < 0) start = index;
-        continue;
-      }
-      if (start >= 0 && index - start >= minRun) {
-        out.push([start * step, Math.min(max, index * step)]);
-      }
-      start = -1;
-    }
-    return out;
-  };
-  const yRanges = ranges(rowHasInk, canvas.height);
-  const xRanges = ranges(colHasInk, canvas.width);
-  if (!xRanges.length || !yRanges.length) return [];
-  const left = Math.min(...xRanges.map((range) => range[0]));
-  const right = Math.max(...xRanges.map((range) => range[1]));
-  const top = Math.min(...yRanges.map((range) => range[0]));
-  const bottom = Math.max(...yRanges.map((range) => range[1]));
-  if (right - left < 18 || bottom - top < 18) return [];
-  return [
-    {
-      left,
-      top,
-      width: right - left,
-      height: bottom - top,
-      role: "ink",
-    },
-  ];
-}
-
-function cropCanvasToBytes(
-  sourceCanvas: HTMLCanvasElement,
-  rect: PdfFigureRect,
-): Promise<Uint8Array> {
-  const doc = sourceCanvas.ownerDocument || Zotero.getMainWindow?.()?.document;
-  if (!doc) throw new Error("No document is available for figure cropping");
-  const left = Math.max(0, Math.floor(rect.left));
-  const top = Math.max(0, Math.floor(rect.top));
-  const right = Math.min(sourceCanvas.width, Math.ceil(rect.left + rect.width));
-  const bottom = Math.min(
-    sourceCanvas.height,
-    Math.ceil(rect.top + rect.height),
-  );
-  const width = Math.max(1, right - left);
-  const height = Math.max(1, bottom - top);
-  const canvas = doc.createElement("canvas") as HTMLCanvasElement;
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d");
-  if (!context)
-    throw new Error("Could not create a canvas for figure cropping");
-  context.drawImage(
-    sourceCanvas,
-    left,
-    top,
-    width,
-    height,
-    0,
-    0,
-    width,
-    height,
-  );
-  return canvasToBytes(canvas);
-}
-
-function normalizeCropRectForPdf(rect: PdfFigureRect): PdfFigureRect | null {
-  const left = Number(rect.left);
-  const top = Number(rect.top);
-  const width = Number(rect.width);
-  const height = Number(rect.height);
-  if (
-    !Number.isFinite(left) ||
-    !Number.isFinite(top) ||
-    !Number.isFinite(width) ||
-    !Number.isFinite(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return null;
-  }
-  return {
-    left: Math.max(0, left),
-    top: Math.max(0, top),
-    width,
-    height,
-  };
-}
-
-export function buildPdftoppmCropArguments(params: {
-  pdfPath: string;
-  outputPrefix: string;
-  pageIndex: number;
-  rect: PdfFigureRect;
-  dpi?: number;
-  sourcePageSize?: PdfFigurePageSize;
-  renderedPageSize?: PdfFigurePageSize;
-}): { dpi: number; args: string[]; rect: PdfFigureRect } {
-  const rect = normalizeCropRectForPdf(params.rect);
-  if (!rect) throw new Error("Invalid PDF figure crop rectangle");
-  const dpi = Number.isFinite(params.dpi)
-    ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
-    : HEADLESS_FIGURE_CROP_DPI;
-  const sourceWidth = Number(params.sourcePageSize?.width);
-  const sourceHeight = Number(params.sourcePageSize?.height);
-  const renderedWidth = Number(params.renderedPageSize?.width);
-  const renderedHeight = Number(params.renderedPageSize?.height);
-  const scaleX =
-    Number.isFinite(sourceWidth) &&
-    sourceWidth > 0 &&
-    Number.isFinite(renderedWidth) &&
-    renderedWidth > 0
-      ? renderedWidth / sourceWidth
-      : dpi / 72;
-  const scaleY =
-    Number.isFinite(sourceHeight) &&
-    sourceHeight > 0 &&
-    Number.isFinite(renderedHeight) &&
-    renderedHeight > 0
-      ? renderedHeight / sourceHeight
-      : dpi / 72;
-  const x = Math.max(0, Math.floor(rect.left * scaleX));
-  const y = Math.max(0, Math.floor(rect.top * scaleY));
-  const width = Math.max(1, Math.ceil(rect.width * scaleX));
-  const height = Math.max(1, Math.ceil(rect.height * scaleY));
-  const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
-  return {
-    dpi,
-    rect,
-    args: [
-      "-png",
-      "-r",
-      `${dpi}`,
-      "-f",
-      `${pageNumber}`,
-      "-l",
-      `${pageNumber}`,
-      "-x",
-      `${x}`,
-      "-y",
-      `${y}`,
-      "-W",
-      `${width}`,
-      "-H",
-      `${height}`,
-      params.pdfPath,
-      params.outputPrefix,
-    ],
-  };
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -1250,7 +653,7 @@ async function drainSubprocessPipe(pipe: any): Promise<string> {
 
 function getTempRoot(): string {
   const pathUtils = (globalThis as any).PathUtils;
-  const fromPathUtils = sanitizeText(pathUtils?.tempDir);
+  const fromPathUtils = collapseWhitespace(pathUtils?.tempDir);
   if (fromPathUtils) return fromPathUtils;
   const components = (globalThis as any).Components;
   try {
@@ -1258,7 +661,7 @@ function getTempRoot(): string {
       "TmpD",
       components?.interfaces?.nsIFile,
     )?.path;
-    const normalized = sanitizeText(tempDir);
+    const normalized = collapseWhitespace(tempDir);
     if (normalized) return normalized;
   } catch {
     // Fall through to POSIX temp.
@@ -1280,49 +683,6 @@ async function makeTempDirectory(prefix: string): Promise<string> {
   return dir;
 }
 
-async function readHeadlessCropOutput(
-  tempDir: string,
-  outputPrefix: string,
-): Promise<Uint8Array> {
-  const io = (globalThis as any).IOUtils;
-  if (!io?.getChildren || !io?.read) {
-    throw new Error("IOUtils file reading is not available");
-  }
-  const children = await io.getChildren(tempDir);
-  const pngPath = (children as string[])
-    .filter(
-      (path) =>
-        sanitizeText(path).startsWith(outputPrefix) && /\.png$/i.test(path),
-    )
-    .sort()[0];
-  if (!pngPath) {
-    throw new Error("pdftoppm did not produce a PNG crop");
-  }
-  const data = await io.read(pngPath);
-  return data instanceof Uint8Array ? data : new Uint8Array(data);
-}
-
-function readPngDimensions(bytes: Uint8Array): PdfFigurePageSize | null {
-  if (bytes.length < 24) return null;
-  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-  for (let index = 0; index < signature.length; index += 1) {
-    if (bytes[index] !== signature[index]) return null;
-  }
-  const width =
-    bytes[16] * 0x1000000 + bytes[17] * 0x10000 + bytes[18] * 0x100 + bytes[19];
-  const height =
-    bytes[20] * 0x1000000 + bytes[21] * 0x10000 + bytes[22] * 0x100 + bytes[23];
-  if (
-    !Number.isFinite(width) ||
-    !Number.isFinite(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return null;
-  }
-  return { width, height };
-}
-
 async function readUtf8File(path: string): Promise<string> {
   const io = (globalThis as any).IOUtils;
   if (!io?.read) {
@@ -1342,13 +702,15 @@ async function writeUtf8File(path: string, text: string): Promise<void> {
 }
 
 export function resolveAddonRootUri(): string {
-  const direct = sanitizeText((globalThis as any).rootURI);
+  const direct = collapseWhitespace((globalThis as any).rootURI);
   if (direct) return direct;
-  const sandboxObject = sanitizeText((globalThis as any)._globalThis?.rootURI);
+  const sandboxObject = collapseWhitespace(
+    (globalThis as any)._globalThis?.rootURI,
+  );
   if (sandboxObject) return sandboxObject;
   try {
     if (typeof _globalThis !== "undefined") {
-      const sandboxGlobal = sanitizeText(_globalThis?.rootURI);
+      const sandboxGlobal = collapseWhitespace(_globalThis?.rootURI);
       if (sandboxGlobal) return sandboxGlobal;
     }
   } catch {
@@ -1356,7 +718,7 @@ export function resolveAddonRootUri(): string {
   }
   try {
     if (typeof rootURI !== "undefined") {
-      const rootGlobal = sanitizeText(rootURI);
+      const rootGlobal = collapseWhitespace(rootURI);
       if (rootGlobal) return rootGlobal;
     }
   } catch {
@@ -1440,21 +802,21 @@ function normalizeRawExpectedFigures(value: unknown): ExpectedPdfFigure[] {
   for (const raw of rawFigures) {
     if (!raw || typeof raw !== "object") continue;
     const figure = raw as Record<string, unknown>;
-    const label = sanitizeText(figure.label);
+    const label = collapseWhitespace(figure.label);
     if (!label) continue;
     const pageNumber = Math.floor(Number(figure.pageNumber));
     const captionPageNumber = Math.floor(Number(figure.captionPageNumber));
     const confidence = Number(figure.confidence);
     figures.push({
       label,
-      baseLabel: sanitizeText(figure.baseLabel) || label,
+      baseLabel: collapseWhitespace(figure.baseLabel) || label,
       pageNumber: Number.isFinite(pageNumber) ? pageNumber : undefined,
       captionPageNumber: Number.isFinite(captionPageNumber)
         ? captionPageNumber
         : undefined,
-      status: sanitizeText(figure.status) || undefined,
-      cropPath: sanitizeText(figure.cropPath) || undefined,
-      source: sanitizeText(figure.source) || undefined,
+      status: collapseWhitespace(figure.status) || undefined,
+      cropPath: collapseWhitespace(figure.cropPath) || undefined,
+      source: collapseWhitespace(figure.source) || undefined,
       confidence: Number.isFinite(confidence) ? confidence : undefined,
     });
   }
@@ -1473,31 +835,37 @@ function normalizeRawFigureExtractionResult(
   for (const raw of rawFigures) {
     if (!raw || typeof raw !== "object") continue;
     const figure = raw as Record<string, unknown>;
-    const id = sanitizeText(figure.id);
-    const label = sanitizeText(figure.label);
-    const cropPath = sanitizeText(figure.cropPath);
+    const id = collapseWhitespace(figure.id);
+    const label = collapseWhitespace(figure.label);
+    const cropPath = collapseWhitespace(figure.cropPath);
     const pageNumber = Math.floor(Number(figure.pageNumber));
     const confidence = Number(figure.confidence);
     if (!id || !label || !cropPath || !Number.isFinite(pageNumber)) continue;
     const source = isPdfFigureCandidateSource(figure.source)
       ? figure.source
       : "rendered-ink";
+    const crop = normalizeFigureCropRegion({
+      rect: figure.cropRect,
+      pageSize: figure.pageSize,
+      dpi: figure.renderDpi,
+    });
     figures.push({
       id,
       label,
-      baseLabel: sanitizeText(figure.baseLabel) || label,
+      baseLabel: collapseWhitespace(figure.baseLabel) || label,
       pageNumber,
       captionPageNumber:
         Math.floor(Number(figure.captionPageNumber)) || undefined,
       cropPath,
-      captionText: sanitizeText(figure.captionText) || undefined,
-      panelHint: sanitizeText(figure.panelHint) || undefined,
+      captionText: collapseWhitespace(figure.captionText) || undefined,
+      panelHint: collapseWhitespace(figure.panelHint) || undefined,
       rect: rectFromRawFigure(figure.rect),
+      ...(crop ? { crop } : {}),
       confidence: Number.isFinite(confidence) ? confidence : 0,
       source,
       warnings: Array.isArray(figure.warnings)
         ? figure.warnings
-            .map((warning) => sanitizeText(warning))
+            .map((warning) => collapseWhitespace(warning))
             .filter(Boolean)
         : [],
       mineruImagePaths: [],
@@ -1508,7 +876,9 @@ function normalizeRawFigureExtractionResult(
     expectedFigures: normalizeRawExpectedFigures(record.expectedFigures),
     missingFigures: normalizeRawExpectedFigures(record.missingFigures),
     warnings: Array.isArray(record.warnings)
-      ? record.warnings.map((warning) => sanitizeText(warning)).filter(Boolean)
+      ? record.warnings
+          .map((warning) => collapseWhitespace(warning))
+          .filter(Boolean)
       : [],
   };
 }
@@ -1539,307 +909,6 @@ async function removeTempDirectory(path: string): Promise<void> {
   } catch {
     // Temporary cleanup failure should not invalidate the crop.
   }
-}
-
-async function cropPdfRegionWithPdftoppm(params: {
-  pdfPath: string;
-  pageIndex: number;
-  rect: PdfFigureRect;
-  dpi?: number;
-  sourcePageSize?: PdfFigurePageSize;
-}): Promise<PdfFigureHeadlessCropResult | null> {
-  const command = await resolvePdftoppmPath();
-  if (!command) return null;
-  const Subprocess = await loadSubprocessModule();
-  if (!Subprocess?.call) return null;
-  const tempDir = await makeTempDirectory("llm-for-zotero-figure-crop");
-  try {
-    const dpi = Number.isFinite(params.dpi)
-      ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
-      : HEADLESS_FIGURE_CROP_DPI;
-    let renderedPageSize: PdfFigurePageSize | undefined;
-    if (params.sourcePageSize) {
-      const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
-      const pagePrefix = joinLocalPath(tempDir, "page-size");
-      const pageProc = await Subprocess.call({
-        command,
-        arguments: [
-          "-png",
-          "-r",
-          `${dpi}`,
-          "-f",
-          `${pageNumber}`,
-          "-l",
-          `${pageNumber}`,
-          params.pdfPath,
-          pagePrefix,
-        ],
-        stdout: "pipe",
-        stderr: "pipe",
-        environment: {
-          XDG_CACHE_HOME: tempDir,
-        },
-        environmentAppend: true,
-      });
-      const [pageStdout, pageStderr] = await Promise.all([
-        drainSubprocessPipe(pageProc.stdout),
-        drainSubprocessPipe(pageProc.stderr),
-      ]);
-      const { exitCode: pageExitCode } = await pageProc.wait();
-      if (pageExitCode !== 0) {
-        const message =
-          sanitizeText(pageStderr || pageStdout) || `exit code ${pageExitCode}`;
-        throw new Error(`pdftoppm page-size render failed: ${message}`);
-      }
-      renderedPageSize =
-        readPngDimensions(await readHeadlessCropOutput(tempDir, pagePrefix)) ||
-        undefined;
-    }
-    const outputPrefix = joinLocalPath(tempDir, "figure");
-    const built = buildPdftoppmCropArguments({
-      pdfPath: params.pdfPath,
-      outputPrefix,
-      pageIndex: params.pageIndex,
-      rect: params.rect,
-      dpi,
-      sourcePageSize: params.sourcePageSize,
-      renderedPageSize,
-    });
-    const proc = await Subprocess.call({
-      command,
-      arguments: built.args,
-      stdout: "pipe",
-      stderr: "pipe",
-      environment: {
-        XDG_CACHE_HOME: tempDir,
-      },
-      environmentAppend: true,
-    });
-    const [stdout, stderr] = await Promise.all([
-      drainSubprocessPipe(proc.stdout),
-      drainSubprocessPipe(proc.stderr),
-    ]);
-    const { exitCode } = await proc.wait();
-    if (exitCode !== 0) {
-      const message = sanitizeText(stderr || stdout) || `exit code ${exitCode}`;
-      throw new Error(`pdftoppm crop failed: ${message}`);
-    }
-    const bytes = await readHeadlessCropOutput(tempDir, outputPrefix);
-    return {
-      bytes,
-      rect: built.rect,
-      dpi: built.dpi,
-      warnings: [],
-    };
-  } finally {
-    await removeTempDirectory(tempDir);
-  }
-}
-
-function parsePdfToHtmlXmlPages(
-  xmlText: string,
-  requestedPages: Set<number>,
-  cropper: (
-    pageIndex: number,
-    rect: PdfFigureRect,
-    sourcePageSize: PdfFigurePageSize,
-  ) => Promise<Uint8Array>,
-): PdfFigurePageRender[] {
-  const pages: PdfFigurePageRender[] = [];
-  const pagePattern = /<page\b([^>]*)>([\s\S]*?)<\/page>/g;
-  let pageMatch: RegExpExecArray | null;
-  while ((pageMatch = pagePattern.exec(xmlText)) !== null) {
-    const attrs = parseXmlAttributes(pageMatch[1]);
-    const pageNumber = Number(attrs.number);
-    const pageIndex = pageNumber - 1;
-    if (!Number.isFinite(pageNumber) || !requestedPages.has(pageIndex)) {
-      continue;
-    }
-    const width = Number(attrs.width);
-    const height = Number(attrs.height);
-    if (!Number.isFinite(width) || !Number.isFinite(height)) continue;
-    const body = pageMatch[2];
-    const textBoxes: PdfFigureBox[] = [];
-    const textPattern = /<text\b([^>]*)>([\s\S]*?)<\/text>/g;
-    let textMatch: RegExpExecArray | null;
-    while ((textMatch = textPattern.exec(body)) !== null) {
-      const rect = rectFromPdfXmlAttributes(parseXmlAttributes(textMatch[1]));
-      const text = decodeXmlText(textMatch[2]);
-      if (!rect || !text) continue;
-      textBoxes.push({
-        ...rect,
-        role: "text",
-        text,
-      });
-    }
-    const imageBoxes: PdfFigureBox[] = [];
-    const imagePattern = /<image\b([^>]*?)(?:\/>|>[\s\S]*?<\/image>)/g;
-    let imageMatch: RegExpExecArray | null;
-    while ((imageMatch = imagePattern.exec(body)) !== null) {
-      const rect = rectFromPdfXmlAttributes(parseXmlAttributes(imageMatch[1]));
-      if (!rect) continue;
-      imageBoxes.push({
-        ...rect,
-        role: "image",
-      });
-    }
-    pages.push({
-      pageIndex,
-      pageLabel: `${pageNumber}`,
-      width,
-      height,
-      pdfWidth: width,
-      pdfHeight: height,
-      textBoxes,
-      imageBoxes,
-      inkBoxes: [],
-      cropToPngBytes: (rect) => cropper(pageIndex, rect, { width, height }),
-    });
-  }
-  return pages;
-}
-
-async function extractPdfFigureGeometryWithPdftohtml(params: {
-  pdfPath: string;
-  pages: number[];
-}): Promise<PdfFigurePageRender[] | null> {
-  const command = await resolvePdftohtmlPath();
-  if (!command) return null;
-  const Subprocess = await loadSubprocessModule();
-  if (!Subprocess?.call) return null;
-  const requestedPages = Array.from(new Set(params.pages))
-    .filter((page) => Number.isFinite(page) && page >= 0)
-    .map((page) => Math.floor(page))
-    .sort((left, right) => left - right);
-  if (!requestedPages.length) return [];
-  const tempDir = await makeTempDirectory("llm-for-zotero-figure-xml");
-  try {
-    const outputPrefix = joinLocalPath(tempDir, "out");
-    const proc = await Subprocess.call({
-      command,
-      arguments: [
-        "-xml",
-        "-hidden",
-        "-f",
-        `${requestedPages[0] + 1}`,
-        "-l",
-        `${requestedPages[requestedPages.length - 1] + 1}`,
-        params.pdfPath,
-        outputPrefix,
-      ],
-      stdout: "pipe",
-      stderr: "pipe",
-      environment: {
-        XDG_CACHE_HOME: tempDir,
-      },
-      environmentAppend: true,
-    });
-    const [stdout, stderr] = await Promise.all([
-      drainSubprocessPipe(proc.stdout),
-      drainSubprocessPipe(proc.stderr),
-    ]);
-    const { exitCode } = await proc.wait();
-    if (exitCode !== 0) {
-      const message = sanitizeText(stderr || stdout) || `exit code ${exitCode}`;
-      throw new Error(`pdftohtml XML extraction failed: ${message}`);
-    }
-    const xmlText = await readUtf8File(`${outputPrefix}.xml`);
-    const requested = new Set(requestedPages);
-    return parsePdfToHtmlXmlPages(
-      xmlText,
-      requested,
-      async (pageIndex, rect, sourcePageSize) => {
-        const crop = await cropPdfRegionWithPdftoppm({
-          pdfPath: params.pdfPath,
-          pageIndex,
-          rect,
-          sourcePageSize,
-        });
-        if (!crop?.bytes?.length) {
-          throw new Error("pdftoppm did not produce a PNG crop");
-        }
-        return crop.bytes;
-      },
-    );
-  } finally {
-    await removeTempDirectory(tempDir);
-  }
-}
-
-async function awaitPdfRenderTask(renderTask: unknown): Promise<void> {
-  if (
-    renderTask &&
-    typeof renderTask === "object" &&
-    "promise" in renderTask &&
-    (renderTask as { promise?: Promise<unknown> }).promise
-  ) {
-    await (renderTask as { promise: Promise<unknown> }).promise;
-    return;
-  }
-  if (
-    renderTask &&
-    (typeof renderTask === "object" || typeof renderTask === "function") &&
-    "then" in renderTask &&
-    typeof (renderTask as Promise<unknown>).then === "function"
-  ) {
-    await renderTask;
-  }
-}
-
-function viewportDimension(
-  viewport: ReturnType<RenderablePdfPage["getViewport"]>,
-  key: "width" | "height",
-): number | undefined {
-  const value = Number(viewport?.[key]);
-  return Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
-export async function renderPdfFigurePageToCanvas(params: {
-  pdfPage: RenderablePdfPage;
-  canvasDoc: Document;
-  reader?: any;
-  pageIndex: number;
-  pageLabel: string;
-  scale: number;
-}): Promise<PdfFigurePageRender> {
-  const pdfViewport = params.pdfPage.getViewport({ scale: 1 });
-  const viewport = params.pdfPage.getViewport({ scale: params.scale });
-  const canvas = params.canvasDoc.createElement("canvas") as HTMLCanvasElement;
-  canvas.width = Math.max(1, Math.ceil(viewport.width));
-  canvas.height = Math.max(1, Math.ceil(viewport.height));
-  const context = canvas.getContext("2d");
-  if (!context) {
-    throw new Error("Could not create a canvas for PDF figure extraction");
-  }
-  const renderParams = buildPdfRenderParamsForCanvas({
-    canvasContext: context,
-    viewport,
-    canvasDoc: params.canvasDoc,
-    reader: params.reader,
-  });
-  await awaitPdfRenderTask(params.pdfPage.render(renderParams));
-  const textContent =
-    typeof params.pdfPage.getTextContent === "function"
-      ? await params.pdfPage.getTextContent()
-      : { items: [] };
-  const textBoxes = extractTextBoxesFromPdfTextContent({
-    textContent,
-    scale: params.scale,
-    pageHeight: canvas.height,
-  });
-  const inkBoxes = detectInkBoxesFromCanvas(canvas);
-  return {
-    pageIndex: params.pageIndex,
-    pageLabel: params.pageLabel,
-    width: canvas.width,
-    height: canvas.height,
-    pdfWidth: viewportDimension(pdfViewport, "width"),
-    pdfHeight: viewportDimension(pdfViewport, "height"),
-    textBoxes,
-    imageBoxes: [],
-    inkBoxes,
-    cropToPngBytes: (rect) => cropCanvasToBytes(canvas, rect),
-  };
 }
 
 export class PdfPageService {
@@ -1921,7 +990,7 @@ export class PdfPageService {
         const { exitCode } = await proc.wait();
         if (exitCode !== 0) {
           const message =
-            sanitizeText(stderr || stdout) || `exit code ${exitCode}`;
+            collapseWhitespace(stderr || stdout) || `exit code ${exitCode}`;
           throw new Error(
             `raw source-PDF figure extraction failed: ${message}`,
           );
@@ -1941,62 +1010,6 @@ export class PdfPageService {
         await removeTempDirectory(materialized.cleanupDir);
       }
     }
-  }
-
-  async cropFigureRegionFromPdf(
-    params: CropPdfFigureRegionParams,
-  ): Promise<PdfFigureHeadlessCropResult | null> {
-    const target = await this.resolveTarget(params);
-    if (!target.storedPath) {
-      throw new Error("Could not resolve the source PDF file path");
-    }
-    return cropPdfRegionWithPdftoppm({
-      pdfPath: target.storedPath,
-      pageIndex: params.pageIndex,
-      rect: params.rect,
-      dpi: params.dpi,
-    });
-  }
-
-  async prepareSourcePdfPagesForFigureExtraction(
-    params: PreparePdfFigurePagesParams,
-  ): Promise<{
-    target: ResolvedPdfTarget;
-    pages: PdfFigurePageRender[];
-  }> {
-    const target = await this.resolveTarget(params);
-    if (target.source !== "library" || !target.contextItemId) {
-      throw new Error(
-        "Figure extraction is currently supported for Zotero library PDFs.",
-      );
-    }
-    if (!target.storedPath) {
-      throw new Error("Could not resolve the source PDF file path");
-    }
-    const pages = await extractPdfFigureGeometryWithPdftohtml({
-      pdfPath: target.storedPath,
-      pages: params.pages,
-    });
-    if (!pages) {
-      throw new Error("pdftohtml is not available for source-PDF geometry");
-    }
-    return { target, pages };
-  }
-
-  getActivePageIndex(): number | null {
-    const reader = getActiveReaderForSelectedTab();
-    if (!reader) return null;
-    const app = getPdfViewerApplication(reader);
-    if (!app?.pdfDocument) return null;
-    const rawPageNumber = Number(
-      app?.pdfViewer?.currentPageNumber ||
-        app?.pdfViewer?.currentPageLabel ||
-        app?.page ||
-        1,
-    );
-    return Number.isFinite(rawPageNumber)
-      ? Math.max(0, Math.floor(rawPageNumber) - 1)
-      : null;
   }
 
   async resolveTarget(
@@ -2019,7 +1032,7 @@ export class PdfPageService {
         contextItemId: contextItem.id,
         itemId: params.paperContext.itemId,
         attachmentName:
-          sanitizeText(
+          collapseWhitespace(
             (contextItem as unknown as { attachmentFilename?: string })
               .attachmentFilename,
           ) || undefined,
@@ -2051,7 +1064,7 @@ export class PdfPageService {
         contextItemId: contextItemById.id,
         itemId: paperContext?.itemId,
         attachmentName:
-          sanitizeText(
+          collapseWhitespace(
             (contextItemById as unknown as { attachmentFilename?: string })
               .attachmentFilename,
           ) || undefined,
@@ -2085,7 +1098,7 @@ export class PdfPageService {
         contextItemId: bibliographicAttachment.id,
         itemId: paperContext?.itemId || bibliographicItem?.id,
         attachmentName:
-          sanitizeText(
+          collapseWhitespace(
             (
               bibliographicAttachment as unknown as {
                 attachmentFilename?: string;
@@ -2138,7 +1151,7 @@ export class PdfPageService {
         contextItemId: activePdfItem.id,
         itemId: paperContext?.itemId,
         attachmentName:
-          sanitizeText(
+          collapseWhitespace(
             (activePdfItem as unknown as { attachmentFilename?: string })
               .attachmentFilename,
           ) || undefined,
@@ -2197,7 +1210,7 @@ export class PdfPageService {
       const mode = params.mode || "general";
       const scored = pages
         .map((page) => {
-          const text = sanitizeText(page.text).toLowerCase();
+          const text = collapseWhitespace(page.text).toLowerCase();
           let score = 0;
           for (const token of tokens) {
             if (!token) continue;
@@ -2228,7 +1241,7 @@ export class PdfPageService {
                     score < 3 ? "" : "s"
                   } from the question.`
                 : "Fallback page because no strong match was found.",
-            excerpt: sanitizeText(page.text).slice(0, 220),
+            excerpt: collapseWhitespace(page.text).slice(0, 220),
           };
         })
         .sort(
@@ -2298,7 +1311,7 @@ export class PdfPageService {
         return {
           pageIndex,
           pageLabel: getPageLabel(pageIndex, entry?.pageLabel),
-          text: sanitizeText(entry?.text),
+          text: collapseWhitespace(entry?.text),
         };
       }),
     };
@@ -2318,97 +1331,6 @@ export class PdfPageService {
     const savedTabId = getLastKnownSelectedTabId();
     try {
       return await this._preparePagesForModelInner(params);
-    } finally {
-      restoreNonReaderTab(savedTabId);
-    }
-  }
-
-  async preparePagesForFigureExtraction(
-    params: PreparePdfFigurePagesParams,
-  ): Promise<{
-    target: ResolvedPdfTarget;
-    pages: PdfFigurePageRender[];
-  }> {
-    const savedTabId = getLastKnownSelectedTabId();
-    try {
-      const target = await this.resolveTarget(params);
-      if (target.source !== "library" || !target.contextItemId) {
-        throw new Error(
-          "Figure extraction is currently supported for Zotero library PDFs.",
-        );
-      }
-      const pages = Array.from(new Set(params.pages))
-        .filter((entry) => Number.isFinite(entry) && entry >= 0)
-        .map((entry) => Math.floor(entry))
-        .sort((left, right) => left - right);
-      if (!pages.length) throw new Error("At least one PDF page is required");
-      const reader = await openReaderForItem(target.contextItemId, {
-        pageIndex: pages[0],
-        pageLabel: `${pages[0] + 1}`,
-      });
-      if (!reader) {
-        throw new Error(
-          "Could not open the Zotero PDF reader for this attachment",
-        );
-      }
-      const app = await waitForPdfDocument(reader);
-      if (!app?.pdfDocument) {
-        throw new Error(
-          "Could not access the PDF document for figure extraction",
-        );
-      }
-      const canvasDoc =
-        getReaderDocument(reader) || Zotero.getMainWindow?.()?.document;
-      if (!canvasDoc) {
-        throw new Error("No document is available for PDF figure extraction");
-      }
-      const pdfDocument = unwrapWrappedJsObject(
-        app.pdfDocument as {
-          getPage?: (pageNumber: number) => Promise<unknown>;
-        },
-      );
-      if (typeof pdfDocument?.getPage !== "function") {
-        throw new Error("Could not access the PDF document page loader");
-      }
-      const scale = Number.isFinite(params.renderScale)
-        ? Math.max(0.5, Math.min(3, params.renderScale as number))
-        : 1.8;
-      const renderedPages: PdfFigurePageRender[] = [];
-      for (const pageIndex of pages) {
-        const pageLabel = `${pageIndex + 1}`;
-        await navigateReaderToPage(reader, pageIndex, pageLabel);
-        const pdfPage = resolveRenderablePdfPage(
-          await pdfDocument.getPage(pageIndex + 1),
-        );
-        if (!pdfPage) {
-          throw new Error(
-            `Could not access a renderable PDF.js page for page ${pageIndex + 1}`,
-          );
-        }
-        let renderedPage: PdfFigurePageRender | null = null;
-        let renderError = "";
-        try {
-          renderedPage = await renderPdfFigurePageToCanvas({
-            pdfPage,
-            canvasDoc,
-            reader,
-            pageIndex,
-            pageLabel,
-            scale,
-          });
-        } catch (error) {
-          renderError = error instanceof Error ? error.message : String(error);
-        }
-        if (!renderedPage) {
-          throw new Error(
-            `Could not render page ${pageIndex + 1} for figure extraction${
-              renderError ? `: ${renderError}` : ""
-            }`,
-          );
-        }
-        renderedPages.push(renderedPage);
-      }
-      return { target, pages: renderedPages };
     } finally {
       restoreNonReaderTab(savedTabId);
     }
@@ -2485,7 +1407,7 @@ export class PdfPageService {
         throw new Error(`Could not render PDF page ${pageIndex + 1}`);
       }
       const persisted = await persistAttachmentBlob(
-        `${sanitizeText(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
+        `${collapseWhitespace(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
         bytes,
       );
       preparedPages.push({
@@ -2515,7 +1437,7 @@ export class PdfPageService {
           (p: { pageIndex: number; text: string }) => p.pageIndex === pageIndex,
         );
         if (entry?.text) {
-          pageTexts[pageIndex] = sanitizeText(entry.text);
+          pageTexts[pageIndex] = collapseWhitespace(entry.text);
         }
       }
     } catch {
@@ -2610,7 +1532,7 @@ export class PdfPageService {
         throw new Error(`Could not render PDF page ${pageIndex + 1}`);
       }
       const persisted = await persistAttachmentBlob(
-        `${sanitizeText(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
+        `${collapseWhitespace(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
         bytes,
       );
       preparedPages.push({
@@ -2640,7 +1562,7 @@ export class PdfPageService {
         (p: { pageIndex: number; text: string }) =>
           p.pageIndex === currentPageIndex,
       );
-      pageText = sanitizeText(entry?.text ?? "");
+      pageText = collapseWhitespace(entry?.text ?? "");
     } catch {
       // non-fatal — image is the primary source
     }
@@ -2737,5 +1659,253 @@ export async function renderAllPdfPages(
     return results;
   } finally {
     restoreNonReaderTab(savedTabId);
+  }
+}
+
+function normalizeCropRectForPdf(rect: PdfFigureRect): PdfFigureRect | null {
+  const left = Number(rect.left);
+  const top = Number(rect.top);
+  const width = Number(rect.width);
+  const height = Number(rect.height);
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return {
+    left: Math.max(0, left),
+    top: Math.max(0, top),
+    width,
+    height,
+  };
+}
+
+export function buildPdftoppmCropArguments(params: {
+  pdfPath: string;
+  outputPrefix: string;
+  pageIndex: number;
+  rect: PdfFigureRect;
+  dpi?: number;
+  sourcePageSize?: PdfFigurePageSize;
+  renderedPageSize?: PdfFigurePageSize;
+}): { dpi: number; args: string[]; rect: PdfFigureRect } {
+  const rect = normalizeCropRectForPdf(params.rect);
+  if (!rect) throw new Error("Invalid PDF figure crop rectangle");
+  const dpi = Number.isFinite(params.dpi)
+    ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
+    : HEADLESS_FIGURE_CROP_DPI;
+  const sourceWidth = Number(params.sourcePageSize?.width);
+  const sourceHeight = Number(params.sourcePageSize?.height);
+  const renderedWidth = Number(params.renderedPageSize?.width);
+  const renderedHeight = Number(params.renderedPageSize?.height);
+  const scaleX =
+    Number.isFinite(sourceWidth) &&
+    sourceWidth > 0 &&
+    Number.isFinite(renderedWidth) &&
+    renderedWidth > 0
+      ? renderedWidth / sourceWidth
+      : dpi / 72;
+  const scaleY =
+    Number.isFinite(sourceHeight) &&
+    sourceHeight > 0 &&
+    Number.isFinite(renderedHeight) &&
+    renderedHeight > 0
+      ? renderedHeight / sourceHeight
+      : dpi / 72;
+  const x = Math.max(0, Math.floor(rect.left * scaleX));
+  const y = Math.max(0, Math.floor(rect.top * scaleY));
+  const width = Math.max(1, Math.ceil(rect.width * scaleX));
+  const height = Math.max(1, Math.ceil(rect.height * scaleY));
+  const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
+  return {
+    dpi,
+    rect,
+    args: [
+      "-png",
+      "-r",
+      `${dpi}`,
+      "-f",
+      `${pageNumber}`,
+      "-l",
+      `${pageNumber}`,
+      "-x",
+      `${x}`,
+      "-y",
+      `${y}`,
+      "-W",
+      `${width}`,
+      "-H",
+      `${height}`,
+      params.pdfPath,
+      params.outputPrefix,
+    ],
+  };
+}
+
+async function readHeadlessCropOutput(
+  tempDir: string,
+  outputPrefix: string,
+): Promise<Uint8Array> {
+  const io = (globalThis as any).IOUtils;
+  if (!io?.getChildren || !io?.read) {
+    throw new Error("IOUtils file reading is not available");
+  }
+  const children = await io.getChildren(tempDir);
+  const pngPath = (children as string[])
+    .filter(
+      (path) =>
+        collapseWhitespace(path).startsWith(outputPrefix) &&
+        /\.png$/i.test(path),
+    )
+    .sort()[0];
+  if (!pngPath) {
+    throw new Error("pdftoppm did not produce a PNG crop");
+  }
+  const data = await io.read(pngPath);
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+function readPngDimensions(bytes: Uint8Array): PdfFigurePageSize | null {
+  if (bytes.length < 24) return null;
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let index = 0; index < signature.length; index += 1) {
+    if (bytes[index] !== signature[index]) return null;
+  }
+  const width =
+    bytes[16] * 0x1000000 + bytes[17] * 0x10000 + bytes[18] * 0x100 + bytes[19];
+  const height =
+    bytes[20] * 0x1000000 + bytes[21] * 0x10000 + bytes[22] * 0x100 + bytes[23];
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { width, height };
+}
+
+/**
+ * Cuts a figure's recorded region (ExtractedPdfFigure.crop) from its PDF:
+ * the same box of the same page, scaled from the geometry's page size.
+ */
+export async function cropPdfFigureRegion(params: {
+  pdfPath: string;
+  pageIndex: number;
+  crop: FigureCropRegion;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  return cropPdfRegionWithPdftoppm({
+    pdfPath: params.pdfPath,
+    pageIndex: params.pageIndex,
+    rect: params.crop.rect,
+    dpi: params.crop.dpi,
+    sourcePageSize: params.crop.pageSize,
+    command: await resolvePdfFigureRegionPdftoppmPath(),
+  });
+}
+
+async function cropPdfRegionWithPdftoppm(params: {
+  pdfPath: string;
+  pageIndex: number;
+  rect: PdfFigureRect;
+  dpi?: number;
+  sourcePageSize?: PdfFigurePageSize;
+  /** The pdftoppm to run; by default a configured or system one. */
+  command?: string | null;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  const command =
+    params.command === undefined ? await resolvePdftoppmPath() : params.command;
+  if (!command) return null;
+  const Subprocess = await loadSubprocessModule();
+  if (!Subprocess?.call) return null;
+  const tempDir = await makeTempDirectory("llm-for-zotero-figure-crop");
+  try {
+    const dpi = Number.isFinite(params.dpi)
+      ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
+      : HEADLESS_FIGURE_CROP_DPI;
+    let renderedPageSize: PdfFigurePageSize | undefined;
+    if (params.sourcePageSize) {
+      const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
+      const pagePrefix = joinLocalPath(tempDir, "page-size");
+      const pageProc = await Subprocess.call({
+        command,
+        arguments: [
+          "-png",
+          "-r",
+          `${dpi}`,
+          "-f",
+          `${pageNumber}`,
+          "-l",
+          `${pageNumber}`,
+          params.pdfPath,
+          pagePrefix,
+        ],
+        stdout: "pipe",
+        stderr: "pipe",
+        environment: {
+          XDG_CACHE_HOME: tempDir,
+        },
+        environmentAppend: true,
+      });
+      const [pageStdout, pageStderr] = await Promise.all([
+        drainSubprocessPipe(pageProc.stdout),
+        drainSubprocessPipe(pageProc.stderr),
+      ]);
+      const { exitCode: pageExitCode } = await pageProc.wait();
+      if (pageExitCode !== 0) {
+        const message =
+          collapseWhitespace(pageStderr || pageStdout) ||
+          `exit code ${pageExitCode}`;
+        throw new Error(`pdftoppm page-size render failed: ${message}`);
+      }
+      renderedPageSize =
+        readPngDimensions(await readHeadlessCropOutput(tempDir, pagePrefix)) ||
+        undefined;
+    }
+    const outputPrefix = joinLocalPath(tempDir, "figure");
+    const built = buildPdftoppmCropArguments({
+      pdfPath: params.pdfPath,
+      outputPrefix,
+      pageIndex: params.pageIndex,
+      rect: params.rect,
+      dpi,
+      sourcePageSize: params.sourcePageSize,
+      renderedPageSize,
+    });
+    const proc = await Subprocess.call({
+      command,
+      arguments: built.args,
+      stdout: "pipe",
+      stderr: "pipe",
+      environment: {
+        XDG_CACHE_HOME: tempDir,
+      },
+      environmentAppend: true,
+    });
+    const [stdout, stderr] = await Promise.all([
+      drainSubprocessPipe(proc.stdout),
+      drainSubprocessPipe(proc.stderr),
+    ]);
+    const { exitCode } = await proc.wait();
+    if (exitCode !== 0) {
+      const message =
+        collapseWhitespace(stderr || stdout) || `exit code ${exitCode}`;
+      throw new Error(`pdftoppm crop failed: ${message}`);
+    }
+    const bytes = await readHeadlessCropOutput(tempDir, outputPrefix);
+    return {
+      bytes,
+      rect: built.rect,
+      dpi: built.dpi,
+      warnings: [],
+    };
+  } finally {
+    await removeTempDirectory(tempDir);
   }
 }

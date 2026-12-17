@@ -5,6 +5,7 @@ import type {
 } from "../shared/readerCompletion";
 import { claudeBridgeFetch } from "./bridgeProcess";
 import { getClaudeBridgeUrl } from "./prefs";
+import type { ReasoningConfig } from "../shared/llm";
 
 export const STRUCTURED_COMPLETION_CAPABILITY = "structured_completion_v1";
 /** One reader call: a long paper batch can take minutes on a subscription. */
@@ -67,13 +68,22 @@ async function readErrorDetail(response: Response): Promise<string> {
   }
 }
 
+/** Claude Code's effort levels, which the bridge accepts as given. */
+const CLAUDE_EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/** The Claude Code effort of a reasoning level, when Claude Code has one. */
+function claudeEffortOf(reasoning: ReasoningConfig | undefined) {
+  const level = `${reasoning?.level || ""}`.trim().toLowerCase();
+  return CLAUDE_EFFORT_LEVELS.has(level) ? level : undefined;
+}
+
 /**
  * The Claude Code bridge as a reader completion: one tool-free query on the
  * user's Claude login (`POST /structured-completion`).
  *
- * The bridge accepts a prompt, a model and a deadline only. System messages
- * are folded into the prompt; reasoning, temperature and maxTokens are not
- * sent. A failed call throws an Error whose message starts with the HTTP
+ * The bridge accepts a prompt, a model, an effort and a deadline. System
+ * messages are folded into the prompt; a reasoning level Claude Code has an
+ * effort for is sent as that effort; temperature and maxTokens are not sent. A failed call throws an Error whose message starts with the HTTP
  * status, so the reader's rate-limit backoff (429) recognizes it.
  */
 export function createClaudeBridgeCompletion(
@@ -100,6 +110,7 @@ export function createClaudeBridgeCompletion(
       .filter(Boolean)
       .join("\n\n");
     const fullPrompt = systemText ? `${systemText}\n\n${prompt}` : prompt;
+    const effort = claudeEffortOf(options.reasoning);
     if (!fullPrompt.trim()) {
       throw new Error("A prompt is required for a reader completion");
     }
@@ -153,7 +164,12 @@ export function createClaudeBridgeCompletion(
         method: "POST",
         signal: controller?.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: fullPrompt, model, timeoutMs }),
+        body: JSON.stringify({
+          prompt: fullPrompt,
+          model,
+          ...(effort ? { effort } : {}),
+          timeoutMs,
+        }),
       });
       if (!response.ok) {
         const detail = await readErrorDetail(response);

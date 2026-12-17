@@ -51,6 +51,7 @@ import {
   resolvePaperContextDisplayMetadata,
 } from "../../services/paperContent/paperAttribution";
 import type { PaperContextRef, QuoteCitation } from "../../shared/types";
+import type { AgentToolProgress } from "../types";
 import {
   describeNotFound,
   describeReadScope,
@@ -285,6 +286,48 @@ export type PaperDigestJobParams = {
   wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
 
+/**
+ * One call's digest progress, for its trace row: `start` reports the papers
+ * the call will read before the first one, `settle` each paper as its digest
+ * or failure is decided. A call that runs several jobs (a `task_update` with
+ * two digest parts) counts them all against the one total. A report that
+ * fails never stops the digest.
+ */
+export function createDigestCallProgress(params: {
+  total: number;
+  report?: (progress: AgentToolProgress) => Promise<void>;
+  titleOf: (itemId: number) => string | undefined;
+}): {
+  start: () => Promise<void>;
+  settle: (itemId: number, ok: boolean) => Promise<void>;
+} {
+  let completed = 0;
+  let failed = 0;
+  const send = async (latest?: AgentToolProgress["latest"]) => {
+    if (!params.report || params.total <= 0) return;
+    try {
+      await params.report({
+        work: "summarize_papers",
+        completed,
+        total: params.total,
+        failed,
+        ...(latest ? { latest } : {}),
+      });
+    } catch {
+      // Progress is for the reader; the digest stands without it.
+    }
+  };
+  return {
+    start: () => send(),
+    settle: (itemId, ok) => {
+      completed += 1;
+      if (!ok) failed += 1;
+      const title = params.titleOf(itemId);
+      return send({ ...(title ? { title } : {}), ok });
+    },
+  };
+}
+
 export type PaperDigestJobResult = {
   /** Scope order. */
   digests: HostPaperDigest[];
@@ -304,12 +347,6 @@ export const DIGEST_TEMPERATURE = 0.2;
 export const DIGEST_MAX_INPUT_CHARS = 120_000;
 export const DIGEST_INPUT_RESERVE_TOKENS = 12_000;
 export const DIGEST_TIMEOUT_CAP_MS = 240_000;
-/**
- * A ceiling far above any paper (a book chapter is under 200,000
- * characters): the value of `DIGEST_TEXT_MAX_CHARS` that would make every
- * digest read an item's whole text, in batches.
- */
-export const DIGEST_WHOLE_TEXT_MAX_CHARS = 1_500_000;
 /**
  * The long-item setting: the most characters of one paper a digest reads,
  * in a digest part and in `paper_digest` alike: 250,000 (decided
@@ -1570,17 +1607,6 @@ function isAbstractQuote(
 /** A digest of the abstract alone, returned as written (no model read it). */
 export function isAbstractDigest(digest: HostPaperDigest): boolean {
   return digest.source?.scope?.source === "abstract";
-}
-
-/**
- * Whether a digest read the paper's whole text: complete, and of the full
- * text (no scope, as every record saved before scopes). A scoped read that
- * read all it was asked for is complete, never whole (`isFullTextRead`).
- */
-export function digestReadWholeText(digest: {
-  source?: Pick<HostPaperDigest["source"], "complete" | "scope">;
-}): boolean {
-  return Boolean(digest.source && isFullTextRead(digest.source));
 }
 
 export async function runPaperDigestJob(

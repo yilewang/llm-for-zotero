@@ -22,13 +22,17 @@ type SwitchSample = {
   target: string;
   /** Time the awaited selectItem call blocked the caller. */
   selectMs: number;
-  /** Until the panel shows the target paper's full conversation. */
+  /** Until the newest answer appears, before older messages finish drawing. */
+  latestMs: number;
+  /** Until the target paper's newest answer intersects the chat viewport. */
   visibleMs: number;
+  /** Messages drawn when the panel settles, before asking for older turns. */
+  drawnMessages: number;
   /** Until the panel stopped changing for SETTLE_MS (last change time). */
   settledMs: number;
   /** Times a new panel root (#llm-main) was inserted. */
   panelRebuilds: number;
-  /** Times the whole conversation was drawn into the chat box. */
+  /** Times the target's last answer was inserted, including progressive draws. */
   chatDraws: number;
 };
 
@@ -73,7 +77,7 @@ describe("measurement: switching papers in the library side panel", function () 
     const previousLayout = Zotero.Prefs.get(layoutPref, true);
     const fixtures: WorkflowTestFixture[] = [];
     const report = {
-      schema: 1,
+      schema: 2,
       label: LABEL,
       zoteroVersion: Zotero.version,
       workload: {
@@ -146,7 +150,7 @@ describe("measurement: switching papers in the library side panel", function () 
         last: (wrappers[wrappers.length - 1]?.textContent || "").slice(0, 80),
       });
     };
-    // Waits until the panel is on the paper's chat, and returns its key.
+    // Waits until the panel is on the paper's chat.
     const onPaperChat = async (fixture: WorkflowTestFixture) => {
       await until(
         () =>
@@ -155,10 +159,10 @@ describe("measurement: switching papers in the library side panel", function () 
           !panel()?.dataset.ownershipBlocked,
         `panel is on paper ${fixture.parentItemId}`,
       );
-      return Number(panel()!.dataset.itemId);
     };
 
     const expectedWrappers = TURNS * 2;
+    const latestSelector = `.llm-message-wrapper[data-message-index="${expectedWrappers - 1}"]`;
     const showsPaper = (fixture: WorkflowTestFixture, marker: string) => {
       const root = panel();
       if (!root || root.dataset.ownershipBlocked) return false;
@@ -166,9 +170,11 @@ describe("measurement: switching papers in the library side panel", function () 
         return false;
       const chatBox = root.querySelector("#llm-chat-box");
       if (!chatBox) return false;
-      const wrappers = chatBox.querySelectorAll(".llm-message-wrapper");
-      if (wrappers.length !== expectedWrappers) return false;
-      return (wrappers[wrappers.length - 1].textContent || "").includes(marker);
+      const latest = chatBox.querySelector(latestSelector);
+      if (!latest?.textContent?.includes(marker)) return false;
+      const answer = latest.getBoundingClientRect();
+      const viewport = chatBox.getBoundingClientRect();
+      return answer.bottom > viewport.top && answer.top < viewport.bottom;
     };
 
     const measureSwitch = async (
@@ -180,22 +186,25 @@ describe("measurement: switching papers in the library side panel", function () 
       let panelRebuilds = 0;
       let chatDraws = 0;
       let lastMutationAt = 0;
-      const observer = new win.MutationObserver((records: any[]) => {
+      let latestAt = 0;
+      const observer = new win.MutationObserver((records: MutationRecord[]) => {
         lastMutationAt = performance.now();
-        let wrappersAdded = 0;
         for (const record of records) {
-          for (const node of Array.from(record.addedNodes) as any[]) {
-            if (node.nodeType !== 1) continue;
-            if (node.id === "llm-main") panelRebuilds++;
-            if (node.classList?.contains("llm-message-wrapper"))
-              wrappersAdded++;
-            else
-              wrappersAdded +=
-                node.querySelectorAll?.(".llm-message-wrapper").length || 0;
+          for (const node of Array.from(record.addedNodes)) {
+            if (node?.nodeType !== 1) continue;
+            const element = node as Element;
+            if (element.id === "llm-main") panelRebuilds++;
+            // A progressive draw inserts the latest answer first, then older
+            // batches. No one batch needs to contain half of the messages.
+            const latest = element.matches(latestSelector)
+              ? element
+              : element.querySelector(latestSelector);
+            if (latest?.textContent?.includes(marker)) {
+              chatDraws++;
+              latestAt ||= lastMutationAt;
+            }
           }
         }
-        // One full draw adds every message wrapper in one task.
-        if (wrappersAdded >= expectedWrappers / 2) chatDraws++;
       });
       observer.observe(host, {
         childList: true,
@@ -205,24 +214,39 @@ describe("measurement: switching papers in the library side panel", function () 
       });
       const startedAt = performance.now();
       lastMutationAt = startedAt;
-      await win.ZoteroPane.selectItem(fixture.parentItemId);
-      const selectMs = performance.now() - startedAt;
-      await until(
-        () => showsPaper(fixture, marker),
-        `panel shows ${marker} (switch ${index})`,
-      );
-      const visibleMs = performance.now() - startedAt;
-      // Settled: no change to the panel for SETTLE_MS.
-      while (performance.now() - lastMutationAt < SETTLE_MS) {
-        await Zotero.Promise.delay(25);
+      let selectMs: number;
+      let visibleMs: number;
+      try {
+        await win.ZoteroPane.selectItem(fixture.parentItemId);
+        selectMs = performance.now() - startedAt;
+        await until(
+          () => showsPaper(fixture, marker),
+          `panel shows ${marker} (switch ${index})`,
+        );
+        visibleMs = performance.now() - startedAt;
+        // Settled: no change to the panel for SETTLE_MS.
+        while (performance.now() - lastMutationAt < SETTLE_MS) {
+          await Zotero.Promise.delay(25);
+        }
+      } finally {
+        observer.disconnect();
       }
-      observer.disconnect();
       assert.isTrue(showsPaper(fixture, marker), "still on the target paper");
+      assert.isAtLeast(chatDraws, 1, "observed the newest answer arrive");
+      assert.lengthOf(
+        panel()!.querySelectorAll(".llm-turn-navigator-marker"),
+        TURNS,
+        "the navigator lists all questions, including deferred turns",
+      );
       return {
         index,
         target: marker,
         selectMs: Math.round(selectMs * 10) / 10,
+        latestMs: Math.round((latestAt - startedAt) * 10) / 10,
         visibleMs: Math.round(visibleMs * 10) / 10,
+        drawnMessages: panel()!.querySelectorAll(
+          "#llm-chat-box .llm-message-wrapper",
+        ).length,
         settledMs: Math.round((lastMutationAt - startedAt) * 10) / 10,
         panelRebuilds,
         chatDraws,
@@ -239,11 +263,11 @@ describe("measurement: switching papers in the library side panel", function () 
         );
       }
       // Each paper's chat is opened once, then seeded under the key the
-      // panel itself resolved for it.
+      // panel itself resolved for it, once the panel has registered it.
       for (const [index, fixture] of fixtures.entries()) {
         await win.ZoteroPane.selectItem(fixture.parentItemId);
         await openChatPane();
-        const conversationKey = await onPaperChat(fixture);
+        await onPaperChat(fixture);
         const base = Date.now() - TURNS * 10000;
         const turns = [];
         for (let turn = 1; turn <= TURNS; turn++) {
@@ -260,7 +284,10 @@ describe("measurement: switching papers in the library side panel", function () 
             },
           );
         }
-        await api.seedStoredConversationTurns(conversationKey, turns);
+        await api.seedMountedPanelConversationTurns(
+          panel()!.parentElement!,
+          turns,
+        );
       }
       const markers = papers.map((title) => `${title} answer ${TURNS}.`);
 
@@ -283,6 +310,22 @@ describe("measurement: switching papers in the library side panel", function () 
         );
         await save();
       }
+      // Exercise the on-demand draw only after the last timed switch.
+      const target = SWITCHES % 2;
+      panel()!
+        .querySelector<HTMLButtonElement>(
+          '.llm-turn-navigator-marker[data-turn-index="0"]',
+        )!
+        .click();
+      const messages = panel()!.querySelectorAll(
+        "#llm-chat-box .llm-message-wrapper",
+      );
+      assert.lengthOf(messages, expectedWrappers);
+      assert.include(messages[0].textContent, `${papers[target]} question 1:`);
+      assert.include(
+        messages[expectedWrappers - 1].textContent,
+        markers[target],
+      );
     } finally {
       await save();
       await api.reset();

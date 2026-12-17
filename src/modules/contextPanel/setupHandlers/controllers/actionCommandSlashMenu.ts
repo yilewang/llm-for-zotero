@@ -2,6 +2,12 @@ import { getAgentApi, initAgentSubsystem } from "../../../../agent";
 import { getAllSkills } from "../../../../agent/skills";
 import type { AgentSkill } from "../../../../agent/skills/skillLoader";
 import { refreshClaudeSlashCommands } from "../../../../claudeCode/runtime";
+import { listAntigravitySlashCommands } from "../../../../antigravity/commands";
+import { loadAntigravityPickerSlashCommands } from "../../../../antigravity/runtime";
+import {
+  usesExternalTurnHost,
+  type RuntimeConversationSystem,
+} from "../../../../core/conversations/conversationSystems";
 import { t } from "../../../../utils/i18n";
 import { resolveDisplayConversationKind } from "../../portalScope";
 import { resolveSlashActionChatMode } from "../../slashMenuBehavior";
@@ -24,7 +30,8 @@ export type ActionCommandSlashMenuContext = {
   slashMenu: HTMLDivElement | null;
   getItem: () => Zotero.Item | null;
   getSelectedProfile: () => { authMode?: string } | null;
-  isClaudeConversationSystem: () => boolean;
+  /** The panel's runtime, or null for the plugin's own systems. */
+  getRuntimeConversationSystem: () => RuntimeConversationSystem | null;
   clearAgentSlashItems: () => void;
   clearSkillSlashItems: () => void;
   consumeActiveActionToken: () => boolean;
@@ -39,11 +46,102 @@ export type ActionCommandSlashMenuContext = {
   buildActionRequestContext: () => { mode: ActionChatMode };
 };
 
-type ClaudeSlashMenuItem = {
+type RuntimeSlashMenuItem = {
   name: string;
   description: string;
   argumentHint?: string;
 };
+
+/** Where a runtime's own slash commands come from. */
+type RuntimeCommandSource = {
+  label: string;
+  loadingText: string;
+  list: () => RuntimeSlashMenuItem[];
+  refresh: () => Promise<unknown>;
+};
+
+/**
+ * The panel runtime's own commands, for a runtime that runs through the
+ * external turn host and so takes slash messages as its own commands.
+ */
+function runtimeCommandSource(
+  context: ActionCommandSlashMenuContext,
+): RuntimeCommandSource | null {
+  const system = context.getRuntimeConversationSystem();
+  if (!usesExternalTurnHost(system)) return null;
+  switch (system) {
+    case "claude_code":
+      return {
+        label: "Claude Code",
+        loadingText: t("Loading Claude commands..."),
+        // This panel is on Claude Code, whatever the other surface chose.
+        list: () =>
+          getAgentApi().listSlashCommands?.({
+            conversationSystem: "claude_code",
+          }) || [],
+        refresh: () =>
+          initAgentSubsystem().then((coreRuntime) =>
+            refreshClaudeSlashCommands(coreRuntime, false),
+          ),
+      };
+    case "antigravity":
+      return {
+        label: "Antigravity",
+        loadingText: t("Loading Antigravity commands..."),
+        list: () => listAntigravitySlashCommands(),
+        refresh: () => loadAntigravityPickerSlashCommands(),
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The /autocompact row under "Base actions": the built-in agent and Claude
+ * Code have a threshold to set; Codex and Antigravity compact on their own.
+ */
+function insertAutoCompactItem(
+  context: ActionCommandSlashMenuContext,
+  list: Element,
+  anchor: Element | null,
+  query: string,
+  mkAgentEl: (tag: string, className: string) => HTMLElement,
+): void {
+  const action: SlashMenuActionItem = {
+    name: "autocompact",
+    description: "Set when the context compacts on its own: 120k, 70% or off",
+    inputSchema: { type: "object", properties: {} },
+  };
+  if (
+    query &&
+    !action.name.includes(query) &&
+    !action.description.toLowerCase().includes(query) &&
+    !t(action.description).toLowerCase().includes(query)
+  )
+    return;
+  const ownerDoc = context.body.ownerDocument;
+  const button = mkAgentEl(
+    "button",
+    "llm-action-picker-item",
+  ) as HTMLButtonElement;
+  button.type = "button";
+  button.title = t(action.description);
+  const titleEl = ownerDoc.createElement("span");
+  titleEl.className = "llm-action-picker-title";
+  titleEl.textContent = "/autocompact";
+  const descEl = ownerDoc.createElement("span");
+  descEl.className = "llm-action-picker-description";
+  descEl.textContent = t(action.description);
+  button.append(titleEl, descEl);
+  button.addEventListener("click", (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    context.consumeActiveActionToken();
+    context.closeSlashMenu();
+    context.insertCommandToken(action);
+  });
+  list.insertBefore(button, anchor);
+}
 
 function firstSentence(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
@@ -133,41 +231,58 @@ export function renderAgentActionsInSlashMenu(
   const ownerDoc = context.body.ownerDocument;
   const list = context.slashMenu?.querySelector(".llm-action-picker-list");
   if (!ownerDoc || !list) return;
-  const firstBase = list.firstChild;
+  // The menu reads top to bottom: this function's sections, the skills,
+  // then "Base actions" and the base items. A re-render (once a runtime's
+  // command list loads) can run while the skills already show, so each
+  // part is placed by what follows it, not by the list's first row.
+  const firstBase = list.querySelector("[data-slash-base-item]");
+  const beforeSkills =
+    list.querySelector("[data-slash-skill-item]") || firstBase;
   const mkAgentEl = (tag: string, className: string): HTMLElement => {
     const element = ownerDoc.createElement(tag);
     element.className = className;
     element.setAttribute("data-slash-agent-item", "true");
     return element;
   };
-  if (context.isClaudeConversationSystem()) {
-    let commands: ClaudeSlashMenuItem[] = [];
+  const commandSource = runtimeCommandSource(context);
+  if (commandSource) {
+    let commands: RuntimeSlashMenuItem[] = [];
     try {
-      // This panel is on Claude Code, whatever the other surface chose.
-      commands =
-        getAgentApi().listSlashCommands?.({
-          conversationSystem: "claude_code",
-        }) || [];
+      commands = commandSource.list();
     } catch {
       commands = [];
     }
     if (!commands.length) {
       const loading = mkAgentEl("div", "llm-slash-menu-section");
       loading.setAttribute("aria-hidden", "true");
-      loading.textContent = t("Loading Claude commands...");
-      list.insertBefore(loading, firstBase);
-      void initAgentSubsystem()
-        .then((coreRuntime) => refreshClaudeSlashCommands(coreRuntime, false))
+      loading.textContent = commandSource.loadingText;
+      list.insertBefore(loading, beforeSkills);
+      void commandSource
+        .refresh()
         .then(() => {
-          renderAgentActionsInSlashMenu(context, query);
+          // Re-render only when the list arrived, or the loader would loop.
+          if (commandSource.list().length) {
+            renderAgentActionsInSlashMenu(context, query);
+          } else {
+            loading.remove();
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          loading.remove();
+        });
       const baseLabel = mkAgentEl("div", "llm-slash-menu-section");
       baseLabel.setAttribute("aria-hidden", "true");
+      baseLabel.setAttribute("data-slash-section", "base");
       baseLabel.textContent = t("Base actions");
       list.insertBefore(baseLabel, firstBase);
+      if (context.getRuntimeConversationSystem() === "claude_code")
+        insertAutoCompactItem(context, list, firstBase, query, mkAgentEl);
       return;
     }
+    // Claude Code lists its own /autocompact, an interactive screen that
+    // cannot run here. The panel's /autocompact sets the same thing (the
+    // plugin's Claude Code auto-compact prefs), so only the panel row shows.
+    commands = commands.filter((command) => command.name !== "autocompact");
     const filtered = query
       ? commands.filter(
           (command) =>
@@ -178,8 +293,8 @@ export function renderAgentActionsInSlashMenu(
     if (filtered.length) {
       const section = mkAgentEl("div", "llm-slash-menu-section");
       section.setAttribute("aria-hidden", "true");
-      section.textContent = "Claude Code";
-      list.insertBefore(section, firstBase);
+      section.textContent = commandSource.label;
+      list.insertBefore(section, beforeSkills);
       filtered.forEach((command) => {
         const button = mkAgentEl(
           "button",
@@ -202,13 +317,17 @@ export function renderAgentActionsInSlashMenu(
             inputSchema: { type: "object", properties: {} },
           });
         });
-        list.insertBefore(button, firstBase);
+        list.insertBefore(button, beforeSkills);
       });
     }
     const baseLabel = mkAgentEl("div", "llm-slash-menu-section");
     baseLabel.setAttribute("aria-hidden", "true");
+    // The skill section places itself before this label (renderSkillsInSlashMenu).
+    baseLabel.setAttribute("data-slash-section", "base");
     baseLabel.textContent = t("Base actions");
     list.insertBefore(baseLabel, firstBase);
+    if (context.getRuntimeConversationSystem() === "claude_code")
+      insertAutoCompactItem(context, list, firstBase, query, mkAgentEl);
     return;
   }
   const chatMode = resolveSlashActionChatMode(
@@ -233,7 +352,7 @@ export function renderAgentActionsInSlashMenu(
           t(action.description).toLowerCase().includes(query),
       )
     : allActions;
-  const baseAnchor = list.querySelector("[data-slash-base-item]") || null;
+  const baseAnchor = firstBase;
   const baseLabel = mkAgentEl("div", "llm-slash-menu-section");
   baseLabel.setAttribute("aria-hidden", "true");
   baseLabel.setAttribute("data-slash-section", "base");
@@ -276,10 +395,14 @@ export function renderAgentActionsInSlashMenu(
     });
     list.insertBefore(button, baseAnchor);
   }
+  if (context.getRuntimeConversationSystem() !== "codex")
+    insertAutoCompactItem(context, list, baseAnchor, query, mkAgentEl);
   const agentLabel = mkAgentEl("div", "llm-slash-menu-section");
   agentLabel.setAttribute("aria-hidden", "true");
   agentLabel.textContent = t("Agent actions");
-  list.insertBefore(agentLabel, baseLabel);
+  const agentAnchor =
+    list.querySelector("[data-slash-skill-item]") || baseLabel;
+  list.insertBefore(agentLabel, agentAnchor);
   filtered.forEach((action) => {
     const button = mkAgentEl(
       "button",
@@ -319,6 +442,6 @@ export function renderAgentActionsInSlashMenu(
       }
       context.insertCommandToken(action);
     });
-    list.insertBefore(button, baseLabel);
+    list.insertBefore(button, agentAnchor);
   });
 }

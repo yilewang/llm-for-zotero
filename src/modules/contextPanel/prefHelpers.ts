@@ -35,14 +35,11 @@ import {
   webChatIsolatedConversationKeys,
 } from "./state";
 import {
-  deriveProviderLabel,
   getDefaultModelEntry,
   getLastUsedModelEntryId,
   getModelEntryById,
-  getModelProviderGroups,
   getRuntimeModelEntries,
   setLastUsedModelEntryId,
-  type ModelProviderGroup,
   type RuntimeModelEntry,
 } from "../../utils/modelProviders";
 import {
@@ -67,18 +64,8 @@ import {
   getPaperRestoreTarget,
   rememberPaperRestoreTarget,
 } from "../../shared/paperConversationRestore";
-
-type ZoteroPrefsAPI = {
-  get?: (key: string, global?: boolean) => unknown;
-  set?: (key: string, value: unknown, global?: boolean) => void;
-  clear?: (key: string, global?: boolean) => void;
-};
-
-function getZoteroPrefs(): ZoteroPrefsAPI | null {
-  return (
-    (Zotero as unknown as { Prefs?: ZoteroPrefsAPI } | undefined)?.Prefs || null
-  );
-}
+import { collapseWhitespace } from "../../core/values";
+import { getZoteroPrefs } from "../../utils/pluginPrefs";
 
 export function getStringPref(key: string): string {
   const value = getZoteroPrefs()?.get?.(`${config.prefsPrefix}.${key}`, true);
@@ -125,7 +112,7 @@ export function getBoolPref(key: string, defaultValue = false): boolean {
 }
 
 export function getAgentModeEnabled(): boolean {
-  return getBoolPref("enableAgentMode", false);
+  return getBoolPref("enableAgentMode", true);
 }
 
 export function getClaudeCodeModeEnabled(): boolean {
@@ -526,10 +513,6 @@ export function removeLastUsedPaperConversationKey(
   forgetPaperRestoreTarget({ system: "upstream", libraryID, paperItemID });
 }
 
-export function getModelConfigGroups(): ModelProviderGroup[] {
-  return getModelProviderGroups();
-}
-
 export function getAvailableModelEntries(): RuntimeModelEntry[] {
   return getRuntimeModelEntries();
 }
@@ -568,13 +551,6 @@ export function getAdvancedModelParamsForEntry(
 ): RuntimeModelEntry["advanced"] | undefined {
   const selected = getModelEntryById(entryId);
   return selected?.advanced;
-}
-
-export function getProviderLabelForSettings(
-  apiBase: string,
-  providerIndex: number,
-): string {
-  return deriveProviderLabel(apiBase, providerIndex);
 }
 
 export function applyPanelFontScale(panel: HTMLElement | null): void {
@@ -956,10 +932,6 @@ export function setStringArrayPref(key: string, value: string[]): void {
   Zotero.Prefs.set(`${config.prefsPrefix}.${key}`, JSON.stringify(value), true);
 }
 
-function normalizeShortcutText(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
-
 function dedupeStrings(values: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -981,10 +953,10 @@ function normalizeShortcutOverridesForMigration(
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) continue;
     const knownOldPrompts = KNOWN_OLD_BUILTIN_PROMPTS[id] || [];
-    const normalizedPrompt = normalizeShortcutText(trimmedPrompt);
+    const normalizedPrompt = collapseWhitespace(trimmedPrompt);
     if (
       knownOldPrompts.some(
-        (oldPrompt) => normalizeShortcutText(oldPrompt) === normalizedPrompt,
+        (oldPrompt) => collapseWhitespace(oldPrompt) === normalizedPrompt,
       )
     ) {
       continue;

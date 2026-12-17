@@ -3,14 +3,15 @@
  *
  * Provides streaming and non-streaming API calls to OpenAI-compatible endpoints.
  */
+import {
+  getCachedMemoryPromptText,
+  type MemoryPromptText,
+} from "./memoryFiles";
 import { providerHttpError } from "./retryAfter";
 
 import { appLogger } from "../core/logging";
 import { config } from "../../package.json";
-import {
-  DEFAULT_SYSTEM_PROMPT,
-  EMBEDDING_REQUEST_TIMEOUT_MS,
-} from "./llmDefaults";
+import { DEFAULT_SYSTEM_PROMPT } from "./llmDefaults";
 import {
   getAnthropicReasoningProfileForModel,
   getDeepseekReasoningProfileForModel,
@@ -20,25 +21,19 @@ import {
   getOpenAIReasoningProfileForModel,
   getQwenReasoningProfileForModel,
   getReasoningDefaultLevelForModel,
-  getRuntimeReasoningOptionsForModel,
   getThinkingSwitchProfileForModel,
   supportsReasoningForModel,
   withGeminiThoughtSummaries,
 } from "./reasoningProfiles";
 import type {
-  ReasoningProvider,
   ReasoningLevel,
   OpenAIReasoningEffort,
-  OpenAIReasoningProfile,
-  GeminiThinkingParam,
-  GeminiThinkingValue,
   GeminiReasoningOption,
   GeminiReasoningProfile,
   AnthropicAdaptiveEffort,
   AnthropicThinkingMode,
   AnthropicReasoningProfile,
   QwenReasoningProfile,
-  RuntimeReasoningOption,
 } from "./reasoningProfiles";
 import type {
   ChatMessage,
@@ -53,24 +48,19 @@ import type {
 } from "../shared/llm";
 export type {
   ChatMessage,
-  ImageContent,
-  MessageContent,
   ReasoningConfig,
   ReasoningEvent,
-  TextContent,
   UsageStats,
   ModelTurnCompletion,
   ModelTurnOutcome,
 } from "../shared/llm";
 import {
-  EMBEDDINGS_ENDPOINT,
   FILES_ENDPOINT,
   getAbortController,
   resolveEndpoint,
   usesMaxCompletionTokens,
 } from "./apiHelpers";
 import { pathToFileUrl } from "./localPath";
-import { fingerprintSecret } from "./secretFingerprint";
 import {
   normalizeTemperature,
   resolveGeminiTemperature,
@@ -78,15 +68,12 @@ import {
 import {
   getDefaultModelEntry,
   getDefaultProviderGroup,
-  getModelProviderGroups,
   type ModelProviderAuthMode,
 } from "./modelProviders";
 import {
   detectProviderPreset,
-  getProviderPreset,
   isGrokApiBase,
   providerSupportsFileUploads,
-  type SupportedProviderPresetId,
 } from "./providerPresets";
 import {
   inferLegacyProviderProtocol,
@@ -112,6 +99,13 @@ import {
   resolveModelInputTokenLimit,
   type InputCapResult,
 } from "./modelInputCap";
+import {
+  documentContextEntry,
+  isDocumentContextPart,
+  placeDocumentContext,
+  type DocumentContextPlacement,
+  type RequestMessage,
+} from "./documentContextMessages";
 import { resolveProviderCapabilities } from "../providers";
 import {
   anthropicPromptTokens,
@@ -140,6 +134,7 @@ import {
 } from "../codexAuth/auth";
 import {
   assertCodexDirectModelAvailable,
+  buildCodexDirectServiceTierPayload,
   sanitizeCodexDirectReasoningConfig,
 } from "../codexAuth/modelCatalog";
 import {
@@ -165,7 +160,18 @@ export type ChatFileAttachment = {
 
 export type ChatParams = {
   prompt: string;
+  /**
+   * The conversation's memory snapshot (memoryForConversation). Sent in the
+   * system message, so it must stay identical across the chat's turns for
+   * the prompt cache to hit; without it, the files as last read are used.
+   */
+  memory?: MemoryPromptText;
   context?: string;
+  /**
+   * Where the context goes in the conversation. Missing means the same
+   * context is sent on every turn ("conversation").
+   */
+  contextPlacement?: DocumentContextPlacement;
   history?: ChatMessage[];
   signal?: AbortSignal;
   /** Base64 data URL of an image to include with the prompt (legacy single-image field) */
@@ -182,6 +188,11 @@ export type ChatParams = {
   authMode?: ModelProviderAuthMode;
   /** Optional reasoning control from UI */
   reasoning?: ReasoningConfig;
+  /**
+   * Codex Direct requests: the speed choice (codexAuth/reasoningPrefs); the
+   * body names the tier it resolves to for the model.
+   */
+  serviceTier?: string;
   /** Optional custom sampling temperature */
   temperature?: number;
   /** Per-response provider output policy. Missing is Auto. */
@@ -389,10 +400,6 @@ export function requireCompleteModelText(
   return outcome.text;
 }
 
-interface EmbeddingResponse {
-  data?: Array<{ index?: number; embedding?: number[] }>;
-}
-
 type NativePdfPart = {
   base64: string;
 };
@@ -402,7 +409,6 @@ type NativePdfPart = {
 // =============================================================================
 
 const DEFAULT_MODEL = "gpt-4o-mini";
-const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
 export const DEFAULT_CODEX_API_BASE = CODEX_DIRECT_RESPONSES_URL;
 
 const COPILOT_GITHUB_CLIENT_ID = "Iv1.b507a08c87ecfe98";
@@ -424,6 +430,7 @@ function getApiConfig(overrides?: {
   authMode?: ModelProviderAuthMode;
   model?: string;
   providerProtocol?: ProviderProtocol;
+  memory?: MemoryPromptText;
 }) {
   const defaultEntry = getDefaultModelEntry();
   const defaultProviderGroup = getDefaultProviderGroup();
@@ -462,8 +469,18 @@ function getApiConfig(overrides?: {
     getPref("model") ||
     DEFAULT_MODEL;
   const model = (overrides?.model || modelPrimary).trim();
-  const embeddingModel = getPref("embeddingModel") || DEFAULT_EMBEDDING_MODEL;
-  const customSystemPrompt = getPref("systemPrompt") || "";
+  // The user's instructions (AGENTS.md) and memory: plain chat, inline ask,
+  // and Codex's panel system message all start from this config.
+  // Only Codex (its own file tools) can edit the memory files from here;
+  // plain chat and inline ask get the memory without the editing rules.
+  const memoryText =
+    overrides?.memory ??
+    getCachedMemoryPromptText({
+      canEditFiles: authMode === "codex_app_server",
+    });
+  const customSystemPrompt = [memoryText.instructions, memoryText.memory]
+    .filter(Boolean)
+    .join("\n\n");
   const providerProtocol: ProviderProtocol = (() => {
     if (authMode === "codex_auth") return "codex_responses";
     if (overrides?.providerProtocol) return overrides.providerProtocol;
@@ -489,152 +506,11 @@ function getApiConfig(overrides?: {
     apiKey,
     authMode,
     model,
-    embeddingModel,
     systemPrompt: customSystemPrompt
       ? `${DEFAULT_SYSTEM_PROMPT}\n\n${customSystemPrompt}`
       : DEFAULT_SYSTEM_PROMPT,
     providerProtocol,
   };
-}
-
-export type ResolvedEmbeddingConfig = {
-  apiBase: string;
-  apiKey: string;
-  model: string;
-  providerKey: string;
-  cacheKey: string;
-  attemptKey: string;
-};
-
-function normalizeEmbeddingApiBase(apiBase: string): string {
-  return apiBase.trim().replace(/\/+$/, "");
-}
-
-const fingerprintEmbeddingSecret = fingerprintSecret;
-
-function resolveSeparateEmbeddingApiKey(embeddingProvider: string): string {
-  const explicitKey = (getPref("embeddingApiKey") || "").toString().trim();
-  if (explicitKey || embeddingProvider === "custom") return explicitKey;
-
-  const groups = getModelProviderGroups();
-  for (const group of groups) {
-    if (group.authMode !== "api_key" || !group.apiKey.trim()) continue;
-    if (detectProviderPreset(group.apiBase) === embeddingProvider) {
-      return group.apiKey.trim();
-    }
-  }
-  return "";
-}
-
-type AutoEmbeddingProvider = {
-  presetId: SupportedProviderPresetId;
-  apiBase: string;
-  apiKey: string;
-  defaultModel: string;
-};
-
-/**
- * Reuse an already-configured chat provider for embeddings when the user never
- * set up a dedicated embedding endpoint. Returns the first provider group, in
- * the user's own order, that authenticates with an API key and whose preset
- * serves an OpenAI-compatible /v1/embeddings endpoint. The group's key is used
- * only for the embeddings request; it is never logged or shown in the UI.
- */
-function resolveAutoEmbeddingProvider(): AutoEmbeddingProvider | null {
-  for (const group of getModelProviderGroups()) {
-    if (group.authMode !== "api_key") continue;
-    const apiKey = (group.apiKey || "").trim();
-    if (!apiKey) continue;
-    const presetId = detectProviderPreset(group.apiBase || "");
-    if (presetId === "customized") continue;
-    const preset = getProviderPreset(presetId);
-    if (!preset.supportsEmbeddings || !preset.defaultEmbeddingApiBase) continue;
-    return {
-      presetId,
-      apiBase: normalizeEmbeddingApiBase(preset.defaultEmbeddingApiBase),
-      apiKey,
-      defaultModel: preset.defaultEmbeddingModel || DEFAULT_EMBEDDING_MODEL,
-    };
-  }
-  return null;
-}
-
-/**
- * Key-free view of the auto-resolved embedding provider, for UI that has to
- * describe the effective configuration without touching the credential.
- */
-export function getAutoEmbeddingProviderSummary(): {
-  providerId: SupportedProviderPresetId;
-  apiBase: string;
-  model: string;
-} | null {
-  const auto = resolveAutoEmbeddingProvider();
-  if (!auto) return null;
-  return {
-    providerId: auto.presetId,
-    apiBase: auto.apiBase,
-    model: auto.defaultModel,
-  };
-}
-
-export function getResolvedEmbeddingConfig(): ResolvedEmbeddingConfig {
-  const embeddingProvider = (getPref("embeddingProvider") || "")
-    .toString()
-    .trim();
-  const embeddingApiBase = normalizeEmbeddingApiBase(
-    (getPref("embeddingApiBase") || "").toString(),
-  );
-  const explicitEmbeddingModel = (getPref("embeddingModel") || "")
-    .toString()
-    .trim();
-
-  if (!embeddingApiBase) {
-    const auto = resolveAutoEmbeddingProvider();
-    if (!auto) {
-      throw new Error(
-        "No embedding provider configured. Enable semantic search and select a provider in Settings → Customization.",
-      );
-    }
-    const autoModel = explicitEmbeddingModel || auto.defaultModel;
-    const autoProviderKey = `${auto.presetId}:${auto.apiBase}`;
-    const autoCacheKey = `${autoProviderKey}:${autoModel}`;
-    return {
-      apiBase: auto.apiBase,
-      apiKey: auto.apiKey,
-      model: autoModel,
-      providerKey: autoProviderKey,
-      cacheKey: autoCacheKey,
-      attemptKey: `${autoCacheKey}:auth=${fingerprintEmbeddingSecret(auto.apiKey)}`,
-    };
-  }
-
-  const apiKey = resolveSeparateEmbeddingApiKey(embeddingProvider);
-  const model = explicitEmbeddingModel || DEFAULT_EMBEDDING_MODEL;
-  const providerKey = `${embeddingProvider}:${embeddingApiBase}`;
-  const cacheKey = `${providerKey}:${model}`;
-  return {
-    apiBase: embeddingApiBase,
-    apiKey,
-    model,
-    providerKey,
-    cacheKey,
-    attemptKey: `${cacheKey}:auth=${fingerprintEmbeddingSecret(apiKey)}`,
-  };
-}
-
-/**
- * Returns the currently configured embedding model name.
- */
-export function getEmbeddingModelName(): string {
-  const explicit = (getPref("embeddingModel") || "").toString().trim();
-  if (explicit) return explicit as string;
-
-  try {
-    return getResolvedEmbeddingConfig().model;
-  } catch {
-    // No embedding provider configured
-  }
-  return DEFAULT_EMBEDDING_MODEL;
 }
 
 type IOUtilsLike = {
@@ -1265,19 +1141,18 @@ export async function uploadFilesForResponses(params: {
   return fileIds;
 }
 
-/** Build messages array from params */
+/**
+ * Build the request's messages. The system channel holds instructions only;
+ * the document context is its own entry until prepareChatRequest places it
+ * in a user message.
+ */
 function buildMessages(
   params: ChatParams,
   systemPrompt: string,
-): ChatMessage[] {
-  const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
-
-  if (params.context) {
-    messages.push({
-      role: "system",
-      content: `Document Context:\n${params.context}`,
-    });
-  }
+): RequestMessage[] {
+  const messages: RequestMessage[] = [
+    { role: "system", content: systemPrompt },
+  ];
 
   if (Array.isArray(params.systemMessages)) {
     for (const systemMessage of params.systemMessages) {
@@ -1287,6 +1162,10 @@ function buildMessages(
         content: systemMessage.trim(),
       });
     }
+  }
+
+  if (params.context) {
+    messages.push(documentContextEntry(params.context));
   }
 
   if (params.history?.length) {
@@ -1333,8 +1212,8 @@ function buildMessages(
   return messages;
 }
 
-function stripUnsupportedImageContent(
-  messages: ChatMessage[],
+function stripUnsupportedImageContent<T extends ChatMessage>(
+  messages: T[],
   params: {
     modelName: string;
     apiBase?: string;
@@ -1342,7 +1221,7 @@ function stripUnsupportedImageContent(
     providerProtocol?: ProviderProtocol;
     inputMode?: ModelInputMode;
   },
-): ChatMessage[] {
+): T[] {
   const capabilities = resolveProviderCapabilities({
     model: params.modelName,
     apiBase: params.apiBase,
@@ -1382,6 +1261,7 @@ export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
       authMode: params.authMode,
       model: params.model,
       providerProtocol: params.providerProtocol,
+      memory: params.memory,
     });
   const rawMessages = stripUnsupportedImageContent(
     buildMessages(params, systemPrompt),
@@ -1411,7 +1291,10 @@ export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
     authMode,
     model,
     systemPrompt,
-    messages: inputCap.messages as ChatMessage[],
+    messages: placeDocumentContext(
+      inputCap.messages as RequestMessage[],
+      params.contextPlacement ?? "conversation",
+    ),
     inputCap,
     providerProtocol,
     contextCache: params.contextCache,
@@ -1790,30 +1673,9 @@ function getReasoningLevelAlias(level: ReasoningLevel): ReasoningLevel | null {
 
 // Re-export reasoning profile helpers so consumers can import from llmClient
 // without coupling directly to reasoningProfiles.
-export type {
-  ReasoningProvider,
-  ReasoningLevel,
-  OpenAIReasoningEffort,
-  OpenAIReasoningProfile,
-  GeminiThinkingParam,
-  GeminiThinkingValue,
-  GeminiReasoningOption,
-  GeminiReasoningProfile,
-  AnthropicAdaptiveEffort,
-  AnthropicThinkingMode,
-  AnthropicReasoningProfile,
-  QwenReasoningProfile,
-  RuntimeReasoningOption,
-} from "./reasoningProfiles";
+export type { ReasoningLevel } from "./reasoningProfiles";
 
-export {
-  getRuntimeReasoningOptionsForModel as getRuntimeReasoningOptions,
-  getOpenAIReasoningProfileForModel as getOpenAIReasoningProfile,
-  getGrokReasoningProfileForModel as getGrokReasoningProfile,
-  getGeminiReasoningProfileForModel as getGeminiReasoningProfile,
-  getAnthropicReasoningProfileForModel as getAnthropicReasoningProfile,
-  getQwenReasoningProfileForModel as getQwenReasoningProfile,
-} from "./reasoningProfiles";
+export { getGeminiReasoningProfileForModel as getGeminiReasoningProfile } from "./reasoningProfiles";
 
 // Local aliases for internal use (re-exports above don't create local bindings)
 const getOpenAIReasoningProfile = getOpenAIReasoningProfileForModel;
@@ -2050,6 +1912,39 @@ function mergeSystemMessagesForChatPayload(
     },
     ...messages.filter((message) => message.role !== "system"),
   ];
+}
+
+/**
+ * A message that carries the document context, as chat-compatible providers
+ * take it: its text as one string, because some relays reject content parts,
+ * and parts only when it also carries images.
+ */
+function renderDocumentContextForChatPayload(
+  message: ChatMessage,
+): ChatMessage {
+  if (
+    typeof message.content === "string" ||
+    !message.content.some(isDocumentContextPart)
+  ) {
+    return message;
+  }
+  const text = message.content
+    .filter((part): part is TextContent => part.type === "text")
+    .map((part) => part.text)
+    .join("\n\n");
+  const images = message.content.filter(
+    (part): part is ImageContent => part.type === "image_url",
+  );
+  return {
+    role: message.role,
+    content: images.length ? [{ type: "text", text }, ...images] : text,
+  };
+}
+
+function buildChatPayloadMessages(messages: ChatMessage[]): ChatMessage[] {
+  return mergeSystemMessagesForChatPayload(messages).map(
+    renderDocumentContextForChatPayload,
+  );
 }
 
 function buildResponsesInput(
@@ -2627,12 +2522,28 @@ function buildAnthropicMessagesPayload(params: {
       data: part.base64,
     },
   }));
+  const cacheControl =
+    params.contextCache?.enabled &&
+    params.contextCache.requestHints?.anthropicBlockCacheControl
+      ? params.contextCache.requestHints.anthropicBlockCacheControl
+      : undefined;
+  // The cached prefix ends at the document context: the system text and the
+  // document are what later turns repeat.
+  let documentContextCached = false;
   const nonSystemMessages = nonSystemSourceMessages.map((m, index) => {
-    const content =
+    const content: Array<Record<string, unknown>> =
       typeof m.content === "string"
         ? [{ type: "text", text: m.content }]
         : m.content.map((c) => {
             if (c.type !== "image_url") {
+              if (cacheControl && isDocumentContextPart(c)) {
+                documentContextCached = true;
+                return {
+                  type: "text",
+                  text: c.text,
+                  cache_control: cacheControl,
+                };
+              }
               return { type: "text", text: (c as { text: string }).text };
             }
             const parsed = parseDataUrl(
@@ -2685,14 +2596,10 @@ function buildAnthropicMessagesPayload(params: {
   Object.assign(payload, reasoningPayload.extra);
   if (systemParts.length > 0) {
     const systemText = systemParts.join("\n\n");
-    const cacheControl =
-      params.contextCache?.enabled &&
-      params.contextCache.requestHints?.anthropicBlockCacheControl
-        ? params.contextCache.requestHints.anthropicBlockCacheControl
-        : undefined;
-    payload.system = cacheControl
-      ? [{ type: "text", text: systemText, cache_control: cacheControl }]
-      : systemText;
+    payload.system =
+      cacheControl && !documentContextCached
+        ? [{ type: "text", text: systemText, cache_control: cacheControl }]
+        : systemText;
   }
   if (!reasoningPayload.omitTemperature) {
     payload.temperature = params.effectiveTemperature;
@@ -3172,13 +3079,14 @@ export function buildOllamaChatPayload(params: {
   };
 }
 
-/** Ollama represents its runtime-managed/unlimited output policy as -1. */
+/**
+ * With no output limit, num_predict is left out: Ollama already defaults it to
+ * -1 locally, and its cloud models reject a negative value.
+ */
 export function resolveOllamaNumPredict(
   policy: OutputRequestPolicy,
 ): number | undefined {
-  if (policy.mode === "numeric") return policy.tokens;
-  if (policy.mode === "unlimited") return -1;
-  return undefined;
+  return policy.mode === "numeric" ? policy.tokens : undefined;
 }
 
 export const OLLAMA_NUM_CTX_MIN_TIER = 4_096;
@@ -3348,6 +3256,8 @@ function createChatPayloadBuilder(params: {
   contextCache?: ContextCachePlan;
   profileOverride?: ModelProfileOverride;
   continuationState?: unknown;
+  /** Codex Direct: the speed choice (ChatParams.serviceTier). */
+  serviceTier?: string;
 }) {
   const {
     model,
@@ -3363,6 +3273,7 @@ function createChatPayloadBuilder(params: {
     contextWindow,
     stream,
     contextCache,
+    serviceTier,
   } = params;
   return (reasoningOverride: ReasoningConfig | undefined) => {
     const isCodexAuth = authMode === "codex_auth";
@@ -3373,7 +3284,7 @@ function createChatPayloadBuilder(params: {
       : null;
     const chatMessages = useResponses
       ? messages
-      : mergeSystemMessagesForChatPayload(messages);
+      : buildChatPayloadMessages(messages);
     if (useResponses && isCodexAuth && responsesInput) {
       const codexReasoningEffort = sanitizeCodexDirectReasoningConfig(
         model,
@@ -3394,6 +3305,7 @@ function createChatPayloadBuilder(params: {
         ...(codexReasoningEffort
           ? { reasoning: { effort: codexReasoningEffort, summary: "detailed" } }
           : {}),
+        ...buildCodexDirectServiceTierPayload(model, serviceTier),
         store: false,
         stream: true,
       };
@@ -4453,6 +4365,7 @@ export async function callLLM(params: ChatParams): Promise<ModelTurnOutcome> {
     contextCache: params.contextCache,
     profileOverride: params.profileOverride,
     continuationState: params.continuationState,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,
@@ -4623,6 +4536,7 @@ export async function callLLMStream(
     stream: true,
     contextCache: params.contextCache,
     profileOverride: params.profileOverride,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,
@@ -4653,180 +4567,6 @@ export async function callLLMStream(
   return useResponses
     ? parseResponsesStream(res.body, onDelta, onReasoning, onUsage)
     : parseStreamResponse(res.body, onDelta, onReasoning, onUsage);
-}
-
-/**
- * Lightweight pre-check: will `callEmbeddings` work with the current config?
- * Returns `true` if a viable embedding endpoint is available (either a
- * separate provider or a main provider that supports embeddings).
- * Does NOT make any network calls.
- */
-export function checkEmbeddingAvailability(): boolean {
-  const embeddingProvider = (getPref("embeddingProvider") || "").trim();
-  const embeddingApiBase = (getPref("embeddingApiBase") || "").trim();
-
-  // No dedicated endpoint: fall back to a configured provider that serves
-  // embeddings, so semantic search works without extra setup.
-  if (!embeddingApiBase) return Boolean(resolveAutoEmbeddingProvider());
-
-  // Custom/local providers may not need a key
-  if (embeddingProvider === "custom") return true;
-  return Boolean(resolveSeparateEmbeddingApiKey(embeddingProvider));
-}
-
-/**
- * Diagnostic: returns a human-readable reason why embeddings are unavailable.
- * Used by the preference UI to show actionable guidance.
- */
-export function getEmbeddingUnavailableReason(): string | null {
-  const embeddingProvider = (getPref("embeddingProvider") || "").trim();
-  const embeddingApiBase = (getPref("embeddingApiBase") || "").trim();
-
-  if (!embeddingApiBase) {
-    if (resolveAutoEmbeddingProvider()) return null;
-    return "No embedding provider configured and no configured OpenAI or Gemini provider to reuse. Select a provider in Settings → Customization → Semantic Search.";
-  }
-
-  // Custom/local providers may not need a key
-  if (embeddingProvider === "custom") return null;
-  if (resolveSeparateEmbeddingApiKey(embeddingProvider)) return null;
-  return `No API key found for your ${embeddingProvider} embedding provider. Add a key in Settings → Customization → Semantic Search.`;
-}
-
-export type SemanticSearchState = {
-  enabled: boolean;
-  /**
-   * `pref` — the user turned semantic search on explicitly.
-   * `off` — the user turned it off explicitly; nothing may override that.
-   * `auto` — no explicit choice, so availability decides.
-   */
-  source: "pref" | "auto" | "off";
-};
-
-/**
- * Effective semantic-search state. Semantic search is on by default whenever an
- * embedding configuration resolves (dedicated endpoint or a reusable configured
- * provider); an explicit `false` always wins.
- */
-export function resolveSemanticSearchState(): SemanticSearchState {
-  const raw = getPref("enableSemanticSearch") as unknown;
-  if (raw === false || raw === "false") {
-    return { enabled: false, source: "off" };
-  }
-  if (raw === true || raw === "true") {
-    return { enabled: checkEmbeddingAvailability(), source: "pref" };
-  }
-  return { enabled: checkEmbeddingAvailability(), source: "auto" };
-}
-
-/**
- * Error thrown when the configured provider does not support embeddings.
- * Callers can check `instanceof EmbeddingUnsupportedError` to distinguish
- * from network or API errors and show appropriate user guidance.
- */
-export class EmbeddingUnsupportedError extends Error {
-  providerLabel: string;
-  constructor(providerLabel: string) {
-    super(
-      `Provider "${providerLabel}" does not support embeddings. ` +
-        "Configure a separate embedding provider in Settings → Customization.",
-    );
-    this.name = "EmbeddingUnsupportedError";
-    this.providerLabel = providerLabel;
-  }
-}
-
-export async function callEmbeddings(
-  input: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<number[][]> {
-  const timeoutMs = Number.isFinite(options.timeoutMs)
-    ? Math.max(1, Math.floor(options.timeoutMs as number))
-    : EMBEDDING_REQUEST_TIMEOUT_MS;
-  const resolvedEmbedding = getResolvedEmbeddingConfig();
-
-  const apiBase = resolvedEmbedding.apiBase;
-  const apiKey = resolvedEmbedding.apiKey;
-  const embeddingModel = resolvedEmbedding.model;
-  const embeddingProvider = (getPref("embeddingProvider") || "")
-    .toString()
-    .trim();
-
-  // Custom providers (local/ollama) may not need an API key
-  if (!apiKey && embeddingProvider !== "custom") {
-    throw new Error(
-      `Embedding provider "${embeddingProvider}" requires an API key. ` +
-        "Set it in Settings → Customization → Semantic Search.",
-    );
-  }
-
-  const payload = {
-    model: embeddingModel,
-    input,
-  };
-
-  const url = resolveEndpoint(apiBase, EMBEDDINGS_ENDPOINT);
-  // The race below enforces the deadline; the controller cancels the request
-  // so a slow provider stops computing. Chrome scope may lack a global
-  // AbortController, so resolve it the way `fetch` is resolved.
-  const Controller = getAbortController();
-  const controller = Controller ? new Controller() : null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onCallerAbort: (() => void) | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller?.abort();
-      reject(new Error(`Embedding request timed out after ${timeoutMs} ms`));
-    }, timeoutMs);
-    if (options.signal) {
-      onCallerAbort = () => {
-        controller?.abort();
-        reject(new Error("Embedding request aborted"));
-      };
-      if (options.signal.aborted) onCallerAbort();
-      else options.signal.addEventListener("abort", onCallerAbort);
-    }
-  });
-  try {
-    const res = await Promise.race([
-      getFetch()(url, {
-        method: "POST",
-        headers: buildAuthHeaders(apiKey),
-        body: JSON.stringify(payload),
-        ...(controller ? { signal: controller.signal } : {}),
-      }),
-      deadline,
-    ]);
-
-    if (!res.ok) {
-      const text = await Promise.race([res.text(), deadline]);
-      throw new Error(`${res.status} ${res.statusText} - ${text}`);
-    }
-
-    const data = (await Promise.race([
-      res.json(),
-      deadline,
-    ])) as EmbeddingResponse;
-    return orderEmbeddingResponse(data);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (onCallerAbort) {
-      options.signal?.removeEventListener("abort", onCallerAbort);
-    }
-  }
-}
-
-function orderEmbeddingResponse(data: EmbeddingResponse): number[][] {
-  const embeddings = data?.data || [];
-  // Only sort by index when all items carry valid indices; otherwise
-  // preserve the original order to avoid misaligning embeddings with inputs.
-  const hasIndices =
-    embeddings.length > 0 &&
-    embeddings.every((item) => typeof item.index === "number");
-  const ordered = hasIndices
-    ? [...embeddings].sort((a, b) => a.index! - b.index!)
-    : embeddings;
-  return ordered.map((item) => item.embedding || []);
 }
 
 /**

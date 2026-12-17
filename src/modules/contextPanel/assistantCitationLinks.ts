@@ -54,6 +54,7 @@ import {
   parseStandaloneCitationLabel,
   stripCitationControlChars,
   stripCitationKeyFromLabel,
+  stripLeadingInlineCitationCue,
 } from "../../services/quotes/citationLabelParser";
 import {
   buildAutoNavigableCitationCandidateKeys as buildResolverAutoNavigableCitationCandidateKeys,
@@ -68,7 +69,6 @@ import { isPdfContextAttachment } from "../../services/paperContent/contextAttac
 import {
   buildCitationQuoteHash,
   citationPageDisplayLabel,
-  clearCitationPageCache,
   lookupCitationPage,
 } from "../../services/pdf/citationNavigationCache";
 import {
@@ -351,9 +351,6 @@ type CitationMatchBuffer = {
   cleanToOriginalIndex: number[];
 };
 
-const INLINE_CITATION_LEADING_CUE_PATTERN =
-  /^(?:e\.?\s*g\.?|i\.?\s*e\.?|see(?:\s+also)?|cf\.?|compare|for\s+example|for\s+instance|such\s+as|as\s+in|and\b|&)\s*[:,]?\s*/i;
-
 function buildCitationMatchBuffer(source: string): CitationMatchBuffer {
   const cleanToOriginalIndex: number[] = [];
   let cleanText = "";
@@ -394,15 +391,7 @@ function isYearOnlyCitationLabel(value: string): boolean {
 
 // The verified page cache lives with the navigator that fills it; note saving
 // and the citation tests read it through this module.
-export {
-  lookupCachedCitationPage,
-  lookupCachedCitationPageLocation,
-  rememberCachedCitationPage,
-} from "./quoteNavigator";
-
-export function clearCachedCitationPagesForTests(): void {
-  clearCitationPageCache();
-}
+export { lookupCachedCitationPageLocation } from "./quoteNavigator";
 
 export function formatSourceLabelWithPage(
   baseSourceLabel: string,
@@ -516,16 +505,6 @@ function lookupCachedCitationPageForContextIds(
   return null;
 }
 
-export function lookupCachedCitationPageForContextIdsForTests(
-  contextItemIds: string,
-  quoteText: string,
-): string | null {
-  return lookupCachedCitationPageForContextIds(
-    parseCitationContextItemIds(contextItemIds),
-    quoteText,
-  );
-}
-
 function citationButtonsShareContext(
   left: HTMLButtonElement,
   right: HTMLButtonElement,
@@ -612,9 +591,6 @@ function isPdfBackedCitationCandidate(
     return false;
   }
 }
-
-export const isPdfBackedCitationCandidateForTests =
-  isPdfBackedCitationCandidate;
 
 function buildCitationCandidateKey(
   candidate: AssistantCitationPaperCandidate,
@@ -1114,24 +1090,6 @@ export function extractMarkdownBlockquoteTextsForCitationDecoration(
   return out;
 }
 
-function stripLeadingInlineCitationCue(value: string): {
-  stripped: string;
-  consumed: number;
-} {
-  let remaining = String(value || "");
-  let consumed = 0;
-  while (remaining) {
-    const cueMatch = remaining.match(INLINE_CITATION_LEADING_CUE_PATTERN);
-    if (!cueMatch) break;
-    consumed += cueMatch[0].length;
-    remaining = remaining.slice(cueMatch[0].length);
-  }
-  return {
-    stripped: remaining,
-    consumed,
-  };
-}
-
 function parseGroupedInlineCitationMatch(
   rawMatchText: string,
 ): GroupedInlineCitationParseResult {
@@ -1371,27 +1329,6 @@ export function matchAssistantCitationCandidates(
     extracted,
     buildCandidateListFromPaperContexts(paperContexts),
   );
-}
-
-function sortCandidatesForActiveReader(
-  candidates: AssistantCitationPaperCandidate[],
-): AssistantCitationPaperCandidate[] {
-  const activeReaderItemId = getReaderItemId(getActiveReaderForSelectedTab());
-  if (!activeReaderItemId) return candidates.slice();
-  return candidates.slice().sort((left, right) => {
-    const leftProvenance = getEffectiveCitationCandidateProvenance(left);
-    const rightProvenance = getEffectiveCitationCandidateProvenance(right);
-    if (leftProvenance !== rightProvenance) {
-      return (
-        rankCitationCandidateProvenance(rightProvenance) -
-        rankCitationCandidateProvenance(leftProvenance)
-      );
-    }
-    return (
-      Number(right.contextItemId === activeReaderItemId) -
-      Number(left.contextItemId === activeReaderItemId)
-    );
-  });
 }
 
 const HAS_PARAGRAPH_CITATION_TOKEN = new RegExp(
@@ -1863,9 +1800,6 @@ function shouldSearchLibraryForCitation(params: {
   );
 }
 
-export const shouldSearchLibraryForCitationForTests =
-  shouldSearchLibraryForCitation;
-
 function buildAutoNavigableCitationCandidateKeys(params: {
   extractedCitation: ExtractedCitationLabel | null;
   orderedCandidates: AssistantCitationPaperCandidate[];
@@ -1921,17 +1855,6 @@ function isAutoNavigableCitationCandidate(
   autoNavigableCandidateKeys: Set<string>,
 ): boolean {
   return autoNavigableCandidateKeys.has(buildCitationCandidateKey(candidate));
-}
-
-export function resolveAutoNavigableCitationCandidatesForTests(input: {
-  extractedCitation: ExtractedCitationLabel | null;
-  orderedCandidates: AssistantCitationPaperCandidate[];
-  staticCandidates: AssistantCitationPaperCandidate[];
-}): AssistantCitationPaperCandidate[] {
-  const keys = buildAutoNavigableCitationCandidateKeys(input);
-  return input.orderedCandidates.filter((candidate) =>
-    isAutoNavigableCitationCandidate(candidate, keys),
-  );
 }
 
 function mergeCitationCandidates(
@@ -2198,9 +2121,6 @@ function resolveAuthoritativeNonPdfCitationCandidate(input: {
     ? topCandidate
     : null;
 }
-
-export const resolveAuthoritativeNonPdfCitationCandidateForTests =
-  resolveAuthoritativeNonPdfCitationCandidate;
 
 /**
  * Papers the conversation itself carries are settled before — and judged more
@@ -3072,9 +2992,6 @@ function refreshAllCitationButtonPages(
   }
 }
 
-export const refreshAllCitationButtonPagesForTests =
-  refreshAllCitationButtonPages;
-
 function resolveMatchingCandidatesForExtractedCitation(
   extractedCitation: ExtractedCitationLabel,
   candidates: AssistantCitationPaperCandidate[],
@@ -3312,16 +3229,6 @@ function createCitationButton(params: {
   return container;
 }
 
-/**
- * Test-only: the production button builder and the click navigator, so the
- * citation-navigation characterization tests can drive a real button through
- * every navigation path. Not used by production code.
- */
-export const citationNavigationForTests = {
-  createCitationButton,
-  resolveAndNavigateAssistantCitation,
-};
-
 function resolveQuoteCitationCandidates(
   citation: QuoteCitation,
   extractedCitation: ExtractedCitationLabel | null,
@@ -3364,9 +3271,6 @@ function resolveQuoteCitationCandidates(
       )
     : [];
 }
-
-export const resolveQuoteCitationCandidatesForTests =
-  resolveQuoteCitationCandidates;
 
 function resolveStoredQuoteCitationCandidates(
   citation: QuoteCitation,
@@ -3414,9 +3318,6 @@ function resolveStoredQuoteCitationCandidates(
 
   return out;
 }
-
-export const getQuoteCitationLookupTextForTests =
-  resolveQuoteCitationLookupText;
 
 function getQuoteCitationDisplayText(citation: QuoteCitation): string {
   const displayText = stripQuoteCitationAnchorsFromDisplayText(
@@ -3508,8 +3409,6 @@ function renderQuoteCardBodyMarkdown(
 ): void {
   renderQuoteCardMarkdownInto(body, quoteText, ownerDoc, scopeSource);
 }
-
-export const appendQuoteCardBodyContentForTests = appendQuoteCardBodyContent;
 
 /**
  * Expanded/collapsed is reader state, not message state. When an answer is
@@ -4152,6 +4051,9 @@ function renderQuoteCitationPlaceholdersNow(params: {
   pairedUserMessage?: Message | null;
   webSourceAnchors?: readonly WebSourceAnchor[];
 }): void {
+  const hasTokens = containsCitationToken(params.bubble.textContent || "");
+  // Diagnostics can refer to a missing token, so keep the plan in debug logs.
+  if (!hasTokens && !appLogger.isEnabled("debug")) return;
   // The same text and records the answer's tokens were built from.
   const display = getAssistantRenderDisplay(params.assistantMessage, {
     hasWebSources: Boolean(params.webSourceAnchors?.length),
@@ -4169,21 +4071,7 @@ function renderQuoteCitationPlaceholdersNow(params: {
       })),
     });
   }
-  const hasParagraphCitation = HAS_PARAGRAPH_CITATION_TOKEN.test(
-    params.bubble.textContent || "",
-  );
-  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-  const hasQuoteOccurrence = QUOTE_RENDER_OCCURRENCE_PATTERN.test(
-    params.bubble.textContent || "",
-  );
-  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-  if (
-    !hasParagraphCitation &&
-    !hasQuoteOccurrence &&
-    !textContainsQuoteCitationPlaceholder(params.bubble.textContent || "")
-  ) {
-    return;
-  }
+  if (!hasTokens) return;
   const occurrencesById = new Map(
     plan.occurrences.map((occurrence) => [occurrence.occurrenceId, occurrence]),
   );
@@ -4208,31 +4096,7 @@ function renderQuoteCitationPlaceholdersNow(params: {
   const scopeCollectionIds = collectCitationScopeCollectionIds(
     params.pairedUserMessage,
   );
-  const targets: Text[] = [];
-  const shouldSkipInlineCitationNode = createInlineCitationSkipCheck();
-  const walk = (node: Node): void => {
-    if (node.nodeType === 3) {
-      const textNode = node as Text;
-      const parent = textNode.parentElement;
-      if (!parent || shouldSkipInlineCitationNode(parent)) return;
-      const text = textNode.nodeValue || "";
-      QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-      const hasOccurrence = QUOTE_RENDER_OCCURRENCE_PATTERN.test(text);
-      QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
-      if (
-        hasOccurrence ||
-        HAS_PARAGRAPH_CITATION_TOKEN.test(text) ||
-        textContainsQuoteCitationPlaceholder(text)
-      ) {
-        targets.push(textNode);
-      }
-      return;
-    }
-    for (let child = node.firstChild; child; child = child.nextSibling) {
-      walk(child);
-    }
-  };
-  walk(params.bubble);
+  const targets = citationTextNodes(params.bubble, containsCitationToken);
 
   // A token resolves against the plan it was made from: a rendered element
   // may carry its own (a trace segment), else the answer's plan applies.
@@ -4417,29 +4281,40 @@ function renderQuoteCitationPlaceholdersNow(params: {
   }
 }
 
-/**
- * A skip check for one walk over an unchanging tree: an element is skipped
- * when it or an ancestor matches the skip selector (as `closest` would say),
- * but each element is matched once instead of once per text node below it.
- */
-function createInlineCitationSkipCheck(): (element: Element | null) => boolean {
-  const skippedByAncestry = new Map<Element, boolean>();
-  const isSkippedByAncestry = (element: Element): boolean => {
-    const known = skippedByAncestry.get(element);
-    if (known !== undefined) return known;
-    const parent = element.parentElement;
-    const skipped =
-      element.matches(INLINE_CITATION_SKIP_SELECTOR) ||
-      (parent ? isSkippedByAncestry(parent) : false);
-    skippedByAncestry.set(element, skipped);
-    return skipped;
-  };
-  return (element) => {
-    if (!element) return true;
-    if (isSkippedByAncestry(element)) return true;
-    const tag = element.tagName.toLowerCase();
-    return tag === "script" || tag === "style";
-  };
+function containsCitationToken(text: string): boolean {
+  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
+  const occurrence = QUOTE_RENDER_OCCURRENCE_PATTERN.test(text);
+  QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;
+  return (
+    occurrence ||
+    HAS_PARAGRAPH_CITATION_TOKEN.test(text) ||
+    textContainsQuoteCitationPlaceholder(text)
+  );
+}
+
+// Inspect ancestry only for candidate text, especially in large math trees.
+// Collect first because decorating a citation replaces its text node.
+function citationTextNodes(
+  bubble: HTMLElement,
+  matches: (text: string) => boolean,
+): Text[] {
+  const walker = bubble.ownerDocument.createTreeWalker(
+    bubble,
+    4 /* SHOW_TEXT */,
+  );
+  const targets: Text[] = [];
+  while (walker.nextNode()) {
+    const text = walker.currentNode as Text;
+    if (!matches(text.data)) continue;
+    const parent = text.parentElement;
+    if (
+      parent &&
+      !parent.closest(`${INLINE_CITATION_SKIP_SELECTOR}, script, style`)
+    ) {
+      targets.push(text);
+    }
+  }
+  return targets;
 }
 
 function decorateInlineCitationNodes(params: {
@@ -4449,41 +4324,19 @@ function decorateInlineCitationNodes(params: {
   panelItem: Zotero.Item;
   candidates: AssistantCitationPaperCandidate[];
 }): void {
-  const targets: Text[] = [];
-  const shouldSkipInlineCitationNode = createInlineCitationSkipCheck();
-  const walk = (node: Node): void => {
-    if (node.nodeType === 3) {
-      const textNode = node as Text;
-      const parent = textNode.parentElement;
-      if (!parent || shouldSkipInlineCitationNode(parent)) return;
-      const text = textNode.nodeValue || "";
-      if (text.length < 8) return;
-      const trimmedText = stripCitationControlChars(sanitizeText(text)).trim();
-      if (extractStandalonePaperSourceLabel(trimmedText)) return;
-      const mentions = extractInlineCitationMentions(text);
-      if (mentions.length) targets.push(textNode);
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    const element = node as Element;
-    if (shouldSkipInlineCitationNode(element)) return;
-    let child: Node | null = node.firstChild;
-    while (child) {
-      const next: Node | null = child.nextSibling;
-      walk(child);
-      child = next;
-    }
-  };
-  walk(params.bubble);
-  appLogger.debug(
-    "LLM citation decoration: inline text targets =",
-    targets.length,
+  if (!params.candidates.length) return;
+  // Parenthesized and narrative citations each need "(" or ",". Removing
+  // invisible direction marks cannot introduce either delimiter.
+  const targets = citationTextNodes(
+    params.bubble,
+    (text) => text.length >= 8 && (text.includes("(") || text.includes(",")),
   );
-
   for (const textNode of targets) {
-    const text = textNode.nodeValue || "";
+    const text = textNode.data;
     const mentions = extractInlineCitationMentions(text);
     if (!mentions.length) continue;
+    const trimmedText = stripCitationControlChars(sanitizeText(text)).trim();
+    if (extractStandalonePaperSourceLabel(trimmedText)) continue;
     const frag = params.ownerDoc.createDocumentFragment();
     let cursor = 0;
     let decoratedCount = 0;
@@ -4670,8 +4523,9 @@ function decorateAssistantCitationLinksNow(params: {
   const blockquotes = Array.from(
     params.bubble.querySelectorAll("blockquote"),
   ) as Element[];
-  const rawBlockquoteTexts =
-    extractMarkdownBlockquoteTextsForCitationDecoration(display.markdown);
+  const rawBlockquoteTexts = blockquotes.length
+    ? extractMarkdownBlockquoteTextsForCitationDecoration(display.markdown)
+    : [];
   // Serializing the bubble is expensive; build the argument only when the
   // debug level is on.
   if (appLogger.isEnabled("debug")) {

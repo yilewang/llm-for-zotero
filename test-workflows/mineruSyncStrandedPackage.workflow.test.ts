@@ -135,8 +135,11 @@ describe("workflow: MinerU sync package left behind when its PDF moves", functio
   // writes do not share. Pause it so only this test writes the cache.
   const indexPref = "extensions.zotero.llmforzotero.libraryTextIndexEnabled";
   const syncPref = "extensions.zotero.llmforzotero.mineruSyncEnabled";
+  // MinerU results sync only while sync itself is on.
+  const syncOnPref = "extensions.zotero.llmforzotero.syncEnabled";
   let oldIndex: unknown;
   let oldSync: unknown;
+  let oldSyncOn: unknown;
   let originalToolkit: unknown;
   let restoreInvalidator: () => void = () => undefined;
   before(function () {
@@ -144,6 +147,8 @@ describe("workflow: MinerU sync package left behind when its PDF moves", functio
     Zotero.Prefs.set(indexPref, false, true);
     oldSync = Zotero.Prefs.get(syncPref, true);
     Zotero.Prefs.set(syncPref, true, true);
+    oldSyncOn = Zotero.Prefs.get(syncOnPref, true);
+    Zotero.Prefs.set(syncOnPref, true, true);
     originalToolkit = (globalThis as any).ztoolkit;
     (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
     restoreInvalidator = composeRetrievalCandidateInvalidation();
@@ -153,6 +158,8 @@ describe("workflow: MinerU sync package left behind when its PDF moves", functio
     (globalThis as any).ztoolkit = originalToolkit;
     if (oldSync === undefined) Zotero.Prefs.clear(syncPref, true);
     else Zotero.Prefs.set(syncPref, oldSync as boolean, true);
+    if (oldSyncOn === undefined) Zotero.Prefs.clear(syncOnPref, true);
+    else Zotero.Prefs.set(syncOnPref, oldSyncOn as boolean, true);
     if (oldIndex === undefined) Zotero.Prefs.clear(indexPref, true);
     else Zotero.Prefs.set(indexPref, oldIndex as boolean, true);
   });

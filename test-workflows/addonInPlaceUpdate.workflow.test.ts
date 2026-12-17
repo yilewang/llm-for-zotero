@@ -12,7 +12,10 @@ describe("workflow: plugin in-place update", function () {
 
   const STYLE_ID = `${config.addonRef}-styles`;
   const KATEX_STYLE_ID = `${config.addonRef}-katex-styles`;
-  const KEY_ID = `${config.addonRef}-key-standalone`;
+  // The window shortcuts live in one keyset (keyboardShortcuts.ts); older
+  // versions put a single key straight into Zotero's main keyset.
+  const KEYSET_ID = `${config.addonRef}-shortcuts-keyset`;
+  const LEGACY_KEY_ID = `${config.addonRef}-key-standalone`;
   const FTL_HREF = `${config.addonRef}-mainWindow.ftl`;
   const REOPEN_MARKER = "__llmForZoteroReopenStandalone";
   const SECTION_SELECTOR = "item-pane-custom-section.llm-dedicated-chat-pane";
@@ -59,7 +62,8 @@ describe("workflow: plugin in-place update", function () {
     return {
       styles: count(doc, `[id="${STYLE_ID}"]`),
       katexStyles: count(doc, `[id="${KATEX_STYLE_ID}"]`),
-      keys: count(doc, `[id="${KEY_ID}"]`),
+      keys: count(doc, `[id="${KEYSET_ID}"]`),
+      legacyKeys: count(doc, `[id="${LEGACY_KEY_ID}"]`),
       ftlLinks: count(doc, `link[rel="localization"][href="${FTL_HREF}"]`),
       sections: count(doc, SECTION_SELECTOR),
       styleHref: link(STYLE_ID)?.href || "",
@@ -114,8 +118,11 @@ describe("workflow: plugin in-place update", function () {
       const keyset = doc.getElementById("mainKeyset");
       for (let i = 0; i < 2; i += 1) {
         const key = (doc as any).createXULElement("key");
-        key.id = KEY_ID;
+        key.id = LEGACY_KEY_ID;
         keyset?.appendChild(key);
+        const ownKeyset = (doc as any).createXULElement("keyset");
+        ownKeyset.id = KEYSET_ID;
+        doc.documentElement?.appendChild(ownKeyset);
       }
       const ftl = doc.createElementNS("http://www.w3.org/1999/xhtml", "link");
       ftl.setAttribute("rel", "localization");
@@ -164,7 +171,12 @@ describe("workflow: plugin in-place update", function () {
   it("restarts into one fresh copy of its window DOM, replacing an old version's leftovers", async function () {
     const before = Zotero.getMainWindows().map(windowState);
     for (const state of before) {
-      assert.deepInclude(state, { styles: 1, katexStyles: 1, keys: 1 });
+      assert.deepInclude(state, {
+        styles: 1,
+        katexStyles: 1,
+        keys: 1,
+        legacyKeys: 0,
+      });
     }
 
     // Zotero reuses an item pane section element whose paneID is registered
@@ -187,7 +199,14 @@ describe("workflow: plugin in-place update", function () {
     for (const win of Zotero.getMainWindows()) {
       assert.deepInclude(
         windowState(win),
-        { styles: 0, katexStyles: 0, keys: 0, ftlLinks: 0, sections: 0 },
+        {
+          styles: 0,
+          katexStyles: 0,
+          keys: 0,
+          legacyKeys: 0,
+          ftlLinks: 0,
+          sections: 0,
+        },
         "shutdown removes the plugin's window DOM",
       );
     }
@@ -210,6 +229,7 @@ describe("workflow: plugin in-place update", function () {
       assert.equal(state.styles, 1, message);
       assert.equal(state.katexStyles, 1, message);
       assert.equal(state.keys, 1, message);
+      assert.equal(state.legacyKeys, 0, message);
       assert.equal(state.ftlLinks, 1, message);
       assert.equal(
         count(win.document, `${SECTION_SELECTOR}[${OLD_SECTION_MARK}]`),
@@ -233,6 +253,100 @@ describe("workflow: plugin in-place update", function () {
   // still in the item pane. Zotero builds those elements from its own section
   // registry, so a stand-in element would not exercise the real removal path.
   // The shutdown-side removal above is the tested half.
+
+  // The chat's zoom keys and its close-menus-on-click listener sit on the
+  // window document, once for all its panels. A window that stays open
+  // through an update must get the new version's listeners, not keep the
+  // old version's.
+  it("keeps the chat's zoom keys working in a window that stays open through an update", async function () {
+    const FONT_PREF = `${config.prefsPrefix}.panelFontScale`;
+    const savedFontScale = Zotero.Prefs.get(FONT_PREF, true);
+    const win = Zotero.getMainWindows()[0] as any;
+    const fixture = await api().createPaperWithPdfFixture({
+      title: "In-place Update Zoom Paper",
+      pdfTitle: "In-place Update Zoom Paper PDF",
+    });
+    try {
+      await openSidebarChat(win, fixture.parentItemId);
+      const previous = await stopPlugin(pluginAddon);
+      await startPlugin(pluginAddon, previous);
+
+      const panel = await openSidebarChat(win, fixture.parentItemId);
+      const scale = () => panel.style.getPropertyValue("--llm-font-scale");
+      // The open Text size menu shows the size the key sets.
+      (panel.querySelector("#llm-text-size") as HTMLButtonElement).click();
+      const menuValue = () =>
+        panel.querySelector(
+          '#llm-text-size-menu [data-llm-composer-text-size-value="true"]',
+        )?.textContent || "";
+      await until(() => Boolean(menuValue()), "the Text size menu");
+      const before = scale();
+      const menuBefore = menuValue();
+      const input = panel.querySelector("#llm-input") as HTMLElement;
+      input.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: "=",
+          code: "Equal",
+          metaKey: Boolean(Zotero.isMac),
+          ctrlKey: !Zotero.isMac,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await until(
+        () => Number(scale()) > Number(before),
+        `the zoom key steps the text size after the update (was ${before})`,
+        10000,
+      );
+      await until(
+        () => menuValue() !== menuBefore,
+        `the open menu shows the new size (was ${menuBefore})`,
+        10000,
+      );
+      panel.ownerDocument.dispatchEvent(
+        new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    } finally {
+      if (savedFontScale === undefined) Zotero.Prefs.clear(FONT_PREF, true);
+      else Zotero.Prefs.set(FONT_PREF, savedFontScale, true);
+      await api().cleanupFixture(fixture);
+    }
+  });
+
+  /** The item pane's chat for `itemId`, shown and set up. */
+  async function openSidebarChat(win: any, itemId: number) {
+    win.Zotero_Tabs?.select?.("zotero-pane");
+    await win.ZoteroPane.selectItem(itemId);
+    const details = win.document.getElementById("zotero-item-details");
+    let section: HTMLElement | null = null;
+    await until(() => {
+      section = details.querySelector(".llm-dedicated-chat-pane");
+      return Boolean(section);
+    }, "the chat section");
+    if (
+      win.document.documentElement.getAttribute("data-llm-pane-view") !==
+        "chat" ||
+      details.sidenav._collapsed
+    ) {
+      const button = Array.from(
+        details.sidenav.querySelectorAll("[data-pane]"),
+      ).find(
+        (node: any) => node.getAttribute("data-pane") === section!.dataset.pane,
+      ) as Element;
+      button.dispatchEvent(
+        new win.MouseEvent("click", { bubbles: true, button: 0 }),
+      );
+    }
+    let panel: HTMLElement | null = null;
+    await until(() => {
+      panel = section!.querySelector("#llm-main") as HTMLElement | null;
+      return Boolean(
+        panel?.dataset.handlersInitialized &&
+        panel.getBoundingClientRect().width > 0,
+      );
+    }, "the sidebar chat panel");
+    return panel! as HTMLElement;
+  }
 
   it("reopens the standalone window on the same paper after an update", async function () {
     const fixture = await api().createPaperWithPdfFixture({

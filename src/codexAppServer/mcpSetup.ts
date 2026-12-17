@@ -1,4 +1,5 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
+import { resolveSharedCodexAppServerPath } from "./binaryPath";
 import { appLogger } from "../core/logging";
 import {
   buildZoteroMcpConfigValue,
@@ -18,11 +19,11 @@ import { MCP_METHODS } from "../agent/mcp/protocol";
 import {
   extractCodexAppServerThreadId,
   getOrCreateCodexAppServerProcess,
-  resolveCodexAppServerBinaryPath,
   type CodexAppServerProcess,
 } from "../utils/codexAppServerProcess";
 import { resolveCodexPermissionExecution } from "./permissionProfiles";
 import { resolveCodexNativeRuntimeCwd } from "./runtimeCwd";
+import { trimmedString } from "../core/values";
 
 const DEFAULT_CODEX_APP_SERVER_NATIVE_PROCESS_KEY = "codex_app_server_native";
 const MCP_PREFLIGHT_SUCCESS_TTL_MS = 5 * 60 * 1000;
@@ -54,6 +55,15 @@ export const REQUIRED_CLAUDE_ZOTERO_MCP_TOOL_NAMES = [
   "run_command",
 ] as const;
 export const REQUIRED_CLAUDE_RAW_PDF_MCP_TOOL_NAMES = [
+  "library_search",
+] as const;
+export const REQUIRED_ANTIGRAVITY_ZOTERO_MCP_TOOL_NAMES = [
+  "library_search",
+  "library_read",
+  "library_retrieve",
+  "paper_read",
+] as const;
+export const REQUIRED_ANTIGRAVITY_RAW_PDF_MCP_TOOL_NAMES = [
   "library_search",
 ] as const;
 
@@ -107,7 +117,7 @@ async function resolveProcess(
   params: SetupParams,
 ): Promise<CodexAppServerProcess> {
   if (params.proc) return params.proc;
-  const codexPath = resolveCodexAppServerBinaryPath(params.codexPath);
+  const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
   return getOrCreateCodexAppServerProcess(
     params.processKey || DEFAULT_CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
     { codexPath },
@@ -129,10 +139,6 @@ async function sendOptional(
   }
 }
 
-function normalizeString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function collectToolNames(value: unknown, names = new Set<string>()): string[] {
   if (Array.isArray(value)) {
     for (const entry of value) collectToolNames(entry, names);
@@ -140,8 +146,8 @@ function collectToolNames(value: unknown, names = new Set<string>()): string[] {
   }
   if (!value || typeof value !== "object") return Array.from(names);
   const record = value as Record<string, unknown>;
-  const type = normalizeString(record.type).toLowerCase();
-  const name = normalizeString(record.name);
+  const type = trimmedString(record.type).toLowerCase();
+  const name = trimmedString(record.name);
   if (name && (!type || type.includes("tool") || record.inputSchema)) {
     names.add(name);
   }
@@ -158,7 +164,7 @@ function objectContainsServerName(value: unknown, serverName: string): boolean {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   for (const key of ["name", "serverName", "id"]) {
-    if (normalizeString(record[key]) === serverName) return true;
+    if (trimmedString(record[key]) === serverName) return true;
   }
   return Object.values(record).some((entry) =>
     objectContainsServerName(entry, serverName),
@@ -172,7 +178,7 @@ function objectContainsServerUrl(value: unknown, serverUrl: string): boolean {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   if (
-    Object.values(record).some((entry) => normalizeString(entry) === serverUrl)
+    Object.values(record).some((entry) => trimmedString(entry) === serverUrl)
   ) {
     return true;
   }
@@ -270,11 +276,17 @@ export function buildCodexZoteroMcpPreflightCacheKey(params: {
   serverUrl: string;
   configValue: Record<string, unknown>;
   rawPdfMode?: boolean;
+  /**
+   * The scope's runtime: the server lists a different tool set to some
+   * runtimes (Antigravity), so their readiness is cached apart.
+   */
+  runtimeAuthority?: string;
 }): string {
   return JSON.stringify({
     serverName: params.serverName,
     serverUrl: params.serverUrl,
     rawPdfMode: Boolean(params.rawPdfMode),
+    runtimeAuthority: params.runtimeAuthority || "",
     config: buildPreflightConfigSignature(params.configValue),
   });
 }
@@ -374,6 +386,8 @@ export async function preflightCodexZoteroMcpServer(
     scopeToken?: string;
     required?: boolean;
     rawPdfMode?: boolean;
+    /** The runtime the scope token names; see the cache key. */
+    runtimeAuthority?: string;
   } = {},
 ): Promise<CodexNativeMcpSetupStatus> {
   const serverName = params.serverName || ZOTERO_MCP_SERVER_NAME;
@@ -396,6 +410,7 @@ export async function preflightCodexZoteroMcpServer(
     serverUrl,
     configValue: cacheConfigValue,
     rawPdfMode: params.rawPdfMode,
+    runtimeAuthority: params.runtimeAuthority,
   });
   const now = Date.now();
   const cached = preflightCache.get(cacheKey);
@@ -626,12 +641,6 @@ export async function installOrUpdateCodexZoteroMcpConfig(
   return { ...status, connected: true };
 }
 
-export async function ensureCodexZoteroMcpConfig(
-  params: SetupParams = {},
-): Promise<void> {
-  await installOrUpdateCodexZoteroMcpConfig(params);
-}
-
 /**
  * The user-level Zotero MCP entry, turned off for one plugin thread.
  *
@@ -726,6 +735,36 @@ export function buildClaudeZoteroMcpServerConfig(params: {
       serverName,
       params.rawPdfMode,
     ),
+  };
+}
+
+/**
+ * The Zotero MCP server for Antigravity's `agy`: one HTTP server, carrying
+ * the bearer token and the conversation-stable scope header. agy reads it
+ * from its own config file (src/antigravity/agyProfile.ts).
+ */
+export function buildAgyZoteroMcpServerConfig(params: {
+  profileSignature?: string;
+  scopeToken?: string;
+  required?: boolean;
+  rawPdfMode?: boolean;
+}): {
+  serverName: string;
+  url: string;
+  headers: Record<string, string>;
+} {
+  const configValue = buildZoteroMcpConfigValue({
+    scopeToken: params.scopeToken,
+    required: params.required,
+    rawPdfMode: params.rawPdfMode,
+  });
+  return {
+    serverName: getZoteroMcpServerName(params.profileSignature),
+    url:
+      typeof configValue.url === "string" && configValue.url.trim()
+        ? configValue.url.trim()
+        : getZoteroMcpServerUrl(),
+    headers: getConfigHeaders(configValue),
   };
 }
 

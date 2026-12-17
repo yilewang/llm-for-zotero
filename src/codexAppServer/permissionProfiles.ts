@@ -1,12 +1,10 @@
+import { resolveSharedCodexAppServerPath } from "./binaryPath";
 import type {
   CodexPermissionProfile,
   PermissionOption,
 } from "../shared/permissionOptions";
 import type { CodexAppServerProcess } from "../utils/codexAppServerProcess";
-import {
-  getOrCreateCodexAppServerProcess,
-  resolveCodexAppServerBinaryPath,
-} from "../utils/codexAppServerProcess";
+import { getOrCreateCodexAppServerProcess } from "../utils/codexAppServerProcess";
 import {
   CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
   resolveCodexNativeRuntimeCwd,
@@ -20,12 +18,16 @@ import {
   type CodexApprovalsReviewer,
   type CodexPermissionChoice,
   type CodexPermissionState,
+  CODEX_APPROVE_PERMISSION_STATE,
+  CODEX_ASK_PERMISSION_STATE,
+  cloneCodexPermissionState,
   withReadOnlyAsking,
 } from "./permissionState";
 import {
   readCodexPermissionStatePref,
   type CodexPermissionStatePreference,
 } from "./prefs";
+import { recordOrEmpty } from "../core/values";
 
 export type CodexPermissionCapabilities = {
   protocol: "profiles" | "legacy";
@@ -93,12 +95,6 @@ export function isCodexMethodNotFound(error: unknown): boolean {
   );
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 function normalizeCursor(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
@@ -107,7 +103,7 @@ function normalizePermissionProfilePage(value: unknown): {
   profiles: CodexPermissionProfile[];
   nextCursor?: string;
 } {
-  const record = asRecord(value);
+  const record = recordOrEmpty(value);
   const rows = Array.isArray(record.data)
     ? record.data
     : Array.isArray(record.profiles)
@@ -116,7 +112,7 @@ function normalizePermissionProfilePage(value: unknown): {
         ? record.items
         : [];
   const profiles = rows.flatMap((row) => {
-    const entry = asRecord(row);
+    const entry = recordOrEmpty(row);
     const id = typeof entry.id === "string" ? entry.id : "";
     if (!id.trim()) return [];
     const allowed = entry.allowed !== false;
@@ -142,7 +138,7 @@ function normalizeFeaturePage(value: unknown): {
   guardianApprovalEnabled: boolean;
   nextCursor?: string;
 } {
-  const record = asRecord(value);
+  const record = recordOrEmpty(value);
   const rows = Array.isArray(record.data)
     ? record.data
     : Array.isArray(record.features)
@@ -152,7 +148,7 @@ function normalizeFeaturePage(value: unknown): {
         : [];
   return {
     guardianApprovalEnabled: rows.some((row) => {
-      const entry = asRecord(row);
+      const entry = recordOrEmpty(row);
       return entry.name === "guardian_approval" && entry.enabled === true;
     }),
     nextCursor: normalizeCursor(record.nextCursor),
@@ -238,10 +234,10 @@ async function loadCapabilities(params: {
   let allowedApprovalPolicies: Set<CodexApprovalPolicy> | null = null;
   let allowedApprovalsReviewers: Set<CodexApprovalsReviewer> | null = null;
   try {
-    const response = asRecord(
+    const response = recordOrEmpty(
       await params.proc.sendRequest("configRequirements/read"),
     );
-    const requirements = asRecord(response.requirements || response);
+    const requirements = recordOrEmpty(response.requirements || response);
     allowedApprovalPolicies = normalizeAllowedSet(
       requirements.allowedApprovalPolicies,
       ["untrusted", "on-request", "never"] as const,
@@ -277,7 +273,7 @@ export async function getCodexPermissionCapabilities(
     params.proc ??
     (await getOrCreateCodexAppServerProcess(
       params.processKey || CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
-      { codexPath: resolveCodexAppServerBinaryPath(params.codexPath) },
+      { codexPath: resolveSharedCodexAppServerPath(params.codexPath) },
     ));
   const cwd = params.cwd ?? resolveCodexNativeRuntimeCwd();
   const cacheKey = cwd || "";
@@ -388,6 +384,32 @@ function stateAvailability(params: {
   return { available: true };
 }
 
+/**
+ * The permission preference a turn runs with. A user who never chose a
+ * Codex mode gets "Approve for me" where Codex auto-review is available,
+ * and "Ask for approval" where it is not; a saved choice is kept as is.
+ */
+export function resolveCodexPermissionPreference(params: {
+  preference: CodexPermissionStatePreference;
+  capabilities: CodexPermissionCapabilities;
+}): CodexPermissionStatePreference {
+  const { preference, capabilities } = params;
+  if (preference.hasUserValue || preference.error) return preference;
+  const approve = stateAvailability({
+    state: CODEX_APPROVE_PERMISSION_STATE,
+    capabilities,
+    guardianRequired: true,
+  });
+  return {
+    ...preference,
+    state: cloneCodexPermissionState(
+      approve.available
+        ? CODEX_APPROVE_PERMISSION_STATE
+        : CODEX_ASK_PERMISSION_STATE,
+    ),
+  };
+}
+
 export function normalizeCodexProfileLabel(id: string): string {
   const normalized = id.replace(/^:/, "").replace(/[-_]+/g, " ").trim();
   return normalized || id;
@@ -408,7 +430,10 @@ export function buildCodexPermissionOptionCatalog(params: {
   capabilities: CodexPermissionCapabilities;
   preference?: CodexPermissionStatePreference;
 }): CodexPermissionOptionCatalog {
-  const preference = params.preference ?? readCodexPermissionStatePref();
+  const preference = resolveCodexPermissionPreference({
+    preference: params.preference ?? readCodexPermissionStatePref(),
+    capabilities: params.capabilities,
+  });
   const state = preference.state;
   const choices = new Map<string, CodexPermissionChoice>();
   if (params.capabilities.protocol === "legacy" && !preference.hasUserValue) {
@@ -599,7 +624,11 @@ export function buildCodexPermissionExecution(params: {
   hasExistingThread?: boolean;
   appliedState?: CodexPermissionState | null;
 }): CodexPermissionExecution {
-  const { preference, capabilities } = params;
+  const { capabilities } = params;
+  const preference = resolveCodexPermissionPreference({
+    preference: params.preference,
+    capabilities,
+  });
   if (preference.error) throw new Error(preference.error);
   if (capabilities.protocol === "legacy") {
     if (preference.hasUserValue) {

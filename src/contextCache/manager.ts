@@ -4,12 +4,12 @@ import type { PaperContextRef } from "../shared/types";
 import { estimateTextTokens } from "../utils/modelInputCap";
 import { detectProviderPreset } from "../utils/providerPresets";
 import type { ProviderProtocol } from "../utils/providerProtocol";
-import { config } from "../../package.json";
 import type {
   ProviderParams,
   ProviderPromptCacheCapability,
   ProviderPromptCacheProvider,
 } from "../providers/types";
+import { lowerTrimmedString } from "../core/values";
 
 export type ContextCacheAssemblyMode = "full" | "retrieval";
 export type ContextCacheAssemblyStrategy =
@@ -54,62 +54,13 @@ export type ContextCachePlan = {
   };
 };
 
-export type ContextCacheTelemetryRecord = {
-  cacheKey: string;
-  provider: ProviderPromptCacheProvider;
-  hits: number;
-  misses: number;
-  reads: number;
-  writes: number;
-  lastHitRatio?: number;
-  lastUpdatedAt: number;
-};
-
 const CACHE_MIN_TOKENS = 1024;
-const ANTHROPIC_1H_CACHE_MIN_TOKENS = 16000;
-const TELEMETRY_PREF_NAME = "contextCacheTelemetry";
-const telemetryByCacheKey = new Map<string, ContextCacheTelemetryRecord>();
-let telemetryLoaded = false;
-
-function getPrefName(key: string): string | null {
-  const prefsPrefix = config?.prefsPrefix;
-  return prefsPrefix ? `${prefsPrefix}.${key}` : null;
-}
-
-function clearZoteroPref(key: string): void {
-  try {
-    const prefName = getPrefName(key);
-    if (!prefName) return undefined;
-    if (typeof Zotero.Prefs.clear === "function") {
-      Zotero.Prefs.clear(prefName, true);
-    } else {
-      Zotero.Prefs.set(prefName, "", true);
-    }
-  } catch (_err) {
-    // Preference persistence is best-effort; cache planning still works without it.
-  }
-}
-
-function loadPersistedTelemetry(): void {
-  if (telemetryLoaded) return;
-  telemetryLoaded = true;
-  clearZoteroPref(TELEMETRY_PREF_NAME);
-}
-
-function persistTelemetry(): void {
-  // Telemetry is advisory runtime state. Persisting it into Zotero prefs can
-  // exceed Firefox preference-size guidance, so keep it in memory only.
-}
-
-function normalizeProtocol(value: unknown): string {
-  return typeof value === "string" ? value.trim().toLowerCase() : "";
-}
 
 export function resolvePromptCacheCapability(
   params: ProviderParams,
 ): ProviderPromptCacheCapability {
-  const authMode = normalizeProtocol(params.authMode);
-  const protocol = normalizeProtocol(params.protocol);
+  const authMode = lowerTrimmedString(params.authMode);
+  const protocol = lowerTrimmedString(params.protocol);
   const preset = detectProviderPreset(params.apiBase || "");
 
   if (authMode === "codex_app_server") {
@@ -265,21 +216,6 @@ function shouldUseRetentionHint(model: string | undefined): boolean {
   return /^(?:gpt-5|o[134])(?:$|[-._])/.test(normalized);
 }
 
-function shouldUseAnthropic1hCache(params: {
-  capability: ProviderPromptCacheCapability;
-  contextTokens: number;
-  cacheKey: string;
-}): boolean {
-  if (!params.capability.supportsAnthropicCacheTtl1h) return false;
-  if (params.contextTokens < ANTHROPIC_1H_CACHE_MIN_TOKENS) return false;
-  loadPersistedTelemetry();
-  const record = telemetryByCacheKey.get(params.cacheKey);
-  if (!record) return false;
-  if (record.hits < 1 || record.reads <= 0) return false;
-  if (record.writes > record.reads) return false;
-  return typeof record.lastHitRatio === "number" && record.lastHitRatio >= 0.5;
-}
-
 export function planContextCacheReuse(params: {
   model?: string;
   apiBase?: string;
@@ -343,15 +279,13 @@ export function planContextCacheReuse(params: {
   ) {
     requestHints.promptCacheRetention = "24h";
   }
+  // A reader often pauses longer than the default 5-minute lifetime between
+  // questions, which would rebuild the whole prefix on every question. The
+  // 1-hour entry costs 2x the input price to write instead of 1.25x, and one
+  // read within the hour repays it.
   const anthropicCacheControl: AnthropicPromptCacheControl = {
     type: "ephemeral",
-    ...(shouldUseAnthropic1hCache({
-      capability,
-      contextTokens,
-      cacheKey,
-    })
-      ? { ttl: "1h" as const }
-      : {}),
+    ...(capability.supportsAnthropicCacheTtl1h ? { ttl: "1h" as const } : {}),
   };
   if (capability.supportsAnthropicBlockCacheControl) {
     requestHints.anthropicBlockCacheControl = anthropicCacheControl;
@@ -540,50 +474,4 @@ export function extractContextCacheUsage(usage: unknown): Partial<UsageStats> {
   }
 
   return {};
-}
-
-export function recordContextCacheTelemetry(
-  plan: ContextCachePlan | undefined,
-  usage: UsageStats,
-): void {
-  if (!plan?.enabled || !plan.cacheKey) return;
-  loadPersistedTelemetry();
-  const read = Math.max(0, usage.cacheReadTokens || 0);
-  const write = Math.max(0, usage.cacheWriteTokens || 0);
-  const miss = Math.max(0, usage.cacheMissTokens || 0);
-  const existing = telemetryByCacheKey.get(plan.cacheKey);
-  telemetryByCacheKey.set(plan.cacheKey, {
-    cacheKey: plan.cacheKey,
-    provider: plan.provider,
-    hits: (existing?.hits || 0) + (read > 0 ? 1 : 0),
-    misses: (existing?.misses || 0) + (read <= 0 && miss > 0 ? 1 : 0),
-    reads: (existing?.reads || 0) + read,
-    writes: (existing?.writes || 0) + write,
-    lastHitRatio:
-      typeof usage.cacheHitRatio === "number" ? usage.cacheHitRatio : undefined,
-    lastUpdatedAt: Date.now(),
-  });
-  persistTelemetry();
-}
-
-export function getContextCacheTelemetry(
-  cacheKey: string | undefined,
-): ContextCacheTelemetryRecord | undefined {
-  loadPersistedTelemetry();
-  return cacheKey ? telemetryByCacheKey.get(cacheKey) : undefined;
-}
-
-export function listContextCacheTelemetry(
-  limit = 10,
-): ContextCacheTelemetryRecord[] {
-  loadPersistedTelemetry();
-  return [...telemetryByCacheKey.values()]
-    .sort((a, b) => b.lastUpdatedAt - a.lastUpdatedAt)
-    .slice(0, Math.max(0, Math.floor(limit)));
-}
-
-export function clearContextCacheTelemetry(): void {
-  loadPersistedTelemetry();
-  telemetryByCacheKey.clear();
-  persistTelemetry();
 }

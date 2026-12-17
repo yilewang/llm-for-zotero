@@ -33,6 +33,24 @@
  * surface writes prefs.
  */
 import type { ConversationSystem } from "../../shared/types";
+import {
+  getLastUsedAntigravityConversationMode,
+  getLastUsedAntigravityGlobalConversationKey,
+  getLastUsedAntigravityPaperConversationKey,
+  removeLastUsedAntigravityConversationMode,
+  removeLastUsedAntigravityGlobalConversationKey,
+  removeLastUsedAntigravityPaperConversationKey,
+  setLastUsedAntigravityConversationMode,
+  setLastUsedAntigravityGlobalConversationKey,
+  setLastUsedAntigravityPaperConversationKey,
+} from "../../antigravity/prefs";
+import {
+  activeAntigravityConversationModeByLibrary,
+  activeAntigravityGlobalConversationByLibrary,
+  activeAntigravityPaperConversationByPaper,
+  buildAntigravityLibraryStateKey,
+  buildAntigravityPaperStateKey,
+} from "../../antigravity/state";
 import { invalidatePaperRestoreTargetCache } from "../../shared/paperConversationRestore";
 import {
   getLastUsedClaudeConversationMode,
@@ -93,6 +111,7 @@ import {
   setLastUsedUpstreamConversationMode,
   setLastUsedUpstreamGlobalConversationKey,
 } from "./prefHelpers";
+import { positiveIntOrZero } from "../../core/values";
 
 export type ConversationSelectionMode = "global" | "paper";
 
@@ -186,9 +205,9 @@ function slot<K, V>(map: Map<K, V>, key: K): Slot<V> {
   };
 }
 
-// Upstream library maps key by the raw numeric library ID; Claude and Codex key
-// by "<profile>:<library>". Paper maps key by "lib:paper" (upstream) or
-// "<profile>:lib:paper" (Claude/Codex). The existing builders own those keys.
+// Upstream library maps key by the raw numeric library ID; Claude, Codex, and
+// Antigravity key by "<profile>:<library>". Paper maps key by "lib:paper"
+// (upstream) or "<profile>:lib:paper" (the runtimes). The existing builders own those keys.
 const ADAPTERS: Record<ConversationSystem, SelectionAdapter> = {
   upstream: {
     system: "upstream",
@@ -269,6 +288,35 @@ const ADAPTERS: Record<ConversationSystem, SelectionAdapter> = {
     getPaper: getLastUsedCodexPaperConversationKey,
     setPaper: setLastUsedCodexPaperConversationKey,
     removePaper: removeLastUsedCodexPaperConversationKey,
+  },
+  antigravity: {
+    system: "antigravity",
+    libraryStateKey: buildAntigravityLibraryStateKey,
+    paperStateKey: buildAntigravityPaperStateKey,
+    modeSlot: (libraryID) =>
+      slot(
+        activeAntigravityConversationModeByLibrary,
+        buildAntigravityLibraryStateKey(libraryID),
+      ),
+    globalSlot: (libraryID) =>
+      slot(
+        activeAntigravityGlobalConversationByLibrary,
+        buildAntigravityLibraryStateKey(libraryID),
+      ),
+    paperSlot: (libraryID, paperItemID) =>
+      slot(
+        activeAntigravityPaperConversationByPaper,
+        buildAntigravityPaperStateKey(libraryID, paperItemID),
+      ),
+    getMode: getLastUsedAntigravityConversationMode,
+    setMode: setLastUsedAntigravityConversationMode,
+    removeMode: removeLastUsedAntigravityConversationMode,
+    getGlobal: getLastUsedAntigravityGlobalConversationKey,
+    setGlobal: setLastUsedAntigravityGlobalConversationKey,
+    removeGlobal: removeLastUsedAntigravityGlobalConversationKey,
+    getPaper: getLastUsedAntigravityPaperConversationKey,
+    setPaper: setLastUsedAntigravityPaperConversationKey,
+    removePaper: removeLastUsedAntigravityPaperConversationKey,
   },
 };
 
@@ -677,6 +725,18 @@ export function clearStandaloneSelection(): void {
   standalonePaperConversationByPaper.clear();
 }
 
+/**
+ * Drop every runtime's persisted mode and library-chat pointer for a library,
+ * so the next panel starts from no remembered chat. Paper pointers live in
+ * the paper restore registry, which clears its own.
+ */
+export function forgetPersistedLibrarySelections(libraryID: number): void {
+  for (const adapter of Object.values(ADAPTERS)) {
+    adapter.removeMode(libraryID);
+    adapter.removeGlobal(libraryID);
+  }
+}
+
 /** Drop everything one torn window has chosen; other windows keep theirs. */
 export function clearTornSelection(surface: TornSurface): void {
   for (const map of [
@@ -694,11 +754,6 @@ type GuardedRestore = {
   isStillPrimed: () => boolean;
   restore: () => void;
 };
-
-function normalizePositiveInt(value: unknown): number {
-  const parsed = Number(value || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
 
 function isRestorableKey(value: number | null): value is number {
   return Boolean(value && value > 0);
@@ -757,13 +812,13 @@ function primeEntry<V>(params: {
  * leaves the sidebar's selection alone.
  */
 export function prime(params: SelectionPrimeParams): SelectionPrimeSnapshot {
-  const libraryID = normalizePositiveInt(params.libraryID);
+  const libraryID = positiveIntOrZero(params.libraryID);
   if (!libraryID) return { restore: () => undefined };
   // The side chat selects nothing (see isSideSurface).
   if (isSideSurface(params.surface)) return { restore: () => undefined };
 
-  const conversationKey = normalizePositiveInt(params.conversationKey);
-  const paperItemID = normalizePositiveInt(params.paperItemID);
+  const conversationKey = positiveIntOrZero(params.conversationKey);
+  const paperItemID = positiveIntOrZero(params.paperItemID);
   const mode: ConversationSelectionMode =
     params.mode === "global" ? "global" : "paper";
   const adapter = adapterFor(params.system);

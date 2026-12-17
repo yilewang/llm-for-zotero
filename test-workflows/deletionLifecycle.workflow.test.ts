@@ -1,6 +1,7 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { createAgentRun } from "../src/agent/store/traceStore";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 const PREF_PREFIX = "extensions.zotero.llmforzotero";
 
@@ -48,6 +49,7 @@ async function surfacing(fn: () => Promise<void>): Promise<void> {
 }
 
 describe("deletion lifecycle", function () {
+  usePlainChatMode();
   this.timeout(45000);
 
   it("finalizing an unrelated conversation deletion preserves a running agent's trace", async function () {

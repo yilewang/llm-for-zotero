@@ -1,6 +1,11 @@
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderEvent } from "../runtime.js";
 import type { ClaudeStepTracker } from "../event-mapper/claude-step-tracker.js";
+import {
+  createHotTurnSteeringState,
+  settleUnstartedSteers,
+  type HotTurnSteeringState,
+} from "./hotTurnSteering.js";
 
 type Waiter = {
   resolve: (value: IteratorResult<ProviderEvent>) => void;
@@ -13,6 +18,8 @@ export type HotRuntimeTurn = {
   finalText: string;
   awaitingAutoCompact: boolean;
   compactOnly: boolean;
+  /** Messages the user steered into this turn (see hotTurnSteering). */
+  steering: HotTurnSteeringState;
   queueEvent: (event: ProviderEvent) => void;
   finish: () => void;
   fail: (error: Error) => void;
@@ -36,6 +43,8 @@ export type HotRuntimeEntry = {
   lastUsageSnapshot?: { contextTokens: number; contextWindow?: number };
   currentTurn: HotRuntimeTurn | null;
   currentTurnMessage?: SDKUserMessage;
+  /** What the CLI's `system/init` advertised it supports. */
+  capabilities?: string[];
   /** Claude's step list for this runtime; set when its reader starts. */
   stepTracker?: ClaudeStepTracker;
   pendingEarlyRuntimeError?: Error;
@@ -127,11 +136,13 @@ export function createHotRuntimeTurn(runId: string): HotRuntimeTurn {
     }
   };
 
+  const steering = createHotTurnSteeringState();
   return {
     runId,
     finalText: "",
     awaitingAutoCompact: false,
     compactOnly: false,
+    steering,
     queueEvent(event: ProviderEvent) {
       if (done || error) return;
       events.push(event);
@@ -139,11 +150,13 @@ export function createHotRuntimeTurn(runId: string): HotRuntimeTurn {
     },
     finish() {
       done = true;
+      settleUnstartedSteers(steering);
       flush();
     },
     fail(nextError: Error) {
       if (done || error) return;
       error = nextError;
+      settleUnstartedSteers(steering);
       flush();
     },
     events: {

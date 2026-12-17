@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { DOCUMENT_CONTEXT_POINTER } from "../src/utils/documentContextMessages";
 import {
   getModelEntryById,
   setModelProviderGroups,
@@ -15,7 +16,8 @@ import {
 
 /**
  * Inline Ask in the real reader: the selection popup shows "Add Text" and
- * "Inline Ask" in one row; Inline Ask opens a card in the reader document
+ * the Ask pill (Ask and a screenshot button) in one row; Ask opens a card
+ * in the reader document
  * that streams an answer from the model the sidebar selected, takes
  * follow-ups and quick prompts, and saves nothing.
  *
@@ -148,7 +150,7 @@ describe("workflow: Inline Ask in the reader", function () {
     await api.reset();
   });
 
-  it("shows Add Text and Inline Ask side by side in one popup row", async function () {
+  it("shows Add Text and the Ask pill (Ask, screenshot) in one popup row", async function () {
     const fixture = await createFixture("Inline Ask popup row");
     const row = await api.readReaderPopupActionRow({
       attachmentItemId: fixture.pdfAttachmentId,
@@ -157,7 +159,11 @@ describe("workflow: Inline Ask in the reader", function () {
     });
     const message = JSON.stringify(row);
     assert.equal(row.appendCalls, 1, message);
-    assert.deepEqual(row.buttonLabels, ["Add Text", "Inline Ask"], message);
+    assert.deepEqual(
+      row.buttonLabels,
+      ["Add Text", "Ask", "Ask about a screenshot"],
+      message,
+    );
     assert.isTrue(row.sharedRow, message);
     assert.equal(row.rowDisplay, "flex", message);
   });
@@ -184,7 +190,7 @@ describe("workflow: Inline Ask in the reader", function () {
     assert.isOk(toggle && row, m);
     assert.deepEqual(
       buttons.map((b) => b.label),
-      ["Add Text", "Inline Ask"],
+      ["Add Text", "Ask"],
       m,
     );
     near(
@@ -282,6 +288,10 @@ describe("workflow: Inline Ask in the reader", function () {
       creators: ["Ratzon", "Derdikman", "Barak"],
       date: "2024-03-15",
     });
+    // A panel showing the paper creates its blank draft chat the first time
+    // it shows it, which may be before or after the count. Create it now, so
+    // the comparison below measures Inline Ask alone.
+    await api.provisionPaperDraftConversation(fixture.parentItemId);
     const rowsBefore = await api.getConversationStoreRowTotals();
 
     const opened = await api.openReaderInlineAsk({
@@ -290,7 +300,11 @@ describe("workflow: Inline Ask in the reader", function () {
       selectedText: SELECTED_TEXT,
     });
     const message = JSON.stringify(opened);
-    assert.deepEqual(opened.popupButtonLabels, ["Add Text", "Inline Ask"]);
+    assert.deepEqual(opened.popupButtonLabels, [
+      "Add Text",
+      "Ask",
+      "Ask about a screenshot",
+    ]);
     assert.isTrue(opened.mounted, message);
     assert.match(opened.overlayDocumentUrl, /reader\.html/, message);
     // The passage header starts with the paper's "Creator, year:" label.
@@ -586,9 +600,11 @@ describe("workflow: Inline Ask in the reader", function () {
     assert.include(stream.lastUserText, `> ${quote}`);
     assert.include(stream.lastUserText, `> ${quote2}`);
     assert.include(stream.lastUserText, typed);
+    // A follow-up points back to the paper and selection, which stay in the
+    // card's first message.
     assert.equal(
       stream.lastUserText,
-      `About this part of your answer:\n> ${quote}\n\n> ${quote2}\n\n${typed}`,
+      `${DOCUMENT_CONTEXT_POINTER}\n\nAbout this part of your answer:\n> ${quote}\n\n> ${quote2}\n\n${typed}`,
     );
     stream.push("The second answer.");
     stream.finish();
@@ -615,7 +631,7 @@ describe("workflow: Inline Ask in the reader", function () {
     );
     assert.equal(
       stream3.lastUserText,
-      `About this part of your answer:\n> ${only}\n\nExplain this part of your answer.`,
+      `${DOCUMENT_CONTEXT_POINTER}\n\nAbout this part of your answer:\n> ${only}\n\nExplain this part of your answer.`,
     );
     stream3.push("Explained.");
     stream3.finish();
@@ -671,7 +687,8 @@ describe("workflow: Inline Ask in the reader", function () {
     assert.equal(math.displayBlocks[0].textAlign, "center", message);
     assert.equal(math.displayBlocks[0].overflowX, "auto", message);
     assert.isBelow(math.displayBlocks[0].centerOffset, 2, message);
-    assert.equal(math.katexLinkCount, 1, message);
+    assert.equal(math.katexStyleCount, 1, message);
+    assert.equal(math.katexLinkCount, 0, message);
     assert.equal(math.mathStyleCount, 1, message);
     assert.isAbove(math.cssRules, 0, "the KaTeX stylesheet loaded");
     assert.include(math.katexFontFamily, "KaTeX", message);
@@ -839,17 +856,22 @@ describe("workflow: Inline Ask in the reader", function () {
       dy: 60,
     });
 
-    // Top-left: the left edge moves, the right edge stays.
-    const topLeft = await api.dragReaderInlineAsk({
+    // The top-left corner holds the close button, not a grip.
+    assert.deepEqual(
+      start.resizeCorners.map((grip) => grip.corner),
+      ["top-right", "bottom-left", "bottom-right"],
+    );
+
+    // Bottom-left: the left edge moves, the right edge stays.
+    const widened = await api.dragReaderInlineAsk({
       part: "resize",
-      corner: "top-left",
+      corner: "bottom-left",
       dx: -30,
       dy: 0,
     });
-    near(topLeft.rect.left - start.rect.left, -30, "top-left moved left");
-    near(topLeft.rect.width - start.rect.width, 30, "top-left widened");
-    near(right(topLeft), right(start), "top-left keeps the right edge");
-    near(topLeft.rect.top, start.rect.top, "no answer area: top stays");
+    near(widened.rect.left - start.rect.left, -30, "bottom-left moved left");
+    near(widened.rect.width - start.rect.width, 30, "bottom-left widened");
+    near(right(widened), right(start), "bottom-left keeps the right edge");
 
     // Top-right: the left edge stays; the width follows the pointer.
     const topRight = await api.dragReaderInlineAsk({
@@ -858,8 +880,9 @@ describe("workflow: Inline Ask in the reader", function () {
       dx: 25,
       dy: 0,
     });
-    near(topRight.rect.left, topLeft.rect.left, "top-right keeps the left");
-    near(topRight.rect.width - topLeft.rect.width, 25, "top-right widened");
+    near(topRight.rect.left, widened.rect.left, "top-right keeps the left");
+    near(topRight.rect.width - widened.rect.width, 25, "top-right widened");
+    near(topRight.rect.top, widened.rect.top, "no answer area: top stays");
 
     // Bottom-left: the right edge stays.
     const bottomLeft = await api.dragReaderInlineAsk({
@@ -886,11 +909,11 @@ describe("workflow: Inline Ask in the reader", function () {
     assert.isAbove(answered.rect.top, 60, "there is room above the card");
     const grown = await api.dragReaderInlineAsk({
       part: "resize",
-      corner: "top-left",
+      corner: "top-right",
       dx: 0,
       dy: -40,
     });
-    near(bottom(grown), bottom(answered), "top-left keeps the bottom edge");
+    near(bottom(grown), bottom(answered), "top-right keeps the bottom edge");
     assert.isBelow(grown.rect.top, answered.rect.top - 20, "the top moved up");
     near(grown.rect.left, answered.rect.left, "dy only: left stays");
     const lower = await api.dragReaderInlineAsk({
@@ -903,6 +926,53 @@ describe("workflow: Inline Ask in the reader", function () {
 
     const closed = await api.endReaderInlineAsk({ via: "discard" });
     assert.isTrue(closed.cardRemoved);
+  });
+
+  it("shows the close button only near the top-left corner, and closes the card from it", async function () {
+    const fixture = await createFixture("Inline Ask close button");
+    const opened = await api.openReaderInlineAsk({
+      attachmentItemId: fixture.pdfAttachmentId,
+      pageIndex: 0,
+      selectedText: SELECTED_TEXT,
+    });
+    assert.isTrue(opened.mounted, JSON.stringify(opened));
+    const rest = api.readReaderInlineAsk().closeButton;
+    assert.ok(rest, "the card has a close button");
+    assert.isFalse(rest!.shown, "hidden at rest");
+    assert.equal(rest!.label, "Close");
+
+    // Elsewhere on the card it stays hidden; near the corner it shows.
+    assert.isFalse(
+      (await api.hoverReaderInlineAskCloseCorner(80)).closeButton!.shown,
+      "hidden away from the corner",
+    );
+    const near = (await api.hoverReaderInlineAskCloseCorner(10)).closeButton!;
+    assert.isTrue(near.shown, "shown near the top-left corner");
+    assert.isFalse(near.disabled);
+    // Centered on the rounded corner, about half of it outside the card.
+    assert.isAtMost(Math.abs(near.offsetX - 3), 2, "on the left edge");
+    assert.isAtMost(Math.abs(near.offsetY - 3), 2, "on the top edge");
+    assert.isFalse(
+      (await api.hoverReaderInlineAskCloseCorner(null)).closeButton!.shown,
+      "hidden again when the pointer leaves the card",
+    );
+
+    // With a conversation, a page click keeps the card; the button closes it.
+    const Q = "inline-ask-close-button-question-marker";
+    await api.sendReaderInlineAsk({ text: Q });
+    const stream = await provider.waitForStream(Q);
+    stream.push("An answer.");
+    stream.finish();
+    await waitForCard(
+      (state) => state.phase === "answered" && state.answers.length > 0,
+      "the answer completes",
+    );
+    assert.isTrue(
+      (await api.hoverReaderInlineAskCloseCorner(10)).closeButton!.shown,
+      "shown near the corner with an answer",
+    );
+    const closed = await api.endReaderInlineAsk({ via: "close" });
+    assert.isTrue(closed.cardRemoved, "the close button closes the card");
   });
 
   it("closes a card without a conversation on a page click", async function () {

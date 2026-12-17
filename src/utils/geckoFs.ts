@@ -29,8 +29,24 @@ export type GeckoIOUtils = {
     options?: { recursive?: boolean; ignoreAbsent?: boolean },
   ) => Promise<void>;
   getChildren?: (path: string) => Promise<string[]>;
-  copy?: (sourcePath: string, destPath: string) => Promise<void>;
-  stat?: (path: string) => Promise<{ size?: number; type?: string }>;
+  copy?: (
+    sourcePath: string,
+    destPath: string,
+    options?: { recursive?: boolean; noOverwrite?: boolean },
+  ) => Promise<void>;
+  move?: (
+    sourcePath: string,
+    destPath: string,
+    options?: { noOverwrite?: boolean },
+  ) => Promise<void>;
+  stat?: (path: string) => Promise<{
+    size?: number;
+    type?: string;
+    lastModified?: number;
+    creationTime?: number;
+    /** The Unix mode bits (Windows: the read-only flag only). */
+    permissions?: number;
+  }>;
   setPermissions?: (path: string, permissions: number) => Promise<void>;
 };
 
@@ -69,6 +85,43 @@ export function getIOUtils(): GeckoIOUtils | undefined {
 /** Reads `globalThis.OS.File` on every call. */
 export function getOSFile(): GeckoOSFile | undefined {
   return (globalThis as { OS?: { File?: GeckoOSFile } }).OS?.File;
+}
+
+/**
+ * The path with every symbolic link resolved (`realpath`), or null when it
+ * does not exist or Gecko cannot resolve it.
+ */
+export function resolveRealPath(path: string): string | null {
+  try {
+    const components = (
+      globalThis as {
+        Components?: {
+          classes?: Record<
+            string,
+            {
+              createInstance?: (type: unknown) => {
+                initWithPath: (path: string) => void;
+                exists: () => boolean;
+                normalize: () => void;
+                path: string;
+              };
+            }
+          >;
+          interfaces?: { nsIFile?: unknown };
+        };
+      }
+    ).Components;
+    const file = components?.classes?.[
+      "@mozilla.org/file/local;1"
+    ]?.createInstance?.(components.interfaces?.nsIFile);
+    if (!file) return null;
+    file.initWithPath(path);
+    if (!file.exists()) return null;
+    file.normalize();
+    return typeof file.path === "string" ? file.path : null;
+  } catch {
+    return null;
+  }
 }
 
 /** True when the path exists; false on any API error or when no API exists. */

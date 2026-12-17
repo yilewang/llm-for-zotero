@@ -21,6 +21,11 @@ import {
 } from "./webSourceIndicators";
 import { renderRenderedMarkdownInto } from "./renderedMarkdown";
 import {
+  stripAnswerFigureTokens,
+  type AnswerFigureIndex,
+} from "../../agent/figures/answerFigures";
+import { renderAnswerFigureTokens } from "./answerFigureBlocks";
+import {
   disposeStreamingMarkdown,
   renderStreamingMarkdownInto,
 } from "./streamingMarkdown";
@@ -58,13 +63,13 @@ export function buildAssistantDisplayRenderPlan(
   const markdown = stripReceiptStatusForDisplay(sanitizeText(display.markdown));
   // Quote cards are finalized after streaming. Until then, keep their text
   // readable instead of publishing an unresolved interactive-render token;
-  // paragraph citations show nothing until their marks at the final render,
-  // and neither does a token still being written at the tail.
+  // paragraph citations and placed figures show nothing until the final
+  // render, and neither does a token still being written at the tail.
   const input = {
     markdown: injectWebSourceAnchorTokens(
       stripWebSourceMarkersForDisplay(
         message.streaming
-          ? stripPartialTrailingCitationToken(markdown)
+          ? stripAnswerFigureTokens(stripPartialTrailingCitationToken(markdown))
           : markdown,
       ),
       webSourceAnchors,
@@ -113,6 +118,8 @@ export function renderAssistantRichText(
     webSourceAnchors?: readonly WebSourceAnchor[];
     incremental?: boolean;
     onContentRendered?: () => void;
+    /** The figures the conversation's tools returned, for `[[figure:ID]]`. */
+    answerFigures?: AnswerFigureIndex;
   },
 ): void {
   const doc = params.bubble.ownerDocument;
@@ -139,6 +146,9 @@ export function renderAssistantRichText(
     disposeStreamingMarkdown(params.bubble);
     renderRenderedMarkdownInto(params.bubble, source, doc, {
       onAsyncContentRendered: params.onContentRendered,
+    });
+    renderAnswerFigureTokens(params.bubble, params.answerFigures, doc, {
+      onImageLoaded: params.onContentRendered,
     });
     decorate();
   }

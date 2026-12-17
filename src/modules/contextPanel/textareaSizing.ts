@@ -1,7 +1,7 @@
 const DEFAULT_MIN_HEIGHT = 60;
 const DEFAULT_MAX_HEIGHT = 220;
 const HEIGHT_EPSILON = 0.5;
-const MANUAL_HEIGHT_DATASET_KEY = "llmManualHeight";
+const SCROLL_HEIGHT_ROUNDING = 1;
 
 export type AdaptiveTextareaHeightParams = {
   scrollHeight: number;
@@ -34,9 +34,17 @@ export function calculateAdaptiveTextareaHeight(
   const borderHeight = finiteNonNegative(params.borderHeight ?? 0, 0);
   const naturalHeight =
     finiteNonNegative(params.scrollHeight, minHeight) + borderHeight;
+  // scrollHeight is a whole number of pixels, so one line of text in a box
+  // whose one-line height is fractional (37.06px at some font scales) reads
+  // up to 1px taller than the box. Taking that as growth made the composer
+  // 1px taller whenever it held text, and each such change restyles the whole
+  // chat (see chatFloatingComposer.ts).
+  const fitsMinHeight = naturalHeight < minHeight + SCROLL_HEIGHT_ROUNDING;
 
   return {
-    height: Math.min(maxHeight, Math.max(minHeight, naturalHeight)),
+    height: fitsMinHeight
+      ? minHeight
+      : Math.min(maxHeight, Math.max(minHeight, naturalHeight)),
     overflowY: naturalHeight > maxHeight + HEIGHT_EPSILON ? "auto" : "hidden",
   };
 }
@@ -49,20 +57,6 @@ function parseCssPixels(value: string | null | undefined): number | null {
 
 function formatCssPixels(value: number): string {
   return `${Math.round(value * 100) / 100}px`;
-}
-
-export function applyManualTextareaHeight(
-  textarea: HTMLTextAreaElement,
-  height: number,
-): void {
-  textarea.style.height = formatCssPixels(
-    finiteNonNegative(height, DEFAULT_MIN_HEIGHT),
-  );
-  textarea.dataset[MANUAL_HEIGHT_DATASET_KEY] = "true";
-}
-
-export function clearManualTextareaHeight(textarea: HTMLTextAreaElement): void {
-  delete textarea.dataset[MANUAL_HEIGHT_DATASET_KEY];
 }
 
 /**
@@ -87,23 +81,18 @@ export function resizeTextareaToContent(
       ? (parseCssPixels(computed.borderTopWidth) ?? 0) +
         (parseCssPixels(computed.borderBottomWidth) ?? 0)
       : 0;
-  const manualHeight =
-    textarea.dataset?.[MANUAL_HEIGHT_DATASET_KEY] === "true"
-      ? parseCssPixels(textarea.style.height)
-      : null;
-  if (manualHeight !== null) {
-    const height = Math.min(maxHeight, Math.max(minHeight, manualHeight));
-    const naturalHeight =
-      finiteNonNegative(textarea.scrollHeight, minHeight) + borderHeight;
-    const result: AdaptiveTextareaHeight = {
-      height,
-      overflowY: naturalHeight > height + HEIGHT_EPSILON ? "auto" : "hidden",
-    };
-    textarea.style.height = formatCssPixels(result.height);
-    textarea.style.overflowY = result.overflowY;
-    return result;
+  // Measuring needs the box at its natural height for a moment. Hold the
+  // box's container at its current height meanwhile: where the chat above
+  // lays out against the composer (the window), a composer that shrank for
+  // the measurement would let the chat grow for that layout, and the browser
+  // would pull a reader at the end of the chat up to the new, smaller end.
+  const holder = textarea.parentElement;
+  const heldMinHeight = holder?.style.minHeight ?? "";
+  if (holder) {
+    holder.style.minHeight = formatCssPixels(
+      holder.getBoundingClientRect().height,
+    );
   }
-
   textarea.style.height = "auto";
   const result = calculateAdaptiveTextareaHeight({
     scrollHeight: textarea.scrollHeight,
@@ -113,6 +102,7 @@ export function resizeTextareaToContent(
   });
 
   textarea.style.height = formatCssPixels(result.height);
+  if (holder) holder.style.minHeight = heldMinHeight;
   textarea.style.overflowY = result.overflowY;
   return result;
 }

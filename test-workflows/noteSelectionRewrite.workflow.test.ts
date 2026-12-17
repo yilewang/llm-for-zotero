@@ -32,7 +32,8 @@ describe("workflow: selected note structure", function () {
           panel.panelId,
           "Rewrite this part as one concise paragraph.",
         );
-        assert.deepEqual(send.selectedTextSources, ["note-edit"]);
+        // The open note rides along as its own chip beside the handed selection.
+        assert.deepEqual(send.selectedTextSources, ["note", "note-edit"]);
         const tool = api.agent.getToolDefinition("note_write");
         const validated = tool.validate({
           mode: "edit",
@@ -40,7 +41,8 @@ describe("workflow: selected note structure", function () {
           ...(selection
             ? {
                 selection: {
-                  index: 1,
+                  // Selected text 2: the open note's chip is the first.
+                  index: 2,
                   replacement:
                     "Across twelve sessions, a decoder trained on session one was compared with a shuffled-identity control.",
                 },
@@ -48,7 +50,7 @@ describe("workflow: selected note structure", function () {
             : {
                 patches: [
                   {
-                    find: send.selectedTexts[0],
+                    find: send.selectedTexts[1],
                     replace:
                       "Across twelve sessions, a decoder trained on session one was compared with a shuffled-identity control.",
                   },

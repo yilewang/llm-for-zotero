@@ -45,7 +45,11 @@ export type ReaderCompletion = (
  * Which runtime a reader completion goes through: the chat turn's own
  * provider, the Codex Responses route, or the Claude Code bridge.
  */
-export type ReaderRoute = "turn_model" | "codex_responses" | "claude_bridge";
+export type ReaderRoute =
+  | "turn_model"
+  | "codex_responses"
+  | "claude_bridge"
+  | "antigravity_session";
 
 /**
  * Why a reader call gave no text. The categories a caller branches on:

@@ -47,11 +47,15 @@ describe("workflow: MinerU sync during cache publication", function () {
     const originalToolkit = (globalThis as any).ztoolkit;
     const pref = "extensions.zotero.llmforzotero.mineruSyncEnabled";
     const oldSync = Zotero.Prefs.get(pref, true);
+    // MinerU results sync only while sync itself is on.
+    const syncPref = "extensions.zotero.llmforzotero.syncEnabled";
+    const oldSyncOn = Zotero.Prefs.get(syncPref, true);
     const restoreInvalidator = composeRetrievalCandidateInvalidation();
     let packageId: number | undefined;
     try {
       (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
       Zotero.Prefs.set(pref, true, true);
+      Zotero.Prefs.set(syncPref, true, true);
       const old = "# Old extraction\n\nSynced before reparsing.";
       await writeMineruCacheFiles(pdf.id, old, []);
       const published = await publishMineruCachePackageForAttachment(pdf.id);
@@ -116,6 +120,8 @@ describe("workflow: MinerU sync during cache publication", function () {
       await io.remove(source, { ignoreAbsent: true });
       if (oldSync === undefined) Zotero.Prefs.clear(pref, true);
       else Zotero.Prefs.set(pref, oldSync, true);
+      if (oldSyncOn === undefined) Zotero.Prefs.clear(syncPref, true);
+      else Zotero.Prefs.set(syncPref, oldSyncOn, true);
       restoreInvalidator();
       (globalThis as any).ztoolkit = originalToolkit;
     }

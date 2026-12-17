@@ -1,12 +1,32 @@
 import { syncSidebarSectionLayout } from "./sidebarLayout";
 import { installLibraryPaperDrop } from "./libraryPaperDrop";
 import { appLogger } from "../../core/logging";
+import { getLocaleID } from "../../utils/locale";
 type NativeChatSection = Element & {
   item: Zotero.Item | null;
   tabType: string;
   skipRender: boolean;
   _forceRenderAll: () => Promise<void>;
 };
+
+/**
+ * Set on the root while the library tab's pane shows a note. The chat view
+ * then yields the pane to Zotero's note editor and keeps its own state, so
+ * selecting an item again shows the chat as it was.
+ */
+const LIBRARY_NOTE_VIEW_ATTR = "data-llm-library-note-view";
+
+/**
+ * Whether a note editor is the library tab's own: there the pane belongs to
+ * the note, and no chat sits beside it. Note tabs, reader tabs and note
+ * windows keep the chat.
+ */
+export function isLibraryPaneNoteEditor(editor: Element): boolean {
+  return Boolean(editor.closest("#zotero-item-pane"));
+}
+
+const RAIL_TOOLTIP_L10N = getLocaleID("llm-panel-sidenav-tooltip");
+const RAIL_NOTE_TOOLTIP_L10N = getLocaleID("llm-panel-sidenav-note-tooltip");
 
 /** Keep the library rail available for selected items, including multi-paper drops. */
 export function installPersistentLibraryChatPane(doc: Document) {
@@ -26,6 +46,10 @@ export function installPersistentLibraryChatPane(doc: Document) {
   let section: NativeChatSection | null = null;
   let lastEmpty = false;
   let wasChat = false;
+  // Startup can show the library item count before the first paper. Keep
+  // the saved rail choice only until a selection or reader can use it.
+  const root = doc.documentElement;
+  let restoreInitialChat = root.getAttribute("data-llm-pane-view") === "chat";
   const reconcile = () => {
     details.renderCustomSections();
     section = details.querySelector(".llm-dedicated-chat-pane");
@@ -35,17 +59,44 @@ export function installPersistentLibraryChatPane(doc: Document) {
       nav.querySelectorAll("[data-pane]") as NodeListOf<Element>,
     ).find((node) => node.getAttribute("data-pane") === paneID);
     button?.parentElement?.classList.add("llm-persistent-rail-entry");
-    const available = Boolean(
-      pane.data?.some(
-        (item) =>
-          item.isRegularItem?.() || item.isAttachment?.() || item.isNote?.(),
-      ),
-    );
+    // Zotero shows a selected note (standalone or child) in its own editor.
+    const libraryTab = isLibraryTab();
+    const noteView = libraryTab && pane.getAttribute("view-type") === "note";
+    if (root.hasAttribute(LIBRARY_NOTE_VIEW_ATTR) !== noteView) {
+      root.toggleAttribute(LIBRARY_NOTE_VIEW_ATTR, noteView);
+    }
+    const available =
+      !noteView &&
+      Boolean(
+        pane.data?.some(
+          (item) =>
+            item.isRegularItem?.() || item.isAttachment?.() || item.isNote?.(),
+        ),
+      );
     if (button && button.hasAttribute("disabled") === available) {
       if (available) button.removeAttribute("disabled");
       else button.setAttribute("disabled", "true");
     }
-    if (!isLibraryTab()) return;
+    const tooltip = noteView ? RAIL_NOTE_TOOLTIP_L10N : RAIL_TOOLTIP_L10N;
+    if (button && button.getAttribute("data-l10n-id") !== tooltip) {
+      doc.l10n?.setAttributes(button, tooltip);
+    }
+    if (restoreInitialChat && (!libraryTab || available || noteView)) {
+      restoreInitialChat = false;
+      if (
+        root.getAttribute("data-llm-sidebar-layout") === "independent" &&
+        root.getAttribute("data-llm-pane-view") === "details"
+      ) {
+        root.setAttribute("data-llm-pane-view", "chat");
+        syncSidebarSectionLayout(doc);
+      }
+    }
+    if (!libraryTab) return;
+    if (noteView) {
+      // The chat keeps its view and conversation behind the note.
+      lastEmpty = false;
+      return;
+    }
     if (!available) {
       if (doc.documentElement.getAttribute("data-llm-pane-view") === "chat") {
         doc.documentElement.setAttribute(
@@ -62,7 +113,6 @@ export function installPersistentLibraryChatPane(doc: Document) {
       return;
     }
     const empty = pane.getAttribute("view-type") !== "item";
-    const root = doc.documentElement;
     if (
       !empty &&
       root.getAttribute("data-llm-sidebar-layout") === "stacked" &&
@@ -115,6 +165,7 @@ export function installPersistentLibraryChatPane(doc: Document) {
     dispose: () => {
       disposeDrop();
       observer.disconnect();
+      doc.documentElement.removeAttribute(LIBRARY_NOTE_VIEW_ATTR);
       nav
         .querySelectorAll(".llm-persistent-rail-entry")
         .forEach((node) => node.classList.remove("llm-persistent-rail-entry"));

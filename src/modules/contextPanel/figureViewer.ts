@@ -309,7 +309,7 @@ export function attachFigurePanZoom(params: {
     (event: WheelEvent) => {
       event.preventDefault();
       zoomTo(
-        getWheelZoomScale(view.scale, event.deltaY),
+        getWheelZoomScale(view.scale, event),
         event.clientX,
         event.clientY,
       );

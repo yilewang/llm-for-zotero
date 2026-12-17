@@ -166,6 +166,63 @@ describe("ClaudeCodeRuntimeAdapter lifecycle fence", () => {
     );
   });
 
+  // A Retry drops the chat's session S; when that drop fails, the plugin
+  // retries it later and starts the next turn fresh. The fresh turn has no
+  // mapping until its provider answers, and the retried drop of S must not
+  // fence it out then: S is already gone (issue #591).
+  it("leaves a fresh turn alone when a retried drop names a session already gone", async () => {
+    const sessionMapper = createSessionMapper({ "conv-fresh": "session-old" });
+    let providerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      providerStarted = resolve;
+    });
+    let allowProviderToReturn!: () => void;
+    const providerGate = new Promise<void>((resolve) => {
+      allowProviderToReturn = resolve;
+    });
+    const runtimeClient = {
+      startTurn: vi.fn(async () => {
+        providerStarted();
+        await providerGate;
+        return {
+          runId: "run-fresh",
+          providerSessionId: "session-fresh",
+          events: (async function* () {
+            yield { type: "final", payload: { output: "done" } };
+          })(),
+        };
+      }),
+      invalidateHotRuntime: vi.fn(async () => {}),
+    };
+    const adapter = new ClaudeCodeRuntimeAdapter({
+      runtimeClient: runtimeClient as any,
+      sessionMapper: sessionMapper as any,
+    });
+
+    const turn = adapter.runTurn({
+      conversationKey: "conv-fresh",
+      userMessage: "again",
+      metadata: { forceFreshSession: true },
+    });
+    await started;
+    expect(sessionMapper.store.get("conv-fresh")).toBeUndefined();
+    const invalidationsBefore =
+      runtimeClient.invalidateHotRuntime.mock.calls.length;
+
+    await adapter.invalidateConversationSession({
+      conversationKey: "conv-fresh",
+      metadata: { providerSessionId: "session-old" },
+    });
+    allowProviderToReturn();
+    const outcome = await turn;
+
+    expect(outcome.providerSessionId).toBe("session-fresh");
+    expect(sessionMapper.store.get("conv-fresh")).toBe("session-fresh");
+    expect(runtimeClient.invalidateHotRuntime.mock.calls.length).toBe(
+      invalidationsBefore,
+    );
+  });
+
   // The legacy-map, prefix-map and request-hint adoption paths all write the
   // canonical mapping. Each must respect the fence rather than resurrecting a
   // mapping for a conversation that has been invalidated.

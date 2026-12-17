@@ -1,7 +1,9 @@
 import {
+  getSidebarLayout,
   installSidebarLayoutPreference,
   syncSidebarSectionLayout,
 } from "./sidebarLayout";
+import { getZoteroPrefs, prefKey, writePref } from "../../utils/pluginPrefs";
 import { installPersistentLibraryChatPane } from "./persistentLibraryChatPane";
 import { installLibraryHeaderRowAlignment } from "./libraryHeaderRowAlignment";
 import { getReaderContextPanelForTab } from "./readerPopupPanelRouting";
@@ -19,6 +21,14 @@ type TabSelectionObserver = {
 type ReaderItemDetails = Element & {
   sidenav?: Element & { _collapsed?: boolean };
 };
+
+/**
+ * Whether the user last left the Independent item pane on the chat (true) or
+ * on Zotero's item details (false). Read once per window start, so the chat
+ * a user left open shows again at the next Zotero start. Per computer: it is
+ * window layout.
+ */
+const SIDEBAR_CHAT_VIEW_OPEN_PREF = "sidebarChatViewOpen";
 
 /** Whether a panel root takes up space on screen now. */
 function isChatPanelRootShown(root: Element | null | undefined): boolean {
@@ -110,7 +120,18 @@ export function installDedicatedChatPane(
       });
     }, 0);
   };
-  root.setAttribute("data-llm-pane-view", "details");
+  // The rail icon's choice of view outlives the window: a chat left open in
+  // the Independent layout opens again, Zotero's item details otherwise.
+  const rememberChatView = (open: boolean) => {
+    if (getSidebarLayout() === "independent") {
+      writePref(SIDEBAR_CHAT_VIEW_OPEN_PREF, open);
+    }
+  };
+  const chatViewWasOpen =
+    getSidebarLayout() === "independent" &&
+    getZoteroPrefs()?.get?.(prefKey(SIDEBAR_CHAT_VIEW_OPEN_PREF), true) ===
+      true;
+  root.setAttribute("data-llm-pane-view", chatViewWasOpen ? "chat" : "details");
   const disposeLayout = installSidebarLayoutPreference(doc);
   const libraryPane = installPersistentLibraryChatPane(doc);
   const disposeHeaderRows = installLibraryHeaderRowAlignment(doc);
@@ -125,6 +146,7 @@ export function installDedicatedChatPane(
     event.stopImmediatePropagation();
     root.setAttribute("data-llm-pane-view", "details");
     sidenav._collapsed = true;
+    rememberChatView(false);
   };
   const onClick = (event: Event) => {
     if ((event as MouseEvent).button !== 0) return;
@@ -158,6 +180,7 @@ export function installDedicatedChatPane(
       return;
     }
     root.setAttribute("data-llm-pane-view", chatPane ? "chat" : "details");
+    rememberChatView(Boolean(chatPane));
     const libraryPane = doc.getElementById("zotero-item-pane");
     const emptyLibrary =
       sidenav.id === "zotero-view-item-sidenav" &&

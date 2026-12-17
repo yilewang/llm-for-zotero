@@ -1,3 +1,6 @@
+import { t } from "./i18n";
+import { getLocalParentPath } from "./localPath";
+
 export type LocalPathRevealMethod =
   | "components-reveal"
   | "zotero-file-reveal"
@@ -24,6 +27,21 @@ function getComponentsLike(): ComponentsLike | undefined {
 
 function getZoteroRevealLike(): ZoteroRevealLike | undefined {
   return (globalThis as unknown as { Zotero?: ZoteroRevealLike }).Zotero;
+}
+
+/** The name of the action that shows a file in its folder on this system. */
+export function revealLocalPathLabel(): string {
+  const isMac = Boolean(
+    (globalThis as { Zotero?: { isMac?: boolean } }).Zotero?.isMac,
+  );
+  return isMac ? t("Show in Finder") : t("Show in folder");
+}
+
+/** "Saved to Downloads": names the folder a file was just written to. */
+export function savedToFolderLabel(filePath: string): string {
+  const parent = getLocalParentPath(filePath).replace(/[\\/]+$/, "");
+  const folder = parent.split(/[\\/]/).pop() || parent;
+  return t("Saved to {folder}").replace("{folder}", folder);
 }
 
 export function revealLocalPath(path: string): LocalPathRevealMethod | null {

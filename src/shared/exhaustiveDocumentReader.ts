@@ -14,14 +14,26 @@ import {
 } from "../utils/llmClient";
 import { resolveUtilityReasoningPlan } from "../utils/utilityLLM";
 import { getModelOutputTokenLimit } from "../modelCapabilities";
+import { collapseWhitespace } from "../core/values";
 
 /**
  * Batch digests in flight at once. Three cut a full read to about a third of
  * its sequential time while at most three batch prompts (each half the input
- * cap) are in flight, the bound the library index uses for its embedding
- * requests. A rate-limit answer drops the read to one call at a time.
+ * cap) are in flight. A rate-limit answer drops the read to one call at a time.
  */
 export const FULL_READ_BATCH_CONCURRENCY = 3;
+
+/**
+ * Minimum number of papers before multi-paper reading always uses the
+ * sub-reader. Single-paper reads (1 paper) never invoke a sub-reader; 2 to
+ * `SUB_READER_MIN_PAPER_COUNT - 1` papers also stay direct whenever their
+ * combined text fits within `DIRECT_MULTI_PAPER_MAX_TOKENS` (and 35% of the
+ * model's soft input limit).
+ */
+export const SUB_READER_MIN_PAPER_COUNT = 4;
+
+/** Token ceiling for direct (no sub-reader) multi-paper reads (< 4 papers). */
+export const DIRECT_MULTI_PAPER_MAX_TOKENS = 40_000;
 
 /**
  * The pause before retrying a batch the provider rate-limited: long enough
@@ -205,10 +217,6 @@ export type ExhaustiveDocumentReaderParams = {
   }) => void;
 };
 
-function normalizeText(value: unknown): string {
-  return `${value ?? ""}`.replace(/\s+/g, " ").trim();
-}
-
 function hashText(value: string): string {
   return fnv1a32(value);
 }
@@ -228,7 +236,7 @@ export function buildDocumentFingerprint(
   return hashText(signature);
 }
 
-function buildSourceChunks(
+export function buildSourceChunks(
   paperContext: PaperContextRef,
   pdfContext: PdfContext,
 ): ExhaustiveSourceChunk[] {
@@ -336,7 +344,7 @@ export function createExhaustiveBatchAnalyzer(
       ],
     });
     const parsed = extractJsonObject(raw);
-    const digest = normalizeText(parsed?.digest);
+    const digest = collapseWhitespace(parsed?.digest);
     if (!digest) throw new Error("The exhaustive reader returned no digest");
     const relevantChunkIds = Array.isArray(parsed?.relevantChunkIds)
       ? parsed.relevantChunkIds
@@ -753,7 +761,7 @@ async function readBatch(params: {
     if (!outputs.length) throw lastError;
     return {
       digest: outputs
-        .map((output) => normalizeText(output.digest))
+        .map((output) => collapseWhitespace(output.digest))
         .join("\n\n"),
       relevantChunkIds: Array.from(
         new Set(outputs.flatMap((output) => output.relevantChunkIds)),
@@ -922,7 +930,7 @@ export async function readDocumentsExhaustively(
       const { batchIndex, batchCount, chunks } = task.input;
       const error =
         task.error ??
-        (normalizeText(task.output?.digest)
+        (collapseWhitespace(task.output?.digest)
           ? undefined
           : new Error("The exhaustive reader returned no digest"));
       if (error !== undefined || !task.output) {
@@ -962,7 +970,7 @@ export async function readDocumentsExhaustively(
       digests.push({
         batchIndex,
         chunkIndexes: [...allowed],
-        digest: normalizeText(task.output.digest),
+        digest: collapseWhitespace(task.output.digest),
       });
     }
 

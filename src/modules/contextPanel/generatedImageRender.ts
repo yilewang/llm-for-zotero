@@ -35,7 +35,7 @@ import {
   saveGeneratedImageAssetToPath,
 } from "../../services/images/generatedImageAssets";
 
-function openGeneratedImageFileUrl(fileUrl: string): boolean {
+export function openGeneratedImageFileUrl(fileUrl: string): boolean {
   try {
     const launch = (Zotero as any).launchURL as
       | ((url: string) => void)
@@ -432,7 +432,8 @@ export function buildFlatFigureCaption(image: GeneratedChatImage): {
   if (!image.figure) {
     return {
       kind: t("Picture"),
-      text: basenameOf(image.path) || (image.label || "").trim(),
+      text:
+        image.fileName || basenameOf(image.path) || (image.label || "").trim(),
     };
   }
   const { name, rest } = splitFigureLabel(image.label);

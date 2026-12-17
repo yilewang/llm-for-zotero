@@ -11,6 +11,7 @@ import type {
   WorkflowTestFixture,
   WorkflowTestPanel,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { usePlainChatMode } from "./helpers/plainChatMode";
 
 /**
  * Characterization of the plain-chat assistant turn, end to end in the real
@@ -203,6 +204,7 @@ function createHeldStream(
 }
 
 describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
+  usePlainChatMode();
   this.timeout(180_000);
 
   const toolkit = () => (Zotero as any).LLMForZotero.data.ztoolkit;
@@ -239,6 +241,17 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
     state: WorkflowTestChatTurnLifecycleState,
     role: "user" | "assistant",
   ) => [...state.storedRows].reverse().find((row) => row.role === role) as Row;
+  /**
+   * A stored row without its edit stamp. Writing a row back is an edit for
+   * sync: its stamp rises past the edit it undoes, so another computer that
+   * saw that edit takes the written-back row. Every other field is restored.
+   */
+  const withoutEditStamp = (row: Record<string, unknown>) => {
+    const { edit_stamp: _stamp, ...rest } = row;
+    return rest;
+  };
+  const stampOf = (row: Record<string, unknown> | undefined) =>
+    Number(row?.edit_stamp) || 0;
   const waitForPartial = (conversationKey: number, text: string) =>
     waitFor(
       () => read(conversationKey),
@@ -878,11 +891,17 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
       const userAfter = storedOf(state, "user");
       assert.include(String(userBefore.tag_contexts_json || ""), TAG_NAME);
       // The restore rewrites the user row from memory with every field, so
-      // the stored rows are exactly the rows before the retry.
+      // the stored rows are exactly the rows before the retry, apart from
+      // the user row's edit stamp, which passes the retry's edit.
       assert.deepEqual(
-        state.storedRows,
-        before.storedRows,
+        state.storedRows.map(withoutEditStamp),
+        before.storedRows.map(withoutEditStamp),
         "stored rows are restored exactly",
+      );
+      assert.isAbove(
+        stampOf(userAfter),
+        stampOf(storedOf(during, "user")),
+        "the restore is a later edit than the retry's",
       );
       assert.equal(userAfter.model_name, MODEL);
       assert.include(String(userAfter.tag_contexts_json || ""), TAG_NAME);
@@ -1177,6 +1196,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
       // a new question. The retry's write-back runs after the new row exists.
       await api().holdNextFinalRequest();
       let retry: Promise<unknown> | undefined;
+      let retryStamp = 0;
       let newSend:
         | { conversationKey: number; sendSettledSequenceBefore: number }
         | undefined;
@@ -1193,6 +1213,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
           RETRY_MODEL,
           "the retry wrote its user row before the hold",
         );
+        retryStamp = stampOf(storedOf(during, "user"));
         panelElement("#llm-cancel").click();
         newSend = await startSend(NEW_QUESTION);
         await waitFor(
@@ -1217,9 +1238,16 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
       const userRows = state.storedRows.filter((row) => row.role === "user");
       assert.lengthOf(userRows, 2, "one stored user row per turn");
       assert.deepEqual(
-        userRows[0],
-        before.storedRows.filter((row) => row.role === "user")[0],
+        withoutEditStamp(userRows[0]),
+        withoutEditStamp(
+          before.storedRows.filter((row) => row.role === "user")[0],
+        ),
         "the old turn's stored user row is restored exactly",
+      );
+      assert.isAbove(
+        stampOf(userRows[0]),
+        retryStamp,
+        "the restore is a later edit than the retry's",
       );
       assert.equal(
         userRows[1].text,
@@ -1420,11 +1448,11 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
 
   /**
    * Makes the next `failures` matching store writes throw: the send's answer
-   * row INSERT, the retry's answer row UPDATE, or the prune that follows an
-   * appended row. Returns how many it threw.
+   * row INSERT, the retry's answer row UPDATE, or the upkeep that follows an
+   * appended row (the read behind the attachment records). Returns how many it threw.
    */
   const withAssistantRowWriteFaults = async (
-    write: "insert" | "update" | "prune",
+    write: "insert" | "update" | "upkeep",
     failures: number,
     run: (arm: () => void) => Promise<void>,
   ): Promise<number> => {
@@ -1443,8 +1471,8 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
           : write === "update"
             ? /UPDATE\s+llm_for_zotero_chat_messages\b/i.test(text) &&
               /role = 'assistant'/.test(text)
-            : /DELETE\s+FROM\s+llm_for_zotero_chat_messages\b/i.test(text) &&
-              /OFFSET \?/.test(text);
+            : /SELECT\s+attachments_json\b/i.test(text) &&
+              /FROM\s+llm_for_zotero_chat_messages\b/i.test(text);
       if (remaining > 0 && assistantRowWrite) {
         remaining -= 1;
         thrown += 1;
@@ -1528,10 +1556,10 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
   it("send whose answer save fails after the row is written: the answer is stored once", async function () {
     await surfacing(async () => {
       let state!: WorkflowTestChatTurnLifecycleState;
-      // The prune after the append fails, so the first save throws although
+      // The upkeep after the append fails, so the first save throws although
       // its row is stored. The second save must not append it again.
       const thrown = await withAssistantRowWriteFaults(
-        "prune",
+        "upkeep",
         1,
         async (arm) => {
           const started = await startSend("Answer, then fail the upkeep.");
@@ -1554,6 +1582,70 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
         "An answer stored before its upkeep failed.",
       );
       assert.equal(await statusText(), "Ready");
+    });
+  });
+
+  it("send in a chat longer than the window: the model gets the newest 200 messages, not the older ones scrolled into view", async function () {
+    this.timeout(120_000);
+    await surfacing(async () => {
+      let state = await api().getDiagnostics(panel.panelId);
+      if (state.conversationKind !== "global") {
+        state = await api().togglePanelConversationMode(panel.panelId);
+      }
+      assert.equal(state.conversationKind, "global");
+      const word = `windowword${Date.now().toString(36)}`;
+      const chat = await api().seedHistoryConversation({
+        system: "upstream",
+        kind: "global",
+        userText: `${word} first question`,
+        assistantText: `${word} first answer`,
+      });
+      try {
+        await api().saveSeededHistoryMessages({
+          seeded: chat,
+          count: 248,
+          textPrefix: word,
+        });
+        await api().clickPanelHistoryRow(panel.panelId, chat.conversationKey);
+        const scrolled = await api().scrollPanelChatToTop(panel.panelId);
+        assert.equal(scrolled.loadedBefore, 200);
+        assert.equal(scrolled.loadedAfter, 250, "the whole chat is loaded");
+
+        const started = await startSend("One more question.");
+        const stream = await nextStream(0);
+        const sent = (
+          JSON.parse(stream.requestBody) as {
+            messages: { role: string; content: unknown }[];
+          }
+        ).messages
+          .map((message) =>
+            typeof message.content === "string"
+              ? message.content
+              : JSON.stringify(message.content),
+          )
+          .filter((content) => content.includes(word));
+        stream.push("Done.");
+        stream.usage(11, 7);
+        stream.finish();
+        await waitForSendSettled(started);
+
+        // A long history goes out as excerpts of its older turns followed
+        // by its newest turns, so look at everything that was sent.
+        const sentText = sent.join("\n");
+        const sends = (index: number | string) =>
+          new RegExp(`${word} ${index}\\b`).test(sentText);
+        assert.isTrue(sends(247), "the newest stored message is sent");
+        assert.isTrue(sends(48), "the oldest message of the window is sent");
+        assert.isFalse(sends(47), "the message before the window is not sent");
+        assert.isFalse(
+          sends("first"),
+          "the first turn, loaded by scrolling up, is not sent",
+        );
+        const after = await api().readPanelWholeChatExport(panel.panelId);
+        assert.equal(after.loadedMessages, 252, "nothing left the panel");
+      } finally {
+        await api().deleteSeededHistoryConversation(chat);
+      }
     });
   });
 

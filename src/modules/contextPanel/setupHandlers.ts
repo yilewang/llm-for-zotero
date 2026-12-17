@@ -1,5 +1,6 @@
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
+import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
-import { copyNoteEditingSelectedTextContext } from "./noteEditing/selectionController";
 import {
   bindTaskProgressToggle,
   disposeTaskProgressPanel,
@@ -28,28 +29,43 @@ import {
   findAnswerRoots,
   highlightAnswerQuote,
   highlightAnswerQuoteCard,
+  highlightQuotedAnswerText,
   highlightSentenceBeforeMark,
+  SHOW_QUOTED_ANSWER_TEXT_EVENT,
+  type ShowQuotedAnswerTextDetail,
   sentenceClosingMarks,
   pulseAnswerQuote,
 } from "./answerQuoteHighlight";
 import { resolveTaskPaperScopeItemIds } from "../../agent/context/taskPaperScopeListing";
 import { libraryIndexService } from "../../services/libraryIndexService";
-import { createNoteConversationItem } from "../../services/notes/conversationItem";
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
+import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
+import { effortGaugeLevel } from "./effortGauge";
+import {
+  describeClaudeFastModeUnavailable,
+  getClaudeFastModeReport,
+  onClaudeFastModeReport,
+} from "../../claudeCode/fastModeStatus";
 import { observeHistoryActivity } from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { isReaderApiEntry } from "../../agent/reader/readerChoiceFromSelection";
-import { getAllSkills } from "../../agent/skills";
-import type { AgentSkill } from "../../agent/skills/skillLoader";
 import type { RuntimeModelEntry } from "../../utils/modelProviders";
 import type { ConversationSystem } from "../../shared/types";
 import {
-  getModelEntryById,
-  getModelProviderGroups,
-} from "../../utils/modelProviders";
+  isConversationSystem,
+  isRuntimeConversationSystem as isRuntimeSystem,
+  mapRuntimeConversationSystems,
+  RUNTIME_CONVERSATION_SYSTEMS,
+  usesExternalTurnHost,
+} from "../../core/conversations/conversationSystems";
+import {
+  isRuntimeConversationSystemEnabled,
+  isRuntimeListed,
+} from "../../shared/conversationSystemPrefs";
+import { getModelEntryById } from "../../utils/modelProviders";
 import {
   bindSurfaceChoices,
   demoteConversationSystemOnEverySurface,
@@ -60,6 +76,8 @@ import {
   getQueuedFollowUps,
   registerQueuedFollowUpBody,
   removeQueuedFollowUp,
+  steerQueuedFollowUp,
+  type QueuedFollowUpInput,
   restoreQueuedFollowUp,
   scheduleQueuedFollowUpDrainForThread,
   SCHEDULE_QUEUED_FOLLOW_UP_DRAIN_PROPERTY,
@@ -68,17 +86,14 @@ import {
   shiftQueuedFollowUp,
   unregisterQueuedFollowUpBody,
 } from "./queuedFollowUps";
+import { canSteerTurn } from "../../agent/steering/turnSteering";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
-  MAX_FULL_TEXT_PAPER_CONTEXTS,
   MAX_SELECTED_IMAGES,
-  MAX_SELECTED_PAPER_CONTEXTS,
-  PERSISTED_HISTORY_LIMIT,
   formatFigureCountLabel,
   formatFileCountLabel,
   GLOBAL_CONVERSATION_KEY_BASE,
-  GLOBAL_HISTORY_LIMIT,
   isUpstreamGlobalConversationKey,
   PREFERENCES_PANE_ID,
 } from "./constants";
@@ -88,7 +103,10 @@ import {
   isChatViewportVisible,
   navigateChatToMessage,
 } from "./chatScrollSnapshots";
-import { flushPendingChatRender } from "./progressiveChatRender";
+import {
+  flushPendingChatRender,
+  getPendingChatRender,
+} from "./progressiveChatRender";
 import { bindChatLatestButton } from "./chatLatestButton";
 import { bindFloatingComposer } from "./chatFloatingComposer";
 import {
@@ -97,10 +115,7 @@ import {
   SIDEBAR_TURN_NAVIGATOR_MIN_WIDTH_PX,
   STANDALONE_TURN_NAVIGATOR_MIN_WIDTH_PX,
 } from "./conversationTurnNavigator";
-import {
-  clearManualTextareaHeight,
-  resizeTextareaToContent,
-} from "./textareaSizing";
+import { resizeTextareaToContent } from "./textareaSizing";
 import {
   noteQuoteValidationUserActivity,
   QUOTE_PROVENANCE_REVALIDATION_REQUEST_EVENT,
@@ -144,7 +159,6 @@ import {
   markWebChatConversationForceNewChat,
   clearWebChatConversationForceNewChat,
   consumeWebChatConversationForceNewChat,
-  currentRequestId,
   draftInputCache,
   webChatDraftInputCache,
   activeContextPanels,
@@ -154,7 +168,6 @@ import {
   addAutoLockedGlobalConversationKey,
   removeAutoLockedGlobalConversationKey,
   isAutoLockedGlobalConversation,
-  getConversationWriteGeneration,
 } from "./state";
 import { paperTextStore } from "../../services/paperContent/paperTextStore";
 import {
@@ -164,21 +177,8 @@ import {
   resolvePromptText,
   getAttachmentTypeLabel,
 } from "./textUtils";
-import { sanitizeText } from "../../utils/textSanitization";
-import { normalizeSelectedTextSource } from "../../services/context/normalizers";
 import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
-import {
-  formatActionLabel,
-  resolveActionCompletionStatusText,
-} from "./actionStatusText";
-import {
-  normalizeAttachmentContentHash,
-  normalizeSelectedTextPaperContexts,
-} from "../../services/context/normalizers";
-import {
-  positionMenuBelowButton,
-  positionMenuAtPointer,
-} from "./menuPositioning";
+import { positionMenuAtPointer } from "./menuPositioning";
 import {
   getAvailableModelEntries,
   getStringPref,
@@ -186,8 +186,6 @@ import {
   getClaudeCodeModeEnabled,
   applyPanelFontScale,
   getAdvancedModelParamsForEntry,
-  getLastUsedPaperConversationKey,
-  removeLastUsedPaperConversationKey,
   getLockedGlobalConversationKey,
   setLockedGlobalConversationKey,
 } from "./prefHelpers";
@@ -208,6 +206,7 @@ import {
 import type { ModelProfileOverride } from "../../modelCapabilities";
 import {
   sendQuestion,
+  runAutoCompactCommandInChat,
   refreshChat,
   syncUserContextAlignmentWidths,
   getConversationKey,
@@ -217,7 +216,6 @@ import {
   requestChatScrollFollowBottom,
   disposeChatRendering,
   withScrollGuard,
-  copyTextToClipboard,
   refreshConversationPanels,
   beginPanelRequest,
   finishPanelRequest,
@@ -226,16 +224,16 @@ import {
   getReasoningOptions,
   getSelectedReasoningForItem,
   retryLatestAssistantResponse,
-  resetSessionTokens,
   editLatestUserMessageAndRetry,
   editUserTurnAndRetry,
   findLatestRetryPair,
   registerContextPanelModelSync,
   type EditLatestTurnMarker,
+  loadEarlierConversationMessages,
+  loadWholeConversationHistory,
 } from "./chat";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
-  getWorkflowTestHistoryOpenFailure,
   getWorkflowTestSendInterceptor,
   notifyWorkflowTestSendSettled,
 } from "./workflowTestHooks";
@@ -270,30 +268,28 @@ import {
 import {
   buildSeededConversationHandover,
   buildSeededConversationMessages,
-  buildSeededConversationTitleSeed,
   normalizeSeededTurns,
-  SEEDED_CONVERSATION_HANDOVER_SOURCE,
   seededConversationNeedsHandover,
-  seedPaperConversationRefusal,
+  seedConversationRefusal,
 } from "./seededConversation";
 import { createChatInputLock } from "./chatInputLock";
 import {
+  addComposerContextHandoff,
+  readComposerContextHandoff,
+} from "./contexts/composerContextHandoff";
+import {
+  askSideQuestionFromSlashItem,
+  isSideQuestionAvailable,
+  parseSideQuestionCommand,
+} from "./sideChatSlashItem";
+import {
   getActiveContextAttachmentFromTabs,
   addSelectedTextContext,
-  appendSelectedTextContextForItem,
   applySelectedTextPreview,
-  formatSelectedTextContextPageLabel,
   getSelectedTextContextEntries,
-  getSelectedTextContexts,
-  getSelectedTextExpandedIndex,
-  isNoteContextExpanded,
-  refreshNoteChipPreview,
-  refreshActiveNoteChipPreview,
   resolveContextSourceItem,
   resolveContextSourceItemAsync,
-  setNoteContextExpanded,
   setSelectedTextContextEntries,
-  setSelectedTextExpandedIndex,
   updateSelectedTextContextQueryForItem,
 } from "./contextResolution";
 import {
@@ -302,14 +298,9 @@ import {
 } from "../../services/paperContent/paperAttribution";
 import {
   filterManualPaperContextsAgainstAutoLoaded,
-  isSamePaperContextRef,
   resolveRuntimeModeForConversation,
 } from "./modeBehavior";
-import {
-  resolveSlashActionChatMode,
-  shouldRenderDynamicSlashMenu,
-  shouldRenderSkillSlashMenu,
-} from "./slashMenuBehavior";
+import { shouldRenderDynamicSlashMenu } from "./slashMenuBehavior";
 import { FULL_PDF_UNSUPPORTED_MESSAGE } from "./pdfSupportMessages";
 import { buildPaperKey } from "../../services/paperContent/pdfContext";
 import { ownerScopedPaperKey } from "../../shared/paperKey";
@@ -357,6 +348,7 @@ import {
   formatAttachedConversationLabel,
   isPastConversationEntry,
   listPastConversationEntries,
+  listPastConversationPage,
   searchPastConversationEntries,
 } from "./pastConversationSource";
 import { createHistorySearchPopupController } from "./setupHandlers/controllers/historySearchPopupController";
@@ -365,26 +357,17 @@ import {
   normalizeAttachedConversationRefs,
 } from "../../services/context/normalizers";
 import { optimizeImageDataUrl } from "./screenshot";
-import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import {
   persistAttachmentBlob,
-  extractManagedBlobHash,
   isManagedBlobPath,
   removeAttachmentFile,
 } from "../../services/attachmentStorage";
 import { conversationRepository } from "../../core/conversations/repository";
-import { pendingDeletionStore } from "../../core/conversations/pendingDeletionStore";
-import {
-  touchPaperConversationTitle,
-  touchGlobalConversationTitle,
-} from "../../utils/chatStore";
 import {
   ATTACHMENT_GC_MIN_AGE_MS,
   collectAndDeleteUnreferencedBlobs,
-  replaceOwnerAttachmentRefs,
 } from "../../utils/attachmentRefStore";
 import type {
-  Message,
   ChatRuntimeMode,
   ReasoningLevelSelection,
   ReasoningOption,
@@ -397,66 +380,30 @@ import type {
   PaperContextSendMode,
   PaperContentSourceMode,
   ResolvedContextSource,
-  SelectedTextContext,
 } from "./types";
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
 import { isReasoningLevelActive } from "../../utils/llmClient";
 import type { ReasoningConfig as LLMReasoningConfig } from "../../utils/llmClient";
 import {
-  browseAllItemCandidates,
-  searchAllItemCandidates,
-  searchCollectionCandidates,
-  ZOTERO_NOTE_CONTENT_TYPE,
-  normalizePaperSearchText,
   parsePaperSearchSlashToken,
   parseSkillSearchDollarToken,
-  parseAtSearchToken,
-  type PaperBrowseCollectionCandidate,
-  type PaperSearchAttachmentCandidate,
-  type PaperSearchGroupCandidate,
   type PaperSearchSlashToken,
 } from "./paperSearch";
-import {
-  resolvePaperScopedDefaultInput,
-  type PaperScopedActionCollectionCandidate,
-  type PaperScopedActionProfile,
-} from "./paperScopeCommand";
 import { getAgentApi, initAgentSubsystem } from "../../agent/index";
-import type { ActionRequestContext } from "../../agent/actions";
-import { renderPendingActionCard } from "./agentTrace/render";
-import type {
-  AgentPendingAction,
-  AgentConfirmationResolution,
-} from "../../agent/types";
 import {
-  resolveConversationKeyForNoteFocus,
-  createGlobalPortalItem,
-  createPaperPortalItem,
-  resolveActiveNoteSession,
   resolveConversationSystemForItem,
   resolveDisplayConversationKind,
   resolveConversationBaseItem,
   resolvePaperChatSourceItem,
   resolveInitialPanelItemState,
   resolvePreferredConversationSystem,
-  resolveNoteFocusSystemSwitch,
   resolveShortcutMode,
 } from "./portalScope";
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
+import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import { resolveSidebarChatModeToggleState } from "./sidebarChatModeToggle";
 import {
-  RUNTIME_CONVERSATION_SYSTEMS,
-  resolveRuntimeSystemToggleTarget,
-  syncRuntimeSystemControls,
-  type RuntimeConversationSystem,
-  type RuntimeSystemControls,
-} from "./runtimeSystemControls";
-import {
-  resolveSidebarChatModeToggleState,
-  type SidebarChatModeTab,
-} from "./sidebarChatModeToggle";
-import {
-  playSidebarModeChangeFade,
   removeSidebarModeSwitchDot,
   showSidebarModeSwitchDot,
   syncSidebarModeSwitch,
@@ -490,6 +437,7 @@ import {
   formatReaderTooltipLine,
 } from "./setupHandlers/controllers/readerMenuController";
 import { readerRuntimeKeyForSystem } from "../../shared/readerSelection";
+import { modelHasReaderLevels } from "../../utils/utilityLLM";
 import {
   MENUS_CLOSED_BY_MODEL_MENU,
   MENUS_CLOSED_BY_REASONING_MENU,
@@ -503,24 +451,7 @@ import {
   isScreenshotUnsupportedModel,
   getModelPdfSupport,
 } from "./setupHandlers/controllers/modelReasoningController";
-import {
-  type ConversationHistoryEntry,
-  type HistorySwitchTarget,
-  formatGlobalHistoryTimestamp,
-  formatHistoryRowDisplayTitle,
-  groupHistoryEntriesByDay,
-  normalizeConversationTitleSeed,
-  normalizeHistoryTitle,
-} from "./setupHandlers/controllers/conversationHistoryController";
-import {
-  appendHistorySearchHighlightedText,
-  buildHistorySearchResults,
-  createHistorySearchDocument,
-  normalizeHistorySearchQuery,
-  tokenizeHistorySearchQuery,
-  type HistorySearchDocument,
-  type HistorySearchResult,
-} from "./setupHandlers/controllers/historySearchController";
+import { createHistorySearchDocument } from "./setupHandlers/controllers/historySearchController";
 import {
   createWebChatModeController,
   type LeaveWebChatModeOptions,
@@ -532,7 +463,6 @@ import {
   hasPaperChipSourceMenuOption,
   isPaperContextReaderFocusableSourceMode,
   normalizePaperContextEntries,
-  resolvePaperContextDisplayMetadata,
   resolvePaperContextForcedSendMode,
 } from "./setupHandlers/controllers/composeContextController";
 import { getPaperContextCollapseState } from "./setupHandlers/controllers/paperContextCollapseController";
@@ -588,12 +518,16 @@ import {
 } from "./setupHandlers/controllers/historyLifecycleController";
 import { resolveUnifiedHistorySystems } from "./unifiedHistorySource";
 import { attachComposePreviewInteractionController } from "./setupHandlers/controllers/composePreviewInteractionController";
-import { attachFontScaleShortcutController } from "./setupHandlers/controllers/fontScaleShortcutController";
-import { attachHeaderMoreMenuController } from "./setupHandlers/controllers/headerMoreMenuController";
+import { resolveNoteEditingParentItem } from "../../services/notes/scope";
 import {
-  updateHeaderFit,
-  updateHeaderSpacing,
-} from "./setupHandlers/controllers/headerSpacing";
+  canRemoveOpenNotePaper,
+  isOpenNotePaperRemoved,
+  removeOpenNotePaper,
+} from "./noteEditing/openNoteContext";
+import { attachFontScaleShortcutController } from "./setupHandlers/controllers/fontScaleShortcutController";
+import { attachComposerTextSizeController } from "./setupHandlers/controllers/composerTextSizeController";
+import { attachHeaderMoreMenuController } from "./setupHandlers/controllers/headerMoreMenuController";
+import { updateHeaderFit } from "./setupHandlers/controllers/headerSpacing";
 import { attachComposeCaptureController } from "./setupHandlers/controllers/composeCaptureController";
 import { attachFloatingMenuInteractionController } from "./setupHandlers/controllers/floatingMenuInteractionController";
 import { createPaperPickerController } from "./setupHandlers/controllers/paperPickerController";
@@ -617,67 +551,49 @@ import {
 import { clearAllAgentToolCaches } from "../../agent/tools";
 import { clearAgentConversationState } from "./agentConversationCleanup";
 import { renderShortcuts } from "./shortcuts";
-import { loadConversationHistoryScope } from "./historyLoader";
+
 import {
   buildClaudeScope,
   getClaudeRuntimeModelEntries as getFallbackClaudeRuntimeModelEntries,
   invalidateAllClaudeHotRuntimes,
   listClaudeEfforts,
   listClaudeModels,
-  rememberClaudeConversationSelection,
   refreshClaudeSlashCommands,
-  touchClaudeConversation,
 } from "../../claudeCode/runtime";
 import {
   getClaudeBridgeUrl,
   getClaudeSettingSourcesCsvByPref,
-  setClaudeCodeModeEnabled,
-  getLastUsedClaudePaperConversationKey,
-  removeLastUsedClaudeGlobalConversationKey,
-  removeLastUsedClaudePaperConversationKey,
 } from "../../claudeCode/prefs";
 import {
   buildClaudeRuntimeModelEntries,
   type ClaudeModelCatalogEntry,
   type ClaudeModelCatalogRequestContext,
 } from "../../claudeCode/modelCatalog";
-import {
-  getLastUsedCodexConversationMode,
-  getLastUsedCodexPaperConversationKey,
-  isCodexAppServerModeEnabled,
-  removeLastUsedCodexGlobalConversationKey,
-  removeLastUsedCodexPaperConversationKey,
-} from "../../codexAppServer/prefs";
+import { isCodexAppServerModeEnabled } from "../../codexAppServer/prefs";
 import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/binaryPath";
 import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
 import {
   buildCodexRuntimeModelEntries,
   getCodexAppServerReasoningChoices,
+  getCodexServiceTierChoices,
   loadCodexAppServerModelCatalog,
   resolveCodexAppServerReasoningSelection,
   type CodexAppServerModelCatalogEntry,
 } from "../../codexAppServer/modelCatalog";
 import {
-  activeClaudeGlobalConversationByLibrary,
-  activeClaudePaperConversationByPaper,
-  buildClaudePaperStateKey,
-} from "../../claudeCode/state";
+  CODEX_STANDARD_SERVICE_TIER,
+  resolveCodexServiceTier,
+  type CodexReasoningChoice,
+} from "../../codex/catalogSelection";
+import { loadAntigravityPickerModelCatalog } from "../../antigravity/runtime";
+import type { AntigravityModelCatalog } from "../../antigravity/modelCatalog";
+import { DEFAULT_TEMPERATURE } from "../../utils/llmDefaults";
 import {
   retainClaudeRuntimeForBody,
   releaseClaudeRuntimeForBody,
 } from "../../claudeCode/runtimeRetention";
-import { isClaudePaperPortalItem } from "../../claudeCode/portal";
-import { touchClaudeConversationTitle } from "../../claudeCode/store";
-import {
-  createClaudeGlobalPortalItem,
-  createClaudePaperPortalItem,
-} from "../../claudeCode/portal";
-import { touchCodexConversationTitle } from "../../codexAppServer/store";
-import {
-  createCodexGlobalPortalItem,
-  createCodexPaperPortalItem,
-} from "../../codexAppServer/portal";
-import type { CodexReasoningChoice } from "../../codex/catalogSelection";
+import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
+import { installChatShellResizeBehavior } from "./chatShellResize";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
@@ -763,14 +679,13 @@ export function setupHandlers(
     return;
   }
   disposeSetupHandlers(body);
-  const preferredConversationSystem =
-    existingPanelRoot?.dataset?.conversationSystem === "claude_code"
-      ? "claude_code"
-      : existingPanelRoot?.dataset?.conversationSystem === "codex"
-        ? "codex"
-        : existingPanelRoot?.dataset?.conversationSystem === "upstream"
-          ? "upstream"
-          : resolveConversationSystemForItem(initialItem);
+  const existingConversationSystem =
+    existingPanelRoot?.dataset?.conversationSystem;
+  const preferredConversationSystem = isConversationSystem(
+    existingConversationSystem,
+  )
+    ? existingConversationSystem
+    : resolveConversationSystemForItem(initialItem);
   const preferredConversationMode =
     existingPanelRoot?.dataset?.conversationKind === "global"
       ? "global"
@@ -828,13 +743,6 @@ export function setupHandlers(
   let basePaperItem =
     resolvedInitialState.basePaperItem ||
     resolveConversationBaseItem(rawPanelItem);
-  const resolveLibraryIdFromItem = (
-    targetItem: Zotero.Item | null | undefined,
-  ): number => {
-    const parsed = Number(targetItem?.libraryID);
-    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
-    return resolveActiveLibraryID() || 0;
-  };
 
   const panelRefs = getPanelDomRefs(body);
   const {
@@ -852,7 +760,6 @@ export function setupHandlers(
     reasoningMenu,
     actionsRow,
     actionsLeft,
-    actionsRight,
     popoutBtn,
     settingsBtn,
     exportBtn,
@@ -878,9 +785,6 @@ export function setupHandlers(
     historyUndoText,
     historyUndoBtn,
     topToast,
-    runtimeSystemControls,
-    codexSystemToggleBtn,
-    claudeSystemToggleBtn,
     selectTextBtn,
     screenshotBtn,
     uploadBtn,
@@ -892,6 +796,7 @@ export function setupHandlers(
     slashPdfPageOption,
     slashPdfMultiplePagesOption,
     slashSideChatOption,
+    slashSideQuestionOption,
     imagePreview,
     contextPreviews,
     selectedContextList,
@@ -933,6 +838,7 @@ export function setupHandlers(
     permissionMenu,
     chatBox,
     panelRoot,
+    textSizeBtn,
   } = panelRefs;
 
   if (!inputBox || !sendBtn) {
@@ -956,6 +862,13 @@ export function setupHandlers(
   const unbindTaskProgressToggle =
     taskProgressToggleBtn && !isStandalonePanel
       ? bindTaskProgressToggle(body, taskProgressToggleBtn)
+      : null;
+  // The sidebar's corner handle resizes the chat area. The standalone window
+  // has none: users resize the window itself.
+  const shellResizeWin = body.ownerDocument?.defaultView;
+  const uninstallChatShellResize =
+    !isStandalonePanel && shellResizeWin
+      ? installChatShellResizeBehavior(shellResizeWin, body as HTMLElement)
       : null;
   const chatShell = body.querySelector(
     "#llm-chat-shell",
@@ -1035,6 +948,7 @@ export function setupHandlers(
   let renderQueuedFollowUpInputs: () => void = () => {};
   let scheduleQueuedFollowUpDrain: () => void = () => {};
   let isQueuedFollowUpSendAvailable: () => boolean = () => false;
+  let steerComposerInput: () => boolean = () => false;
   let queueFollowUpInput: (
     text: string,
     options?: { preserveInputDraft?: boolean },
@@ -1095,8 +1009,6 @@ export function setupHandlers(
   panelRoot.tabIndex = 0;
   applyPanelFontScale(panelRoot);
 
-  const resolveCurrentNoteSession = () => resolveActiveNoteSession(item);
-  const isNoteSession = () => Boolean(resolveCurrentNoteSession());
   const notifyConversationHistoryChanged = () => {
     try {
       hooks?.onConversationHistoryChanged?.();
@@ -1106,15 +1018,15 @@ export function setupHandlers(
   };
   const isGlobalMode = () => resolveDisplayConversationKind(item) === "global";
   const isPaperMode = () => resolveDisplayConversationKind(item) === "paper";
-  const initialConversationSystem: ConversationSystem =
-    panelRoot.dataset.conversationSystem === "claude_code"
-      ? "claude_code"
-      : panelRoot.dataset.conversationSystem === "codex"
-        ? "codex"
-        : resolvePreferredConversationSystem({
-            item,
-            surface: selectionSurface(),
-          });
+  const mountedConversationSystem = panelRoot.dataset.conversationSystem;
+  const initialConversationSystem: ConversationSystem = isRuntimeSystem(
+    mountedConversationSystem,
+  )
+    ? mountedConversationSystem
+    : resolvePreferredConversationSystem({
+        item,
+        surface: selectionSurface(),
+      });
   let currentConversationSystem: ConversationSystem =
     resolvePreferredConversationSystem({
       item,
@@ -1126,17 +1038,17 @@ export function setupHandlers(
   const isClaudeConversationSystem = () =>
     getConversationSystem() === "claude_code";
   const isCodexConversationSystem = () => getConversationSystem() === "codex";
+  const isAntigravityConversationSystem = () =>
+    getConversationSystem() === "antigravity";
   const isRuntimeConversationSystem = () =>
-    isClaudeConversationSystem() || isCodexConversationSystem();
+    isRuntimeSystem(getConversationSystem());
+  /** The panel's runtime, or null for the plugin's own systems. */
+  const getRuntimeConversationSystem = (): RuntimeConversationSystem | null => {
+    const system = getConversationSystem();
+    return isRuntimeSystem(system) ? system : null;
+  };
   const shouldRenderDynamicSlashMenuForCurrentConversation = () =>
     shouldRenderDynamicSlashMenu({
-      itemPresent: Boolean(item),
-      isWebChat: isWebChatModeActive(),
-      runtimeMode: getCurrentRuntimeMode(),
-      conversationSystem: getConversationSystem(),
-    });
-  const shouldRenderSkillSlashMenuForCurrentConversation = () =>
-    shouldRenderSkillSlashMenu({
       itemPresent: Boolean(item),
       isWebChat: isWebChatModeActive(),
       runtimeMode: getCurrentRuntimeMode(),
@@ -1146,10 +1058,8 @@ export function setupHandlers(
   syncQueuedFollowUpRegistration();
   // A side chat is never saved, so it cannot use a runtime that keeps
   // provider-side state (Claude Code, Codex): their switches stay hidden.
-  const isClaudeModeAvailable = () =>
-    !isSidePanel && getClaudeCodeModeEnabled();
-  const isCodexModeAvailable = () =>
-    !isSidePanel && isCodexAppServerModeEnabled();
+  const isRuntimeModeAvailable = (system: RuntimeConversationSystem) =>
+    !isSidePanel && isRuntimeConversationSystemEnabled(system);
   let claudeModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
   let claudeModelCatalogError = "";
   let claudeModelCatalogModels: ClaudeModelCatalogEntry[] = [];
@@ -1163,9 +1073,17 @@ export function setupHandlers(
   let codexModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
   let codexModelCatalogError = "";
   let codexModelCatalogModels: CodexAppServerModelCatalogEntry[] = [];
+  /** The `service_tier` the user's Codex config sets, read with the catalog. */
+  let codexConfigServiceTier: string | undefined;
   let codexModelCatalogInFlight: Promise<void> | null = null;
   let codexModelCatalogPath = "";
   let codexModelCatalogRequestId = 0;
+  let antigravityModelCatalogStatus: "idle" | "loading" | "ready" | "error" =
+    "idle";
+  let antigravityModelCatalogError = "";
+  let antigravityModelCatalog: AntigravityModelCatalog | null = null;
+  let antigravityModelCatalogInFlight: Promise<void> | null = null;
+  let antigravityModelCatalogRequestId = 0;
   const resolveClaudeModelCatalogContext = ():
     | ClaudeModelCatalogRequestContext
     | undefined => {
@@ -1318,6 +1236,89 @@ export function setupHandlers(
     });
   const getCodexReasoningChoices = () =>
     resolveCurrentCodexReasoningSelection().choices;
+  /** The speeds beyond standard the selected Codex model offers. */
+  const getCodexServiceTiers = () =>
+    getCodexServiceTierChoices({
+      models: codexModelCatalogModels,
+      selectedModel: panelChoices.getCodexRuntimeModel(),
+    });
+  /** The selected Claude model's catalog entry, once the catalog loaded. */
+  const getSelectedClaudeCatalogModel = () => {
+    const selected = panelChoices.getClaudeRuntimeModel();
+    return (
+      claudeModelCatalogModels.find((model) => model.value === selected) ||
+      claudeModelCatalogModels.find((model) => model.resolvedModel === selected)
+    );
+  };
+  /** Claude Code's fast mode, offered when the selected model supports it. */
+  const getClaudeFastModeTiers = () => {
+    if (getSelectedClaudeCatalogModel()?.supportsFastMode !== true) return [];
+    const unavailable = getClaudeFastModeUnavailableReason();
+    return [
+      {
+        id: CLAUDE_FAST_MODE_TIER.id,
+        name: t(CLAUDE_FAST_MODE_TIER.name),
+        description: t(CLAUDE_FAST_MODE_TIER.description),
+        ...(unavailable
+          ? { notice: `${t("Not used")}: ${t(unavailable)}` }
+          : {}),
+      },
+    ];
+  };
+  /**
+   * Why this chat's last fast-mode turn ran at standard speed, as Claude
+   * Code reported it; undefined when it ran fast or none has run yet.
+   */
+  const getClaudeFastModeUnavailableReason = () =>
+    item
+      ? describeClaudeFastModeUnavailable(
+          getClaudeFastModeReport(getConversationKey(item)),
+        )
+      : undefined;
+  /**
+   * The name of the faster speed the current runtime runs at, such as
+   * "Fast", or "" at standard speed.
+   */
+  const getActiveFastSpeedName = (): string => {
+    if (isClaudeConversationSystem()) {
+      // A Fast that Claude Code reported it could not serve shows no bolt;
+      // the menu's Speed row says why.
+      const [tier] = getClaudeFastModeTiers();
+      return tier && panelChoices.getClaudeFastMode() && !tier.notice
+        ? tier.name
+        : "";
+    }
+    if (isCodexConversationSystem()) {
+      const activeTier = getActiveCodexServiceTier();
+      return (
+        getCodexServiceTiers().find((tier) => tier.id === activeTier)?.name ||
+        ""
+      );
+    }
+    if (codexDirectController?.getSelectedEntry()) {
+      const activeTier = codexDirectController.getActiveServiceTier();
+      return (
+        codexDirectController
+          .getServiceTiers()
+          .find((tier) => tier.id === activeTier)?.name || ""
+      );
+    }
+    return "";
+  };
+  /** The tier the surface's speed choice runs at; "" for standard. */
+  const getActiveCodexServiceTier = () => {
+    const selectedModel = panelChoices
+      .getCodexRuntimeModel()
+      .trim()
+      .toLowerCase();
+    return resolveCodexServiceTier({
+      choice: panelChoices.getCodexServiceTier(),
+      model: codexModelCatalogModels.find(
+        (entry) => entry.model.toLowerCase() === selectedModel,
+      ),
+      configServiceTier: codexConfigServiceTier,
+    });
+  };
   const reconcileSelectedCodexReasoningMode = () => {
     const currentMode = panelChoices.getCodexReasoningMode();
     const reconciledMode = resolveCurrentCodexReasoningSelection().mode;
@@ -1326,7 +1327,7 @@ export function setupHandlers(
     }
     return reconciledMode;
   };
-  const refreshOpenCodexModelMenu = () => {
+  const refreshOpenRuntimeModelMenus = () => {
     updateModelButton();
     updateReasoningButton();
     if (reasoningMenu && reasoningBtn && isFloatingMenuOpen(reasoningMenu)) {
@@ -1352,6 +1353,7 @@ export function setupHandlers(
       return codexModelCatalogInFlight;
     if (pathChanged) {
       codexModelCatalogModels = [];
+      codexConfigServiceTier = undefined;
     }
     const requestId = ++codexModelCatalogRequestId;
     const isCurrentRequest = () =>
@@ -1361,11 +1363,12 @@ export function setupHandlers(
     codexModelCatalogStatus = "loading";
     codexModelCatalogError = "";
     codexModelCatalogPath = codexPath;
-    refreshOpenCodexModelMenu();
+    refreshOpenRuntimeModelMenus();
     codexModelCatalogInFlight = loadCodexAppServerModelCatalog({ codexPath })
       .then((catalog) => {
         if (!isCurrentRequest()) return;
         codexModelCatalogModels = catalog.models;
+        codexConfigServiceTier = catalog.configServiceTier;
         codexModelCatalogStatus = "ready";
         codexModelCatalogError = "";
         reconcileSelectedCodexReasoningMode();
@@ -1380,7 +1383,7 @@ export function setupHandlers(
       .finally(() => {
         if (requestId !== codexModelCatalogRequestId) return;
         codexModelCatalogInFlight = null;
-        if (!setupHandlersCleaned) refreshOpenCodexModelMenu();
+        if (!setupHandlersCleaned) refreshOpenRuntimeModelMenus();
       });
     return codexModelCatalogInFlight;
   };
@@ -1399,6 +1402,152 @@ export function setupHandlers(
       entries.find((entry) => entry.model.toLowerCase() === selectedModel) ||
       entries[0]!
     );
+  };
+  /** The Default entry: agy's own model, stored as "". */
+  const ANTIGRAVITY_DEFAULT_ENTRY_ID = "antigravity_runtime::";
+  const createAntigravityRuntimeModelEntry = (params: {
+    entryId: string;
+    model: string;
+    displayModelLabel: string;
+    providerOrder: number;
+  }): RuntimeModelEntry => ({
+    entryId: params.entryId,
+    groupId: "antigravity_runtime",
+    model: params.model,
+    apiBase: "",
+    apiKey: "",
+    authMode: "api_key",
+    providerProtocol: "openai_chat_compat",
+    providerLabel: "Antigravity",
+    providerOrder: params.providerOrder,
+    displayModelLabel: params.displayModelLabel,
+    advanced: {
+      temperature: DEFAULT_TEMPERATURE,
+      outputTokenLimit: { mode: "auto" },
+    },
+  });
+  /**
+   * Default first, then the catalog's models. A saved model the catalog
+   * lacks (or a catalog not loaded yet) still shows, as Codex's does.
+   */
+  const getAntigravityRuntimeModelEntries = (): RuntimeModelEntry[] => {
+    const selectedModel = panelChoices.getAntigravityRuntimeModel();
+    const models = antigravityModelCatalog?.models || [];
+    const entries = [
+      createAntigravityRuntimeModelEntry({
+        entryId: ANTIGRAVITY_DEFAULT_ENTRY_ID,
+        model: antigravityModelCatalog?.defaultModel || "",
+        displayModelLabel: t("Default"),
+        providerOrder: -1,
+      }),
+    ];
+    if (selectedModel && !models.some((model) => model.id === selectedModel)) {
+      entries.push(
+        createAntigravityRuntimeModelEntry({
+          entryId: `antigravity_runtime::${selectedModel}`,
+          model: selectedModel,
+          displayModelLabel: selectedModel,
+          providerOrder: 0,
+        }),
+      );
+    }
+    for (const [index, model] of models.entries()) {
+      entries.push(
+        createAntigravityRuntimeModelEntry({
+          entryId: `antigravity_runtime::${model.id}`,
+          model: model.id,
+          displayModelLabel: model.name || model.id,
+          providerOrder: index + 1,
+        }),
+      );
+    }
+    return entries;
+  };
+  const getSelectedAntigravityRuntimeEntry = (): RuntimeModelEntry => {
+    const selectedModel = panelChoices.getAntigravityRuntimeModel();
+    const entries = getAntigravityRuntimeModelEntries();
+    return (
+      (selectedModel &&
+        entries.find(
+          (entry) => entry.entryId === `antigravity_runtime::${selectedModel}`,
+        )) ||
+      entries[0]!
+    );
+  };
+  /** Default, then the levels of the model agy will run. */
+  const getAntigravityThoughtLevelChoices = (): CodexReasoningChoice[] => {
+    const modelId =
+      panelChoices.getAntigravityRuntimeModel() ||
+      antigravityModelCatalog?.defaultModel ||
+      "";
+    const model = antigravityModelCatalog?.models.find(
+      (entry) => entry.id === modelId,
+    );
+    return [
+      { value: "", label: t("Default") },
+      ...(model?.thoughtLevels || []).map((level) => ({
+        value: level.value,
+        label: level.name,
+      })),
+    ];
+  };
+  /**
+   * Drops a stored level the selected model does not have. The last catalog
+   * still decides while a refresh is in flight.
+   */
+  const reconcileSelectedAntigravityThoughtLevel = () => {
+    const level = panelChoices.getAntigravityThoughtLevel();
+    if (!antigravityModelCatalog || !level) return level;
+    if (
+      getAntigravityThoughtLevelChoices().some(
+        (choice) => choice.value === level,
+      )
+    ) {
+      return level;
+    }
+    panelChoices.setAntigravityThoughtLevel("");
+    return "";
+  };
+  /**
+   * The catalog agy reported, read lazily. A load reads the catalog the
+   * runtime remembers from its turns, or starts agy once when it has none;
+   * a refresh (each menu open) re-reads it and never starts agy again.
+   */
+  const ensureAntigravityModelCatalogLoaded = (
+    refresh = false,
+  ): Promise<void> => {
+    if (!isAntigravityConversationSystem()) return Promise.resolve();
+    if (!refresh && antigravityModelCatalogStatus === "ready") {
+      return Promise.resolve();
+    }
+    if (antigravityModelCatalogInFlight) return antigravityModelCatalogInFlight;
+    const requestId = ++antigravityModelCatalogRequestId;
+    const isCurrentRequest = () =>
+      !setupHandlersCleaned && requestId === antigravityModelCatalogRequestId;
+    antigravityModelCatalogStatus = "loading";
+    antigravityModelCatalogError = "";
+    refreshOpenRuntimeModelMenus();
+    antigravityModelCatalogInFlight = loadAntigravityPickerModelCatalog()
+      .then((catalog) => {
+        if (!isCurrentRequest()) return;
+        antigravityModelCatalog = catalog;
+        antigravityModelCatalogStatus = "ready";
+        antigravityModelCatalogError = "";
+        reconcileSelectedAntigravityThoughtLevel();
+      })
+      .catch((error: unknown) => {
+        if (!isCurrentRequest()) return;
+        antigravityModelCatalogStatus = "error";
+        antigravityModelCatalogError =
+          error instanceof Error ? error.message : String(error);
+        appLogger.warn("Antigravity: failed to load model catalog", error);
+      })
+      .finally(() => {
+        if (requestId !== antigravityModelCatalogRequestId) return;
+        antigravityModelCatalogInFlight = null;
+        if (!setupHandlersCleaned) refreshOpenRuntimeModelMenus();
+      });
+    return antigravityModelCatalogInFlight;
   };
   const getCurrentLibraryID = (): number => {
     const fromItem =
@@ -1424,6 +1573,8 @@ export function setupHandlers(
     // Plain chat lists the scope only; Agent mode records reads.
     syncTaskProgressPanel(body);
   };
+  /** True while this panel switches runtime; the badge is disabled meanwhile. */
+  let runtimeSystemSwitchInFlight = false;
   const closeRuntimeMenu = () => {
     if (!runtimeMenu) return;
     setFloatingMenuOpen(runtimeMenu, FOOTER_PERMISSION_MENU_OPEN_CLASS, false);
@@ -1440,11 +1591,13 @@ export function setupHandlers(
     return resolveRuntimeBadgeState({
       system: getConversationSystem(),
       agentEnabled: getAgentModeEnabled(),
-      codexEnabled: isCodexModeAvailable(),
-      claudeEnabled: isClaudeModeAvailable(),
+      runtimeEnabled: mapRuntimeConversationSystems(isRuntimeModeAvailable),
       isWebChat: webChatActive,
       isSideChat: isSidePanel,
       isTornWindow: isTornSurface(selectionSurface()),
+      allRuntimesAdded: RUNTIME_CONVERSATION_SYSTEMS.every((system) =>
+        isRuntimeListed(system),
+      ),
     });
   };
   const updateRuntimeModeButtonState = () => {
@@ -1462,13 +1615,22 @@ export function setupHandlers(
       ".llm-agent-toggle-label",
     ) as HTMLSpanElement | null;
     if (label) label.textContent = state.label;
+    const icon = runtimeModeBtn.querySelector(
+      ".llm-runtime-icon",
+    ) as HTMLSpanElement | null;
+    if (icon) icon.dataset.system = getConversationSystem();
     runtimeModeBtn.dataset.mode = mode;
     runtimeModeBtn.dataset.system = getConversationSystem();
+    // The runtimes the menu offers, and whether a switch is under way.
+    runtimeModeBtn.dataset.runtimeSystems = state.items
+      .map((entry) => entry.system)
+      .join(",");
+    runtimeModeBtn.dataset.switching = String(runtimeSystemSwitchInFlight);
     runtimeModeBtn.classList.toggle(
       "llm-runtime-mode-static",
       !state.clickable,
     );
-    runtimeModeBtn.disabled = !state.clickable;
+    runtimeModeBtn.disabled = !state.clickable || runtimeSystemSwitchInFlight;
     if (state.clickable) {
       runtimeModeBtn.removeAttribute("aria-disabled");
       runtimeModeBtn.setAttribute("aria-haspopup", "menu");
@@ -1497,33 +1659,10 @@ export function setupHandlers(
     selectedRuntimeModeCache.set(getConversationKey(item), mode);
     updateRuntimeModeButton();
   };
-  const panelRuntimeSystemControls: RuntimeSystemControls = {
-    group: runtimeSystemControls,
-    buttons: {
-      codex: codexSystemToggleBtn,
-      claude_code: claudeSystemToggleBtn,
-    },
-  };
-  let runtimeSystemSwitchInFlight = false;
-  const runtimeDivider = body.querySelector(
-    "#llm-header-runtime-controls .llm-header-runtime-divider",
-  ) as HTMLElement | null;
-  const updateRuntimeSystemToggles = () => {
-    const state = syncRuntimeSystemControls(panelRuntimeSystemControls, {
-      activeSystem: getConversationSystem(),
-      codexEnabled: isCodexModeAvailable(),
-      claudeEnabled: isClaudeModeAvailable(),
-      busy: runtimeSystemSwitchInFlight,
-    });
-    // The divider before the runtime systems goes when they do. Their
-    // wrapper stays: in the Stacked layout it also holds the mode chip.
-    if (runtimeDivider) {
-      runtimeDivider.style.display = state.groupVisible ? "" : "none";
-    }
-  };
+  const updateRuntimeSwitchControls = () => updateRuntimeModeButton();
   let claudeWarmupInFlight: Promise<void> | null = null;
   const warmClaudeModeCaches = () => {
-    if (!isClaudeModeAvailable()) return;
+    if (!isRuntimeModeAvailable("claude_code")) return;
     if (claudeWarmupInFlight) return;
     claudeWarmupInFlight = initAgentSubsystem()
       .then((coreRuntime) => {
@@ -1640,59 +1779,6 @@ export function setupHandlers(
       await leaveWebChatMode({ restoreConversation: false });
       if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
     }
-    const noteSession = resolveCurrentNoteSession();
-    if (noteSession) {
-      // A note lists only its own runtime's chats, so no history row of
-      // another runtime can ask to open here.
-      if (options?.target) return false;
-      const resolvedNextSystem = resolveNoteFocusSystemSwitch({
-        nextSystem,
-        codexAvailable: isCodexModeAvailable(),
-        claudeAvailable: isClaudeModeAvailable(),
-      });
-      if (!resolvedNextSystem) return false;
-      if (resolvedNextSystem === getConversationSystem()) return true;
-      persistDraftInputForCurrentConversation();
-      const nextKey = resolveConversationKeyForNoteFocus(item, {
-        conversationSystem: resolvedNextSystem,
-      });
-      if (!nextKey) return false;
-      const nextItem = createNoteConversationItem(
-        item,
-        resolvedNextSystem,
-        nextKey,
-      );
-      if (
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-note-provider",
-          ownershipLease,
-        )
-      )
-        return false;
-      item = nextItem;
-      panelChoices.setConversationSystem(resolvedNextSystem);
-      currentConversationSystem = resolvedNextSystem;
-      syncConversationIdentity();
-      syncQueuedFollowUpRegistration();
-      if (resolvedNextSystem === "claude_code") {
-        warmClaudeModeCaches();
-      }
-      updateRuntimeModeButton();
-      updateRuntimeSystemToggles();
-      if (options?.forceFresh === true) {
-        await createAndSwitchPaperConversation(true);
-        return true;
-      }
-      await ensureConversationLoaded(item, { body });
-      restoreDraftInputForCurrentConversation();
-      refreshChatPreservingScroll();
-      resetComposePreviewUI();
-      updateModelButton();
-      updateReasoningButton();
-      return true;
-    }
     if (nextSystem === getConversationSystem()) return true;
     const libraryID = getCurrentLibraryID();
     if (!libraryID) return false;
@@ -1709,27 +1795,50 @@ export function setupHandlers(
     // by `syncConversationIdentity` instead, together with the new key, once
     // the panel has committed the conversation of the system being entered.
     syncQueuedFollowUpRegistration();
-    updateRuntimeSystemToggles();
+    updateRuntimeSwitchControls();
     if (nextSystem === "claude_code") {
       warmClaudeModeCaches();
     }
+    // The runtime is chosen above before its conversation opens below. A
+    // conversation that cannot open must not leave the badge naming a runtime
+    // the panel is not on: a message would then go to the runtime of the chat
+    // still mounted, with the other runtime's model.
+    const restorePreviousSystem = () => {
+      panelChoices.setConversationSystem(previousSystem);
+      currentConversationSystem = previousSystem;
+      syncQueuedFollowUpRegistration();
+      updateRuntimeSwitchControls();
+      updateRuntimeModeButton();
+    };
+    /** Puts the previous runtime and chat back after a refused open. */
+    const restorePreviousConversation = async (
+      previousItem: Zotero.Item | null,
+      previousBasePaperItem: Zotero.Item | null,
+    ): Promise<false> => {
+      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      restorePreviousSystem();
+      if (item !== previousItem && previousItem) {
+        item = previousItem;
+        basePaperItem = previousBasePaperItem;
+        syncConversationIdentity();
+        await ensureConversationLoaded(item as Zotero.Item, { body });
+        if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      }
+      restoreDraftInputForCurrentConversation();
+      refreshChatPreservingScroll();
+      resetComposePreviewUI();
+      updateModelButton();
+      updateReasoningButton();
+      updateRuntimeSwitchControls();
+      void refreshGlobalHistoryHeader();
+      return false;
+    };
+    const previousItem = item;
+    const previousBasePaperItem = basePaperItem;
     const target = options?.target;
     if (target) {
-      // The panel has not left its conversation yet: put the runtime back.
-      const restorePreviousSystem = () => {
-        panelChoices.setConversationSystem(previousSystem);
-        currentConversationSystem = previousSystem;
-        syncQueuedFollowUpRegistration();
-        updateRuntimeSystemToggles();
-        updateRuntimeModeButton();
-      };
       if (target.kind === "global") {
-        const loaded = getWorkflowTestHistoryOpenFailure()?.({
-          system: nextSystem,
-          conversationKey: target.conversationKey,
-        })
-          ? false
-          : await switchGlobalConversation(target.conversationKey);
+        const loaded = await switchGlobalConversation(target.conversationKey);
         if (
           !loaded &&
           item &&
@@ -1739,131 +1848,59 @@ export function setupHandlers(
         }
         return loaded;
       }
-      const rawBaseItem = target.paperItem || resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) {
-        restorePreviousSystem();
-        return false;
-      }
-      const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
-        conversationSystem: nextSystem,
-        surface: selectionSurface(),
-      });
-      const nextItem = resolvedState.item || item;
-      const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
-      if (
-        !isPanelOperationLeaseCurrent(ownershipLease) ||
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-provider-system-commit",
-          ownershipLease,
-        ) ||
-        (nextBasePaperItem &&
-          !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
-      ) {
-        restorePreviousSystem();
-        return false;
-      }
-      const previousItem = item;
-      const previousBasePaperItem = basePaperItem;
-      item = nextItem;
-      basePaperItem = nextBasePaperItem;
-      syncConversationIdentity();
+      // History saves the mounted draft before committing the destination.
+      // Binding the target here would save the old text under the new key.
       const loaded = await switchPaperConversation(target.conversationKey, {
-        paperItem: target.paperItem || nextBasePaperItem,
+        paperItem: target.paperItem,
         allowedCatalogPaperItemID: target.allowedCatalogPaperItemID,
       });
       if (loaded) return true;
       // The target could not open. Put the previous runtime and chat back; the
       // caller restores the remembered keys, so they agree with the panel.
-      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
-      restorePreviousSystem();
-      item = previousItem;
-      basePaperItem = previousBasePaperItem;
-      syncConversationIdentity();
-      await ensureConversationLoaded(item as Zotero.Item, { body });
-      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
-      restoreDraftInputForCurrentConversation();
-      refreshChatPreservingScroll();
-      resetComposePreviewUI();
-      updateModelButton();
-      updateReasoningButton();
-      updateRuntimeSystemToggles();
-      void refreshGlobalHistoryHeader();
-      return false;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
+    }
+    if (forceFresh) {
+      const opened = isGlobalMode()
+        ? await createAndSwitchGlobalConversation(true)
+        : await createAndSwitchPaperConversation(true);
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     if (isGlobalMode()) {
-      if (forceFresh) {
-        await createAndSwitchGlobalConversation(true);
-        return true;
-      }
       const surface = selectionSurface();
-      const nextConversationKey =
-        nextSystem === "claude_code"
-          ? recall({
-              system: "claude_code",
+      const nextConversationKey = isRuntimeSystem(nextSystem)
+        ? recall({ system: nextSystem, libraryID, kind: "global", surface })
+        : (() => {
+            // The library lock is the sidebar's; the window has none.
+            const lockedKey =
+              surface !== "embedded"
+                ? null
+                : getLockedGlobalConversationKey(libraryID);
+            if (lockedKey !== null) return lockedKey;
+            // Upstream reads the active map only here, not the pref.
+            const activeKey = recallActive({
+              system: "upstream",
               libraryID,
               kind: "global",
               surface,
-            })
-          : nextSystem === "codex"
-            ? recall({ system: "codex", libraryID, kind: "global", surface })
-            : (() => {
-                // The library lock is the sidebar's; the window has none.
-                const lockedKey =
-                  surface !== "embedded"
-                    ? null
-                    : getLockedGlobalConversationKey(libraryID);
-                if (lockedKey !== null) return lockedKey;
-                // Upstream reads the active map only here, not the pref.
-                const activeKey = recallActive({
-                  system: "upstream",
-                  libraryID,
-                  kind: "global",
-                  surface,
-                });
-                if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
-                return activeKey === GLOBAL_CONVERSATION_KEY_BASE
-                  ? buildDefaultUpstreamGlobalConversationKey(libraryID)
-                  : Math.floor(activeKey);
-              })();
-      if (nextConversationKey > 0) {
-        await switchGlobalConversation(nextConversationKey);
-      } else {
-        await createAndSwitchGlobalConversation();
-      }
-      return true;
-    }
-    if (forceFresh) {
-      const rawBaseItem = resolveCurrentPaperBaseItem();
-      if (!rawBaseItem) return false;
-      const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
-        conversationSystem: nextSystem,
-        surface: selectionSurface(),
-      });
-      const nextItem = resolvedState.item || item;
-      const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
-      if (
-        !isPanelOperationLeaseCurrent(ownershipLease) ||
-        !canCommitPanelConversation(
-          body,
-          nextItem,
-          "switch-provider-system-commit",
-          ownershipLease,
-        ) ||
-        (nextBasePaperItem &&
-          !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
-      ) {
-        return false;
-      }
-      item = nextItem;
-      basePaperItem = nextBasePaperItem;
-      syncConversationIdentity();
-      await createAndSwitchPaperConversation(true);
-      return true;
+            });
+            if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
+            return activeKey === GLOBAL_CONVERSATION_KEY_BASE
+              ? buildDefaultUpstreamGlobalConversationKey(libraryID)
+              : Math.floor(activeKey);
+          })();
+      const opened =
+        nextConversationKey > 0
+          ? await switchGlobalConversation(nextConversationKey)
+          : await createAndSwitchGlobalConversation();
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
     }
     const rawBaseItem = resolveCurrentPaperBaseItem();
-    if (!rawBaseItem) return false;
+    if (!rawBaseItem) {
+      restorePreviousSystem();
+      return false;
+    }
     const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
       conversationSystem: nextSystem,
       surface: selectionSurface(),
@@ -1881,6 +1918,7 @@ export function setupHandlers(
       (nextBasePaperItem &&
         !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
     ) {
+      restorePreviousSystem();
       return false;
     }
     item = nextItem;
@@ -1901,29 +1939,9 @@ export function setupHandlers(
     resetComposePreviewUI();
     updateModelButton();
     updateReasoningButton();
-    updateRuntimeSystemToggles();
+    updateRuntimeSwitchControls();
     void refreshGlobalHistoryHeader();
     return true;
-  };
-  const isClaudeConversationDraft = async (conversationKey: number) => {
-    const summary = await conversationRepository.getCatalogEntry({
-      system: "claude_code",
-      conversationKey,
-    });
-    return Boolean(summary && (summary.userTurnCount || 0) === 0);
-  };
-  const isCodexConversationDraft = async (conversationKey: number) => {
-    const summary = await conversationRepository.getCatalogEntry({
-      system: "codex",
-      conversationKey,
-    });
-    return Boolean(summary && (summary.userTurnCount || 0) === 0);
-  };
-  const resolveCurrentNoteParentItem = (): Zotero.Item | null => {
-    const noteSession = resolveCurrentNoteSession();
-    if (!noteSession?.parentItemId) return null;
-    const parentItem = Zotero.Items.get(noteSession.parentItemId) || null;
-    return parentItem?.isRegularItem?.() ? parentItem : null;
   };
   const resolvePaperChatBaseItem = (
     candidate: Zotero.Item | null | undefined,
@@ -1939,8 +1957,6 @@ export function setupHandlers(
     return resolvePaperChatSourceItem(resolvedFromContext);
   };
   const resolveCurrentPaperBaseItem = (): Zotero.Item | null => {
-    const noteSession = resolveCurrentNoteSession();
-    if (noteSession) return resolveConversationBaseItem(item);
     const resolvedBaseItem = chooseCurrentPaperBaseItemForMode({
       isGlobalMode: isGlobalMode(),
       liveRawBaseItem: resolvePaperChatBaseItem(resolveLiveRawPanelItem()),
@@ -1969,30 +1985,25 @@ export function setupHandlers(
   // chip shows its site there.
   let webChatModeTabTitle = "";
   let webChatModeChipLabel = "";
-  let lastSyncedModeTab: SidebarChatModeTab | null = null;
   // One sync for both mode controls, the Independent tabs and the Stacked
   // chip, so whichever the layout shows always matches the panel's mode.
   const syncChatModeTabs = () => {
     const state = resolveSidebarChatModeToggleState({
       isGlobalMode: Boolean(item) && isGlobalMode(),
-      isNoteSession: isNoteSession(),
       isWebChat: panelRoot.dataset.webchatMode === "true",
     });
     const paperLabel = t(state.paperTabLabel);
     if (chatModeTabs && paperChatTabBtn && libraryChatTabBtn) {
       chatModeTabs.dataset.mode = state.activeTab;
-      const paperLabelEl = paperChatTabBtn.querySelector(
-        ".llm-header-mode-tab-label",
+      syncSegmentedChatModeTabs(
+        paperChatTabBtn,
+        libraryChatTabBtn,
+        state.activeTab === "paper",
+        state.showWebChatDot,
       );
-      if (paperLabelEl) paperLabelEl.textContent = paperLabel;
-      paperChatTabBtn.title =
-        state.showWebChatDot && webChatModeTabTitle
-          ? webChatModeTabTitle
-          : paperLabel;
+      if (state.showWebChatDot && webChatModeTabTitle)
+        paperChatTabBtn.title = webChatModeTabTitle;
       for (const tab of [paperChatTabBtn, libraryChatTabBtn]) {
-        const active = tab.dataset.tab === state.activeTab;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-pressed", active ? "true" : "false");
         tab.disabled = state.disabled;
         if (state.disabled) tab.setAttribute("aria-disabled", "true");
         else tab.removeAttribute("aria-disabled");
@@ -2008,11 +2019,6 @@ export function setupHandlers(
         paperTitle: webChatSite ? webChatModeTabTitle : "",
       });
     }
-    // The chat settles in on a mode change (CSS plays it in Stacked only).
-    if (chatBox && lastSyncedModeTab && lastSyncedModeTab !== state.activeTab) {
-      playSidebarModeChangeFade(chatBox);
-    }
-    lastSyncedModeTab = state.activeTab;
     // The Task progress row follows the conversation and mode shown.
     syncTaskProgressPanel(body);
   };
@@ -2025,22 +2031,11 @@ export function setupHandlers(
     }
     const previousConversationKey = conversationKey;
     conversationKey = item ? getConversationKey(item) : null;
-    if (
-      resolveCurrentNoteSession() &&
-      previousConversationKey &&
-      conversationKey
-    ) {
-      copyNoteEditingSelectedTextContext({
-        fromConversationKey: previousConversationKey,
-        toConversationKey: conversationKey,
-      });
-    }
     activeContextPanels.set(body, () => item);
     void retainClaudeRuntimeForBody(body, item);
     if ((body as HTMLElement).dataset?.standalone === "true") {
       activeContextPanelRawItems.set(body, item || null);
     }
-    const noteSession = resolveCurrentNoteSession();
     panelRoot.dataset.itemId =
       Number.isFinite(conversationKey) && (conversationKey as number) > 0
         ? `${conversationKey}`
@@ -2050,8 +2045,7 @@ export function setupHandlers(
     const mode: "global" | "paper" | null = item
       ? resolveDisplayConversationKind(item)
       : null;
-    panelRoot.dataset.conversationKind =
-      noteSession?.conversationKind || mode || "";
+    panelRoot.dataset.conversationKind = mode || "";
     currentConversationSystem = resolvePreferredConversationSystem({
       item,
       preferredSystem: currentConversationSystem,
@@ -2059,23 +2053,12 @@ export function setupHandlers(
     });
     panelRoot.dataset.conversationSystem = currentConversationSystem;
     syncQueuedFollowUpRegistration();
-    const currentBasePaperItemID = noteSession
-      ? noteSession.parentItemId || 0
-      : mode === "paper"
-        ? Number(resolveCurrentPaperBaseItem()?.id || 0)
-        : 0;
+    const currentBasePaperItemID =
+      mode === "paper" ? Number(resolveCurrentPaperBaseItem()?.id || 0) : 0;
     panelRoot.dataset.basePaperItemId =
       Number.isFinite(currentBasePaperItemID) && currentBasePaperItemID > 0
         ? `${Math.floor(currentBasePaperItemID)}`
         : "";
-    panelRoot.dataset.noteKind = noteSession?.noteKind || "";
-    panelRoot.dataset.noteId = noteSession?.noteId
-      ? `${noteSession.noteId}`
-      : "";
-    panelRoot.dataset.noteTitle = noteSession?.title || "";
-    panelRoot.dataset.noteParentItemId = noteSession?.parentItemId
-      ? `${noteSession.parentItemId}`
-      : "";
     if (historyNewBtn) {
       historyNewBtn.style.display = "";
     }
@@ -2086,19 +2069,30 @@ export function setupHandlers(
       item &&
       libraryID > 0 &&
       mode &&
-      !noteSession &&
       // A side chat's ephemeral conversation is never remembered.
       !isEphemeralConversationKey(Number(conversationKey))
     ) {
-      // Each runtime writes a different set here: Claude Code only the mode;
-      // Codex and upstream also the library chat (map and pref) and the
-      // paper chat (map only). All of it goes to this panel's own surface:
-      // the standalone window's writes stay in its own slots.
+      // Each runtime writes a different set here: a runtime on the external
+      // turn host (Claude Code, Antigravity) only the mode; Codex and
+      // upstream also the library chat (map and pref) and the paper chat
+      // (map only). All of it goes to this panel's own surface: the
+      // standalone window's writes stay in its own slots.
       const surface = selectionSurface();
-      if (isClaudeConversationSystem()) {
-        rememberMode("claude_code", libraryID, mode, { surface });
+      const runtimeSystem = getRuntimeConversationSystem();
+      // A standalone note has no paper, so its Library chat is no choice of
+      // the user's: the mode the next paper opens in stays as it was.
+      const rawPanelItemNow = resolveLiveRawPanelItem();
+      const modeIsChosen = !(
+        (rawPanelItemNow as any)?.isNote?.() &&
+        !resolveNoteEditingParentItem(rawPanelItemNow)
+      );
+      const rememberChosenMode = (system: ConversationSystem) => {
+        if (modeIsChosen) rememberMode(system, libraryID, mode, { surface });
+      };
+      if (runtimeSystem && usesExternalTurnHost(runtimeSystem)) {
+        rememberChosenMode(runtimeSystem);
       } else if (isCodexConversationSystem()) {
-        rememberMode("codex", libraryID, mode, { surface });
+        rememberChosenMode("codex");
         if (mode === "global") {
           remember(
             { system: "codex", libraryID, kind: "global", surface },
@@ -2123,7 +2117,7 @@ export function setupHandlers(
           );
         }
       } else {
-        rememberMode("upstream", libraryID, mode, { surface });
+        rememberChosenMode("upstream");
         if (mode === "global") {
           remember(
             { system: "upstream", libraryID, kind: "global", surface },
@@ -2165,17 +2159,16 @@ export function setupHandlers(
       // Its label is static "Conversation history" — no text update needed.
     }
     syncChatModeTabs();
-    if (inputBox && !noteSession) {
+    if (inputBox) {
       inputBox.placeholder =
         mode === "global"
           ? t("Ask anything... Type / for actions, @ to add papers")
           : t("Ask about this paper... Type / for actions, @ to add papers");
     }
     updateRuntimeModeButton();
-    updateRuntimeSystemToggles();
+    updateRuntimeSwitchControls();
     if (
       item &&
-      !noteSession &&
       previousConversationKey &&
       conversationKey &&
       conversationKey !== previousConversationKey &&
@@ -2197,6 +2190,7 @@ export function setupHandlers(
   // Preferences window (which runs in a separate window context).
   let cleanupPrefObservers: (() => void) | null = null;
   let cleanupMineruPaperSourceObservers: (() => void) | null = null;
+  let cleanupClaudeFastModeReports: (() => void) | null = null;
   let cleanupModelCapabilitySubscription: (() => void) | null = null;
   let cleanupModelProviderSync: (() => void) | null = null;
   let codexDirectController: CodexDirectModelReasoningController | null = null;
@@ -2301,7 +2295,7 @@ export function setupHandlers(
           return;
         }
       }
-      updateRuntimeSystemToggles();
+      updateRuntimeSwitchControls();
     };
     const onCodexModePrefChange = () => {
       if (isPanelUnavailable()) {
@@ -2315,7 +2309,7 @@ export function setupHandlers(
           return;
         }
       }
-      updateRuntimeSystemToggles();
+      updateRuntimeSwitchControls();
       updateRuntimeModeButton();
     };
     try {
@@ -2399,6 +2393,21 @@ export function setupHandlers(
       )
     : () => {};
 
+  // A reader within one viewport of the top of a long conversation gets the
+  // window of messages before it. Messages still waiting to be drawn come
+  // first: the top of the box is not yet the top of the loaded list.
+  if (chatBox) {
+    const loadEarlierNearTop = () => {
+      if (!item || chatBox.scrollTop > chatBox.clientHeight) return;
+      if (getPendingChatRender(chatBox)) return;
+      void loadEarlierConversationMessages(body, item);
+    };
+    chatBox.addEventListener("scroll", loadEarlierNearTop, { passive: true });
+    panelLifecycle.add(() =>
+      chatBox.removeEventListener("scroll", loadEarlierNearTop),
+    );
+  }
+
   const latestButton =
     body.querySelector<HTMLButtonElement>("#llm-chat-latest");
   if (chatBox && latestButton) {
@@ -2443,7 +2452,6 @@ export function setupHandlers(
   // handler on chatBox already keeps the snapshot up to date for programmatic
   // scroll changes.
 
-  let retryMenuAnchor: HTMLButtonElement | null = null;
   const menus = createMenuRegistry();
   const closeResponseMenu = () => {
     if (responseMenu) responseMenu.style.display = "none";
@@ -2511,7 +2519,6 @@ export function setupHandlers(
     Boolean(historyNewMenu && historyNewMenu.style.display !== "none");
   const closeRetryModelMenu = () => {
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, false);
-    retryMenuAnchor = null;
   };
   menus.register("response", closeResponseMenu);
   menus.register("prompt", closePromptMenu);
@@ -2614,6 +2621,8 @@ export function setupHandlers(
       ensureConversationLoaded(targetItem, { body }),
     getConversationKey,
     getHistory: (conversationKey) => chatHistory.get(conversationKey) || [],
+    getWholeHistory: (conversationKey) =>
+      loadWholeConversationHistory(conversationKey, getConversationSystem()),
     captureOwnership: (operation, targetConversationKey) => {
       const ownedItem = item;
       if (
@@ -2630,7 +2639,6 @@ export function setupHandlers(
         isPanelOperationLeaseCurrent(lease) &&
         requireCurrentPanelOwnership(body, ownedItem, `${operation}-commit`);
     },
-    resolveActiveNoteSession,
     closeResponseMenu,
     closePromptMenu,
     closeExportMenu,
@@ -2675,6 +2683,7 @@ export function setupHandlers(
     screenshotBtn,
     sendBtn,
     cancelBtn,
+    textSizeBtn,
   });
   let lastUserContextAlignmentPanelWidth = -1;
   const getRoundedPanelWidth = () =>
@@ -2709,8 +2718,6 @@ export function setupHandlers(
           ) === "stacked"
         ) {
           updateHeaderFit(headerRow);
-        } else {
-          updateHeaderSpacing(headerRow);
         }
         if (panelWidth !== lastUserContextAlignmentPanelWidth) {
           syncUserContextAlignmentWidths(body);
@@ -2949,16 +2956,16 @@ export function setupHandlers(
     currentItem: Zotero.Item,
     selectedPaperContexts?: PaperContextRef[],
   ): PaperContextRef[] => {
-    return getAllEffectivePaperContexts(currentItem, selectedPaperContexts)
-      .filter(
-        (paperContext) =>
-          resolvePaperContentSourceMode(currentItem.id, paperContext) !==
-            "pdf" &&
-          isPaperContextFullTextMode(
-            resolvePaperContextNextSendMode(currentItem.id, paperContext),
-          ),
-      )
-      .slice(0, MAX_FULL_TEXT_PAPER_CONTEXTS);
+    return getAllEffectivePaperContexts(
+      currentItem,
+      selectedPaperContexts,
+    ).filter(
+      (paperContext) =>
+        resolvePaperContentSourceMode(currentItem.id, paperContext) !== "pdf" &&
+        isPaperContextFullTextMode(
+          resolvePaperContextNextSendMode(currentItem.id, paperContext),
+        ),
+    );
   };
 
   const getEffectivePdfModePaperContexts = (
@@ -3251,17 +3258,6 @@ export function setupHandlers(
     panelItemOverride?: Zotero.Item | null,
   ): ResolvedContextSource | null => {
     if (!item) return null;
-    const noteSession = resolveCurrentNoteSession();
-    if (noteSession?.noteKind === "standalone") return null;
-    if (noteSession?.noteKind === "item") {
-      const parentItem = resolveCurrentNoteParentItem();
-      if (!parentItem) return null;
-      const activeReaderAttachment = getActiveContextAttachmentFromTabs();
-      if (activeReaderAttachment?.parentID === parentItem.id) {
-        return resolveContextSourceItem(activeReaderAttachment);
-      }
-      return null;
-    }
     if (isGlobalMode()) return null;
     const sourceItem =
       panelItemOverride === undefined
@@ -3292,8 +3288,12 @@ export function setupHandlers(
     return null;
   };
 
+  /** The user removed the paper chip beside an open child note. */
+  const isAutoLoadedPaperRemoved = () =>
+    isOpenNotePaperRemoved(Number(conversationKey || 0));
+
   const resolveAutoLoadedPaperContext = (): PaperContextRef | null => {
-    if (isGlobalMode()) {
+    if (isGlobalMode() || isAutoLoadedPaperRemoved()) {
       panelRoot.dataset.contextItemId = "";
       return null;
     }
@@ -3313,7 +3313,7 @@ export function setupHandlers(
   const resolveAutoLoadedContextSourceAsync =
     async (): Promise<ResolvedContextSource | null> => {
       if (!item) return null;
-      if (isGlobalMode()) {
+      if (isGlobalMode() || isAutoLoadedPaperRemoved()) {
         panelRoot.dataset.contextItemId = "";
         return null;
       }
@@ -3429,8 +3429,7 @@ export function setupHandlers(
         selectedProfile?.apiBase,
         inputMode,
       ),
-      isClaudeCode: isClaudeConversationSystem(),
-      isCodex: isCodexConversationSystem(),
+      runtimeSystem: getRuntimeConversationSystem(),
     });
   };
 
@@ -4135,18 +4134,6 @@ export function setupHandlers(
       sticky: paperChipMenuSticky,
     });
   };
-  const schedulePaperChipMenuClose = () => {
-    if (paperChipMenuSticky) return;
-    const win = body.ownerDocument?.defaultView;
-    if (!win) {
-      closePaperChipMenu();
-      return;
-    }
-    clearPaperChipMenuHideTimer();
-    paperChipMenuHideTimer = win.setTimeout(() => {
-      closePaperChipMenu();
-    }, 100);
-  };
   const resolvePaperContextFromChipElement = (
     chip: HTMLElement,
   ): PaperContextRef | null => {
@@ -4736,6 +4723,8 @@ export function setupHandlers(
       if (autoLoadedPaperContext) {
         appendPaperChip(ownerDoc, paperPreviewList, autoLoadedPaperContext, {
           autoLoaded: true,
+          // Beside an open child note, the paper can be taken out of the chat.
+          removable: canRemoveOpenNotePaper(Number(conversationKey || 0)),
           fullText: isPaperContextFullTextMode(
             resolvePaperContextNextSendMode(itemId, autoLoadedPaperContext),
           ),
@@ -5189,43 +5178,17 @@ export function setupHandlers(
       runId: (event as CustomEvent<TaskProgressOpenSourceDetail>).detail.runId,
     });
   });
-  // "Show in answer": scroll the chat to the sentence that uses the source,
-  // light it, and flash its marker (or a library paper's quote chip).
   let clearAnswerLight: ((event: Event) => void) | null = null;
-  body.addEventListener(TASK_PROGRESS_SHOW_IN_ANSWER_EVENT, (event: Event) => {
-    const detail = (event as CustomEvent<TaskProgressShowInAnswerDetail>)
-      .detail;
-    if (!detail?.key) return;
-    const chatBox = body.querySelector(
-      "#llm-chat-box",
-    ) as HTMLDivElement | null;
-    // Older turns of a long conversation may still be waiting to be drawn.
-    flushPendingChatRender(chatBox);
-    clearAnswerQuoteHighlights(body);
-    const roots = findAnswerRoots(body, detail.runId);
-    // A cited passage: every sentence that cites it, by its marks.
-    const passage = detail.citationId
-      ? lightCitedPassage(roots, detail.citationId, detail.texts || [])
-      : null;
-    const mark = passage ? passage.mark : findAnswerSourceMark(detail);
-    const lit = passage
-      ? passage.lit
-      : detail.text
-        ? highlightAnswerQuote(roots, detail.text, mark)
-        : [];
-    // Never a click that does nothing: without the sentence or its marker,
-    // the run's answer itself, and a line that says so.
-    const own = detail.runId ? roots[0] : undefined;
-    const target = lit[0] || mark || own;
-    if (!lit.length && !mark && status && (detail.text || detail.citationId))
-      setStatus(
-        status,
-        target
-          ? t("Couldn't find that sentence in the answer; showing the answer")
-          : t("Couldn't find that sentence in the chat"),
-        "warning",
-      );
-    if (!target) return;
+  /**
+   * Scroll the chat to `target`, pulse what was lit (and flash `mark`), and
+   * keep the light until the next click in the chat.
+   */
+  const showLitAnswer = (
+    chatBox: HTMLDivElement | null,
+    target: HTMLElement,
+    lit: HTMLElement[],
+    mark: HTMLElement | null,
+  ) => {
     const win = body.ownerDocument?.defaultView;
     // Its start at the top of what shows of the chat: a long sentence reads
     // down from there, above the chips and composer. As a navigation, so a
@@ -5283,6 +5246,62 @@ export function setupHandlers(
           chat.addEventListener("mousedown", clear);
       }, 0);
     }
+  };
+  // "Show in answer": scroll the chat to the sentence that uses the source,
+  // light it, and flash its marker (or a library paper's quote chip).
+  body.addEventListener(TASK_PROGRESS_SHOW_IN_ANSWER_EVENT, (event: Event) => {
+    const detail = (event as CustomEvent<TaskProgressShowInAnswerDetail>)
+      .detail;
+    if (!detail?.key) return;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    // Older turns of a long conversation may still be waiting to be drawn.
+    flushPendingChatRender(chatBox);
+    clearAnswerQuoteHighlights(body);
+    const roots = findAnswerRoots(body, detail.runId);
+    // A cited passage: every sentence that cites it, by its marks.
+    const passage = detail.citationId
+      ? lightCitedPassage(roots, detail.citationId, detail.texts || [])
+      : null;
+    const mark = passage ? passage.mark : findAnswerSourceMark(detail);
+    const lit = passage
+      ? passage.lit
+      : detail.text
+        ? highlightAnswerQuote(roots, detail.text, mark)
+        : [];
+    // Never a click that does nothing: without the sentence or its marker,
+    // the run's answer itself, and a line that says so.
+    const own = detail.runId ? roots[0] : undefined;
+    const target = lit[0] || mark || own;
+    if (!lit.length && !mark && status && (detail.text || detail.citationId))
+      setStatus(
+        status,
+        target
+          ? t("Couldn't find that sentence in the answer; showing the answer")
+          : t("Couldn't find that sentence in the chat"),
+        "warning",
+      );
+    if (!target) return;
+    showLitAnswer(chatBox, target, lit, mark);
+  });
+  // A chip quoting a model response: show the quoted words in the answer.
+  body.addEventListener(SHOW_QUOTED_ANSWER_TEXT_EVENT, (event: Event) => {
+    const detail = (event as CustomEvent<ShowQuotedAnswerTextDetail>).detail;
+    if (!detail?.text) return;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    // Older turns of a long conversation may still be waiting to be drawn.
+    flushPendingChatRender(chatBox);
+    clearAnswerQuoteHighlights(body);
+    const lit = highlightQuotedAnswerText(
+      body,
+      detail.text,
+      detail.answerWords,
+    );
+    if (!lit[0]) return;
+    showLitAnswer(chatBox, lit[0], lit, null);
   });
   /**
    * Light each sentence that cites a passage near the answer's marks that
@@ -5443,6 +5462,15 @@ export function setupHandlers(
   const updateSelectedTextPreviewPreservingScroll = () => {
     schedulePanelStateRefresh();
   };
+  // A Claude Code turn reported whether it really ran in fast mode.
+  cleanupClaudeFastModeReports = onClaudeFastModeReport(() => {
+    if (setupHandlersCleaned) return;
+    updateReasoningButton();
+    if (reasoningMenu && reasoningBtn && isFloatingMenuOpen(reasoningMenu)) {
+      rebuildReasoningMenu();
+      positionComposerMenu(body, reasoningMenu, reasoningBtn);
+    }
+  });
   cleanupMineruPaperSourceObservers = (() => {
     const unsubscribeProcessing = onProcessingStatusChange(() => {
       syncMineruPaperSourceState();
@@ -5535,7 +5563,6 @@ export function setupHandlers(
     isClaudeConversationSystem,
     isCodexConversationSystem,
     isRuntimeConversationSystem,
-    isNoteSession,
     isGlobalMode,
     isPaperMode,
     isWebChatMode,
@@ -5587,9 +5614,8 @@ export function setupHandlers(
     getHistorySystems: () =>
       resolveUnifiedHistorySystems({
         activeSystem: getConversationSystem(),
-        codexEnabled: isCodexModeAvailable(),
-        claudeEnabled: isClaudeModeAvailable(),
-        singleSystem: isSidePanel || isNoteSession(),
+        runtimeEnabled: mapRuntimeConversationSystems(isRuntimeModeAvailable),
+        singleSystem: isSidePanel,
       }),
     isRuntimeSystemSwitchInFlight: () => runtimeSystemSwitchInFlight,
     openHistoryEntryInSystem: (system, target) =>
@@ -5662,39 +5688,34 @@ export function setupHandlers(
     syncConversationIdentity();
   };
 
-  /**
-   * Switches this panel's runtime to `targetSystem`. The header buttons resolve
-   * their toggle rule first (`resolveRuntimeSystemToggleTarget`); the runtime
-   * badge menu passes the picked system straight through.
-   */
+  /** Switches this panel's runtime to `targetSystem` (the runtime menu). */
   const switchRuntimeSystemFromControl = async (
     targetSystem: ConversationSystem,
   ) => {
     if (
       runtimeSystemSwitchInFlight ||
       !item ||
-      (targetSystem === "codex" && !isCodexModeAvailable()) ||
-      (targetSystem === "claude_code" && !isClaudeModeAvailable())
+      (isRuntimeSystem(targetSystem) && !isRuntimeModeAvailable(targetSystem))
     ) {
       return;
     }
     recoverDriftedPanelScopeForRuntimeToggle();
     runtimeSystemSwitchInFlight = true;
-    updateRuntimeSystemToggles();
+    updateRuntimeSwitchControls();
     try {
       await switchConversationSystem(targetSystem, { forceFresh: true });
     } catch (err) {
       appLogger.warn("LLM: Failed to switch conversation runtime", err);
     } finally {
       runtimeSystemSwitchInFlight = false;
-      updateRuntimeSystemToggles();
+      updateRuntimeSwitchControls();
     }
   };
   /**
    * Opens a history row of another runtime: switches this panel to `system`
    * and opens the row's conversation directly. Runs inside the same in-flight
-   * guard as the badge and the header buttons, so they show busy and a second
-   * row click is refused until this one ends.
+   * guard as the runtime menu, so the badge shows busy and a second row click
+   * is refused until this one ends.
    */
   const openHistoryEntryInSystem = async (
     system: ConversationSystem,
@@ -5703,14 +5724,13 @@ export function setupHandlers(
     if (
       runtimeSystemSwitchInFlight ||
       !item ||
-      (system === "codex" && !isCodexModeAvailable()) ||
-      (system === "claude_code" && !isClaudeModeAvailable())
+      (isRuntimeSystem(system) && !isRuntimeModeAvailable(system))
     ) {
       return false;
     }
     recoverDriftedPanelScopeForRuntimeToggle();
     runtimeSystemSwitchInFlight = true;
-    updateRuntimeSystemToggles();
+    updateRuntimeSwitchControls();
     try {
       return await switchConversationSystem(system, { target });
     } catch (err) {
@@ -5718,31 +5738,21 @@ export function setupHandlers(
       return false;
     } finally {
       runtimeSystemSwitchInFlight = false;
-      updateRuntimeSystemToggles();
+      updateRuntimeSwitchControls();
       updateRuntimeModeButton();
     }
   };
-  for (const system of RUNTIME_CONVERSATION_SYSTEMS) {
-    const button = panelRuntimeSystemControls.buttons[system];
-    if (!button) continue;
-    button.addEventListener("click", (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      void switchRuntimeSystemFromControl(
-        resolveRuntimeSystemToggleTarget(getConversationSystem(), system),
-      );
-    });
-  }
-
   const getModelChoices = () => {
     const choices = isClaudeConversationSystem()
       ? getClaudeRuntimeModelEntries()
       : isCodexConversationSystem()
         ? getCodexRuntimeModelEntries()
-        : getAvailableModelEntries().filter(
-            // Neither a side chat nor a torn-off window runs on WebChat.
-            (entry) => offersWebChatModels() || entry.authMode !== "webchat",
-          );
+        : isAntigravityConversationSystem()
+          ? getAntigravityRuntimeModelEntries()
+          : getAvailableModelEntries().filter(
+              // Neither a side chat nor a torn-off window runs on WebChat.
+              (entry) => offersWebChatModels() || entry.authMode !== "webchat",
+            );
     const groupedChoices: Array<{
       providerLabel: string;
       entries: RuntimeModelEntry[];
@@ -5772,9 +5782,11 @@ export function setupHandlers(
       ? getSelectedClaudeRuntimeEntry()
       : isCodexConversationSystem()
         ? getSelectedCodexRuntimeEntry()
-        : item
-          ? panelChoices.getSelectedModelEntry()
-          : null;
+        : isAntigravityConversationSystem()
+          ? getSelectedAntigravityRuntimeEntry()
+          : item
+            ? panelChoices.getSelectedModelEntry()
+            : null;
     const currentModel =
       selectedEntry?.model ||
       choices[0]?.model ||
@@ -6011,6 +6023,33 @@ export function setupHandlers(
     });
   };
 
+  const appendAntigravityModelCatalogStatus = (menu: HTMLDivElement) => {
+    if (!isAntigravityConversationSystem()) return;
+    const modelCount = antigravityModelCatalog?.models.length || 0;
+    appendModelCatalogStatus({
+      menu,
+      status: antigravityModelCatalogStatus,
+      modelCount,
+      loadingMessage: modelCount
+        ? t("Refreshing Antigravity models…")
+        : t("Loading Antigravity models…"),
+      errorMessage: modelCount
+        ? t(
+            "Could not refresh Antigravity models. Showing the last known list.",
+          )
+        : t("Could not load Antigravity models. Showing the default only."),
+      errorTitle: antigravityModelCatalogError,
+      emptyMessage: t("Antigravity did not return any available models."),
+      retryLabel: t("Retry loading Antigravity models"),
+      onRetry: (event) => {
+        if (!isPrimaryPointerEvent(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void ensureAntigravityModelCatalogLoaded(true);
+      },
+    });
+  };
+
   const appendClaudeModelCatalogStatus = (menu: HTMLDivElement) => {
     if (!isClaudeConversationSystem()) return;
     const statusHandled = appendModelCatalogStatus({
@@ -6089,24 +6128,64 @@ export function setupHandlers(
         ? getModelOptionTitle(entry)
         : `${entry.providerLabel} · ${entry.model}`,
     isPrimaryPointerEvent,
-    onPageChange: () => {
-      if (!modelMenu || !modelBtn) return;
-      // The menu fits its names, and the two pages list different names.
-      // Keep the wider of the two widths while the menu is open, so turning
-      // the page never makes it jump narrower.
-      const widthBefore = modelMenu.getBoundingClientRect().width;
-      modelMenu.style.width = "";
-      rebuildModelMenu();
-      positionComposerMenu(body, modelMenu, modelBtn);
-      if (widthBefore > modelMenu.getBoundingClientRect().width) {
-        modelMenu.style.width = `${widthBefore}px`;
-        positionComposerMenu(body, modelMenu, modelBtn);
-      }
-    },
+    onPageChange: () => refreshOpenModelMenu(),
     onPick: () => {
       updateModelButton();
     },
+    getLevel: (runtime) => panelChoices.getReaderLevel(runtime),
+    setLevel: (runtime, level) => panelChoices.setReaderLevel(runtime, level),
+    hasLevels: (runtime, selection) => {
+      // A picked API model, or the plugin Agent's own model: what the model
+      // registry knows of its levels.
+      const entry =
+        selection?.kind === "entry"
+          ? getModelEntryById(selection.entryId)
+          : runtime === "agent"
+            ? getSelectedModelInfo().selectedEntry
+            : null;
+      if (entry)
+        return modelHasReaderLevels({
+          model: entry.model,
+          apiBase: entry.apiBase,
+          authMode: entry.authMode,
+          providerProtocol: entry.providerProtocol,
+          profileOverride: entry.advanced?.profileOverride,
+        });
+      // Antigravity: the levels agy lists for the model; Codex and Claude
+      // Code models all have levels.
+      if (runtime === "antigravity" && antigravityModelCatalog) {
+        const model =
+          (selection?.kind === "model" ? selection.model : "") ||
+          getSelectedModelInfo().selectedEntry?.model ||
+          antigravityModelCatalog.defaultModel;
+        const known = antigravityModelCatalog.models.find(
+          (candidate) => candidate.id === model,
+        );
+        return !known || known.thoughtLevels.length > 0;
+      }
+      return true;
+    },
+    onLevelChange: () => {
+      refreshOpenModelMenu();
+      updateModelButton();
+    },
   });
+
+  /** Rebuilds the open model menu in place, as wide as it was or wider. */
+  const refreshOpenModelMenu = () => {
+    if (!modelMenu || !modelBtn) return;
+    // The menu fits its names, and the two pages list different names.
+    // Keep the wider of the two widths while the menu is open, so turning
+    // the page never makes it jump narrower.
+    const widthBefore = modelMenu.getBoundingClientRect().width;
+    modelMenu.style.width = "";
+    rebuildModelMenu();
+    positionComposerMenu(body, modelMenu, modelBtn);
+    if (widthBefore > modelMenu.getBoundingClientRect().width) {
+      modelMenu.style.width = `${widthBefore}px`;
+      positionComposerMenu(body, modelMenu, modelBtn);
+    }
+  };
 
   const rebuildModelMenu = () => {
     if (!item || !modelMenu) return;
@@ -6133,6 +6212,7 @@ export function setupHandlers(
     readerMenu.appendCardTitle(list, t("Main Agent"));
     appendClaudeModelCatalogStatus(list);
     appendCodexModelCatalogStatus(list);
+    appendAntigravityModelCatalogStatus(list);
     codexDirectController?.appendCatalogStatus({
       menu: list,
       renderStatus: appendModelCatalogStatus,
@@ -6199,6 +6279,21 @@ export function setupHandlers(
             updateReasoningButton();
             return;
           }
+          if (isAntigravityConversationSystem()) {
+            panelChoices.setAntigravityRuntimeModel(
+              entry.entryId === ANTIGRAVITY_DEFAULT_ENTRY_ID ? "" : entry.model,
+            );
+            reconcileSelectedAntigravityThoughtLevel();
+            setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
+            setFloatingMenuOpen(
+              reasoningMenu,
+              REASONING_MENU_OPEN_CLASS,
+              false,
+            );
+            updateModelButton();
+            updateReasoningButton();
+            return;
+          }
           const wasWebChat = isWebChatMode();
           setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
           setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
@@ -6248,8 +6343,7 @@ export function setupHandlers(
               entry.apiBase,
               entry.advanced?.inputMode,
             ),
-            isClaudeCode: isClaudeConversationSystem(),
-            isCodex: isCodexConversationSystem(),
+            runtimeSystem: getRuntimeConversationSystem(),
           });
           if (shouldDowngrade) {
             const papers = getManualPaperContextsForItem(
@@ -6609,6 +6703,23 @@ export function setupHandlers(
             : (selectedMode as ReasoningLevelSelection),
       };
     }
+    if (isAntigravityConversationSystem()) {
+      const selectedLevel = panelChoices.getAntigravityThoughtLevel();
+      const options: ReasoningOption[] = getAntigravityThoughtLevelChoices()
+        .filter((choice) => choice.value !== "")
+        .map((choice) => ({
+          level: choice.value as LLMReasoningLevel,
+          enabled: true,
+          label: choice.label,
+        }));
+      return {
+        provider: "unsupported" as const,
+        currentModel,
+        options,
+        enabledLevels: options.map((option) => option.level),
+        selectedLevel: (selectedLevel || "none") as ReasoningLevelSelection,
+      };
+    }
     const directSelection =
       codexDirectController?.resolveReasoningSelection() || {
         mode: "auto",
@@ -6932,25 +7043,51 @@ export function setupHandlers(
               )?.label || "Auto"
             );
           })()
-        : directSelection.choices.length
-          ? directSelection.choices.find(
-              (choice) =>
-                choice.value.toLowerCase() ===
-                directSelection.mode.toLowerCase(),
-            )?.label || "Auto"
-          : available
-            ? getReasoningLevelDisplayLabel(
-                selectedLevel as LLMReasoningLevel,
-                provider,
-                currentModel,
-                options,
-              )
-            : "Not supported";
+        : isAntigravityConversationSystem()
+          ? (() => {
+              const level = panelChoices.getAntigravityThoughtLevel();
+              return (
+                getAntigravityThoughtLevelChoices().find(
+                  (choice) => choice.value === level,
+                )?.label || t("Default")
+              );
+            })()
+          : directSelection.choices.length
+            ? directSelection.choices.find(
+                (choice) =>
+                  choice.value.toLowerCase() ===
+                  directSelection.mode.toLowerCase(),
+              )?.label || "Auto"
+            : available
+              ? getReasoningLevelDisplayLabel(
+                  selectedLevel as LLMReasoningLevel,
+                  provider,
+                  currentModel,
+                  options,
+                )
+              : "Not supported";
     const active = Boolean(available && activeThinking);
     const reasoningLabel = resolvedReasoningLabel;
-    const reasoningHint =
+    // The collapsed button's gauge shows this level (effortGauge.ts).
+    const effortLevel = effortGaugeLevel(
+      isClaudeConversationSystem()
+        ? getClaudeReasoningDisplayMode()
+        : isCodexConversationSystem()
+          ? panelChoices.getCodexReasoningMode()
+          : isAntigravityConversationSystem()
+            ? panelChoices.getAntigravityThoughtLevel()
+            : directSelection.choices.length
+              ? directSelection.mode
+              : selectedLevel,
+    );
+    // The speed beyond standard this chat runs at, shown as a bolt.
+    const fastSpeedName = getActiveFastSpeedName();
+    const adjustHint =
       reasoningBtn.dataset.reasoningAdjustment ||
       "Click to adjust reasoning level";
+    const reasoningHint = fastSpeedName
+      ? `${t("Speed")}: ${fastSpeedName}\n${adjustHint}`
+      : adjustHint;
     if (
       onlyIfChanged &&
       reasoningBtn.style.display === "" &&
@@ -6958,6 +7095,9 @@ export function setupHandlers(
       reasoningBtn.classList.contains("llm-reasoning-btn-unavailable") ===
         !available &&
       reasoningBtn.classList.contains("llm-reasoning-btn-active") === active &&
+      reasoningBtn.classList.contains("llm-reasoning-btn-fast") ===
+        Boolean(fastSpeedName) &&
+      reasoningBtn.dataset.effortLevel === effortLevel &&
       reasoningBtn.dataset.reasoningLabel === reasoningLabel &&
       reasoningBtn.dataset.reasoningHint === reasoningHint
     )
@@ -6970,6 +7110,11 @@ export function setupHandlers(
         !available,
       );
       reasoningBtn.classList.toggle("llm-reasoning-btn-active", active);
+      reasoningBtn.classList.toggle(
+        "llm-reasoning-btn-fast",
+        Boolean(fastSpeedName),
+      );
+      reasoningBtn.dataset.effortLevel = effortLevel;
       reasoningBtn.style.background = "";
       reasoningBtn.style.borderColor = "";
       reasoningBtn.style.color = "";
@@ -7015,6 +7160,91 @@ export function setupHandlers(
       }
       params.menu.appendChild(option);
     }
+  };
+
+  /**
+   * The Speed section of an effort menu: one on/off row per speed beyond
+   * standard the selected model offers, with its description. Off is
+   * standard speed. A model that offers none shows no section.
+   */
+  const appendSpeedToggles = (
+    menu: HTMLDivElement,
+    speeds: {
+      tiers: Array<{
+        id: string;
+        name: string;
+        description: string;
+        /** Shown instead of the description while the tier is on. */
+        notice?: string;
+      }>;
+      /** The tier the chat runs at; "" for standard. */
+      getActive: () => string;
+      /** Turns a tier on, or standard speed on for "". */
+      setActive: (id: string) => void;
+    },
+  ) => {
+    const { tiers } = speeds;
+    if (!tiers.length) return;
+    const doc = body.ownerDocument as Document;
+    appendDropdownInstruction(
+      menu,
+      t("Speed"),
+      "llm-reasoning-menu-section llm-reasoning-menu-section-divided",
+    );
+    const rows = tiers.map((tier) => {
+      const row = createElement(
+        doc,
+        "button",
+        "llm-response-menu-item llm-reasoning-option llm-reasoning-toggle",
+        { type: "button" },
+      );
+      row.setAttribute("role", "switch");
+      const text = createElement(doc, "span", "llm-reasoning-toggle-text");
+      text.appendChild(
+        createElement(doc, "span", "llm-reasoning-toggle-name", {
+          textContent: tier.name,
+        }),
+      );
+      const description = createElement(
+        doc,
+        "span",
+        "llm-reasoning-toggle-description",
+      );
+      text.appendChild(description);
+      const track = createElement(doc, "span", "llm-reasoning-toggle-switch");
+      track.setAttribute("aria-hidden", "true");
+      row.append(text, track);
+      menu.appendChild(row);
+      return { tier, row, track, description };
+    });
+    const sync = () => {
+      const activeTier = speeds.getActive();
+      for (const { tier, row, track, description } of rows) {
+        const on = activeTier === tier.id;
+        row.setAttribute("aria-checked", on ? "true" : "false");
+        track.classList.toggle("llm-reasoning-toggle-switch-on", on);
+        const notice = on ? tier.notice : undefined;
+        description.textContent = notice || tier.description;
+        description.hidden = !description.textContent;
+        description.classList.toggle(
+          "llm-reasoning-toggle-description-notice",
+          Boolean(notice),
+        );
+      }
+    };
+    for (const { tier, row } of rows) {
+      // Click only: a toggle that also ran on pointerdown would flip twice.
+      // The menu stays open and the rows update in place, keeping focus.
+      row.addEventListener("click", (event: Event) => {
+        if (!isPrimaryPointerEvent(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        speeds.setActive(speeds.getActive() === tier.id ? "" : tier.id);
+        sync();
+        updateReasoningButton();
+      });
+    }
+    sync();
   };
 
   const rebuildReasoningMenu = () => {
@@ -7115,6 +7345,12 @@ export function setupHandlers(
         option.addEventListener("click", applyClaudeSelection);
         reasoningMenu.appendChild(option);
       }
+      appendSpeedToggles(reasoningMenu, {
+        tiers: getClaudeFastModeTiers(),
+        getActive: () =>
+          panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
+        setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
+      });
       return;
     }
     if (isCodexConversationSystem()) {
@@ -7130,6 +7366,25 @@ export function setupHandlers(
           updateReasoningButton();
         },
       });
+      appendSpeedToggles(reasoningMenu, {
+        tiers: getCodexServiceTiers(),
+        getActive: getActiveCodexServiceTier,
+        setActive: (id) =>
+          panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
+      });
+      return;
+    }
+    if (isAntigravityConversationSystem()) {
+      appendReasoningChoiceButtons({
+        menu: reasoningMenu,
+        choices: getAntigravityThoughtLevelChoices(),
+        currentValue: panelChoices.getAntigravityThoughtLevel(),
+        onSelect: (value) => {
+          panelChoices.setAntigravityThoughtLevel(value);
+          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
+          updateReasoningButton();
+        },
+      });
       return;
     }
     if (
@@ -7141,6 +7396,12 @@ export function setupHandlers(
         },
       })
     ) {
+      const direct = codexDirectController;
+      appendSpeedToggles(reasoningMenu, {
+        tiers: direct.getServiceTiers(),
+        getActive: direct.getActiveServiceTier,
+        setActive: direct.setServiceTier,
+      });
       return;
     }
     if (!enabledLevels.length) {
@@ -7242,6 +7503,8 @@ export function setupHandlers(
     onStateChange: syncModelFromPrefs,
     getReasoningSelection: panelChoices.getCodexDirectReasoningSelection,
     setReasoningSelection: panelChoices.setCodexDirectReasoningSelection,
+    getServiceTierChoice: panelChoices.getCodexDirectServiceTier,
+    setServiceTierChoice: panelChoices.setCodexDirectServiceTier,
   });
 
   let setupHandlersCleaned = false;
@@ -7285,14 +7548,12 @@ export function setupHandlers(
         kind: kindOrGlobal(currentKind),
         libraryID: getCurrentLibraryID(),
         basePaperItemID: Number(currentBasePaper?.id || 0),
-        isNote: isNoteSession(),
       },
       next: {
         system: resolveConversationSystemForItem(nextItem) || "upstream",
         kind: kindOrGlobal(nextKind),
         libraryID: Number(nextItem.libraryID || 0),
         basePaperItemID: Number(nextBasePaper?.id || 0),
-        isNote: Boolean(resolveActiveNoteSession(nextItem)),
       },
     });
   };
@@ -7307,6 +7568,7 @@ export function setupHandlers(
         outcome = addSelectedTextContext(body, textContextKey, text, {
           source: options.source,
           focusInput: options.focusInput,
+          answerWords: options.answerWords,
         });
       });
       const question = String(options.question || "").trim();
@@ -7338,7 +7600,7 @@ export function setupHandlers(
     },
     applyResolvedClaudeEffort: applyClaudeResolvedReasoningDisplay,
     switchToPaperItem: (nextItem, nextBasePaperItem, rebuild) => {
-      // Only the plain paper-chat case moves in place. Notes, WebChat, the
+      // Only the plain paper-chat case moves in place. WebChat, the
       // standalone window, an open inline edit, a runtime switch in flight,
       // or a change of mode or runtime all keep the full remount.
       if (
@@ -7349,11 +7611,9 @@ export function setupHandlers(
         !panelRoot.isConnected ||
         panelRoot.dataset.ownershipBlocked ||
         !isPaperMode() ||
-        isNoteSession() ||
         isWebChatModeActive() ||
         runtimeSystemSwitchInFlight ||
         getInlineEditTarget(body) ||
-        resolveActiveNoteSession(nextItem) ||
         resolveDisplayConversationKind(nextItem) !== "paper" ||
         (resolveConversationSystemForItem(nextItem) || "upstream") !==
           currentConversationSystem
@@ -7485,10 +7745,58 @@ export function setupHandlers(
         }
       }
     },
-    startPaperConversationWithTurns: async (input) => {
-      const refusal = seedPaperConversationRefusal({
+    takeComposerContext: () => {
+      const textKey = getTextContextConversationKey();
+      if (setupHandlersCleaned || !item || !textKey) return null;
+      const itemId = item.id;
+      const handoff = readComposerContextHandoff({ itemId, textKey });
+      withScrollGuard(chatBox, conversationKey, () => {
+        retainPinnedImageState(itemId);
+        retainPinnedFileState(itemId);
+        composeContextStore.attachedConversations.delete(itemId);
+        retainPinnedTextState(textKey);
+        updateImagePreviewPreservingScroll();
+        updateFilePreviewPreservingScroll();
+        updatePaperPreviewPreservingScroll();
+        updateSelectedTextPreviewPreservingScroll();
+      });
+      return handoff;
+    },
+    sendQuestion: async (text, context) => {
+      const question = String(text || "").trim();
+      if (setupHandlersCleaned || !item || !question) return false;
+      const currentItem = item;
+      // Load first: a first load restores the composer's chips and must not
+      // run over the handed-over ones.
+      await ensureConversationLoaded(currentItem, { body });
+      if (setupHandlersCleaned || item !== currentItem) return false;
+      const textKey = getTextContextConversationKey();
+      if (context && textKey) {
+        withScrollGuard(chatBox, conversationKey, () => {
+          addComposerContextHandoff(
+            { itemId: currentItem.id, textKey },
+            context,
+          );
+          updateImagePreviewPreservingScroll();
+          updateFilePreviewPreservingScroll();
+          updatePaperPreviewPreservingScroll();
+          updateSelectedTextPreviewPreservingScroll();
+        });
+      }
+      inputBox.value = question;
+      const EventCtor =
+        (body.ownerDocument?.defaultView as any)?.Event ?? Event;
+      inputBox.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      await executeSend();
+      return true;
+    },
+    deleteCurrentConversation: async () => {
+      if (setupHandlersCleaned || !item) return false;
+      return historyLifecycleController.queueCurrentConversationDeletion();
+    },
+    startConversationWithTurns: async (input) => {
+      const refusal = seedConversationRefusal({
         panelAlive: !setupHandlersCleaned && Boolean(item),
-        noteSession: isNoteSession(),
         runtimeSwitchInFlight: runtimeSystemSwitchInFlight,
         webChat: isWebChatModeActive(),
         answering: item ? isRequestPending(getConversationKey(item)) : false,
@@ -7496,15 +7804,17 @@ export function setupHandlers(
       if (refusal) return { ok: false, reason: refusal };
       const turns = normalizeSeededTurns(input.turns);
       if (!turns.length) return { ok: false, reason: "failed" };
-      const created =
-        await historyLifecycleController.createSeededPaperConversation({
+      const created = await historyLifecycleController.createSeededConversation(
+        {
+          kind: input.kind,
           paperItemID: input.paperItemId,
           messages: buildSeededConversationMessages(
             { ...input, turns },
             Date.now(),
           ),
-          titleSeed: buildSeededConversationTitleSeed(turns),
-        });
+          forkSourceConversationKey: input.forkSourceConversationKey,
+        },
+      );
       if (!created.ok) return created;
       const shown =
         !setupHandlersCleaned &&
@@ -7512,17 +7822,30 @@ export function setupHandlers(
         getConversationKey(item as Zotero.Item) === created.conversationKey;
       let handover = false;
       if (shown && seededConversationNeedsHandover(created.system)) {
-        // A fresh Claude Code session gets no stored history: the passage
-        // and turns go with the next message as an "Inline Ask" chip.
-        handover = panelHandle.addTextContext(
-          buildSeededConversationHandover({
-            selectedTextContext: input.selectedTextContext,
-            turns,
-          }),
-          { source: SEEDED_CONVERSATION_HANDOVER_SOURCE, focusInput: true },
-        );
+        // A fresh provider session gets no stored history: the turns go
+        // with the next message as a transcript chip.
+        const chip = buildSeededConversationHandover({ ...input, turns });
+        handover = panelHandle.addTextContext(chip.text, {
+          source: chip.source,
+          focusInput: true,
+        });
       } else if (shown) {
         inputBox.focus({ preventScroll: true });
+      }
+      if (shown && item && input.images?.length) {
+        // The next message sends the picture again: no runtime replays an
+        // earlier message's images.
+        const itemId = item.id;
+        const nextImages = [
+          ...composeContextStore.images.list(itemId),
+          ...input.images,
+        ].slice(0, MAX_SELECTED_IMAGES);
+        composeContextStore.images.set(itemId, nextImages);
+        composeContextStore.imagePreviewActiveIndex.set(
+          itemId,
+          nextImages.length - 1,
+        );
+        updateImagePreviewPreservingScroll();
       }
       return { ok: true, conversationKey: created.conversationKey, handover };
     },
@@ -7675,7 +7998,7 @@ export function setupHandlers(
     }
 
     updateRuntimeModeButton();
-    updateRuntimeSystemToggles();
+    updateRuntimeSwitchControls();
 
     // Notify standalone window (or other listeners) of webchat mode change
     hooks?.onWebChatModeChanged?.(isWebChat);
@@ -7748,7 +8071,7 @@ export function setupHandlers(
     if (headerTop) ro.observe(headerTop);
     for (const element of Array.from(
       headerTop?.querySelectorAll(
-        ".llm-header-nav-row, .llm-header-runtime-controls, .llm-runtime-system-controls, .llm-header-actions",
+        ".llm-header-nav-row, .llm-header-runtime-controls, .llm-header-actions",
       ) || [],
     ))
       ro.observe(element as Element);
@@ -7760,7 +8083,9 @@ export function setupHandlers(
       ? getSelectedClaudeRuntimeEntry()
       : isCodexConversationSystem()
         ? getSelectedCodexRuntimeEntry()
-        : panelChoices.getSelectedModelEntry();
+        : isAntigravityConversationSystem()
+          ? getSelectedAntigravityRuntimeEntry()
+          : panelChoices.getSelectedModelEntry();
     if (!selected) return null;
     return {
       ...selected,
@@ -7780,6 +8105,9 @@ export function setupHandlers(
     if (isCodexConversationSystem()) {
       return getSelectedCodexRuntimeEntry().advanced;
     }
+    if (isAntigravityConversationSystem()) {
+      return getSelectedAntigravityRuntimeEntry().advanced;
+    }
     return getAdvancedModelParamsForEntry(entryId);
   };
 
@@ -7796,6 +8124,12 @@ export function setupHandlers(
           ? reconcileSelectedCodexReasoningMode()
           : panelChoices.getCodexReasoningMode();
       return buildCodexAppServerReasoningConfig(mode);
+    }
+    // The turn carries this surface's level; the runtime applies it to the
+    // agy session. No level means agy's own.
+    if (isAntigravityConversationSystem()) {
+      const level = reconcileSelectedAntigravityThoughtLevel();
+      return level ? { provider: "customized", level } : undefined;
     }
     const directEntry = codexDirectController?.getSelectedEntry();
     if (directEntry) {
@@ -7950,10 +8284,8 @@ export function setupHandlers(
     persistDraftInputForCurrentConversation,
     shouldRenderDynamicSlashMenu:
       shouldRenderDynamicSlashMenuForCurrentConversation,
-    shouldRenderSkillSlashMenu:
-      shouldRenderSkillSlashMenuForCurrentConversation,
     isWebChatMode,
-    isClaudeConversationSystem,
+    getRuntimeConversationSystem,
     getCurrentRuntimeMode,
     setCurrentRuntimeMode,
     getCurrentLibraryID,
@@ -7999,6 +8331,8 @@ export function setupHandlers(
     clearCommandChip,
     clearCommandRowSelection,
     getActiveCommandAction,
+    activateSideQuestion,
+    isSideQuestionActive,
     consumeForcedSkillIds,
     handleInlineCommand,
     consumeActiveActionToken,
@@ -8129,7 +8463,6 @@ export function setupHandlers(
   }
 
   const resetComposerInputHeight = (): void => {
-    clearManualTextareaHeight(inputBox);
     resizeTextareaToContent(inputBox);
   };
 
@@ -8137,6 +8470,48 @@ export function setupHandlers(
 
   const getQueuedFollowUpInputs = () =>
     getQueuedFollowUps(getQueuedFollowUpThreadKey());
+
+  const getActiveConversationKey = (): number | null => {
+    const key = item ? getConversationKey(item) : null;
+    return key !== null && Number.isFinite(key) ? key : null;
+  };
+
+  /**
+   * Steers a queued message into the running turn. Delivered, the turn shows
+   * it and it leaves the queue; otherwise it stays queued and is sent when
+   * the turn ends, which the status line says.
+   */
+  const steerQueuedFollowUpInput = async (id: number): Promise<void> => {
+    const result = await steerQueuedFollowUp(getQueuedFollowUpThreadKey(), id);
+    renderQueuedFollowUpInputs();
+    if (!status) return;
+    if (result.status === "delivered") {
+      setStatus(status, t("Steered into the running turn"), "sending");
+    } else if (result.reason === "failed") {
+      setStatus(
+        status,
+        result.message
+          ? `${t("Could not steer; it stays queued")}: ${result.message}`
+          : t("Could not steer; it stays queued"),
+        "warning",
+      );
+    } else {
+      setStatus(status, t("The turn ended first; it will send next"), "ready");
+    }
+  };
+
+  /** Puts a queued message back in the composer to change it. */
+  const editQueuedFollowUpInput = (entry: QueuedFollowUpInput): void => {
+    removeQueuedFollowUp(getQueuedFollowUpThreadKey(), entry.id);
+    const draft = inputBox.value.trim();
+    inputBox.value = draft ? `${entry.text}\n\n${draft}` : entry.text;
+    const EvtCtor =
+      (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+    inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+    persistDraftInputForCurrentConversation();
+    renderQueuedFollowUpInputs();
+    inputBox.focus();
+  };
 
   renderQueuedFollowUpInputs = () => {
     if (!queueBar) return;
@@ -8150,27 +8525,58 @@ export function setupHandlers(
     const ownerDoc = body.ownerDocument!;
     queueBar.textContent = "";
     queueBar.style.display = "flex";
-
-    const rail = ownerDoc.createElement("div") as HTMLDivElement;
-    rail.className = "llm-queued-input-rail";
+    const steerable = canSteerTurn(getActiveConversationKey());
 
     const list = ownerDoc.createElement("div") as HTMLDivElement;
     list.className = "llm-queued-input-list";
     for (const entry of queuedFollowUpInputs) {
       const row = ownerDoc.createElement("div") as HTMLDivElement;
       row.className = "llm-queued-input-item";
+      row.classList.toggle("llm-queued-input-item-steering", !!entry.steering);
+
+      const tag = ownerDoc.createElement("span") as HTMLSpanElement;
+      tag.className = "llm-queued-input-tag";
+      tag.textContent = entry.steering ? t("Steering") : t("Queued");
 
       const text = ownerDoc.createElement("span") as HTMLSpanElement;
       text.className = "llm-queued-input-chip";
       text.textContent = entry.text;
       text.title = entry.text;
 
+      const steerBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      steerBtn.type = "button";
+      steerBtn.className = "llm-queued-input-steer";
+      steerBtn.textContent = t("Steer");
+      steerBtn.disabled = !steerable || !!entry.steering;
+      steerBtn.title = steerable
+        ? t("Send into the running turn now (⌘/Ctrl+Enter)")
+        : t("Sends when the current turn ends");
+      steerBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void steerQueuedFollowUpInput(entry.id);
+      });
+
+      const editBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      editBtn.type = "button";
+      editBtn.className = "llm-queued-input-icon llm-queued-input-edit";
+      editBtn.textContent = "\u270e";
+      editBtn.title = t("Edit queued message");
+      editBtn.setAttribute("aria-label", t("Edit queued message"));
+      editBtn.disabled = !!entry.steering;
+      editBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        editQueuedFollowUpInput(entry);
+      });
+
       const removeBtn = ownerDoc.createElement("button") as HTMLButtonElement;
       removeBtn.type = "button";
-      removeBtn.className = "llm-queued-input-remove";
+      removeBtn.className = "llm-queued-input-icon llm-queued-input-remove";
       removeBtn.textContent = "×";
-      removeBtn.title = "Remove queued input";
-      removeBtn.setAttribute("aria-label", "Remove queued input");
+      removeBtn.title = t("Remove queued message");
+      removeBtn.setAttribute("aria-label", t("Remove queued message"));
+      removeBtn.disabled = !!entry.steering;
       removeBtn.addEventListener("click", (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -8178,12 +8584,17 @@ export function setupHandlers(
         renderQueuedFollowUpInputs();
       });
 
-      row.append(text, removeBtn);
+      row.append(tag, text, steerBtn, editBtn, removeBtn);
       list.appendChild(row);
     }
 
-    rail.append(list);
-    queueBar.appendChild(rail);
+    const hint = ownerDoc.createElement("div") as HTMLDivElement;
+    hint.className = "llm-queued-input-hint";
+    hint.textContent = steerable
+      ? t("Enter queues · ⌘/Ctrl+Enter steers now")
+      : t("Queued messages send when the turn ends");
+
+    queueBar.append(list, hint);
   };
 
   scheduleQueuedFollowUpDrain = () => {
@@ -8210,6 +8621,28 @@ export function setupHandlers(
       activeConversationKey !== null &&
       isRequestPending(activeConversationKey),
     );
+  };
+
+  /**
+   * Cmd/Ctrl+Enter while a turn runs: the draft is queued and steered into
+   * the turn at once, or with an empty draft the oldest queued message is.
+   * Returns false when no turn is running, so the key sends as usual.
+   */
+  steerComposerInput = () => {
+    if (!isQueuedFollowUpSendAvailable()) return false;
+    const draft = inputBox?.value?.trim() ?? "";
+    if (draft && getActiveCommandAction()) return false;
+    let id: number | undefined;
+    if (draft) {
+      if (!queueFollowUpInput(draft)) return false;
+      const queued = getQueuedFollowUpInputs();
+      id = queued[queued.length - 1]?.id;
+    } else {
+      id = getQueuedFollowUpInputs().find((entry) => !entry.steering)?.id;
+    }
+    if (id === undefined) return draft.length > 0;
+    void steerQueuedFollowUpInput(id);
+    return true;
   };
 
   queueFollowUpInput = (text, options) => {
@@ -8303,8 +8736,7 @@ export function setupHandlers(
           apiBase,
           inputMode,
         ),
-        isClaudeCode: isClaudeConversationSystem(),
-        isCodex: isCodexConversationSystem(),
+        runtimeSystem: getRuntimeConversationSystem(),
       }),
     uploadPdfForProvider: pdfPaperResolver.uploadPdfForProvider,
     resolvePdfBytes: pdfPaperResolver.resolvePdfBytes,
@@ -8317,13 +8749,13 @@ export function setupHandlers(
     isGlobalMode,
     isClaudeConversationSystem,
     isCodexConversationSystem,
-    normalizeConversationTitleSeed,
+    getRuntimeConversationSystem,
+    finishPendingRuntimeSessionResets: (conversationKey, system) =>
+      finishPendingRuntimeSessionResets({
+        conversationKey,
+        storageSystem: system,
+      }),
     getConversationKey,
-    getConversationWriteGeneration,
-    touchClaudeConversationTitle,
-    touchCodexConversationTitle,
-    touchGlobalConversationTitle,
-    touchPaperConversationTitle,
     getSelectedProfile,
     getCurrentModelName: () => getSelectedModelInfo().currentModel,
     isScreenshotUnsupportedModel,
@@ -8335,6 +8767,19 @@ export function setupHandlers(
     },
     getLatestEditablePair,
     editLatestUserMessageAndRetry,
+    runAutoCompactCommand: ({ item: commandItem, text, profile, advanced }) =>
+      runAutoCompactCommandInChat({
+        body,
+        item: commandItem,
+        text,
+        model: profile?.model,
+        apiBase: profile?.apiBase,
+        authMode: profile?.authMode,
+        providerProtocol: profile?.providerProtocol,
+        modelEntryId: profile?.entryId,
+        modelProviderLabel: profile?.providerLabel,
+        advanced,
+      }),
     sendQuestion: async (opts) => {
       const workflowTestSendInterceptor = getWorkflowTestSendInterceptor();
       if (workflowTestSendInterceptor) {
@@ -8368,7 +8813,7 @@ export function setupHandlers(
     autoLockGlobalChat: () => {
       if (isRuntimeConversationSystem()) return;
       if (isStandaloneSelectionSurface()) return;
-      if (!item || !isGlobalMode() || isNoteSession()) return;
+      if (!item || !isGlobalMode()) return;
       const ck = conversationKey;
       if (ck === null) return;
       const libraryID = getCurrentLibraryID();
@@ -8557,8 +9002,7 @@ export function setupHandlers(
                 apiBase,
                 inputMode,
               ),
-              isClaudeCode: isClaudeConversationSystem(),
-              isCodex: isCodexConversationSystem(),
+              runtimeSystem: getRuntimeConversationSystem(),
             }),
           resolvePdfPaperAttachments:
             pdfPaperResolver.resolvePdfPaperAttachments,
@@ -8687,6 +9131,45 @@ export function setupHandlers(
       }
       return;
     }
+    // "/btw": the question goes to a new side chat with the composer's
+    // context; the main chat sends nothing. An empty composer keeps the chip.
+    // Typed out in full ("/btw question") it does the same. Checked before
+    // the follow-up queue: a side question is for while the main chat works.
+    const askSideQuestion = (question: string) => {
+      const asked = askSideQuestionFromSlashItem(body, question, () =>
+        panelHandle.takeComposerContext(),
+      );
+      if (asked) {
+        clearCommandChip();
+        inputBox.value = "";
+        const EvtCtor =
+          (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+        inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+        persistDraftInputForCurrentConversation();
+      } else if (status) {
+        setStatus(status, t("Side chats are not available here"), "error");
+      }
+    };
+    if (isSideQuestionActive()) {
+      const question = inputBox?.value?.trim() ?? "";
+      if (question) askSideQuestion(question);
+      return;
+    }
+    const typedSideQuestion = isSideQuestionAvailable(body)
+      ? parseSideQuestionCommand(inputBox?.value ?? "")
+      : null;
+    if (typedSideQuestion !== null) {
+      closeSlashMenu();
+      if (typedSideQuestion) {
+        askSideQuestion(typedSideQuestion);
+      } else {
+        // A bare "/btw" becomes the chip.
+        inputBox.value = "";
+        activateSideQuestion();
+        persistDraftInputForCurrentConversation();
+      }
+      return;
+    }
     if (isQueuedFollowUpSendAvailable()) {
       const queuedText = inputBox?.value?.trim() ?? "";
       if (queuedText) {
@@ -8798,7 +9281,14 @@ export function setupHandlers(
       row.setAttribute("role", "menuitemradio");
       row.setAttribute("aria-checked", String(selected));
       row.classList.toggle("llm-permission-option-selected", selected);
-      row.textContent = entry.label;
+      row.classList.add("llm-runtime-menu-row");
+      const icon = runtimeMenu.ownerDocument.createElement("span");
+      icon.className = "llm-runtime-icon";
+      icon.dataset.system = entry.system;
+      icon.setAttribute("aria-hidden", "true");
+      const text = runtimeMenu.ownerDocument.createElement("span");
+      text.textContent = entry.label;
+      row.append(icon, text);
       row.addEventListener("click", (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -8806,6 +9296,28 @@ export function setupHandlers(
         runtimeModeBtn?.focus();
       });
       runtimeMenu.appendChild(row);
+    }
+    if (state.showAddRuntime) {
+      const separator = runtimeMenu.ownerDocument.createElement("div");
+      separator.className = "llm-runtime-menu-separator";
+      separator.setAttribute("role", "separator");
+      const add = runtimeMenu.ownerDocument.createElement("button");
+      add.type = "button";
+      add.className =
+        "llm-permission-option llm-runtime-menu-row llm-runtime-menu-add";
+      add.setAttribute("role", "menuitem");
+      add.dataset.runtimeAction = state.settingsRowKind;
+      add.textContent =
+        state.settingsRowKind === "configure"
+          ? t("Configure runtimes…")
+          : t("+ Add runtime…");
+      add.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRuntimeMenu();
+        openPluginPreferencesTab(PREFERENCES_PANE_ID, "agent");
+      });
+      runtimeMenu.append(separator, add);
     }
   };
   const stopRuntimeMenuPointerEvent = (event: Event) => event.stopPropagation();
@@ -9025,11 +9537,20 @@ export function setupHandlers(
       // A held Enter that started in an inline selection prompt lands here
       // as auto-repeat after that box closes; it must not send the draft.
       if (ke.repeat) return;
+      // While a turn runs, Cmd/Ctrl+Enter steers instead of queueing.
+      if ((ke.metaKey || ke.ctrlKey) && steerComposerInput()) return;
       void executeSend();
     }
   });
 
-  attachFontScaleShortcutController(panelDoc);
+  const releaseFontScaleShortcut = attachFontScaleShortcutController(panelDoc);
+  attachComposerTextSizeController({
+    panelDoc,
+    button: textSizeBtn,
+    container: (textSizeBtn?.closest(".llm-compose-area") ??
+      null) as HTMLElement | null,
+    menus,
+  });
 
   // "Add past conversation": the history popup, listing chats of every system
   // for this library. Picking a row attaches a reference chip to the composer.
@@ -9041,6 +9562,12 @@ export function setupHandlers(
       await listPastConversationEntries({
         libraryID: getCurrentLibraryID(),
         excludeConversationKey: item ? getConversationKey(item) : null,
+      }),
+    loadPage: async (limit) =>
+      await listPastConversationPage({
+        libraryID: getCurrentLibraryID(),
+        excludeConversationKey: item ? getConversationKey(item) : null,
+        limit,
       }),
     loadDocument: async (entry) => createHistorySearchDocument(entry, []),
     searchEntries: async (query) =>
@@ -9097,6 +9624,8 @@ export function setupHandlers(
     slashPdfPageOption,
     slashPdfMultiplePagesOption,
     slashSideChatOption,
+    slashSideQuestionOption,
+    activateSideQuestion,
     modelMenu,
     reasoningMenu,
     retryModelMenu,
@@ -9159,6 +9688,10 @@ export function setupHandlers(
       // changes, so a user-initiated open must revalidate. Non-blocking — the
       // menu opens on the cached list and live-updates when the fetch lands.
       void ensureClaudeModelCatalogLoaded(true);
+    } else if (isAntigravityConversationSystem()) {
+      // Re-reads the catalog the runtime remembers from its latest session;
+      // agy starts only when it has none yet.
+      void ensureAntigravityModelCatalogLoaded(true);
     } else if (codexDirectController?.hasConfiguredProvider()) {
       codexDirectController.ensureCatalog();
     }
@@ -9187,6 +9720,8 @@ export function setupHandlers(
     menus.closeMany(MENUS_CLOSED_BY_REASONING_MENU);
     if (isCodexConversationSystem()) {
       void ensureCodexModelCatalogLoaded();
+    } else if (isAntigravityConversationSystem()) {
+      void ensureAntigravityModelCatalogLoaded();
     } else if (codexDirectController?.getSelectedEntry()) {
       codexDirectController.ensureCatalog();
     }
@@ -9214,12 +9749,11 @@ export function setupHandlers(
       closeRetryModelMenu();
       return;
     }
-    retryMenuAnchor = anchor;
     positionFloatingMenu(body, retryModelMenu, anchor);
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, true);
   };
 
-  attachFloatingMenuInteractionController({
+  const releaseFloatingMenuDismiss = attachFloatingMenuInteractionController({
     body,
     panelDoc,
     chatBox,
@@ -9253,9 +9787,6 @@ export function setupHandlers(
     closeModelMenu,
     openReasoningMenu,
     closeReasoningMenu,
-    clearRetryMenuAnchor: () => {
-      retryMenuAnchor = null;
-    },
     isElementNode,
   });
 
@@ -9274,6 +9805,11 @@ export function setupHandlers(
     getItem: () => item,
     getTextContextConversationKey,
     resolveAutoLoadedPaperContext,
+    removeAutoLoadedPaperContext: () => {
+      if (!removeOpenNotePaper(Number(conversationKey || 0))) return false;
+      clearAutoLoadedContextSnapshot();
+      return true;
+    },
     getManualPaperContextsForItem,
     resolvePaperContentSourceMode,
     resolvePaperContextNextSendMode,
@@ -9347,7 +9883,7 @@ export function setupHandlers(
           prepareItemsAsDefaultContextTarget: isStandalonePanel
             ? hooks?.prepareItemsAsDefaultContextTarget
             : async () => {
-                if (isNoteSession() || isWebChatMode()) return false;
+                if (isWebChatMode()) return false;
                 const lease = capturePanelOperationLease(body);
                 const libraryID = getCurrentLibraryID();
                 if (!lease || !libraryID) return false;
@@ -9477,6 +10013,8 @@ export function setupHandlers(
   const cleanupSetupHandlers = () => {
     if (setupHandlersCleaned) return;
     setupHandlersCleaned = true;
+    releaseFontScaleShortcut();
+    releaseFloatingMenuDismiss();
     // WebChat first, exactly where its undo used to sit: the connection-check
     // interval and preload token outlive the detached body otherwise.
     disposeWebChatFeature();
@@ -9494,6 +10032,8 @@ export function setupHandlers(
     );
     runtimeMenuDoc.removeEventListener("keydown", onRuntimeMenuEscape, true);
     cleanupMineruPaperSourceObservers?.();
+    cleanupClaudeFastModeReports?.();
+    cleanupClaudeFastModeReports = null;
     cleanupModelCapabilitySubscription?.();
     cleanupModelCapabilitySubscription = null;
     cleanupModelProviderSync?.();
@@ -9501,6 +10041,7 @@ export function setupHandlers(
     disposeHistoryActivity?.();
     // Before the panel's teardown, which would repaint the button.
     unbindTaskProgressToggle?.();
+    uninstallChatShellResize?.();
     disposeTaskProgressPanel(body);
     disposeConversationTurnNavigator(body);
     disposeChatRendering(body);

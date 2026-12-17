@@ -55,6 +55,7 @@ import { tokenizeRetrievalText } from "../../../services/retrieval/retrievalToke
 import {
   buildQuoteCitation,
   mergeQuoteCitations,
+  withModelQuoteCitations,
 } from "../../../services/quotes/quoteCitations";
 import {
   QUOTE_ANCHOR_MAX_CHARS,
@@ -75,6 +76,10 @@ import {
 import type { PdfTarget } from "./pdfToolUtils";
 import { createPdfPageRenderer } from "./pdfPageRenderer";
 import {
+  DIRECT_MULTI_PAPER_MAX_TOKENS,
+  SUB_READER_MIN_PAPER_COUNT,
+  buildDocumentFingerprint,
+  buildSourceChunks,
   readDocumentsExhaustively,
   resolveFullReadBatchTokenBudget,
   type ExhaustiveBatchAnalyzer,
@@ -82,11 +87,16 @@ import {
   type FullReadCoverageReceipt,
   type FullReadPaperResult,
 } from "../../../shared/exhaustiveDocumentReader";
-import { getTurnPapersWithRoles } from "../../context/requestTurnPaperScope";
-import { createCodexAppServerExhaustiveReaderSession } from "../../../codexAppServer/exhaustiveReader";
-import { createClaudeBridgeExhaustiveReaderSession } from "../../../claudeCode/exhaustiveReader";
-import { createClaudeBridgeCompletion } from "../../../claudeCode/structuredCompletion";
-import { createCodexResponsesCompletion } from "../../../codexAppServer/readerCompletion";
+import {
+  getTurnPapersWithRoles,
+  isSinglePaperConversation,
+} from "../../context/requestTurnPaperScope";
+import { resolveAgentPromptBudgetLimits } from "../../context/promptBudget";
+import {
+  buildFullReadModelView,
+  type PaperReadFullResult,
+} from "./fullReadModelView";
+import { modelViewRoomTokens } from "./modelViewRoom";
 import {
   ReaderCompletionError,
   limitReaderCompletion,
@@ -159,6 +169,7 @@ import {
   type MineruScopeChoice,
   type ScopePageText,
 } from "../../digests/readScopeText";
+import { trimmedStringOrUndefined } from "../../../core/values";
 
 type PaperReadMode =
   | "overview"
@@ -204,25 +215,6 @@ export type PaperReadFigureExtractionResult = {
   figures?: Array<Record<string, unknown>>;
   artifacts?: AgentToolArtifact[];
   warnings?: string[];
-};
-
-export type PaperReadFullResult = {
-  mode: "full";
-  status: "complete" | "partial" | "unreadable";
-  papers: (Omit<FullReadPaperResult, "exactEvidence"> & {
-    /** Each chunk with the citation id the host minted from its text. */
-    exactEvidence: (ExhaustiveSourceChunk & { quoteCitationId?: string })[];
-    displayLabel: string;
-  })[];
-  /** The records of those ids; the model sees the ids only. */
-  quoteCitations: QuoteCitation[];
-  coverageReceipt: FullReadCoverageReceipt;
-  synthesisContext: string;
-  warnings: string[];
-  /** The chosen reader failed for a configuration reason; main model read. */
-  readerFallback?: ReaderFallbackNote;
-  /** The model that read, when the user picked a reader model. */
-  reader?: { route: string; model: string };
 };
 
 /** Test seams for the reader a full read uses. */
@@ -422,14 +414,10 @@ function normalizeMode(value: unknown): PaperReadMode {
     : "overview";
 }
 
-function normalizeString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
 function normalizeStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const entries = value
-    .map((entry) => normalizeString(entry))
+    .map((entry) => trimmedStringOrUndefined(entry))
     .filter((entry): entry is string => Boolean(entry));
   return entries.length ? Array.from(new Set(entries)) : undefined;
 }
@@ -527,7 +515,7 @@ async function tryReadMineruOverview(
   paperContext: NonNullable<PdfTarget["paperContext"]>,
   maxChars: number,
 ): Promise<unknown | null> {
-  const cacheDir = normalizeString(paperContext.mineruCacheDir);
+  const cacheDir = trimmedStringOrUndefined(paperContext.mineruCacheDir);
   if (!cacheDir) return null;
   try {
     const filePath = joinLocalPath(cacheDir, "full.md");
@@ -582,7 +570,7 @@ export async function readPaperTextForDigest(params: {
   totalCharacters: number;
 } | null> {
   const ceiling = Math.max(1, Math.floor(params.maxChars));
-  const cacheDir = normalizeString(params.paperContext.mineruCacheDir);
+  const cacheDir = trimmedStringOrUndefined(params.paperContext.mineruCacheDir);
   if (cacheDir) {
     try {
       const clean = stripMineruSourceImageEmbedsFromMarkdown(
@@ -668,7 +656,7 @@ export type PaperScopeTextReaders = {
 async function readMineruMarkdown(
   paperContext: NonNullable<PdfTarget["paperContext"]>,
 ): Promise<string | null> {
-  const cacheDir = normalizeString(paperContext.mineruCacheDir);
+  const cacheDir = trimmedStringOrUndefined(paperContext.mineruCacheDir);
   if (!cacheDir) return null;
   try {
     const clean = stripMineruSourceImageEmbedsFromMarkdown(
@@ -2154,6 +2142,14 @@ function isDocumentMapOverview(result: Record<string, unknown>): boolean {
   );
 }
 
+function isFullReadResult(result: unknown): result is PaperReadFullResult {
+  return (
+    validateObject<Record<string, unknown>>(result) &&
+    result.mode === "full" &&
+    Array.isArray(result.papers)
+  );
+}
+
 function hidesQuoteCitationRecords(result: unknown): boolean {
   return (
     validateObject<Record<string, unknown>>(result) &&
@@ -2162,6 +2158,23 @@ function hidesQuoteCitationRecords(result: unknown): boolean {
       result.mode === "full" ||
       isDocumentMapOverview(result))
   );
+}
+
+/**
+ * A targeted read (query, pages or whole sections) without its flat rows:
+ * `papers` lists the same passages, grouped by paper, with their quote ids.
+ */
+function withoutGroupedRetrievalRows(result: unknown): unknown {
+  if (
+    !validateObject<Record<string, unknown>>(result) ||
+    result.mode !== "targeted" ||
+    !Array.isArray(result.results) ||
+    !Array.isArray(result.papers)
+  )
+    return result;
+  const { results, ...rest } = result;
+  void results;
+  return rest;
 }
 
 function targetForPageTool(input: PaperReadInput): Record<string, unknown> {
@@ -2196,7 +2209,7 @@ async function buildMineruVisualRedirect(params: {
     return null;
   }
   const paperContext = targets[0] || null;
-  const mineruCacheDir = normalizeString(paperContext?.mineruCacheDir);
+  const mineruCacheDir = trimmedStringOrUndefined(paperContext?.mineruCacheDir);
   if (!paperContext) return null;
   const query = params.input.query || params.context.request.userText || "";
   return {
@@ -2231,9 +2244,6 @@ function resolveMetadataOverviewTitle(
       : "";
   return standaloneContentTitle || `Paper ${metadata.itemId}`;
 }
-
-export const resolveMetadataOverviewTitleForTests =
-  resolveMetadataOverviewTitle;
 
 function buildMetadataOverview(params: {
   paperContext: NonNullable<PdfTarget["paperContext"]>;
@@ -2305,31 +2315,31 @@ function buildTargetedPaperGroups(
     if (!itemId || !contextItemId) continue;
     const key = `${itemId}:${contextItemId}`;
     const passage: Record<string, unknown> = {
-      text: normalizeString(result.text) || "",
-      sourceLabel: normalizeString(result.sourceLabel),
-      citationLabel: normalizeString(result.citationLabel),
+      text: trimmedStringOrUndefined(result.text) || "",
+      sourceLabel: trimmedStringOrUndefined(result.sourceLabel),
+      citationLabel: trimmedStringOrUndefined(result.citationLabel),
     };
     const chunkIndex = Number(result.chunkIndex);
     if (Number.isFinite(chunkIndex))
       passage.chunkIndex = Math.floor(chunkIndex);
     const score = Number(result.score);
     if (Number.isFinite(score)) passage.score = score;
-    const sectionLabel = normalizeString(result.sectionLabel);
+    const sectionLabel = trimmedStringOrUndefined(result.sectionLabel);
     if (sectionLabel) passage.sectionLabel = sectionLabel;
-    const sectionPath = normalizeString(result.sectionPath);
+    const sectionPath = trimmedStringOrUndefined(result.sectionPath);
     if (sectionPath) passage.sectionPath = sectionPath;
-    const sectionId = normalizeString(result.sectionId);
+    const sectionId = trimmedStringOrUndefined(result.sectionId);
     if (sectionId) passage.sectionId = sectionId;
     if (validateObject<Record<string, unknown>>(result.why)) {
       passage.why = result.why;
     }
-    const chunkKind = normalizeString(result.chunkKind);
+    const chunkKind = trimmedStringOrUndefined(result.chunkKind);
     if (chunkKind) passage.chunkKind = chunkKind;
     const pageIndex = Number(result.pageIndex);
     if (Number.isFinite(pageIndex) && pageIndex >= 0) {
       passage.pageIndex = Math.floor(pageIndex);
     }
-    const pageLabel = normalizeString(result.pageLabel);
+    const pageLabel = trimmedStringOrUndefined(result.pageLabel);
     if (pageLabel) passage.pageLabel = pageLabel;
     for (const field of [
       "sourceStart",
@@ -2342,7 +2352,9 @@ function buildTargetedPaperGroups(
         passage[field] = Math.floor(value);
       }
     }
-    const sourceFingerprint = normalizeString(result.sourceFingerprint);
+    const sourceFingerprint = trimmedStringOrUndefined(
+      result.sourceFingerprint,
+    );
     if (sourceFingerprint) passage.sourceFingerprint = sourceFingerprint;
     const quoteCitations = buildQuoteCitationsFromResult(
       result,
@@ -2696,7 +2708,7 @@ function buildQuoteCitationFromResult(
           pageStart === pageEnd
         ? Math.floor(pageStart)
         : undefined;
-  const exactQuoteText = normalizeString(quoteText) || "";
+  const exactQuoteText = trimmedStringOrUndefined(quoteText) || "";
   if (!exactQuoteText) return undefined;
   return buildQuoteCitation({
     quoteText: exactQuoteText,
@@ -2707,8 +2719,8 @@ function buildQuoteCitationFromResult(
     // answer-time gate, reading the PDF's own page text, records a location.
     sourceMatchSource: "context-text",
     citationLabel:
-      normalizeString(result.sourceLabel) ||
-      normalizeString(result.citationLabel),
+      trimmedStringOrUndefined(result.sourceLabel) ||
+      trimmedStringOrUndefined(result.citationLabel),
     sourceSectionLabel: result.sectionLabel,
     sourceChunkKind: result.chunkKind,
     contextItemId,
@@ -2744,7 +2756,7 @@ function buildQuoteCitationsFromResult(
 ): QuoteCitation[] {
   return buildChunkQuoteCitations(
     result,
-    normalizeString(result.text) || "",
+    trimmedStringOrUndefined(result.text) || "",
   ).slice(0, Math.max(1, Math.floor(maxQuotes)));
 }
 
@@ -2859,14 +2871,14 @@ function buildOverviewQuoteCitationPack(
       return result;
     }
     if (
-      normalizeString(result.backend) === "zotero_metadata" ||
-      normalizeString(result.sourceKind) === "zotero_metadata"
+      trimmedStringOrUndefined(result.backend) === "zotero_metadata" ||
+      trimmedStringOrUndefined(result.sourceKind) === "zotero_metadata"
     ) {
       return result;
     }
     const resultCitations = buildRegisteredQuoteCitations(
       result,
-      splitOverviewQuoteCandidates(normalizeString(result.text) || ""),
+      splitOverviewQuoteCandidates(trimmedStringOrUndefined(result.text) || ""),
     );
     quoteCitations.push(...resultCitations);
     return resultCitations.length
@@ -2893,8 +2905,8 @@ function getUniqueSourceLabels(entries: unknown[]): string[] {
       ? entry
       : null;
     const sourceLabel =
-      normalizeString(record?.displayLabel) ||
-      normalizeString(record?.sourceLabel);
+      trimmedStringOrUndefined(record?.displayLabel) ||
+      trimmedStringOrUndefined(record?.sourceLabel);
     if (!sourceLabel || seen.has(sourceLabel)) continue;
     seen.add(sourceLabel);
     out.push(sourceLabel);
@@ -2914,14 +2926,16 @@ function countGroupedPassages(papers: unknown[]): number {
 
 function extractWarningText(value: unknown): string | undefined {
   if (!validateObject<Record<string, unknown>>(value)) return undefined;
-  return normalizeString(value.warning);
+  return trimmedStringOrUndefined(value.warning);
 }
 
 function combineWarnings(
   ...warnings: Array<string | undefined>
 ): string | undefined {
   const unique = Array.from(
-    new Set(warnings.map((entry) => normalizeString(entry)).filter(Boolean)),
+    new Set(
+      warnings.map((entry) => trimmedStringOrUndefined(entry)).filter(Boolean),
+    ),
   );
   return unique.length ? unique.join("; ") : undefined;
 }
@@ -2959,7 +2973,7 @@ async function hydrateFigureTargetsWithMineruMetadata(
   >();
   const hydrated: NonNullable<PdfTarget["paperContext"]>[] = [];
   for (const target of targets) {
-    if (normalizeString(target.mineruCacheDir)) {
+    if (trimmedStringOrUndefined(target.mineruCacheDir)) {
       hydrated.push(target);
       continue;
     }
@@ -2987,7 +3001,9 @@ async function hydrateFigureTargetsWithMineruMetadata(
     const matchingAttachment = infos.find(
       (entry) => Math.floor(Number(entry.contextItemId || 0)) === contextItemId,
     );
-    const mineruCacheDir = normalizeString(matchingAttachment?.mineruCacheDir);
+    const mineruCacheDir = trimmedStringOrUndefined(
+      matchingAttachment?.mineruCacheDir,
+    );
     if (!mineruCacheDir) {
       hydrated.push(target);
       continue;
@@ -3251,14 +3267,29 @@ export function createPaperReadTool(
       exposure: "model",
     },
     guidance: PAPER_READ_GUIDANCE,
+    // A full read is sized to the room the call has (the model's share of
+    // its input, and the calling runtime's tool-result limit); the whole
+    // result is stored for context_read to page.
+    buildModelView: (input, result, context) =>
+      input.mode === "full" && isFullReadResult(result)
+        ? buildFullReadModelView({
+            result,
+            roomTokens: modelViewRoomTokens(context),
+          })
+        : null,
     // A whole-sections, page or full read shows the model each passage's
     // citation id, not the citation records: they would repeat every
-    // passage's quote. The run's collector and the panel read the whole
-    // result.
-    modelContent: (result) =>
-      hidesQuoteCitationRecords(result)
-        ? withoutDigestQuoteCitations(result)
-        : result,
+    // passage's quote. Other reads show the records' model fields. A
+    // targeted read (query, pages or whole sections) shows its passages
+    // once, grouped by paper with their quote ids, not also as the rows they
+    // were grouped from. The run's collector, the read observations and the
+    // panel read the whole result.
+    modelContent: (result) => {
+      const grouped = withoutGroupedRetrievalRows(result);
+      return hidesQuoteCitationRecords(result)
+        ? withoutDigestQuoteCitations(grouped)
+        : withModelQuoteCitations(grouped);
+    },
     presentation: {
       label: "Read Paper",
       traceIcon: "library",
@@ -3453,7 +3484,7 @@ export function createPaperReadTool(
           targetSyntax.kind === "paper_selectors"
             ? [...targetSyntax.selectors]
             : undefined,
-        query: normalizeString(args.query),
+        query: trimmedStringOrUndefined(args.query),
         figureLabels: Array.isArray(args.figureLabels)
           ? (args.figureLabels as string[]).map((label) => label.trim())
           : undefined,
@@ -3464,7 +3495,7 @@ export function createPaperReadTool(
         queryVariants: normalizeStringArray(args.queryVariants),
         sections: normalizeStringArray(args.sections),
         sectionIds: normalizeStringArray(args.sectionIds),
-        sectionId: normalizeString(args.sectionId),
+        sectionId: trimmedStringOrUndefined(args.sectionId),
         whole: args.whole === true ? true : undefined,
         pages: normalizePages(args.pages),
         neighborPages: normalizePositiveInt(args.neighborPages),
@@ -3627,6 +3658,127 @@ export function createPaperReadTool(
         return artifacts?.length ? { content, artifacts } : content;
       }
       if (mode === "full") {
+        const paperInputs = [];
+        for (const paperContext of targets) {
+          paperInputs.push({
+            paperContext,
+            pdfContext: await pdfService.ensurePaperContext(paperContext),
+          });
+        }
+        const totalDirectTokens = paperInputs.reduce(
+          (sum, entry) =>
+            sum +
+            (entry.pdfContext?.chunks || []).reduce(
+              (chunkSum, chunk) => chunkSum + estimateTextTokens(chunk),
+              0,
+            ),
+          0,
+        );
+        const promptLimits = resolveAgentPromptBudgetLimits({
+          ...context.request,
+          inputTokenCap: context.request.advanced?.inputTokenCap,
+          profileOverride: context.request.advanced?.profileOverride,
+          outputTokenLimit: context.request.advanced?.outputTokenLimit,
+        });
+        const directMultiPaperBudget = Math.min(
+          DIRECT_MULTI_PAPER_MAX_TOKENS,
+          Math.floor(promptLimits.softLimitTokens * 0.35),
+        );
+        // Single-paper reads never invoke a sub-reader. Small multi-paper
+        // comparisons (< SUB_READER_MIN_PAPER_COUNT papers) also stay direct
+        // whenever their combined text fits within the direct token budget.
+        const useDirectFullRead =
+          !fullReadAnalyzer &&
+          (paperInputs.length === 1 ||
+            isSinglePaperConversation(context.request) ||
+            (paperInputs.length < SUB_READER_MIN_PAPER_COUNT &&
+              totalDirectTokens <= directMultiPaperBudget));
+        if (useDirectFullRead) {
+          const fullQuoteCitations: QuoteCitation[] = [];
+          const warnings: string[] = [];
+          let totalChunks = 0;
+          let processedChunks = 0;
+          let completePaperCount = 0;
+          const directPapers: PaperReadFullResult["papers"] = paperInputs.map(
+            ({ paperContext, pdfContext }) => {
+              const paperKey = `${paperContext.itemId}:${paperContext.contextItemId}`;
+              const displayLabel = displayLabelFor(paperContext);
+              if (!pdfContext?.chunks.length) {
+                const warning = `No extractable text available for ${displayLabel}.`;
+                warnings.push(warning);
+                return {
+                  paperContext,
+                  paperKey,
+                  documentFingerprint: "",
+                  status: "unreadable" as const,
+                  processedChunks: 0,
+                  totalChunks: 0,
+                  missingChunkRanges: [],
+                  digests: [],
+                  exactEvidence: [],
+                  warnings: [warning],
+                  displayLabel,
+                };
+              }
+              const chunks = buildSourceChunks(paperContext, pdfContext);
+              const fingerprint = buildDocumentFingerprint(
+                paperContext,
+                pdfContext,
+              );
+              totalChunks += chunks.length;
+              processedChunks += chunks.length;
+              completePaperCount += 1;
+              const paperResult: FullReadPaperResult = {
+                paperContext,
+                paperKey,
+                documentFingerprint: fingerprint,
+                status: "complete",
+                processedChunks: chunks.length,
+                totalChunks: chunks.length,
+                missingChunkRanges: [],
+                digests: [],
+                exactEvidence: chunks,
+                warnings: [],
+              };
+              return {
+                ...paperResult,
+                exactEvidence: withFullReadQuoteCitations(
+                  paperResult,
+                  fullQuoteCitations,
+                ),
+                displayLabel,
+              };
+            },
+          );
+          const allComplete =
+            completePaperCount === directPapers.length && totalChunks > 0;
+          const status: PaperReadFullResult["status"] = allComplete
+            ? "complete"
+            : completePaperCount > 0
+              ? "partial"
+              : "unreadable";
+          const coverageReceipt: FullReadCoverageReceipt = {
+            text:
+              totalChunks > 0
+                ? `Read ${processedChunks}/${totalChunks} chunks directly across ${completePaperCount}/${directPapers.length} paper(s) without sub-reader digestion.`
+                : "No extractable text.",
+            complete: allComplete,
+            processedChunks,
+            totalChunks,
+            missingChunkRanges: [],
+            paperCount: directPapers.length,
+            completePaperCount,
+          };
+          const output: PaperReadFullResult = {
+            mode: "full",
+            status,
+            papers: directPapers,
+            quoteCitations: mergeQuoteCitations(fullQuoteCitations),
+            coverageReceipt,
+            warnings,
+          };
+          return output;
+        }
         if (
           !fullReadAnalyzer &&
           context.request.exhaustiveReadBackend === "unavailable"
@@ -3635,10 +3787,9 @@ export function createPaperReadTool(
             "Exhaustive paper reading cannot run because a tool-free full-read backend is unavailable for this MCP scope. Use mode:'targeted', or start the request from a provider-backed chat that supports exhaustive reading.",
           );
         }
-        const nativeFullReadModel = `${context.request.model || ""}`.trim();
-        // The reader the user picked, if any. The plugin Agent always reads
-        // through the resolver; Codex and Claude Code keep their native
-        // sessions for the main model and use it only for a picked reader.
+        // The reader the user picked, if any; otherwise the resolver reads
+        // with the main model of the turn's runtime, through its own
+        // tool-free route and at the reader's reasoning level.
         const readerChoice = fullReadAnalyzer
           ? undefined
           : readerOptions.readerChoice
@@ -3650,52 +3801,21 @@ export function createPaperReadTool(
               });
         const isNativeRuntime =
           context.request.authMode === "codex_app_server" ||
-          context.request.exhaustiveReadBackend === "claude_bridge";
-        const useResolver =
-          !fullReadAnalyzer && (readerChoice !== undefined || !isNativeRuntime);
-        if (
-          !fullReadAnalyzer &&
-          !readerChoice &&
-          context.request.authMode === "codex_app_server" &&
-          (!nativeFullReadModel || nativeFullReadModel === "codex-app-server")
-        ) {
-          throw new Error(
-            "Exhaustive paper reading cannot run because the Codex tool-free full-read backend has no selected model.",
-          );
-        }
-        const useClaudeBridgeReader =
-          !fullReadAnalyzer &&
-          !useResolver &&
-          context.request.exhaustiveReadBackend === "claude_bridge";
-        if (useClaudeBridgeReader && !nativeFullReadModel) {
-          throw new Error(
-            "Exhaustive paper reading cannot run because the Claude tool-free full-read backend has no selected model.",
-          );
-        }
-        const resolvedReader = useResolver
-          ? resolveReaderWithFallback({
+          context.request.exhaustiveReadBackend === "claude_bridge" ||
+          context.request.exhaustiveReadBackend === "antigravity_session";
+        const resolvedReader = fullReadAnalyzer
+          ? null
+          : resolveReaderWithFallback({
               request: context.request,
               choice: readerChoice,
               llmCall: readerOptions.llmCall,
               factories: readerOptions.readerFactories,
-            })
-          : null;
+            });
         if (resolvedReader && !resolvedReader.resolution.ok) {
           throw new Error(
             `Exhaustive paper reading cannot run: ${resolvedReader.resolution.detail}`,
           );
         }
-        const paperInputs = [];
-        for (const paperContext of targets) {
-          paperInputs.push({
-            paperContext,
-            pdfContext: await pdfService.ensurePaperContext(paperContext),
-          });
-        }
-        const inputTokenCap = Math.max(
-          2048,
-          Math.floor(Number(context.request.advanced?.inputTokenCap || 12000)),
-        );
         const resolverReader =
           resolvedReader && resolvedReader.resolution.ok
             ? resolvedReader.resolution.reader
@@ -3704,10 +3824,10 @@ export function createPaperReadTool(
         // ceiling; the synthesis that returns to the agent stays sized from
         // the agent's cap, so a large window does not grow it.
         const readerWindowTokens =
-          readerChoice && resolverReader
+          (readerChoice || isNativeRuntime) && resolverReader
             ? resolverReader.windowTokens
             : resolveModelInputTokenLimit(
-                nativeFullReadModel,
+                `${context.request.model || ""}`.trim(),
                 context.request.advanced?.inputTokenCap,
                 {
                   apiBase: context.request.apiBase,
@@ -3729,62 +3849,17 @@ export function createPaperReadTool(
                 : resolverReader,
             )
           : null;
-        const nativeReaderSession = useClaudeBridgeReader
-          ? createClaudeBridgeExhaustiveReaderSession({
-              model: nativeFullReadModel,
-              reasoning: context.request.reasoning,
-              complete: limitReaderCompletion(
-                createClaudeBridgeCompletion(),
-                hostReaderCallLimiter,
-              ),
-            })
-          : !fullReadAnalyzer &&
-              !useResolver &&
-              context.request.authMode === "codex_app_server"
-            ? createCodexAppServerExhaustiveReaderSession({
-                model: nativeFullReadModel,
-                reasoning: context.request.reasoning,
-                profileOverride: context.request.advanced?.profileOverride,
-                complete: limitReaderCompletion(
-                  createCodexResponsesCompletion({
-                    profileOverride: context.request.advanced?.profileOverride,
-                  }),
-                  hostReaderCallLimiter,
-                ),
-              })
-            : null;
-        const result = await (async () => {
-          try {
-            return await readDocumentsExhaustively({
-              papers: paperInputs,
-              question:
-                input.query ||
-                context.request.userText ||
-                "Read the full text.",
-              batchTokenBudget,
-              finalTokenBudget: Math.max(
-                1024,
-                Math.floor(inputTokenCap * 0.45),
-              ),
-              analyzeBatch:
-                fullReadAnalyzer ||
-                resolverAnalyzer ||
-                nativeReaderSession?.analyzeBatch,
-              signal: context.signal,
-              llm: {
-                model: context.request.model,
-                apiBase: context.request.apiBase,
-                apiKey: context.request.apiKey,
-                authMode: context.request.authMode,
-                providerProtocol: context.request.providerProtocol,
-                reasoning: context.request.reasoning,
-                profileOverride: context.request.advanced?.profileOverride,
-              },
-            });
-          } finally {
-            nativeReaderSession?.dispose();
-          }
-        })();
+        const result = await readDocumentsExhaustively({
+          papers: paperInputs,
+          question:
+            input.query || context.request.userText || "Read the full text.",
+          batchTokenBudget,
+          // paper_read shows the model the digests and chunks themselves
+          // (fullReadModelView.ts), not the reader's synthesis text.
+          finalTokenBudget: 256,
+          analyzeBatch: fullReadAnalyzer || resolverAnalyzer || undefined,
+          signal: context.signal,
+        });
         const fallbackNote = resolvedReader?.fallbackNote();
         const fullQuoteCitations: QuoteCitation[] = [];
         const output: PaperReadFullResult = {
@@ -3800,7 +3875,6 @@ export function createPaperReadTool(
           })),
           quoteCitations: mergeQuoteCitations(fullQuoteCitations),
           coverageReceipt: result.receipt,
-          synthesisContext: result.contextText,
           warnings: result.warnings,
           // The trace names who read when the user picked the reader.
           ...(readerChoice && resolverReader

@@ -18,27 +18,26 @@ and save notes without leaving your library. It works with standard API
 providers, local OpenAI-compatible models, WebChat, Codex App-Server,
 and Claude Code.
 
+website:
+
+- [LLM-for-Zotero](https://yilewang.github.io/llm-for-zotero)
+
 Documentation:
 
-- [English](https://yilewang.github.io/llm-for-zotero)
-- [Chinese](https://yilewang.github.io/llm-for-zotero/zh/)
+- [English](https://yilewang.github.io/llm-for-zotero/manual/)
+- [Chinese](https://yilewang.github.io/llm-for-zotero/manual/zh/)
 
 <p align="center">
   <img src="./assets/demo.png" alt="Screenshot of the llm-for-zotero sidebar inside the Zotero PDF reader" width="1024" />
 </p>
 
-<img width="1863" height="1332" alt="Screenshot 2026-10-26 at 17 39 20" src="https://github.com/user-attachments/assets/8886ba6c-37a4-4da7-be1e-571d3760cf11" />
-
 ## Demo Video
 
-How to do a library chat literature review with llm-for-zotero agent
-
 <div align="center">
-  <video
-    src="https://github.com/user-attachments/assets/c3c80e9c-a8cd-487f-9b1c-49ff717f514c"
-    width="1024"
+    <video
+    src="https://github.com/user-attachments/assets/bd7a0a48-c8ec-4ce1-a6fd-08feb2123b15"
     controls>
-  </video>
+    </video>
 </div>
 
 ## Table of Contents
@@ -60,6 +59,7 @@ How to do a library chat literature review with llm-for-zotero agent
 - [Roadmap](#roadmap)
 - [FAQ](#faq)
 - [Contributing](#contributing)
+- [Community Plugins](#community-plugins)
 
 ## At a Glance
 
@@ -567,7 +567,7 @@ the active context size.
 
 Existing users can keep the legacy direct backend configuration:
 
-- Open the **AI Providers** tab.
+- Open the **Models** tab.
 - Choose **Auth Mode** -> `Codex Auth (Legacy)`.
 - Keep API URL `https://chatgpt.com/backend-api/codex/responses`.
 - Keep your Codex model name, for example `gpt-5.5`.
@@ -576,7 +576,6 @@ Legacy notes:
 
 - Reads credentials from `~/.codex/auth.json` or `$CODEX_HOME/auth.json`.
 - Automatically attempts token refresh on 401 responses.
-- Embeddings are not supported in this legacy direct mode yet.
 - Local PDF/reference text grounding and screenshot/image inputs are supported.
 - The Responses `/files` upload plus `file_id` attachment flow is not supported
   yet.
@@ -829,7 +828,7 @@ restart the `mineru-api` process yourself.
 
 ### Managing MinerU caches
 
-The **MinerU** preferences tab includes a **Manage Files** panel for maintaining
+The **PDF Parsing** preferences tab includes a **Manage Files** panel for maintaining
 parsed PDF caches:
 
 - Browse cached and uncached PDFs by collection, tag, title, author, year, and
@@ -851,7 +850,7 @@ Advanced parsing filters can skip files before automatic or bulk parsing:
 If **Sync MinerU cache with Zotero file sync** is enabled, the plugin can create
 companion ZIP attachments containing `full.md`, `manifest.json`,
 `content_list.json`, and extracted assets. Existing local caches sync only when
-you request it from the MinerU tab, and synced packages can restore a missing
+you request it from the PDF Parsing tab, and synced packages can restore a missing
 local cache when needed.
 
 </details>
@@ -993,6 +992,19 @@ improvements, and pull requests are all useful. Please
 [open an issue](https://github.com/yilewang/llm-for-zotero/issues) or submit a
 PR.
 
+## Community Plugins
+
+- [Canvas Chat](https://github.com/ForsakenDelusion/zotero-canvas-chat) by [@ForsakenDelusion](https://github.com/ForsakenDelusion) adds a visual reading canvas where you can branch from paper chats or PDF excerpts and save selected paths as Zotero notes.
+  It reuses LLM-for-Zotero's chat controls and the current chat's model.
+  Updates to LLM-for-Zotero may affect compatibility.
+- [Paper Translate for Zotero](https://github.com/Woif-sha/paper-translate-for-zotero) by [@Woif-sha](https://github.com/Woif-sha) translates selected text into Chinese in the Zotero reader.
+  It reads the MinerU Markdown produced by LLM-for-Zotero for paper context and can translate selected or pasted text without a parsed paper.
+  It can use the same local Codex CLI login as LLM-for-Zotero or use an API key.
+
+These third-party plugins are maintained by their authors.
+
+If you've built a plugin that works with LLM-for-Zotero, [open an issue](https://github.com/yilewang/llm-for-zotero/issues) or submit a PR to have it listed here.
+
 ## Roadmap
 
 - [x] Agent mode (beta)
@@ -1006,4 +1018,5 @@ PR.
 - [x] Local MinerU support
 - [x] Customized skills
 - [x] Cross-device synchronization (MinerU cache)
-- [ ] Agent memory system
+- [x] Agent memory system
+- [ ] Multiple-device chat history sync

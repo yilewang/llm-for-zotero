@@ -20,3 +20,11 @@ export function getPanelRequestUI(body: Element): PanelRequestUI {
     tokenUsageEl: body.querySelector("#llm-token-usage") as HTMLElement | null,
   };
 }
+
+/**
+ * Sends the panel's message as its own Send button does: the composer draft
+ * plus the selected-text chips and their questions.
+ */
+export function sendPanelMessage(body: Element): void {
+  getPanelRequestUI(body).sendBtn?.click();
+}

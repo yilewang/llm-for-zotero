@@ -85,7 +85,7 @@ describe("workflow: library index settings", function () {
     }
   });
 
-  it("renders beside Semantic Search in the same typography, clears the files, and rebuilds", async function () {
+  it("renders as a Customization card with its switch in the head, clears the files, and rebuilds", async function () {
     Zotero.Prefs.set(
       `extensions.zotero.${REF}.libraryTextIndexEnabled`,
       true,
@@ -119,38 +119,39 @@ describe("workflow: library index settings", function () {
     }
     assert.isNull(
       doc.querySelector(`${PREFIX}-vectors`),
-      "embeddings are deferred: no control",
+      "the index has no embedding control",
     );
+    for (const removed of [
+      "enable-semantic-search",
+      "semantic-search-sub-settings",
+      "semantic-search-mount",
+    ]) {
+      assert.isNull(
+        doc.querySelector(`#${REF}-${removed}`),
+        `${removed} is gone with the embedding model`,
+      );
+    }
     const section = doc.querySelector(`${PREFIX}-section`) as HTMLElement;
-    const semanticSettings = doc.querySelector(
-      `#${REF}-semantic-search-sub-settings`,
-    ) as HTMLElement;
+    assert.isTrue(
+      section.classList.contains("llm-pref-row"),
+      "the index is a card on the Customization tab",
+    );
     assert.strictEqual(
-      semanticSettings.nextElementSibling,
-      section,
-      "the block follows the Semantic Search block",
+      section.getAttribute("data-open"),
+      "true",
+      "the Library index card starts open",
     );
 
-    // Same label and hint typography as Semantic Search.
-    const semanticToggle = doc.querySelector(
-      `#${REF}-enable-semantic-search`,
-    ) as HTMLElement;
+    // The switch sits in the card's head; the hint is the tab's 11px text.
     const indexToggle = doc.querySelector(`${PREFIX}-enabled`) as HTMLElement;
-    const semanticLabel = win.getComputedStyle(
-      semanticToggle.closest("label")!,
-    )!;
-    const indexLabel = win.getComputedStyle(indexToggle.closest("label")!)!;
-    assert.equal(indexLabel.fontSize, semanticLabel.fontSize);
-    assert.equal(indexLabel.fontWeight, semanticLabel.fontWeight);
-    assert.equal(indexLabel.color, semanticLabel.color);
-    const semanticHint = win.getComputedStyle(
-      semanticToggle.closest("label")!.nextElementSibling!,
-    )!;
+    assert.isOk(
+      indexToggle.closest(".llm-pref-row-head"),
+      "the index switch is in the card's head",
+    );
     const indexHint = win.getComputedStyle(
       doc.querySelector(`${PREFIX}-hint`)!,
     )!;
-    assert.equal(indexHint.fontSize, semanticHint.fontSize);
-    assert.equal(indexHint.color, semanticHint.color);
+    assert.equal(indexHint.fontSize, "11px");
     const label = doc.querySelector(`${PREFIX}-label`) as HTMLElement;
     assert.isAbove(
       label.getBoundingClientRect().width,

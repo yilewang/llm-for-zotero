@@ -5,13 +5,15 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Llm4ZoteroAgentBackendAdapter } from "../bridge/llm4zotero-agent-backend-adapter.js";
-import { StructuredCompletionError } from "../runtime.js";
+import { isRuntimeEffortLevel, StructuredCompletionError } from "../runtime.js";
 import type {
   Llm4ZoteroAgentEvent,
   Llm4ZoteroRunActionRequest,
   Llm4ZoteroRunTurnRequest,
   Llm4ZoteroRuntimeRetentionRequest,
   Llm4ZoteroSessionInvalidationRequest,
+  Llm4ZoteroSetPermissionModeRequest,
+  Llm4ZoteroSteerTurnRequest,
 } from "../bridge/llm4zotero-contract.js";
 
 export interface HttpBridgeServerOptions {
@@ -343,6 +345,38 @@ function toRetentionPayload(body: unknown): Llm4ZoteroRuntimeRetentionRequest {
   };
 }
 
+function toSteerTurnPayload(body: unknown): Llm4ZoteroSteerTurnRequest {
+  const invalidation = toSessionInvalidationPayload(body);
+  const text = (body as Record<string, unknown>).text;
+  if (typeof text !== "string" || !text.trim()) {
+    throw new Error("text must be a non-empty string");
+  }
+  return {
+    conversationKey: invalidation.conversationKey,
+    scopeType: invalidation.scopeType,
+    scopeId: invalidation.scopeId,
+    scopeLabel: invalidation.scopeLabel,
+    text,
+  };
+}
+
+function toSetPermissionModePayload(
+  body: unknown,
+): Llm4ZoteroSetPermissionModeRequest {
+  const invalidation = toSessionInvalidationPayload(body);
+  const permissionMode = (body as Record<string, unknown>).permissionMode;
+  if (typeof permissionMode !== "string" || !permissionMode.trim()) {
+    throw new Error("permissionMode must be a non-empty string");
+  }
+  return {
+    conversationKey: invalidation.conversationKey,
+    scopeType: invalidation.scopeType,
+    scopeId: invalidation.scopeId,
+    scopeLabel: invalidation.scopeLabel,
+    permissionMode,
+  };
+}
+
 function toSessionInvalidationPayload(
   body: unknown,
 ): Llm4ZoteroSessionInvalidationRequest {
@@ -437,10 +471,12 @@ export async function startHttpBridgeServer(
           !body ||
           typeof body.prompt !== "string" ||
           !body.prompt.trim() ||
-          (body.model !== undefined && typeof body.model !== "string")
+          (body.model !== undefined && typeof body.model !== "string") ||
+          (body.effort !== undefined && !isRuntimeEffortLevel(body.effort))
         ) {
           sendJson(res, 400, {
-            error: "A prompt and optional model are required",
+            error:
+              "A prompt, an optional model and an optional effort are required",
           });
           return;
         }
@@ -451,6 +487,9 @@ export async function startHttpBridgeServer(
           const result = await options.adapter.completeStructured({
             prompt: body.prompt,
             model: body.model as string | undefined,
+            ...(isRuntimeEffortLevel(body.effort)
+              ? { effort: body.effort }
+              : {}),
             timeoutMs: Math.min(
               300000,
               Math.max(1000, Number(body.timeoutMs) || 20000),
@@ -667,6 +706,36 @@ export async function startHttpBridgeServer(
         return;
       }
 
+      if (req.method === "POST" && req.url === "/steer-turn") {
+        let payload: Llm4ZoteroSteerTurnRequest;
+        try {
+          payload = toSteerTurnPayload(await readJson(req));
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          sendJson(res, 400, { error: message });
+          return;
+        }
+        const outcome = await options.adapter.steerTurn(payload);
+        sendJson(res, 200, outcome);
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/set-permission-mode") {
+        let payload: Llm4ZoteroSetPermissionModeRequest;
+        try {
+          payload = toSetPermissionModePayload(await readJson(req));
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          sendJson(res, 400, { error: message });
+          return;
+        }
+        const outcome = await options.adapter.setPermissionMode(payload);
+        sendJson(res, 200, outcome);
+        return;
+      }
+
       if (req.method === "POST" && req.url === "/invalidate-all-hot-runtimes") {
         const outcome = await options.adapter.invalidateAllHotRuntimes();
         sendJson(res, 200, outcome);
@@ -689,8 +758,15 @@ export async function startHttpBridgeServer(
         res.setHeader("Cache-Control", "no-cache, no-transform");
         res.setHeader("Connection", "keep-alive");
 
+        // Stop in Zotero drops this request: the provider turn ends with it
+        // instead of running on to its end unseen.
+        const clientGone = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) clientGone.abort();
+        });
         const outcome = await options.adapter.runTurn({
           request: payload,
+          signal: clientGone.signal,
           onStart: (runId) => {
             writeLine(res, { type: "start", runId });
           },

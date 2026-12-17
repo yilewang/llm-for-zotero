@@ -9,7 +9,8 @@
  *
  * `callScopedMcpToolForConversation`: one call through the plugin's own MCP
  * endpoint, under a scope for the panel's conversation, with the completed
- * activity a connected runtime's observer would receive.
+ * activity a connected runtime's observer would receive; `callScopedMcpTool`
+ * the same under any scope, with every activity of the call.
  */
 import { sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests, getConversationKey } from "./chat";
@@ -26,6 +27,7 @@ import {
   registerScopedZoteroMcpScope,
   ZOTERO_MCP_ENDPOINT_PATH,
   ZOTERO_MCP_SCOPE_HEADER,
+  type ZoteroMcpActiveScope,
 } from "../../agent/mcp/server";
 import type { ZoteroMcpToolActivityEvent } from "../../agent/mcp/activityTypes";
 import type { AgentEvent, AgentModelStep } from "../../agent/types";
@@ -140,17 +142,40 @@ export async function callScopedMcpToolForConversation(
   result: unknown;
   activity: ZoteroMcpToolActivityEvent | null;
 }> {
-  const conversationKey = getConversationKey(panel.item);
-  const scope = registerScopedZoteroMcpScope({
-    conversationKey,
-    libraryID: panel.item.libraryID,
-    kind: "paper",
-    runId: input.runId,
+  const { result, activities } = await callScopedMcpTool({
+    scope: {
+      conversationKey: getConversationKey(panel.item),
+      libraryID: panel.item.libraryID,
+      kind: "paper",
+      runId: input.runId,
+    },
+    name: input.name,
+    arguments: input.arguments,
   });
+  return {
+    result,
+    activity:
+      activities.find((activity) => activity.phase === "completed") || null,
+  };
+}
+
+/**
+ * One tools/call through the plugin's MCP endpoint under `scope` (its
+ * `runId` names the call's run), with every activity a connected runtime's
+ * observer receives for it, in order: started, any progress, completed.
+ */
+export async function callScopedMcpTool(input: {
+  scope: ZoteroMcpActiveScope & { runId: string };
+  name: string;
+  arguments: unknown;
+}): Promise<{
+  result: unknown;
+  activities: ZoteroMcpToolActivityEvent[];
+}> {
+  const scope = registerScopedZoteroMcpScope(input.scope);
   const activities: ZoteroMcpToolActivityEvent[] = [];
   const unregister = addZoteroMcpToolActivityObserver((event) => {
-    if (event.phase === "completed" && event.runId === input.runId)
-      activities.push(event);
+    if (event.runId === input.scope.runId) activities.push(event);
   });
   try {
     const Endpoint = (
@@ -170,7 +195,7 @@ export async function callScopedMcpToolForConversation(
       },
       data: {
         jsonrpc: "2.0",
-        id: `paper-decisions-${Date.now()}`,
+        id: `scoped-call-${Date.now()}`,
         method: "tools/call",
         params: { name: input.name, arguments: input.arguments },
       },
@@ -185,7 +210,7 @@ export async function callScopedMcpToolForConversation(
     const parsed = JSON.parse(text) as { result?: unknown } | null;
     return {
       result: parsed && "result" in parsed ? parsed.result : parsed,
-      activity: activities[0] || null,
+      activities,
     };
   } finally {
     unregister();

@@ -1,4 +1,12 @@
 import { appLogger } from "../../core/logging";
+import {
+  closeNoteInlineWritingPopup,
+  syncNoteInlineWritingPopup,
+} from "./noteEditing/noteInlineWriting";
+import {
+  syncNoteBesideChat,
+  syncOpenNoteContext,
+} from "./noteEditing/openNoteContext";
 import { getSidebarLayout } from "./sidebarLayout";
 /**
  * Context Panel Module
@@ -15,7 +23,7 @@ import { getSidebarLayout } from "./sidebarLayout";
  * - chat.ts        – conversation logic, send/refresh
  * - shortcuts.ts   – shortcut rendering and management
  * - screenshot.ts  – screenshot capture from PDF reader
- * - pdfContext.ts   – PDF text extraction, chunking, BM25, embeddings
+ * - pdfContext.ts   – PDF text extraction, chunking, BM25
  * - multiContextPlanner.ts – budget-first adaptive multi-context assembly
  * - notes.ts       – Zotero note creation from chat
  * - contextResolution.ts – tab/reader context resolution
@@ -26,25 +34,18 @@ import { getSidebarLayout } from "./sidebarLayout";
 
 import { getLocaleID } from "../../utils/locale";
 import { config, PANE_ID } from "./constants";
-import type { Message, PaperContextRef } from "./types";
-import type { ConversationSystem } from "../../shared/types";
+import type { PaperContextRef } from "./types";
+import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import {
   activeContextPanels,
   unregisterContextPanel,
   activeContextPanelRawItems,
   activeContextPanelStateSync,
-  chatHistory,
   loadedConversationKeys,
   readerContextPanelRegistered,
   setReaderContextPanelRegistered,
   recentReaderSelectionCache,
 } from "./state";
-import { clearConversation as clearStoredConversation } from "../../utils/chatStore";
-import {
-  ATTACHMENT_GC_MIN_AGE_MS,
-  clearOwnerAttachmentRefs,
-  collectAndDeleteUnreferencedBlobs,
-} from "../../utils/attachmentRefStore";
 import { normalizeSelectedText, setStatus } from "./textUtils";
 import { buildUI } from "./buildUI";
 import { setupHandlers } from "./setupHandlers";
@@ -70,21 +71,11 @@ import {
   getActiveContextAttachmentFromTabs,
   getItemSelectionCacheKeys,
   resolvePanelContextLifecycleState,
-  applySelectedTextPreview,
-  getSelectedTextContextEntries,
   getSelectedTextContextQueryForItem,
   updateSelectedTextContextQueryForItem,
   type SelectedTextPageLocation,
 } from "./contextResolution";
-import {
-  getActiveReaderForSelectedTab,
-  refreshLastKnownSelectedTabId,
-} from "../../services/pdf/zoteroReaderTabs";
-import {
-  clearNoteEditingSelectedText,
-  getNoteFocusConversationKey,
-  syncNoteEditingSelectedText,
-} from "./noteEditing/selectionController";
+import { refreshLastKnownSelectedTabId } from "../../services/pdf/zoteroReaderTabs";
 import {
   createNoteEditingSelectionTrackingLifecycle,
   type NoteEditingSelectionTrackingLifecycle,
@@ -106,6 +97,13 @@ import {
   type ReaderSelectionTrackingReader,
 } from "./readerSelectionTracking";
 import { resolveReaderPopupPaperContext } from "./readerPopup";
+import { captureScreenshotSelection, optimizeImageDataUrl } from "./screenshot";
+import {
+  locateReaderRegion,
+  outermostWindowOf,
+  rectFromWindowToDocument,
+} from "../../services/pdf/readerRegionLocator";
+import { getActiveReaderForSelectedTab } from "../../services/pdf/zoteroReaderTabs";
 import { resolveReaderPopupPanelTarget } from "./readerPopupPanelRouting";
 import {
   includeReaderSelectedText,
@@ -120,6 +118,8 @@ import {
   closeReaderOverlayForNewSelection,
   type ReaderOverlayAnchor,
 } from "./selectionPrompt/readerOverlayShared";
+import { selectionPromptAttachHint } from "./selectionPrompt/selectionPromptKeys";
+import { sendPanelMessage } from "./panelRequestUI";
 import { createInlineAskSparkIcon } from "./selectionPrompt/inlineAskOverlay";
 import { openInlineAskCardForReader } from "./selectionPrompt/inlineAskReader";
 import type { InlineAskPanelReach } from "./selectionPrompt/inlineAskContinue";
@@ -130,6 +130,7 @@ import {
   type InlineAskPopupSnapshot,
 } from "./selectionPrompt/inlineAskSnapshot";
 import { t } from "../../utils/i18n";
+import { shortcutText } from "../keyboardShortcuts";
 import {
   resolveInitialPanelItemState,
   resolveConversationSystemForItem,
@@ -138,7 +139,7 @@ import {
 } from "./portalScope";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
 import { getLockedGlobalConversationKey } from "./prefHelpers";
-import { getEditableSelectionFromDocument } from "./noteSelection";
+import { isShownOnScreen } from "./shownOnScreen";
 import {
   clearCompletedPanelLifecycleSignature,
   hasCompletedPanelLifecycleSignature,
@@ -563,12 +564,11 @@ export function registerReaderContextPanel() {
             ? Number(resolvedState.item.libraryID || 0)
             : 0) ||
           (item ? Number(item.libraryID || 0) : 0);
-        const lockedKey =
-          expectedSystem === "claude_code" || expectedSystem === "codex"
-            ? null
-            : libraryID > 0
-              ? getLockedGlobalConversationKey(libraryID)
-              : null;
+        const lockedKey = isRuntimeConversationSystem(expectedSystem)
+          ? null
+          : libraryID > 0
+            ? getLockedGlobalConversationKey(libraryID)
+            : null;
         const currentKind = panelRoot?.dataset?.conversationKind;
         const currentItemKey = panelRoot?.dataset?.itemId;
         const currentSystem = panelRoot?.dataset?.conversationSystem || "";
@@ -695,8 +695,10 @@ export function registerReaderContextPanel() {
         item || null,
         resolvedItem,
       );
+      const mountedRoot = body.querySelector<HTMLElement>("#llm-main");
+      const initialized = isPanelRootInitialized(mountedRoot);
       if (
-        isPanelBodyInitialized(body) &&
+        initialized &&
         hasCompletedPanelLifecycleSignature(body, lifecycleSignature, {
           conversationLoaded: isPanelConversationLoaded(resolvedItem),
         })
@@ -719,26 +721,33 @@ export function registerReaderContextPanel() {
 
       const hostLease = capturePanelOperationLease(body);
       if (!hostLease) {
-        if (isPanelBodyInitialized(body)) {
+        if (initialized) {
           renderPanelOwnershipBlocked(body, "onAsyncRender", "unresolved");
         }
         return;
       }
 
       const thisGeneration = ++renderGeneration;
-      // If onRender already did the synchronous buildUI + setupHandlers for
-      // this render cycle, skip the duplicate work.  We still run the
-      // async-only steps: ensureConversationLoaded (properly awaited),
-      // renderShortcuts, refreshChat (after data ready), and content caching.
-      const syncAlreadyRendered = renderClaim.outcome === "sync-rendered";
+      // The rail and tab selection can request the same pane while the first
+      // load is awaiting history. The first request took the one-shot claim.
+      // Keep its live composer only for the same item and conversation.
+      const syncAlreadyRendered =
+        renderClaim.outcome === "sync-rendered" ||
+        (renderClaim.outcome === "none" &&
+          initialized &&
+          !mountedRoot?.dataset.ownershipBlocked &&
+          activeContextPanels.has(body) &&
+          Boolean(resolvedItem) &&
+          mountedRoot?.dataset.rawContextItemId ===
+            getPanelItemIdKey(item || resolvedItem) &&
+          evaluatePanelOwnership(body, resolvedItem) === "match");
       // The cycle travels inside the claim, so it is exactly the cycle begun
       // by the onRender that left it; claiming is affine to this cycle so a
       // stale async render cannot steal a newer cycle's claim.
       const sharedChatRenderCycle =
         renderClaim.outcome === "sync-rendered" ? renderClaim.cycle : null;
       const contextRefreshOnly =
-        renderClaim.outcome === "context-refresh" &&
-        Boolean(body.querySelector("#llm-main"));
+        renderClaim.outcome === "context-refresh" && Boolean(mountedRoot);
       if (
         !canLifecycleCommitPanelConversation(
           body,
@@ -836,6 +845,12 @@ function warmPanelPaper(target: PaperWarmTarget): void {
 type ReaderTextSelectionPopupHandler =
   _ZoteroTypes.Reader.EventHandler<"renderTextSelectionPopup">;
 
+/** What the reader helpers below read from a reader event: its reader and document. */
+type ReaderEventContext = Pick<
+  Parameters<ReaderTextSelectionPopupHandler>[0],
+  "reader" | "doc"
+>;
+
 /** Add Text outcome plus the panel body it targeted, for the follow-up prompt. */
 type ReaderPopupAddTextActionResult = {
   result: IncludeReaderSelectedTextResult | null;
@@ -932,7 +947,7 @@ function attachReaderSelectionQuestion(input: {
  * the standalone window is open. Null when the tab has no mounted panel.
  */
 function resolveReaderPopupPanel(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
+  event: ReaderEventContext,
 ): ReturnType<typeof resolveReaderPopupPanelTarget> {
   return resolveReaderPopupPanelTarget({
     preferredDocument: event.doc.defaultView?.top?.document || null,
@@ -942,9 +957,7 @@ function resolveReaderPopupPanel(
 }
 
 /** The popup's documents and every main window's: where reader panes live. */
-function collectReaderPopupDocuments(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
-): Set<Document> {
+function collectReaderPopupDocuments(event: ReaderEventContext): Set<Document> {
   const docs = new Set<Document>();
   const pushDoc = (doc?: Document | null) => {
     if (doc) docs.add(doc);
@@ -967,9 +980,7 @@ function collectReaderPopupDocuments(
   return docs;
 }
 
-function readReaderTabID(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
-): string | number | null {
+function readReaderTabID(event: ReaderEventContext): string | number | null {
   const readerWithTab = event.reader as unknown as {
     tabID?: string | number | null;
     _tabID?: string | number | null;
@@ -986,7 +997,7 @@ const READER_PANEL_REACH_TIMEOUT_MS = 4000;
  * and runs the request there. Null when no panel answered in time.
  */
 function createReaderPanelReach(
-  event: Parameters<ReaderTextSelectionPopupHandler>[0],
+  event: ReaderEventContext,
 ): InlineAskPanelReach {
   return async (input) => {
     // A collapsed pane still lays the panel out a few pixels wide, so only
@@ -1004,7 +1015,7 @@ function createReaderPanelReach(
     for (;;) {
       const current = resolveReaderPopupPanel(event);
       const handle = current ? getPanelHandle(current.body) : undefined;
-      if (handle) return handle.startPaperConversationWithTurns(input);
+      if (handle) return handle.startConversationWithTurns(input);
       if (Date.now() >= deadline) {
         appLogger.warn(
           "LLM: Continue in sidebar found no reader panel to take the chat",
@@ -1025,7 +1036,8 @@ function readPanelConversationKey(
 }
 
 /**
- * The reader popup's Inline Ask button. Like Add Text, it acts on the first
+ * The reader popup's Ask pill: Ask on the left, the screenshot button on
+ * the right (approved design B). Ask, like Add Text, acts on the first
  * pointerdown (Zotero may remove the popup before "click") and measures its
  * anchor then. It opens the Inline Ask card with the snapshot taken when the
  * popup appeared.
@@ -1046,7 +1058,7 @@ function createInlineAskPopupButton(input: {
   resolveConversationKey: () => number | null;
   /** Runs Continue in sidebar in the reader tab's panel. */
   reachPanel: InlineAskPanelReach;
-}): HTMLButtonElement {
+}): HTMLElement {
   const { event } = input;
   const button = event.doc.createElementNS(
     "http://www.w3.org/1999/xhtml",
@@ -1055,6 +1067,7 @@ function createInlineAskPopupButton(input: {
   button.type = "button";
   button.setAttribute("data-llm-inline-ask-button", "true");
   button.title = t("Ask about the selected text here");
+  // The left half of the Ask pill; the pill draws the outline.
   button.style.cssText = [
     "display:inline-flex",
     "align-items:center",
@@ -1065,9 +1078,9 @@ function createInlineAskPopupButton(input: {
     "margin:0",
     "padding:6px 8px",
     "box-sizing:border-box",
-    "border:1px solid rgba(130,130,130,0.38)",
-    "border-radius:6px",
-    "background:rgba(255,255,255,0.04)",
+    "border:none",
+    "border-radius:0",
+    "background:transparent",
     "color:inherit",
     "font-size:12px",
     "line-height:1.25",
@@ -1078,7 +1091,7 @@ function createInlineAskPopupButton(input: {
     "http://www.w3.org/1999/xhtml",
     "span",
   ) as HTMLSpanElement;
-  label.textContent = t("Inline Ask");
+  label.textContent = t("Ask");
   button.append(createInlineAskSparkIcon(event.doc), label);
   let handled = false;
   const open = (e: Event) => {
@@ -1148,7 +1161,183 @@ function createInlineAskPopupButton(input: {
   });
   button.addEventListener("click", open);
   button.addEventListener("command", open);
+  const pill = event.doc.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "span",
+  ) as HTMLSpanElement;
+  pill.setAttribute("data-llm-inline-ask-pill", "true");
+  pill.style.cssText = [
+    "display:inline-flex",
+    "align-items:stretch",
+    "flex:1 1 0",
+    "min-width:0",
+    "box-sizing:border-box",
+    "border:1px solid rgba(130,130,130,0.38)",
+    "border-radius:6px",
+    "background:rgba(255,255,255,0.04)",
+    "overflow:hidden",
+  ].join(";");
+  pill.append(button, createScreenshotAskPopupButton(event));
+  return pill;
+}
+
+/** "Ask about a screenshot (⇧⌘X)", or without keys when the shortcut is off. */
+function screenshotAskTitle(): string {
+  const keys = shortcutText("screenshotAsk");
+  const label = t("Ask about a screenshot");
+  return keys ? `${label} (${keys})` : label;
+}
+
+/** A capture frame with a plus: corner brackets around a small cross. */
+function createScreenshotAskIcon(doc: Document): Element {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of [
+    "M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7",
+    "M13 3h2.5A1.5 1.5 0 0 1 17 4.5V7",
+    "M17 13v2.5a1.5 1.5 0 0 1-1.5 1.5H13",
+    "M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13",
+    "M7.5 10h5M10 7.5v5",
+  ]) {
+    const path = doc.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/**
+ * The Ask pill's right half: closes the popup, then starts a screenshot
+ * question on this reader (the capture screen, then the card with the
+ * picture). The selected text only opened the popup; it is not sent.
+ */
+function createScreenshotAskPopupButton(
+  event: Parameters<ReaderTextSelectionPopupHandler>[0],
+): HTMLButtonElement {
+  const button = event.doc.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "button",
+  ) as HTMLButtonElement;
+  button.type = "button";
+  button.setAttribute("data-llm-screenshot-ask-button", "true");
+  button.title = screenshotAskTitle();
+  button.setAttribute("aria-label", t("Ask about a screenshot"));
+  button.style.cssText = [
+    "display:inline-flex",
+    "align-items:center",
+    "justify-content:center",
+    "flex:0 0 auto",
+    "margin:0",
+    "padding:0 7px",
+    "box-sizing:border-box",
+    "border:none",
+    "border-left:1px solid rgba(130,130,130,0.38)",
+    "border-radius:0",
+    "background:transparent",
+    "color:inherit",
+    "cursor:pointer",
+  ].join(";");
+  button.append(createScreenshotAskIcon(event.doc));
+  let handled = false;
+  const start = (e: Event) => {
+    if (handled) return;
+    const maybeMouse = e as MouseEvent;
+    if (typeof maybeMouse.button === "number" && maybeMouse.button !== 0) {
+      return;
+    }
+    handled = true;
+    e.preventDefault();
+    e.stopPropagation();
+    const nativePopup = button.closest(".selection-popup");
+    if (nativePopup) closeReaderSelectionPopup(event.reader, nativePopup);
+    void runReaderScreenshotAsk(event.reader);
+  };
+  button.addEventListener("pointerdown", start);
+  button.addEventListener("mousedown", start);
+  button.addEventListener("click", start);
+  button.addEventListener("command", start);
   return button;
+}
+
+/**
+ * Asks about a screenshot of a PDF reader: the capture screen the sidebar's
+ * camera uses, then an Inline Ask card with the picture, just below (or
+ * above) the box drawn. The card files Save and Continue in sidebar under
+ * the reader's panel, as the selection card does. Nothing happens when the
+ * reader is not a PDF or a capture screen is already up.
+ */
+async function runReaderScreenshotAsk(reader: unknown): Promise<void> {
+  const pdfReader = reader as {
+    type?: string;
+    itemID?: number;
+    _item?: { id?: number };
+    _iframeWindow?: Window;
+  } | null;
+  const doc = pdfReader?._iframeWindow?.document;
+  // The capture screen goes on the Zotero window that holds the reader, as
+  // the sidebar camera's does. The reader's own top (reader.html) is not it:
+  // there the reader's mouse handling takes the drag.
+  const topWin = doc ? outermostWindowOf(doc) : null;
+  if (!doc || !topWin || pdfReader?.type !== "pdf") return;
+  if (topWin.document.getElementById("llm-screenshot-overlay")) return;
+  const itemId = pdfReader._item?.id || pdfReader.itemID;
+  if (typeof itemId !== "number") return;
+  const capture = await captureScreenshotSelection(topWin);
+  if (!capture) return;
+  const dataUrl = await optimizeImageDataUrl(topWin, capture.dataUrl);
+  const region = await locateReaderRegion(reader, capture.rect, topWin);
+  const box =
+    rectFromWindowToDocument(capture.rect, topWin, doc) || capture.rect;
+  const item = Zotero.Items.get(itemId) || null;
+  const context: ReaderEventContext = {
+    reader: reader as ReaderEventContext["reader"],
+    doc,
+  };
+  try {
+    openInlineAskCardForReader({
+      doc,
+      anchor: {
+        left: box.left,
+        top: box.top,
+        right: box.left + box.width,
+        bottom: box.top + box.height,
+      },
+      snapshot: {
+        annotation: null,
+        readerItemId: itemId,
+        paperContext: resolveReaderPopupPaperContext(
+          item,
+          getActiveContextAttachmentFromTabs(),
+        ),
+        selectedText: "",
+        pageIndex: region?.pageIndex ?? null,
+        pageLabel: region?.pageLabel,
+      },
+      screenshot: { dataUrl, region },
+      reasoningItemId:
+        Number((item as { parentItemID?: unknown } | null)?.parentItemID) ||
+        itemId,
+      resolveConversationKey: () =>
+        readPanelConversationKey(resolveReaderPopupPanel(context)) ??
+        (item ? getConversationKey(item) : null),
+      reachPanel: createReaderPanelReach(context),
+    });
+  } catch (err) {
+    appLogger.warn("LLM: screenshot Inline Ask card failed", err);
+  }
+}
+
+/** The screenshot shortcut: acts on the PDF in the window's selected tab. */
+export async function startReaderScreenshotAsk(_win: Window): Promise<void> {
+  await runReaderScreenshotAsk(getActiveReaderForSelectedTab());
 }
 
 let readerSelectionTrackingHandler: ReaderTextSelectionPopupHandler | null =
@@ -1333,7 +1522,7 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
         if (isSeparator(prev)) prev.style.display = "none";
         if (isSeparator(next)) next.style.display = "none";
       };
-      const popupButtons: HTMLButtonElement[] = [];
+      const popupButtons: HTMLElement[] = [];
       let popupRow: HTMLDivElement | null = null;
       if (showAddTextInPopup) {
         try {
@@ -1346,11 +1535,13 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
           addTextBtn.title = "Add selected text to LLM panel";
           addTextBtn.style.cssText = [
             "display:block",
-            // Shares the popup row with Inline Ask.
+            // Shares the popup row with the Ask pill. No side padding, as
+            // the pill has none: flex counts padding before it splits the
+            // row, so equal padding keeps the two halves equal.
             "flex:1 1 0",
             "min-width:0",
             "margin:0",
-            "padding:6px 8px",
+            "padding:6px 0",
             "box-sizing:border-box",
             "border:1px solid rgba(130,130,130,0.38)",
             "border-radius:6px",
@@ -1427,13 +1618,7 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
                     ),
                     labels: {
                       placeholder: t("Ask about this selection…"),
-                      hint: (Zotero as { isMac?: boolean }).isMac
-                        ? t(
-                            "Enter to add · ⌘Enter to send · Shift+Enter for a new line · Esc to close",
-                          )
-                        : t(
-                            "Enter to add · Ctrl+Enter to send · Shift+Enter for a new line · Esc to close",
-                          ),
+                      hint: selectionPromptAttachHint(),
                       submit: t("Add"),
                       selectedTextLabel: t("Selected text"),
                       chipGone: t("Selected text is no longer in the context"),
@@ -1450,13 +1635,7 @@ function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
                       }),
                     // As the panel's own Send button: the chip's question is
                     // the prompt, plus any draft already in the composer.
-                    send: () => {
-                      (
-                        targetBody.querySelector(
-                          "#llm-send",
-                        ) as HTMLButtonElement | null
-                      )?.click();
-                    },
+                    send: () => sendPanelMessage(targetBody),
                   });
                   // The box now sits where the popup is; close the popup
                   // (the text selection stays). Without a box, or if the
@@ -1661,18 +1840,18 @@ export function unregisterReaderSelectionTracking() {
 type MainWindowWithNoteEditingTracker = _ZoteroTypes.MainWindow & {
   __llmNoteEditingSelectionTracking?: NoteEditingSelectionTrackingLifecycle & {
     lastNoteId: number;
-    conversationKeys: Set<number>;
   };
 };
 
 const noteEditingSelectionTrackingWindows =
   new Set<MainWindowWithNoteEditingTracker>();
 
+/** The note's editors on screen: one in a tab that is not selected is left out. */
 function getNoteEditorDocuments(rootDoc: Document, noteId: number): Document[] {
   const result: Document[] = [];
   for (const editor of Array.from(rootDoc.querySelectorAll("note-editor"))) {
     const noteEditor = editor as Element & { item?: Zotero.Item };
-    if (noteEditor.item?.id !== noteId || !noteEditor.getClientRects().length)
+    if (noteEditor.item?.id !== noteId || !isShownOnScreen(noteEditor))
       continue;
     const doc = (noteEditor.querySelector("iframe") as HTMLIFrameElement | null)
       ?.contentDocument;
@@ -1754,36 +1933,6 @@ function refreshPanelsForConversationKey(conversationKey: number): void {
   }
 }
 
-export function refreshNoteEditingPanelsForNote(noteId: number): number {
-  const normalizedNoteId = Math.floor(Number(noteId || 0));
-  if (!Number.isFinite(normalizedNoteId) || normalizedNoteId <= 0) return 0;
-  let refreshedPanels = 0;
-  for (const [activeBody, syncPanelState] of activeContextPanelStateSync) {
-    if (!(activeBody as Element).isConnected) {
-      unregisterContextPanel(activeBody);
-      continue;
-    }
-    const activeRoot = activeBody.querySelector(
-      "#llm-main",
-    ) as HTMLDivElement | null;
-    const panelNoteId = Number(activeRoot?.dataset.noteId || 0);
-    if (
-      !Number.isFinite(panelNoteId) ||
-      Math.floor(panelNoteId) !== normalizedNoteId
-    ) {
-      continue;
-    }
-    const activeConversationKey = Number(activeRoot?.dataset.itemId || 0);
-    if (Number.isFinite(activeConversationKey) && activeConversationKey > 0) {
-      applySelectedTextPreview(activeBody, Math.floor(activeConversationKey));
-    } else {
-      syncPanelState();
-    }
-    refreshedPanels += 1;
-  }
-  return refreshedPanels;
-}
-
 function refreshTrackedNoteEditingSelection(
   win: MainWindowWithNoteEditingTracker,
 ): void {
@@ -1795,34 +1944,33 @@ function refreshTrackedNoteEditingSelection(
   // A temporarily unmounted editor has no new selection state to publish.
   if (noteId && noteId === tracker.lastNoteId && !docs.length) return;
   for (const doc of docs) tracker.trackSelectionDocument(doc);
-  const text = docs.map(getEditableSelectionFromDocument).find(Boolean) || "";
-  const keys = new Set<number>();
+  syncNoteInlineWritingPopup({ win, noteItem, docs });
+  const mountedChats: Array<{ conversationKey: number; root: HTMLElement }> =
+    [];
   for (const [body] of activeContextPanelStateSync) {
-    if (!body.isConnected) continue;
+    if (
+      !body.isConnected ||
+      (body.ownerDocument?.defaultView as unknown) !== win
+    )
+      continue;
     const root = body.querySelector("#llm-main") as HTMLElement | null;
-    if (Number(root?.dataset.noteId) !== noteId) continue;
-    const key = Number(root?.dataset.itemId);
-    if (key > 0) keys.add(key);
+    const conversationKey = Number(root?.dataset.itemId || 0);
+    if (root && conversationKey > 0)
+      mountedChats.push({ conversationKey, root });
   }
-  if (noteItem && !keys.size) {
-    const key = getNoteFocusConversationKey(noteItem);
-    if (key) keys.add(key);
-  }
-  for (const key of tracker.conversationKeys) {
-    if (keys.has(key) && tracker.lastNoteId === noteId) continue;
-    if (clearNoteEditingSelectedText(key)?.changed)
-      refreshPanelsForConversationKey(key);
-  }
-  for (const key of keys) {
-    const synced = syncNoteEditingSelectedText({
-      noteItem,
-      text,
-      conversationKey: key,
-    });
-    if (synced?.changed) refreshPanelsForConversationKey(key);
+  // A selection in the note reaches a chat only when the user hands it over
+  // (the inline popup's Ask in sidebar), as a PDF selection does.
+  for (const key of syncOpenNoteContext({ noteItem, panels: mountedChats }))
+    refreshPanelsForConversationKey(key);
+  // A chat window opened from a note carries that note (openNoteContext.ts).
+  for (const [body] of activeContextPanelStateSync) {
+    if (
+      body.isConnected &&
+      (body.ownerDocument?.defaultView as unknown) !== win
+    )
+      syncNoteBesideChat(body);
   }
   tracker.lastNoteId = noteId;
-  tracker.conversationKeys = keys;
 }
 
 export function registerNoteEditingSelectionTracking(
@@ -1853,7 +2001,6 @@ export function registerNoteEditingSelectionTracking(
   trackedWindow.__llmNoteEditingSelectionTracking = {
     ...lifecycle,
     lastNoteId: 0,
-    conversationKeys: new Set(),
   };
   noteEditingSelectionTrackingWindows.add(trackedWindow);
   lifecycle.trackSelectionDocument(win.document);
@@ -1862,6 +2009,7 @@ export function registerNoteEditingSelectionTracking(
 }
 
 export function unregisterNoteEditingSelectionTracking(win: Window): void {
+  closeNoteInlineWritingPopup(win);
   const trackedWindow = win as MainWindowWithNoteEditingTracker;
   trackedWindow.__llmNoteEditingSelectionTracking?.dispose();
 }
@@ -1870,30 +2018,4 @@ export function unregisterAllNoteEditingSelectionTracking(): void {
   for (const win of [...noteEditingSelectionTrackingWindows]) {
     unregisterNoteEditingSelectionTracking(win);
   }
-}
-
-export function clearConversation(itemId: number) {
-  chatHistory.set(itemId, []);
-  loadedConversationKeys.add(itemId);
-  void clearStoredConversation(itemId).catch((err) => {
-    appLogger.warn("LLM: Failed to clear persisted chat history", err);
-  });
-  void clearOwnerAttachmentRefs("conversation", itemId).catch((err) => {
-    appLogger.warn(
-      "LLM: Failed to clear persisted conversation attachment refs",
-      err,
-    );
-  });
-  void collectAndDeleteUnreferencedBlobs(ATTACHMENT_GC_MIN_AGE_MS).catch(
-    (err) => {
-      appLogger.warn(
-        "LLM: Failed to collect unreferenced attachment blobs",
-        err,
-      );
-    },
-  );
-}
-
-export function getConversationHistory(itemId: number): Message[] {
-  return chatHistory.get(itemId) || [];
 }
