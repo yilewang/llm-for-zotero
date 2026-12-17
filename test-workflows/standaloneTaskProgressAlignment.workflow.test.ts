@@ -313,7 +313,7 @@ describe("workflow: standalone Task progress alignment", function () {
             doc.querySelector(
               ".llm-standalone-content-wrapper > .llm-standalone-content-title",
             )!,
-          ).marginBottom,
+          )!.marginBottom,
         ) +
         5;
       assert.closeTo(
