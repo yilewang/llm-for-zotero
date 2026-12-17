@@ -2947,7 +2947,7 @@ function createWindowsStoreCodexStalePathError(
   return new Error(
     `The configured Codex CLI path no longer exists: ${path}. ` +
       `It points inside a Microsoft Store app package folder (${packageName}), whose folder name changes with every Codex update, and no updated ${packageName} package was found. ` +
-      "Clear the Codex CLI path in Zotero settings (LLM for Zotero > Codex > Advanced) so the plugin finds the installed Codex app automatically, or set it to the current codex.exe path.",
+      "Clear the Codex CLI path in Settings > Agent > Codex > Advanced so the plugin finds the installed Codex app automatically, or set it to the current codex.exe path.",
   );
 }
 
@@ -2982,7 +2982,7 @@ async function resolveWindowsCodexPath(
     );
   }
   throw new Error(
-    `The configured Codex CLI path does not exist: ${resolved}. Set the Codex CLI path in Zotero settings (LLM for Zotero > Codex > Advanced) to the absolute path of the codex executable, or clear it to auto-detect Codex.`,
+    `The configured Codex CLI path does not exist: ${resolved}. Set the Codex CLI path in Settings > Agent > Codex > Advanced to the absolute path of the codex executable, or clear it to auto-detect Codex.`,
   );
 }
 
