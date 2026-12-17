@@ -25,7 +25,18 @@ import {
   buildLoopbackNoProxyEnvironment,
   readRuntimeEnvValue,
 } from "./childProcessEnvironment";
-import { loadGeckoSubprocess } from "./geckoSubprocess";
+import {
+  loadGeckoSubprocess,
+  runGeckoSubprocessForOutput,
+} from "./geckoSubprocess";
+import {
+  buildWindowsStoreCodexLookupScript,
+  joinWindowsStoreCodexExecutable,
+  parseWindowsStoreCodexInstallLocations,
+  parseWindowsStoreCodexPath,
+  WINDOWS_STORE_CODEX_PACKAGE_NAME,
+  WINDOWS_STORE_CODEX_RELATIVE_PATH,
+} from "./codexWindowsStore";
 import {
   StdioJsonRpcConnection,
   type StdioJsonRpcChild,
@@ -46,6 +57,9 @@ export const CODEX_APP_SERVER_CHILD_TURN_GRACE_MS = 15_000;
 // Threads whose turn started before a spawn named them as this turn's child.
 const CODEX_APP_SERVER_UNTRACKED_STARTED_THREADS_MAX = 32;
 const DEFAULT_CODEX_APP_SERVER_REQUEST_TIMEOUT_MS = 60_000;
+// `Get-AppxPackage` usually answers in well under a second; a stuck
+// PowerShell must not hold up resolving a stale Store path forever.
+const WINDOWS_STORE_CODEX_LOOKUP_TIMEOUT_MS = 10_000;
 const CODEX_ENV_KEYS = [
   "CODEX_PATH",
   "HOME",
@@ -308,7 +322,6 @@ export class CodexAppServerProcess {
     const Subprocess = await CodexAppServerProcess.loadSubprocessModule();
     const info = getRuntimePlatformInfo();
     const binary = await resolveCodexBinary(options.codexPath);
-
     const invocation = await buildCodexLaunchInvocation(binary, info);
     const { command, args } = invocation;
     // Read before the launch, so an upgrade that lands during startup still
@@ -328,7 +341,7 @@ export class CodexAppServerProcess {
       });
     } catch (err) {
       throw new Error(
-        `Failed to spawn codex app-server (command: ${command} ${args.join(" ")}): ${err instanceof Error ? err.message : JSON.stringify(err)}`,
+        `Failed to spawn codex app-server (command: ${command} ${args.join(" ")}): ${formatCodexSpawnError(err)}`,
       );
     }
 
@@ -2815,6 +2828,164 @@ function isWindowsPathLike(path: string): boolean {
   );
 }
 
+/**
+ * Gecko's Subprocess rejects with plain objects (e.g. `{ errorCode }`) for
+ * some Windows launch failures, not `Error`s, so `error.message` alone loses
+ * the reason. Render those fields instead of a bare JSON blob.
+ */
+export function formatCodexSpawnError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const record = error as {
+      errorCode?: unknown;
+      message?: unknown;
+      errorMessage?: unknown;
+    };
+    const parts: string[] = [];
+    const message =
+      typeof record.message === "string" && record.message.trim()
+        ? record.message.trim()
+        : typeof record.errorMessage === "string" && record.errorMessage.trim()
+          ? record.errorMessage.trim()
+          : "";
+    if (message) parts.push(message);
+    if (
+      typeof record.errorCode === "number" &&
+      Number.isFinite(record.errorCode)
+    ) {
+      const hex = (record.errorCode >>> 0)
+        .toString(16)
+        .toUpperCase()
+        .padStart(8, "0");
+      parts.push(`errorCode ${record.errorCode} (0x${hex})`);
+    } else if (
+      record.errorCode !== undefined &&
+      record.errorCode !== null &&
+      String(record.errorCode).trim()
+    ) {
+      parts.push(`errorCode ${String(record.errorCode)}`);
+    }
+    if (parts.length) return parts.join(": ");
+  }
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/** `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, from the shell path. */
+function getWindowsPowerShellPath(
+  info: ReturnType<typeof getRuntimePlatformInfo>,
+): string {
+  const systemRoot = getWindowsDirectory(getWindowsDirectory(info.shellPath));
+  if (!systemRoot) return "powershell.exe";
+  return joinRuntimePath(
+    "\\",
+    systemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+}
+
+async function queryWindowsStoreCodexInstallLocations(params: {
+  packageName: string;
+  info: ReturnType<typeof getRuntimePlatformInfo>;
+  Subprocess: any;
+}): Promise<string[]> {
+  if (!params.Subprocess?.call) return [];
+  let script = "";
+  try {
+    script = buildWindowsStoreCodexLookupScript(params.packageName);
+  } catch {
+    return [];
+  }
+  const output = await runGeckoSubprocessForOutput(
+    params.Subprocess,
+    {
+      command: getWindowsPowerShellPath(params.info),
+      arguments: ["-NoProfile", "-NonInteractive", "-Command", script],
+    },
+    WINDOWS_STORE_CODEX_LOOKUP_TIMEOUT_MS,
+  );
+  return output ? parseWindowsStoreCodexInstallLocations(output) : [];
+}
+
+/**
+ * The codex.exe inside the Codex package installed now (newest version
+ * first). Undefined when no such package is installed or the lookup fails.
+ */
+async function resolveInstalledWindowsStoreCodexBinary(params: {
+  packageName?: string;
+  relativePath?: string;
+  info: ReturnType<typeof getRuntimePlatformInfo>;
+  Subprocess: any;
+}): Promise<string | undefined> {
+  const locations = await queryWindowsStoreCodexInstallLocations({
+    packageName: params.packageName || WINDOWS_STORE_CODEX_PACKAGE_NAME,
+    info: params.info,
+    Subprocess: params.Subprocess,
+  });
+  const relativePath = params.relativePath || WINDOWS_STORE_CODEX_RELATIVE_PATH;
+  for (const installLocation of locations) {
+    const candidate = joinWindowsStoreCodexExecutable(
+      installLocation,
+      relativePath,
+    );
+    if (await pathExists(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function createWindowsStoreCodexStalePathError(
+  path: string,
+  packageName: string,
+): Error {
+  return new Error(
+    `The configured Codex CLI path no longer exists: ${path}. ` +
+      `It points inside a Microsoft Store app package folder (${packageName}), whose folder name changes with every Codex update, and no updated ${packageName} package was found. ` +
+      "Clear the Codex CLI path in Zotero settings (LLM for Zotero > Codex > Advanced) so the plugin finds the installed Codex app automatically, or set it to the current codex.exe path.",
+  );
+}
+
+/**
+ * A Windows path the user configured (or CODEX_PATH names). An existing path
+ * is returned as is. When it is gone, a path inside a Microsoft Store
+ * package follows the installed package to its current version folder (the
+ * only case that runs `Get-AppxPackage`); any other missing path is reported
+ * by name here instead of as a spawn failure.
+ */
+async function resolveWindowsCodexPath(
+  path: string,
+  info: ReturnType<typeof getRuntimePlatformInfo>,
+  Subprocess: any,
+): Promise<string> {
+  const resolved = await resolveWindowsCodexShimPath(path);
+  if (!isWindowsPathLike(resolved) || (await pathExists(resolved))) {
+    return resolved;
+  }
+  const storeReference = parseWindowsStoreCodexPath(resolved);
+  if (storeReference) {
+    const installed = await resolveInstalledWindowsStoreCodexBinary({
+      packageName: storeReference.packageName,
+      relativePath: storeReference.relativePath,
+      info,
+      Subprocess,
+    });
+    if (installed) return installed;
+    throw createWindowsStoreCodexStalePathError(
+      resolved,
+      storeReference.packageName,
+    );
+  }
+  throw new Error(
+    `The configured Codex CLI path does not exist: ${resolved}. Set the Codex CLI path in Zotero settings (LLM for Zotero > Codex > Advanced) to the absolute path of the codex executable, or clear it to auto-detect Codex.`,
+  );
+}
+
 async function resolveWindowsCodexShimPath(path: string): Promise<string> {
   if (!isWindowsPathLike(path)) return path;
 
@@ -2863,7 +3034,24 @@ async function resolveWindowsNativeCodexBinary(params: {
     params.Subprocess,
   );
   if (lookupResult) {
-    return await resolveWindowsCodexShimPath(lookupResult);
+    const resolvedLookup = await resolveWindowsCodexShimPath(lookupResult);
+    if (
+      !isWindowsPathLike(resolvedLookup) ||
+      (await pathExists(resolvedLookup))
+    ) {
+      return resolvedLookup;
+    }
+    const storeReference = parseWindowsStoreCodexPath(resolvedLookup);
+    if (storeReference) {
+      const installed = await resolveInstalledWindowsStoreCodexBinary({
+        packageName: storeReference.packageName,
+        relativePath: storeReference.relativePath,
+        info,
+        Subprocess: params.Subprocess,
+      });
+      if (installed) return installed;
+    }
+    // A stale `where codex` hit falls through to the candidates below.
   }
 
   const prefixCandidates = uniquePaths(
@@ -2888,7 +3076,12 @@ async function resolveWindowsNativeCodexBinary(params: {
     if (await pathExists(candidate)) return candidate;
   }
 
-  return undefined;
+  // Codex installed from the Microsoft Store desktop app: its package folder
+  // carries the version, so the Appx repository is the only way to its path.
+  return await resolveInstalledWindowsStoreCodexBinary({
+    info,
+    Subprocess: params.Subprocess,
+  });
 }
 
 export async function resolveCodexBinary(
@@ -2910,7 +3103,11 @@ export async function resolveCodexBinary(
       if (isUnsupportedWindowsWslCodexReference(normalizedExplicitPath)) {
         throw createWindowsWslCodexUnsupportedError();
       }
-      return await resolveWindowsCodexShimPath(normalizedExplicitPath);
+      return await resolveWindowsCodexPath(
+        normalizedExplicitPath,
+        info,
+        Subprocess,
+      );
     }
     return normalizedExplicitPath;
   }
@@ -2922,7 +3119,7 @@ export async function resolveCodexBinary(
       if (isUnsupportedWindowsWslCodexReference(codexPath)) {
         throw createWindowsWslCodexUnsupportedError();
       }
-      return await resolveWindowsCodexShimPath(codexPath);
+      return await resolveWindowsCodexPath(codexPath, info, Subprocess);
     }
     return codexPath;
   }
