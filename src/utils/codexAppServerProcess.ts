@@ -14,7 +14,7 @@ import { getRuntimeCpuArch, getRuntimePlatformInfo } from "./runtimePlatform";
 import { getReasoningDefaultLevelForModel } from "./reasoningProfiles";
 import { extractContextCacheUsage } from "../contextCache/manager";
 import { appLogger } from "../core/logging";
-import { trimmedString } from "../core/values";
+import { positiveIntOrZero, trimmedString } from "../core/values";
 import { KeyedProcessPool } from "./keyedProcessPool";
 import {
   hasLaunchFingerprintChanged,
@@ -1232,6 +1232,89 @@ export function parseCodexToolRouterError(line: string): string {
   return match ? match[1].trim() : "";
 }
 
+type CodexTokenUsageBreakdown = {
+  totalTokens?: unknown;
+  inputTokens?: unknown;
+  outputTokens?: unknown;
+  cachedInputTokens?: unknown;
+  cacheWriteInputTokens?: unknown;
+  cachedTokens?: unknown;
+  cacheReadTokens?: unknown;
+  cacheMissTokens?: unknown;
+};
+
+function parseCodexTokenUsage(usage: CodexTokenUsageBreakdown): UsageStats {
+  const promptTokens = positiveIntOrZero(usage.inputTokens);
+  const cached = usage.cachedInputTokens ?? usage.cachedTokens;
+  const cacheWrite = positiveIntOrZero(usage.cacheWriteInputTokens);
+  return {
+    promptTokens,
+    completionTokens: positiveIntOrZero(usage.outputTokens),
+    totalTokens: positiveIntOrZero(usage.totalTokens),
+    ...extractContextCacheUsage({
+      inputTokens: promptTokens,
+      prompt_tokens_details:
+        typeof cached === "number" ? { cached_tokens: cached } : undefined,
+      cacheReadTokens:
+        typeof usage.cacheReadTokens === "number"
+          ? usage.cacheReadTokens
+          : undefined,
+      cacheWriteTokens:
+        typeof usage.cacheWriteInputTokens === "number"
+          ? usage.cacheWriteInputTokens
+          : undefined,
+      cacheMissTokens:
+        typeof usage.cacheMissTokens === "number"
+          ? usage.cacheMissTokens
+          : undefined,
+    }),
+    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+    ...(typeof cached === "number" && cached === 0
+      ? {
+          cacheReadTokens: 0,
+          cacheMissTokens: promptTokens,
+          cacheProvider: "openai",
+        }
+      : {}),
+  };
+}
+
+function subtractCodexTokenUsage(
+  usage: UsageStats,
+  previous: UsageStats,
+): UsageStats {
+  const promptTokens = Math.max(0, usage.promptTokens - previous.promptTokens);
+  const cacheReadTokens = Math.max(
+    0,
+    (usage.cacheReadTokens ?? 0) - (previous.cacheReadTokens ?? 0),
+  );
+  return {
+    promptTokens,
+    completionTokens: Math.max(
+      0,
+      usage.completionTokens - previous.completionTokens,
+    ),
+    totalTokens: Math.max(0, usage.totalTokens - previous.totalTokens),
+    cacheReadTokens,
+    cacheWriteTokens: Math.max(
+      0,
+      (usage.cacheWriteTokens ?? 0) - (previous.cacheWriteTokens ?? 0),
+    ),
+    cacheMissTokens: Math.max(
+      0,
+      (usage.cacheMissTokens ?? 0) - (previous.cacheMissTokens ?? 0),
+    ),
+    ...(usage.cacheProvider
+      ? {
+          cacheProvider: usage.cacheProvider,
+          ...(promptTokens > 0
+            ? { cacheHitRatio: cacheReadTokens / promptTokens }
+            : {}),
+        }
+      : {}),
+  };
+}
+
 export function waitForCodexAppServerTurnCompletion(params: {
   proc: CodexAppServerProcess;
   turnId?: string;
@@ -1341,7 +1424,9 @@ export function waitForCodexAppServerTurnCompletion(params: {
     let accumulated = "";
     let settled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    let lastEmittedUsageTotals: UsageStats | null = null;
+    let startingUsageTotal: UsageStats | undefined;
+    let latestUsageTotal: UsageStats | undefined;
+    let lastEmittedTurnUsage: UsageStats | undefined;
     let lastMessageItemId = "";
     const messageTextByItemId = new Map<string, string>();
     const getResolvedMessageText = () => {
@@ -1394,91 +1479,19 @@ export function waitForCodexAppServerTurnCompletion(params: {
       });
     };
     const emitUsage = (usage: UsageStats) => {
-      // Billing counters below are cumulative/delta values. The context gauge
-      // instead needs the absolute input size of the most recent model request.
-      const contextUsage =
-        usage.contextWindowIsAuthoritative === true
-          ? {
-              contextTokens: usage.contextTokens,
-              contextWindow: usage.contextWindow,
-              contextWindowIsAuthoritative: true,
-            }
-          : {};
-      const nextUsage: UsageStats = {
-        ...contextUsage,
-        promptTokens: Math.max(0, usage.promptTokens || 0),
-        completionTokens: Math.max(0, usage.completionTokens || 0),
-        totalTokens: Math.max(0, usage.totalTokens || 0),
-        ...(usage.cacheReadTokens
-          ? { cacheReadTokens: usage.cacheReadTokens }
-          : {}),
-        ...(usage.cacheWriteTokens
-          ? { cacheWriteTokens: usage.cacheWriteTokens }
-          : {}),
-        ...(usage.cacheMissTokens
-          ? { cacheMissTokens: usage.cacheMissTokens }
-          : {}),
-        ...(usage.cacheHitRatio ? { cacheHitRatio: usage.cacheHitRatio } : {}),
-        ...(usage.cacheProvider ? { cacheProvider: usage.cacheProvider } : {}),
-      };
-      if (lastEmittedUsageTotals) {
-        const deltaPrompt = Math.max(
-          0,
-          nextUsage.promptTokens - lastEmittedUsageTotals.promptTokens,
-        );
-        const deltaCompletion = Math.max(
-          0,
-          nextUsage.completionTokens - lastEmittedUsageTotals.completionTokens,
-        );
-        const deltaTotal = Math.max(
-          0,
-          nextUsage.totalTokens - lastEmittedUsageTotals.totalTokens,
-        );
-        const deltaCacheRead = Math.max(
-          0,
-          (nextUsage.cacheReadTokens || 0) -
-            (lastEmittedUsageTotals.cacheReadTokens || 0),
-        );
-        const deltaCacheWrite = Math.max(
-          0,
-          (nextUsage.cacheWriteTokens || 0) -
-            (lastEmittedUsageTotals.cacheWriteTokens || 0),
-        );
-        const deltaCacheMiss = Math.max(
-          0,
-          (nextUsage.cacheMissTokens || 0) -
-            (lastEmittedUsageTotals.cacheMissTokens || 0),
-        );
-        const contextChanged =
-          nextUsage.contextWindowIsAuthoritative === true &&
-          (nextUsage.contextTokens !== lastEmittedUsageTotals.contextTokens ||
-            nextUsage.contextWindow !== lastEmittedUsageTotals.contextWindow);
-        lastEmittedUsageTotals = nextUsage;
-        if (deltaTotal <= 0 && !contextChanged) return;
-        Promise.resolve(
-          onUsage?.({
-            ...contextUsage,
-            promptTokens: deltaPrompt,
-            completionTokens: deltaCompletion,
-            totalTokens: deltaTotal,
-            ...(deltaCacheRead ? { cacheReadTokens: deltaCacheRead } : {}),
-            ...(deltaCacheWrite ? { cacheWriteTokens: deltaCacheWrite } : {}),
-            ...(deltaCacheMiss ? { cacheMissTokens: deltaCacheMiss } : {}),
-            ...(nextUsage.cacheHitRatio
-              ? { cacheHitRatio: nextUsage.cacheHitRatio }
-              : {}),
-            ...(nextUsage.cacheProvider
-              ? { cacheProvider: nextUsage.cacheProvider }
-              : {}),
-          }),
-        ).catch(() => {
-          // Ignore downstream consumer errors so the transport can finish cleanly.
-        });
+      const contextChanged =
+        usage.contextWindowIsAuthoritative === true &&
+        (usage.contextTokens !== lastEmittedTurnUsage?.contextTokens ||
+          usage.contextWindow !== lastEmittedTurnUsage?.contextWindow);
+      if (
+        !contextChanged &&
+        (usage.totalTokens <= 0 ||
+          usage.totalTokens === lastEmittedTurnUsage?.totalTokens)
+      ) {
         return;
       }
-      lastEmittedUsageTotals = nextUsage;
-      if (nextUsage.totalTokens <= 0) return;
-      Promise.resolve(onUsage?.(nextUsage)).catch(() => {
+      lastEmittedTurnUsage = usage;
+      Promise.resolve(onUsage?.(usage)).catch(() => {
         // Ignore downstream consumer errors so the transport can finish cleanly.
       });
     };
@@ -1921,52 +1934,52 @@ export function waitForCodexAppServerTurnCompletion(params: {
         const eventTurnId = extractCodexAppServerNotificationTurnId(rawParams);
         if (eventTurnId && eventTurnId !== turnId) return;
         const notification = rawParams as {
-          turnId?: unknown;
           tokenUsage?: {
             modelContextWindow?: unknown;
-            last?: {
-              totalTokens?: unknown;
-              inputTokens?: unknown;
-              outputTokens?: unknown;
-              cachedTokens?: unknown;
-              cacheReadTokens?: unknown;
-              cacheWriteTokens?: unknown;
-              cacheMissTokens?: unknown;
-            };
-            total?: {
-              totalTokens?: unknown;
-              inputTokens?: unknown;
-              outputTokens?: unknown;
-              cachedTokens?: unknown;
-              cacheReadTokens?: unknown;
-              cacheWriteTokens?: unknown;
-              cacheMissTokens?: unknown;
-            };
+            last?: CodexTokenUsageBreakdown;
+            total?: CodexTokenUsageBreakdown;
           };
         };
-        const usage =
-          notification.tokenUsage?.total || notification.tokenUsage?.last;
-        if (!usage) return;
-        const totalTokens =
-          typeof usage.totalTokens === "number" ? usage.totalTokens : 0;
-        const promptTokens =
-          typeof usage.inputTokens === "number" ? usage.inputTokens : 0;
-        const completionTokens =
-          typeof usage.outputTokens === "number" ? usage.outputTokens : 0;
-        if (totalTokens <= 0) return;
-        const contextWindow = notification.tokenUsage?.modelContextWindow;
-        const contextTokens = notification.tokenUsage?.last?.inputTokens;
+        const wire = notification.tokenUsage;
+        if (!wire) return;
+        const last = wire.last ? parseCodexTokenUsage(wire.last) : undefined;
+        const total = wire.total ? parseCodexTokenUsage(wire.total) : undefined;
+        if (!total && !last) return;
+        if (
+          total &&
+          latestUsageTotal &&
+          total.totalTokens < latestUsageTotal.totalTokens
+        ) {
+          return; // A delayed snapshot must not become the next baseline.
+        }
+        let counts = last;
+        if (total) {
+          // Codex sends both total and last; the first snapshot's total - last
+          // is the thread history before this turn. A total-only update starts
+          // at zero turn usage.
+          startingUsageTotal ??= last
+            ? subtractCodexTokenUsage(total, last)
+            : total;
+          counts = subtractCodexTokenUsage(total, startingUsageTotal);
+          latestUsageTotal = total;
+        } else if (
+          lastEmittedTurnUsage &&
+          counts &&
+          counts.totalTokens < lastEmittedTurnUsage.totalTokens
+        ) {
+          counts = lastEmittedTurnUsage;
+        }
+        if (!counts) return;
+        const contextWindow = wire.modelContextWindow;
+        const contextTokens = last?.promptTokens;
         const hasRuntimeContext =
           typeof contextWindow === "number" &&
           Number.isFinite(contextWindow) &&
           contextWindow > 0 &&
           typeof contextTokens === "number" &&
-          Number.isFinite(contextTokens) &&
           contextTokens > 0;
         emitUsage({
-          promptTokens,
-          completionTokens,
-          totalTokens,
+          ...counts,
           ...(hasRuntimeContext
             ? {
                 contextTokens,
@@ -1974,25 +1987,6 @@ export function waitForCodexAppServerTurnCompletion(params: {
                 contextWindowIsAuthoritative: true,
               }
             : {}),
-          ...extractContextCacheUsage({
-            inputTokens: promptTokens,
-            prompt_tokens_details:
-              typeof usage.cachedTokens === "number"
-                ? { cached_tokens: usage.cachedTokens }
-                : undefined,
-            cacheReadTokens:
-              typeof usage.cacheReadTokens === "number"
-                ? usage.cacheReadTokens
-                : undefined,
-            cacheWriteTokens:
-              typeof usage.cacheWriteTokens === "number"
-                ? usage.cacheWriteTokens
-                : undefined,
-            cacheMissTokens:
-              typeof usage.cacheMissTokens === "number"
-                ? usage.cacheMissTokens
-                : undefined,
-          }),
         });
       },
     );
