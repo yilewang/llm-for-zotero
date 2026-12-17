@@ -13,15 +13,22 @@ type WireUsage = {
   outputTokens: number;
   totalTokens: number;
   cachedInputTokens: number;
+  cacheWriteInputTokens?: number;
   reasoningOutputTokens: number;
 };
 
-function usage(input: number, output: number, cached: number): WireUsage {
+function usage(
+  input: number,
+  output: number,
+  cached: number,
+  cacheWrite?: number,
+): WireUsage {
   return {
     inputTokens: input,
     outputTokens: output,
     totalTokens: input + output,
     cachedInputTokens: cached,
+    ...(cacheWrite === undefined ? {} : { cacheWriteInputTokens: cacheWrite }),
     reasoningOutputTokens: 0,
   };
 }
@@ -118,18 +125,20 @@ describe("workflow: Codex turn usage", function () {
     });
   });
 
-  it("uses the known thread baseline before a multi-request snapshot", async function () {
+  it("uses total minus last as the baseline for a multi-request turn", async function () {
     const previous = usage(100, 10, 50);
     await runTurn("thread", "one", [{ total: previous, last: previous }]);
 
     const { samples, event } = await runTurn("thread", "two", [
+      { total: usage(200, 20, 100), last: usage(100, 10, 50) },
       { total: usage(400, 40, 200), last: usage(100, 10, 50) },
     ]);
     assert.include(event, { totalTokens: 330, cacheReadTokens: 150 });
-    assert.include(samples[0], { totalTokens: 330, contextTokens: 100 });
+    assert.include(samples[0], { totalTokens: 110, contextTokens: 100 });
+    assert.include(samples[1], { totalTokens: 330, contextTokens: 100 });
   });
 
-  it("uses last on a different thread without a known baseline", async function () {
+  it("uses last on a different thread without shared thread state", async function () {
     const previous = usage(100, 10, 50);
     await runTurn("one", "first", [{ total: previous, last: previous }]);
 
@@ -137,6 +146,25 @@ describe("workflow: Codex turn usage", function () {
       { total: usage(400, 40, 200), last: usage(100, 10, 50) },
     ]);
     assert.include(event, { totalTokens: 110, cacheReadTokens: 50 });
+  });
+
+  it("reads cache writes from cacheWriteInputTokens through cache extraction", async function () {
+    const first = usage(1000, 100, 400, 75);
+    const { samples, event } = await runTurn("cache", "write", [
+      { total: first, last: first },
+    ]);
+    assert.include(event, {
+      promptTokens: 1000,
+      cacheReadTokens: 400,
+      cacheWriteTokens: 75,
+    });
+    assert.include(samples[0], {
+      cacheReadTokens: 400,
+      cacheWriteTokens: 75,
+      cacheMissTokens: 600,
+      cacheHitRatio: 0.4,
+      cacheProvider: "openai",
+    });
   });
 
   it("uses a total-only snapshot as a baseline, not as turn usage", async function () {
