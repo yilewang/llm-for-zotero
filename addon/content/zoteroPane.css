@@ -12363,7 +12363,8 @@ label.llm-search-results-item:hover {
   max-height: none;
   height: auto;
   margin: 0 auto;
-  overflow: visible;
+  /* A diagram must never paint across subsequent paragraphs. */
+  overflow: hidden;
 }
 
 .llm-rendered-markdown .llm-mermaid-open-btn {

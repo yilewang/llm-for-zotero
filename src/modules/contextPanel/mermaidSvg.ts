@@ -231,10 +231,69 @@ export function createInlineSvgElement(
   return svg as unknown as SVGSVGElement;
 }
 
+let mermaidMarkerCounter = 0;
+
+// Fragment references in inline SVG resolve across the entire document.
+// Two panels can mount the same cached SVG. If the first one is hidden,
+// Gecko won't paint its markers on the second one's paths.
+function scopeMermaidMarkers(svg: SVGSVGElement): void {
+  const markers = Array.from(svg.querySelectorAll("marker[id]")) as Element[];
+  if (!markers.length) return;
+  const ids = new Map<string, string>();
+  const prefix = `llmMarker${++mermaidMarkerCounter}-`;
+  for (const marker of markers) {
+    const id = marker.id;
+    if (!/^[\w-]+$/.test(id)) continue;
+    ids.set(id, prefix + id);
+    marker.id = prefix + id;
+  }
+  const remap = (value: string) =>
+    value.replace(/#([\w-]+)/g, (token, id: string) =>
+      ids.has(id) ? "#" + ids.get(id) : token,
+    );
+  const attrs = ["marker-start", "marker-mid", "marker-end", "style"];
+  const elements = svg.querySelectorAll(
+    "style, [marker-start], [marker-mid], [marker-end], [style*='url(']",
+  );
+  for (const el of Array.from(elements) as Element[]) {
+    if (el.localName === "style") el.textContent = remap(el.textContent || "");
+    for (const attr of attrs) {
+      const value = el.getAttribute(attr);
+      if (value?.includes("url(")) el.setAttribute(attr, remap(value));
+    }
+  }
+}
+
 export function createInlineMermaidSvgElement(
   doc: Document,
   svgMarkup: string,
   className: string,
 ): SVGSVGElement | null {
-  return createInlineSvgElement(doc, svgMarkup, className, "Mermaid diagram");
+  const svg = createInlineSvgElement(
+    doc,
+    svgMarkup,
+    className,
+    "Mermaid diagram",
+  );
+  if (!svg) return null;
+  const box = svg.viewBox.baseVal;
+  if (svg.hasAttribute("viewBox") && !(box.width > 0 && box.height > 0))
+    return null;
+  // Unlabelled edges normally contain empty 0 × 0 foreignObjects. Only
+  // reject a collapsed layout when every actual HTML label lost its size.
+  // Read the renderer's dimensions, as the answer itself may still be hidden.
+  const labels = (
+    Array.from(svg.querySelectorAll("foreignObject")) as Element[]
+  ).filter((label) => label.textContent?.trim());
+  if (
+    labels.length &&
+    labels.every(
+      (label) =>
+        parseFloat(label.getAttribute("width") || "") === 0 &&
+        parseFloat(label.getAttribute("height") || "") === 0,
+    )
+  )
+    return null;
+  scopeMermaidMarkers(svg);
+  return svg;
 }
