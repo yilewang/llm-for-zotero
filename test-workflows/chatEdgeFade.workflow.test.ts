@@ -363,7 +363,7 @@ describe("workflow: soft fade at the chat edges", function () {
         `standalone ${theme}: ${hit?.className}`,
       );
       // The title row is as tall as the title; the chat starts after the
-      // row's bottom margin, under the rule.
+      // row's bottom margin.
       assert.closeTo(
         boxTop,
         title.getBoundingClientRect().bottom +

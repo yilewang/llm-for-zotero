@@ -1848,13 +1848,23 @@
     calc(6px + var(--llm-standalone-ui-line-height))
   );
   /* The main window's chat title: its button's height, and the room left
-     under it before the rule at the chat's top. */
+     under it before the chat's top. */
   --llm-standalone-title-trigger-height: calc(
     var(--llm-standalone-ui-line-height) + 4px
   );
-  --llm-standalone-title-rule-gap: calc(
+  /* Header geometry: the History pane's rows rise by the nav lift and the
+     chat's title by the title lift, so the title's middle meets New chat's
+     and the chat starts on the Search history row. */
+  --llm-standalone-nav-lift: 8px;
+  /* The chat starts this much lower, on the Search history row, so the
+     Task progress card needs no offset of its own. */
+  --llm-standalone-task-progress-drop: 6px;
+  --llm-standalone-title-lift: 4px;
+  --llm-standalone-title-chat-gap: calc(
     var(--llm-standalone-title-row-height) - 5px -
-      var(--llm-standalone-title-trigger-height)
+      var(--llm-standalone-title-trigger-height) +
+      var(--llm-standalone-title-lift) - var(--llm-standalone-nav-lift) +
+      var(--llm-standalone-task-progress-drop)
   );
   --llm-message-line-height: 1.5;
   --llm-message-paragraph-spacing: 12px;
@@ -3013,6 +3023,7 @@
 
 .llm-standalone-primary-nav {
   position: relative;
+  margin-top: calc(-1 * var(--llm-standalone-nav-lift, 0px));
   display: flex;
   flex-direction: column;
   flex: 0 0 auto;
@@ -4645,7 +4656,8 @@
   .llm-standalone-content-title.llm-standalone-side-panel-title {
   padding-bottom: calc(
     var(--llm-standalone-title-row-height) -
-      var(--llm-standalone-title-trigger-height)
+      var(--llm-standalone-title-trigger-height) + 2 *
+      var(--llm-standalone-title-lift)
   );
 }
 
@@ -5040,22 +5052,20 @@
   padding-inline-end: var(--llm-standalone-chrome-gap);
 }
 
-/* The main window's second row: the chat's title, a header over the chat
-   with a rule under it from the text's left edge to its right edge. The chat
-   runs up under the lower part of the row and starts at the rule, which
+/* The main window's second row: the chat's title, level with the History
+   pane's New chat row. The chat starts on the Search history row, which
    keeps the Task progress row level with Search history. The row paints
    above the chat and the task-progress card (z-index 8); only the title
    takes clicks, and the strip beside it belongs to the chat. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
-  /* The row is as tall as the title button, so the title sits close under
-     the switch; the margin then puts the chat's top (and the rule just
-     above it) where a full title row less 5px would, keeping Task progress
-     level with Search history and leaving even room around the title. */
+  /* The row is as tall as the title button; the margins lift it toward
+     the switch and put the chat's top on the Search history row. */
   position: relative;
   z-index: 9;
   height: var(--llm-standalone-title-trigger-height);
   min-height: var(--llm-standalone-title-trigger-height);
-  margin-bottom: var(--llm-standalone-title-rule-gap);
+  margin-top: calc(-1 * var(--llm-standalone-title-lift));
+  margin-bottom: var(--llm-standalone-title-chat-gap);
   box-shadow: none;
   pointer-events: none;
 }
@@ -5063,23 +5073,6 @@
   pointer-events: auto;
 }
 .llm-standalone-content-wrapper > .llm-standalone-content-title [hidden] {
-  display: none;
-}
-.llm-standalone-content-wrapper > .llm-standalone-content-title::after {
-  content: "";
-  position: absolute;
-  inset-inline: var(--llm-standalone-text-edge);
-  bottom: calc(-1 * var(--llm-standalone-title-rule-gap));
-  height: 1px;
-  /* The window copies only some of Zotero's colour variables, so the rule
-     is mixed from the text colour (about Zotero's quarternary fill). */
-  background: color-mix(in srgb, var(--fill-primary) 11%, transparent);
-}
-/* An unnamed chat shows no title, and no rule under nothing. */
-.llm-standalone-content-wrapper
-  > .llm-standalone-content-title:has(
-    > .llm-standalone-title-trigger[hidden]
-  )::after {
   display: none;
 }
 /* The kind icon and the title open the chat's menu. The padding gives the
@@ -20030,14 +20023,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 1px;
+  margin-top: calc(1px - var(--llm-standalone-task-progress-drop, 0px));
 }
 
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 6px;
+  margin-top: calc(6px - var(--llm-standalone-task-progress-drop, 0px));
 }
 
 :root:not([data-llm-pane-view="stacked"])
@@ -21791,12 +21784,26 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 #llmforzotero-standalone-chat-root[data-window-role="leader"]
   .llm-task-progress-docked
   > .llm-task-progress {
-  padding-bottom: calc(38px - var(--llm-standalone-title-trigger-height));
+  /* The row is shorter by as much as the chat rose, so the questions
+     still start 5px under the chat's top. */
+  --llm-docked-row-height: calc(
+    38px - var(--llm-standalone-nav-lift) +
+      var(--llm-standalone-task-progress-drop)
+  );
+  height: var(--llm-docked-row-height);
+  min-height: var(--llm-docked-row-height);
+  padding-bottom: calc(
+    var(--llm-docked-row-height) - var(--llm-standalone-title-trigger-height) +
+      2 * var(--llm-standalone-title-lift)
+  );
 }
 #llmforzotero-standalone-chat-root[data-window-role="leader"]
   .llm-task-progress-docked
   > .llm-task-progress-back {
-  top: calc((var(--llm-standalone-title-trigger-height) - 24px) / 2);
+  top: calc(
+    (var(--llm-standalone-title-trigger-height) - 24px) / 2 -
+      var(--llm-standalone-title-lift)
+  );
 }
 
 .llm-task-progress-docked > .llm-task-progress:hover,

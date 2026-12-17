@@ -500,10 +500,12 @@ describe("workflow: standalone responsive chrome", function () {
           .querySelector(".llm-standalone-tab-row-trailing")!
           .getBoundingClientRect().left + 0.5,
       );
+      // The title row rises a little into the top row's lower padding,
+      // but stays clear of the switch.
       assert.isAtLeast(
         titleRow.getBoundingClientRect().top,
-        row.bottom - 0.5,
-        "the title row sits under the top row",
+        bounds.bottom - 0.5,
+        "the title row sits under the switch",
       );
       if (more.hidden) {
         assert.isEmpty(
