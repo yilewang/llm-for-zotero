@@ -542,7 +542,10 @@ export async function noteFigures(args: {
     message?.figureRecipes as unknown as AnswerFigureRecipe[] | undefined
   )?.[0];
   if (args.localLeft !== undefined && recipe?.crop) {
-    const path = `${process.env.TMPDIR || "/tmp"}/local-crop-${process.pid}-${args.localLeft}.png`;
+    const path = PathUtils.join(
+      Zotero.getTempDirectory().path,
+      `local-crop-${args.localLeft}.png`,
+    );
     fs.writeFileSync(path, pictureBytes(`local crop ${args.localLeft}`, 1024));
     conversation.set(recipe.figureId, {
       figureId: recipe.figureId,
@@ -761,6 +764,18 @@ export async function cleanUpFiles(): Promise<void> {
 export async function pictures(): Promise<Record<string, string[]>> {
   const { createHash } = await import("node:crypto");
   const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  // All the simulated computers share a disk. Only files under this
+  // computer's data directory would exist on a real second computer.
+  const root = nodePath.resolve(Zotero.DataDirectory.dir) + nodePath.sep;
+  function existsHere(file: unknown): file is string {
+    return (
+      typeof file === "string" &&
+      nodePath.isAbsolute(file) &&
+      nodePath.resolve(file).startsWith(root) &&
+      fs.existsSync(file)
+    );
+  }
   const out: Record<string, string[]> = {};
   for (const chat of await listChats()) {
     for (const message of await storedMessages(chat.key)) {
@@ -781,13 +796,8 @@ export async function pictures(): Promise<Record<string, string[]>> {
       }
       for (const image of Array.isArray(generated) ? generated : []) {
         const path = (image as { path?: unknown }).path;
-        // The computers of the harness share one disk: a path into another
-        // computer's folder would not exist on a real second computer.
-        const here =
-          typeof path === "string" &&
-          path.startsWith(`${Zotero.DataDirectory.dir}/`);
         found.push(
-          here && fs.existsSync(path)
+          existsHere(path)
             ? createHash("sha256").update(fs.readFileSync(path)).digest("hex")
             : "missing",
         );
@@ -799,11 +809,8 @@ export async function pictures(): Promise<Record<string, string[]>> {
           storedPath?: unknown;
         };
         if (category === "image") continue;
-        const here =
-          typeof storedPath === "string" &&
-          storedPath.startsWith(`${Zotero.DataDirectory.dir}/`);
         found.push(
-          here && fs.existsSync(storedPath)
+          existsHere(storedPath)
             ? createHash("sha256")
                 .update(fs.readFileSync(storedPath))
                 .digest("hex")
