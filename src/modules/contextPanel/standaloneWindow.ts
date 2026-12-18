@@ -1,4 +1,6 @@
 import { didConversationTitleJustArrive } from "./conversationAutoTitle";
+import { applyStandaloneChatWidth } from "./standaloneChatWidth";
+import { attachChatWidthHandles } from "./standaloneChatWidthHandles";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
@@ -1454,6 +1456,7 @@ function openChatWindowInstance(
       if (!root) return;
 
       root.dataset.standalone = "true";
+      applyStandaloneChatWidth(root);
       // The leader has the chat list and follows the PDF reader; a follower
       // holds one chat in two compact header rows.
       root.dataset.windowRole = linkedToReader ? "leader" : "follower";
@@ -1834,6 +1837,7 @@ function openChatWindowInstance(
       if (contentTitleBar) contentWrapper.append(contentTitleBar);
       if (followerKindRow) contentWrapper.append(followerKindRow);
       contentWrapper.append(contentArea);
+      attachChatWidthHandles(contentWrapper);
       // A follower has no chat list: its sidebar is never shown.
       if (linkedToReader) lowerArea.append(sidebar);
       lowerArea.append(contentWrapper);

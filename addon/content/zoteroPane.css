@@ -5540,6 +5540,107 @@
   overflow: visible;
 }
 
+/* Stretch handles (standaloneChatWidthHandles.ts): one along each edge of
+   the chat column. The whole edge reacts to the pointer, but the thin line
+   it shows is only the middle section of the edge, to stay unobtrusive. While one is held, both lines darken and a
+   frame outlines the column with a light grey tint and the width in its
+   middle. All neutral greys, no accent colour.
+   They sit on the column's outer edge, kept clear of the window edge and of
+   the transcript's scrollbar when the column fills the window. */
+.llm-standalone-content-wrapper {
+  position: relative;
+}
+
+.llm-standalone-width-handle,
+.llm-standalone-width-frame {
+  --llm-standalone-width-handle-offset: max(
+    16px,
+    calc((100cqw - min(100cqw, var(--llm-standalone-chat-max-width))) / 2 - 8px)
+  );
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.llm-standalone-width-handle {
+  z-index: 8;
+  width: 16px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.llm-standalone-width-handle-left {
+  left: var(--llm-standalone-width-handle-offset);
+}
+
+.llm-standalone-width-handle-right {
+  right: var(--llm-standalone-width-handle-offset);
+}
+
+.llm-standalone-width-handle::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  height: min(120px, 40%);
+  transform: translateY(-50%);
+  left: 7px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--fill-secondary);
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease;
+}
+
+.llm-standalone-width-handle:hover::before,
+.llm-standalone-width-dragging > .llm-standalone-width-handle::before {
+  opacity: 1;
+}
+
+.llm-standalone-width-dragging > .llm-standalone-width-handle::before {
+  background: var(--fill-primary);
+}
+
+.llm-standalone-width-frame {
+  left: calc(var(--llm-standalone-width-handle-offset) + 8px);
+  right: calc(var(--llm-standalone-width-handle-offset) + 8px);
+  z-index: 7;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fill-primary) 5%, transparent);
+  pointer-events: none;
+}
+
+.llm-standalone-width-dragging > .llm-standalone-width-frame {
+  display: flex;
+}
+
+.llm-standalone-width-label {
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--fill-primary);
+  color: var(--material-background);
+  font-size: var(--llm-fs-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.llm-standalone-content-wrapper.llm-standalone-width-dragging {
+  cursor: ew-resize;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-standalone-width-handle::before {
+    transition: none;
+  }
+}
+
 /* Title row: the chat's title starts on L and may run to R. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
   padding-inline: var(--llm-standalone-text-edge);

@@ -33,6 +33,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   // Window layout of the standalone sidebar.
   sidebarLayout: "device",
   standaloneSidebarWidth: "device",
+  standaloneChatWidth: "device",
   standalonePinnedPapers: "device",
   standaloneSidebarSectionOptions: "device",
   standaloneSidebarPinnedCollapsed: "device",

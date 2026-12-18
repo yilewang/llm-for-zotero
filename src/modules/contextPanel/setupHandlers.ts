@@ -9558,6 +9558,8 @@ export function setupHandlers(
     container: (textSizeBtn?.closest(".llm-compose-area") ??
       null) as HTMLElement | null,
     menus,
+    // The column the window's stretch handles widen; not its side chats.
+    chatWidth: Boolean(body.closest(".llm-standalone-content-wrapper")),
   });
 
   // "Add past conversation": the history popup, listing chats of every system

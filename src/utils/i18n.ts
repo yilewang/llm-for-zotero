@@ -1016,6 +1016,12 @@ const zhCN: Record<string, string> = {
   "Invalid JSON: ": "JSON 无效：",
   "Reset to detected": "恢复为检测值",
   "Text size": "文字大小",
+  "Chat width": "对话宽度",
+  Narrower: "更窄",
+  Wider: "更宽",
+  "Full width": "全宽",
+  "Drag to change the chat width. Double-click to reset.":
+    "拖动以调整对话宽度。双击恢复默认。",
   "Reset to 100%": "恢复为 100%",
   "Reset to 130%": "恢复为 130%",
   // Composer More menu: message typography

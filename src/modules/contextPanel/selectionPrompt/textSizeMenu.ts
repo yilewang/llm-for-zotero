@@ -76,26 +76,87 @@ export function stepTextSize(
 }
 
 export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
-  const { doc, palette, labels, sizes, defaultSize, dataPrefix } = input;
+  const { doc, palette, labels, dataPrefix } = input;
   const el = createReaderOverlayElementFactory(doc);
-  const stepAttr = `data-llm-${dataPrefix}-text-size-step`;
   const menu = el("div", inlineAskMenuPanelCss(palette));
   menu.setAttribute(`data-llm-${dataPrefix}-more-menu`, "true");
   menu.setAttribute("role", "menu");
+  const section = buildStepperSection({
+    doc,
+    palette,
+    heading: labels.textSize,
+    resetLabel: labels.resetTextSize,
+    sizes: input.sizes,
+    defaultSize: input.defaultSize,
+    markDefault: input.markDefault,
+    current: input.current,
+    onStep: input.onStep,
+    format: (size) => `${size}%`,
+    glyph: (step, button) => {
+      button.style.fontFamily = PAPER_FONT;
+      button.style.fontSize = step === "smaller" ? "12px" : "18px";
+      button.textContent = "A";
+    },
+    sectionAttr: `data-llm-${dataPrefix}-menu-section`,
+    stepAttr: `data-llm-${dataPrefix}-text-size-step`,
+    valueAttr: `data-llm-${dataPrefix}-text-size-value`,
+  });
+  menu.append(...section.nodes);
+  return { node: menu, refresh: section.refresh };
+}
+
+export type StepperSectionInput = {
+  doc: Document;
+  palette: InlineAskPalette;
+  heading: string;
+  resetLabel: string;
+  /** The values offered, smallest first. */
+  sizes: readonly number[];
+  /** The value Reset returns to; one of `sizes`. */
+  defaultSize: number;
+  /** Marks the default's dot with a short bar. */
+  markDefault?: boolean;
+  /** Read on every refresh. */
+  current: () => number;
+  /** 1 one step up, -1 one step down, 0 back to the default. */
+  onStep: (direction: number) => void;
+  /** The value as shown between the two buttons. */
+  format: (size: number) => string;
+  /**
+   * Fills a step button: a smaller and a larger "A" for text size. Returns
+   * the button's accessible name, or nothing when its content says it.
+   */
+  glyph: (
+    step: "smaller" | "larger",
+    button: HTMLButtonElement,
+  ) => string | void;
+  sectionAttr: string;
+  stepAttr: string;
+  valueAttr: string;
+};
+
+/**
+ * A heading, a smaller and a larger button around the current value, one
+ * dot per value, and Reset: the rows of the Text size menu, for any setting
+ * stepped through a short list of values.
+ */
+export function buildStepperSection(input: StepperSectionInput): {
+  nodes: HTMLElement[];
+  /** Shows the current value; call after every change. */
+  refresh: () => void;
+} {
+  const { doc, palette, sizes, defaultSize, stepAttr } = input;
+  const el = createReaderOverlayElementFactory(doc);
   const heading = el("div", inlineAskMenuSectionCss(palette));
-  heading.setAttribute(`data-llm-${dataPrefix}-menu-section`, "true");
-  heading.textContent = labels.textSize;
+  heading.setAttribute(input.sectionAttr, "true");
+  heading.textContent = input.heading;
   const row = el("div", [
     "display:flex",
     "align-items:center",
     "justify-content:space-between",
     "gap:6px",
   ]);
-  const stepButton = (
-    step: "smaller" | "larger",
-    glyphSize: number,
-    direction: number,
-  ) => {
+  const stepButton = (step: "smaller" | "larger", direction: number) => {
     const button = el("button", [
       "flex:none",
       // The glyph sits in the middle of the button, both ways.
@@ -112,15 +173,17 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
       "border-radius:7px",
       "background:none",
       `color:${palette.fg}`,
-      `font-family:${PAPER_FONT}`,
-      `font-size:${glyphSize}px`,
       "line-height:1",
       "cursor:pointer",
     ]) as HTMLButtonElement;
     button.setAttribute("type", "button");
     button.setAttribute("role", "menuitem");
     button.setAttribute(stepAttr, step);
-    button.textContent = "A";
+    const name = input.glyph(step, button);
+    if (name) {
+      button.setAttribute("aria-label", name);
+      button.title = name;
+    }
     button.addEventListener("mouseenter", () => {
       if (!button.disabled) button.style.background = palette.hover;
     });
@@ -135,14 +198,14 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
     });
     return button;
   };
-  const smaller = stepButton("smaller", 12, -1);
-  const larger = stepButton("larger", 18, 1);
+  const smaller = stepButton("smaller", -1);
+  const larger = stepButton("larger", 1);
   const value = el("span", [
     "font-size:11px",
     `color:${palette.fill2}`,
     "font-variant-numeric:tabular-nums",
   ]);
-  value.setAttribute(`data-llm-${dataPrefix}-text-size-value`, "true");
+  value.setAttribute(input.valueAttr, "true");
   row.append(smaller, value, larger);
   const dotRow = el("div", [
     "display:flex",
@@ -176,17 +239,16 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
   const reset = createInlineAskMenuOption(doc, palette, {
     attribute: stepAttr,
     value: "reset",
-    text: labels.resetTextSize,
+    text: input.resetLabel,
     selected: false,
     pick: () => input.onStep(0),
   });
   reset.setAttribute("role", "menuitem");
   reset.removeAttribute("aria-checked");
-  menu.append(heading, row, dotRow, reset);
 
   const refresh = () => {
     const size = input.current();
-    value.textContent = `${size}%`;
+    value.textContent = input.format(size);
     const index = sizes.indexOf(size);
     const atEnd = [size <= sizes[0], size >= sizes[sizes.length - 1]];
     [smaller, larger].forEach((button, i) => {
@@ -199,7 +261,7 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
       dot.style.background = i === index ? palette.fg : palette.fill3;
     });
     // Reset stays in the menu, inactive at the default: a row that came and
-    // went would change the menu's height and move the A buttons under the
+    // went would change the menu's height and move the buttons under the
     // pointer between two clicks.
     const atDefault = size === defaultSize;
     reset.disabled = atDefault;
@@ -208,5 +270,5 @@ export function buildTextSizeMenu(input: TextSizeMenuInput): TextSizeMenu {
     reset.style.pointerEvents = atDefault ? "none" : "";
   };
   refresh();
-  return { node: menu, refresh };
+  return { nodes: [heading, row, dotRow, reset], refresh };
 }

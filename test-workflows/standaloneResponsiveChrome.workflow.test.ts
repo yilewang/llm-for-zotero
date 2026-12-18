@@ -714,4 +714,152 @@ describe("workflow: standalone responsive chrome", function () {
       "an unnamed library chat has no duplicate heading",
     );
   });
+
+  it("stretches the chat column from its edge handles and the More menu, and resets it", async function () {
+    const key = "extensions.zotero.llmforzotero.standaloneChatWidth";
+    Zotero.Prefs.clear(key, true);
+    try {
+      await api.resizeStandaloneWindow(1800, 800);
+      const doc = win.document;
+      const wrapper = doc.querySelector<HTMLElement>(
+        ".llm-standalone-content-wrapper",
+      )!;
+      const panel = wrapper.querySelector<HTMLElement>(
+        '[data-standalone="true"].llm-panel',
+      )!;
+      const right = wrapper.querySelector<HTMLElement>(
+        ".llm-standalone-width-handle-right",
+      )!;
+      const width = () => panel.getBoundingClientRect().width;
+      const settle = async (check: () => boolean, label: string) => {
+        const deadline = Date.now() + 2500;
+        while (!check() && Date.now() < deadline) {
+          await Zotero.Promise.delay(40);
+        }
+        assert.isTrue(check(), label);
+      };
+      const reading = width();
+      assert.isAtMost(reading, 1281, "the default reading column");
+      assert.isAbove(
+        wrapper.clientWidth,
+        1500,
+        "room for the 1440 px step in a " + win.innerWidth + " px window",
+      );
+      // The handle stands on the column's edge, hidden until hovered.
+      assert.closeTo(
+        right.getBoundingClientRect().left + 8,
+        panel.getBoundingClientRect().right,
+        2,
+      );
+      assert.equal(win.getComputedStyle(right, "::before")?.opacity, "0");
+
+      // Drag the right edge 70 px out: both edges move, so the column
+      // follows the pointer to 1420 px, centred, with no snapping.
+      const r = right.getBoundingClientRect();
+      const x = Math.floor(r.left + r.width / 2);
+      const y = Math.floor(r.top + r.height / 2);
+      assert.isTrue(right.contains(doc.elementFromPoint(x, y)));
+      const send = (type: string, at: number) =>
+        (win as any).windowUtils.sendMouseEvent(
+          type,
+          at,
+          y,
+          0,
+          type === "mousemove" ? 0 : 1,
+          0,
+        );
+      const frame = wrapper.querySelector<HTMLElement>(
+        ".llm-standalone-width-frame",
+      )!;
+      const left = wrapper.querySelector<HTMLElement>(
+        ".llm-standalone-width-handle-left",
+      )!;
+      assert.equal(win.getComputedStyle(frame)!.display, "none");
+      send("mousedown", x);
+      send("mousemove", x + 40);
+      assert.closeTo(width(), 1360, 1, "the column follows the pointer");
+      assert.equal(frame.textContent, "1360 px");
+      assert.equal(
+        Zotero.Prefs.get(key, true),
+        "",
+        "nothing is saved until the drag ends",
+      );
+      send("mousemove", x + 70);
+      // While held, both edge lines show in blue and the tinted frame over
+      // the column shows the width.
+      assert.equal(win.getComputedStyle(frame)!.display, "flex");
+      assert.equal(frame.textContent, "1420 px");
+      assert.closeTo(
+        frame.getBoundingClientRect().width,
+        panel.getBoundingClientRect().width,
+        2,
+        "the frame covers the column",
+      );
+      // The lines fade in, so wait for the transition to end.
+      const line = (handle: HTMLElement) =>
+        win.getComputedStyle(handle, "::before")!;
+      await settle(
+        () => line(left).opacity === "1" && line(right).opacity === "1",
+        "both edge lines show while held",
+      );
+      assert.equal(line(left).backgroundColor, line(right).backgroundColor);
+      // The whole edge reacts, but the line is only its middle section.
+      assert.isAtMost(parseFloat(line(right).height), 120);
+      assert.isAbove(right.getBoundingClientRect().height, 300);
+      send("mouseup", x + 70);
+      assert.equal(win.getComputedStyle(frame)!.display, "none");
+      await settle(
+        () => Zotero.Prefs.get(key, true) === "1420",
+        "dragging saves 1420 px, got " + Zotero.Prefs.get(key, true),
+      );
+      assert.closeTo(width(), 1420, 1);
+      const p = panel.getBoundingClientRect();
+      const w = wrapper.getBoundingClientRect();
+      assert.closeTo(p.left - w.left, w.right - p.right, 2, "still centred");
+
+      // The More menu shows the same width and steps it to the next steps.
+      doc.querySelector<HTMLButtonElement>("#llm-text-size")!.click();
+      const menu = await (async () => {
+        await settle(
+          () => Boolean(doc.getElementById("llm-text-size-menu")),
+          "menu",
+        );
+        return doc.getElementById("llm-text-size-menu")!;
+      })();
+      const value = menu.querySelector("[data-llm-composer-chat-width-value]")!;
+      assert.equal(value.textContent, "1420 px");
+      const larger = menu.querySelector<HTMLButtonElement>(
+        '[data-llm-composer-chat-width-step="larger"]',
+      )!;
+      larger.click();
+      assert.equal(Zotero.Prefs.get(key, true), "1440");
+      larger.click();
+      larger.click();
+      assert.equal(Zotero.Prefs.get(key, true), "full");
+      assert.closeTo(width(), panel.parentElement!.clientWidth, 1);
+      assert.equal(value.textContent, "Full width");
+      menu
+        .querySelector<HTMLButtonElement>(
+          '[data-llm-composer-chat-width-step="reset"]',
+        )!
+        .click();
+      assert.equal(Zotero.Prefs.get(key, true), "");
+      assert.closeTo(width(), reading, 1);
+
+      // A double-click on a handle resets too.
+      menu
+        .querySelector<HTMLButtonElement>(
+          '[data-llm-composer-chat-width-step="smaller"]',
+        )!
+        .click();
+      assert.closeTo(width(), 1120, 1);
+      right.dispatchEvent(
+        new (win as any).MouseEvent("dblclick", { bubbles: true }),
+      );
+      assert.equal(Zotero.Prefs.get(key, true), "");
+      assert.closeTo(width(), reading, 1);
+    } finally {
+      Zotero.Prefs.clear(key, true);
+    }
+  });
 });
