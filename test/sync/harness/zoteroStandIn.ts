@@ -904,9 +904,10 @@ export function installZoteroStandIn(options: StandInOptions): void {
 
   const Zotero: Record<string, unknown> = {
     DB,
-    isMac: true,
-    isWin: false,
-    isLinux: false,
+    // IOUtils uses the host file system, including its permission model.
+    isMac: process.platform === "darwin",
+    isWin: process.platform === "win32",
+    isLinux: process.platform === "linux",
     version: "7.0.0",
     Profile: { dir: path.join(options.root, "profile") },
     DataDirectory: { dir: options.root },
