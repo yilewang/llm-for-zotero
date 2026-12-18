@@ -41,6 +41,7 @@ import {
   type ReaderLevel,
 } from "../../shared/readerSelection";
 import { getLoadedCodexModelEfforts } from "../../codexAppServer/loadedCatalog";
+import { buildCodexReasoningConfig } from "../../codex/catalogSelection";
 import type { ReasoningConfig } from "../../shared/llm";
 import type { ReasoningLevel } from "../../utils/reasoningProfiles";
 import { createClaudeBridgeCompletion } from "../../claudeCode/structuredCompletion";
@@ -202,7 +203,8 @@ export function resolveReaderCompletion(params: {
       };
     }
     // The level the subagent page shows for this model, from the levels
-    // the loaded Codex catalog lists for it; Auto sends none.
+    // the loaded Codex catalog lists for it, sent as the Codex effort the
+    // request names; Auto sends none.
     const effort = pickReaderLevel(
       level,
       sortReaderLevels(getLoadedCodexModelEfforts(model), (value) => value),
@@ -218,7 +220,7 @@ export function resolveReaderCompletion(params: {
             ? factories.codexResponses()
             : createCodexResponsesCompletion({ profileOverride }),
           effort && effort !== AUTO_READER_LEVEL
-            ? { provider: "openai", level: effort as ReasoningLevel }
+            ? buildCodexReasoningConfig(effort)
             : undefined,
         ),
         windowTokens: choice
