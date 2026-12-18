@@ -339,6 +339,8 @@ const zhCN: Record<string, string> = {
   "tokens used": "个 token 已使用",
   Send: "发送",
   Cancel: "取消",
+  "Could not resume the Codex thread. The original thread was kept. Send again to retry. If this keeps happening, start a new chat.":
+    "Codex 暂时无法恢复会话，原线程已保留。再次发送即可重试。若仍无法恢复，请新建对话。",
   Save: "保存",
   "Add Shortcut": "添加快捷操作",
   "Edit Shortcut": "编辑快捷操作",

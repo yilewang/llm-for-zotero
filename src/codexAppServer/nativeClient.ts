@@ -5,6 +5,8 @@ import { resolveRequestContentInputs } from "../agent/model/messageBuilder";
 import { resolveSharedCodexAppServerPath } from "./binaryPath";
 import { createAbortController } from "../utils/apiHelpers";
 import { readNativeQuestions } from "./nativeQuestions";
+import { JsonRpcResponseError } from "../utils/stdioJsonRpcConnection";
+import { t } from "../utils/i18n";
 import type {
   ChatMessage,
   MessageContent,
@@ -2481,6 +2483,17 @@ async function ensureCodexThreadCleanup(params: {
   }
 }
 
+// Transient errors and errors about other threads must leave the binding intact.
+function missingStoredThread(error: unknown, threadId: string) {
+  if (!(error instanceof JsonRpcResponseError)) return false;
+  const message = error.message.trim();
+  return [
+    "no rollout found for thread id " + threadId,
+    "thread not found: " + threadId,
+    "thread " + threadId + " not found",
+  ].includes(message);
+}
+
 async function resolveNativeThread(params: {
   proc: CodexAppServerProcess;
   scope: CodexNativeConversationScope;
@@ -2496,6 +2509,7 @@ async function resolveNativeThread(params: {
   /** The Zotero write approval mode a thread created now is bound to. */
   mcpWriteApproval: "writes" | "auto";
   forceReplacement?: boolean;
+  signal?: AbortSignal;
 }): Promise<NativeThreadResolution> {
   const expectedGeneration = getConversationWriteGeneration(
     params.scope.conversationKey,
@@ -2526,6 +2540,7 @@ async function resolveNativeThread(params: {
         resumedThread.threadId !== storedThreadId
           ? resumedThread.threadId
           : undefined;
+      if (params.signal?.aborted) throw createNativeClientAbortError();
       if (resumedThread.threadId !== storedThreadId) {
         if (
           areConversationWritesFrozen(params.scope.conversationKey) ||
@@ -2580,20 +2595,29 @@ async function resolveNativeThread(params: {
         }
         throw error;
       }
-      appLogger.warn(
-        "Codex app-server native: thread/resume failed; starting a new persistent thread",
-        error,
-      );
       if (replacementThreadId) {
         await ensureCodexThreadCleanup({
           proc: params.proc,
           scope: params.scope,
           threadId: replacementThreadId,
         });
+        // The resume worked but saving its changed ID failed.
+        throw error;
       }
-      // A resume failure does not prove that the remote thread is gone. Keep
-      // its exact ID durable before moving to a new thread so a transient
-      // provider outage cannot orphan the old history forever.
+      if (params.signal?.aborted) throw createNativeClientAbortError();
+      if (!missingStoredThread(error, storedThreadId)) {
+        appLogger.warn(
+          "Codex app-server native: keeping the thread after a resume error",
+          error,
+        );
+        throw new Error(
+          t(
+            "Could not resume the Codex thread. The original thread was kept. Send again to retry. If this keeps happening, start a new chat.",
+          ),
+        );
+      }
+      // The provider explicitly reports this thread missing. Keep the
+      // existing cleanup and replacement path for that case.
       const recoveryQueued = await enqueueCodexArchiveRecovery({
         scope: params.scope,
         threadId: storedThreadId,
@@ -4077,6 +4101,7 @@ async function runRegisteredCodexAppServerNativeTurn(
             }
             return resolveNativeThread({
               proc,
+              signal: params.signal,
               scope: scopeWithProfile,
               model: params.model,
               effort: reasoningParams.effort,
