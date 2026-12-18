@@ -108,9 +108,9 @@ const MERMAID_ZOOM_MIN = 0.5;
 const MERMAID_ZOOM_MAX = 4;
 const MERMAID_ZOOM_STEP = 0.25;
 type MermaidThemeKey = "light" | "dark";
-// Bumped when the palette changes so cached SVGs (keyed by version, theme
-// and source) and rendered previews are drawn again.
-const MERMAID_RENDER_VERSION = "5";
+// Invalidate both the SVG cache and already-mounted previews on a layout
+// or palette change. Older entries may have been measured in a hidden tab.
+const MERMAID_RENDER_VERSION = "6";
 const MERMAID_VENDOR_SCRIPT_URL = `chrome://${config.addonRef}/content/vendor/mermaid/mermaid.min.js`;
 
 /**
@@ -1157,19 +1157,29 @@ type MermaidRenderTarget = {
   cleanup: () => void;
 };
 
-function createMermaidRenderHost(
-  doc: Document,
-  preview: HTMLElement,
-): HTMLElement {
-  const host = doc.createElementNS(HTML_NAMESPACE, "div") as HTMLElement;
+function createMermaidRenderHost(doc: Document): HTMLElement {
+  // A reader tab, a folded answer or a Markdown fragment can be hidden or
+  // detached. In that case Gecko cannot measure Mermaid's sandbox iframe:
+  // labels get zero size and the viewBox contains only the diagram padding.
+  // Give it a laid-out host independent of the answer, in its own window.
+  // Some renderers (e.g. sequenceDiagram) also measure text by selecting
+  // "body" in the renderer's window. XUL windows have no HTML body.
+  const body = doc.body || doc.querySelector("body");
+  const host = doc.createElementNS(
+    HTML_NAMESPACE,
+    body ? "div" : "body",
+  ) as HTMLElement;
   host.setAttribute("aria-hidden", "true");
-  host.style.position = "absolute";
+  host.style.position = "fixed";
+  host.style.margin = "0";
   host.style.left = "-10000px";
   host.style.top = "0";
   host.style.width = "800px";
-  host.style.height = "1px";
+  host.style.height = "600px";
   host.style.overflow = "hidden";
-  preview.appendChild(host);
+  host.style.pointerEvents = "none";
+  host.style.opacity = "0";
+  (body || doc.documentElement).appendChild(host);
   return host;
 }
 
@@ -1212,11 +1222,10 @@ function createMermaidCytoscapeStylesheetSentinel(
 
 function createMermaidRenderTarget(
   doc: Document,
-  preview: HTMLElement,
   source: string,
 ): MermaidRenderTarget {
   if (!needsMermaidCytoscapeLayoutHost(source)) {
-    const container = createMermaidRenderHost(doc, preview);
+    const container = createMermaidRenderHost(doc);
     return {
       container,
       documentBody: container,
@@ -1224,7 +1233,7 @@ function createMermaidRenderTarget(
     };
   }
 
-  const wrapper = createMermaidRenderHost(doc, preview);
+  const wrapper = createMermaidRenderHost(doc);
   const styleSentinel = createMermaidCytoscapeStylesheetSentinel(doc);
   const layoutHost = createMermaidCytoscapeLayoutHost(doc);
   const container = doc.createElementNS(HTML_NAMESPACE, "div") as HTMLElement;
@@ -1583,10 +1592,7 @@ function renderMermaidImagePreview(
     svgMarkup,
     "llm-mermaid-static-svg",
   );
-  if (!svg) {
-    setMermaidPreviewError(preview);
-    return;
-  }
+  if (!svg) throw new Error("Mermaid could not measure the diagram.");
   viewport.appendChild(svg);
 
   delete preview.dataset.mermaidZoom;
@@ -2427,9 +2433,8 @@ async function renderMermaidSvg(
   mermaid: Mermaid,
   doc: Document,
   source: string,
-  preview: HTMLElement,
 ): Promise<string> {
-  const renderTarget = createMermaidRenderTarget(doc, preview, source);
+  const renderTarget = createMermaidRenderTarget(doc, source);
   const renderDoc = createMermaidDocumentFacade(doc, renderTarget.documentBody);
   const renderId = `llmMermaid${Date.now()}${++mermaidRenderCounter}`;
   try {
@@ -2446,18 +2451,17 @@ async function renderMermaidSvgWithRetry(
   mermaid: Mermaid,
   doc: Document,
   source: string,
-  preview: HTMLElement,
   themeKey: MermaidThemeKey,
 ): Promise<string> {
   const themedSource = normalizeMermaidSourceForTheme(source, themeKey);
   const normalizedSource = normalizeMermaidFlowchartLabels(themedSource);
   try {
-    const svg = await renderMermaidSvg(mermaid, doc, normalizedSource, preview);
+    const svg = await renderMermaidSvg(mermaid, doc, normalizedSource);
     return polishRenderedMermaidSvg(extractRenderedMermaidSvg(svg), themeKey);
   } catch (firstError) {
     if (normalizedSource === themedSource) throw firstError;
     try {
-      const svg = await renderMermaidSvg(mermaid, doc, themedSource, preview);
+      const svg = await renderMermaidSvg(mermaid, doc, themedSource);
       return polishRenderedMermaidSvg(extractRenderedMermaidSvg(svg), themeKey);
     } catch {
       throw firstError;
@@ -2561,7 +2565,6 @@ async function renderMermaidBlocksNow(
         mermaid,
         doc,
         source,
-        preview,
         themeKey,
       );
       const sanitizedSvg = sanitizeRenderedMermaidSvgWithReason(
@@ -2574,7 +2577,6 @@ async function renderMermaidBlocksNow(
         }
         continue;
       }
-      cacheMermaidSvg(cacheKey, sanitizedSvg.svg);
       if (!isStillInRenderedRoot(root, preview)) continue;
       renderMermaidImagePreview(
         preview,
@@ -2583,6 +2585,7 @@ async function renderMermaidBlocksNow(
         themeKey,
         source,
       );
+      cacheMermaidSvg(cacheKey, sanitizedSvg.svg);
       preview.dataset.mermaidState = "rendered";
       try {
         options?.onContentRendered?.(preview);
@@ -2591,11 +2594,6 @@ async function renderMermaidBlocksNow(
         // an error preview.
       }
     } catch (error) {
-      // An entry cached just before a failed insertion is suspect — drop it
-      // so the failure cannot replay from cache on the next rebuild. Reaching
-      // this loop implies the key missed in pass 1, so a render error before
-      // caching makes this a no-op.
-      invalidateMermaidSvg(cacheKey);
       if (isStillInRenderedRoot(root, preview)) {
         setMermaidPreviewError(preview, error);
       }
@@ -2612,37 +2610,31 @@ export async function renderMermaidSourceToSvg(
 ): Promise<string | null> {
   const normalizedSource = source.trim();
   if (!normalizedSource) return null;
-  const preview = doc.createElement("div") as HTMLElement;
-  preview.setAttribute("aria-hidden", "true");
-  preview.style.position = "absolute";
-  preview.style.left = "-10000px";
-  preview.style.top = "0";
-  preview.style.width = "1px";
-  preview.style.height = "1px";
-  preview.style.overflow = "hidden";
-  const mount =
-    anchor || (doc.body as HTMLElement | null) || doc.documentElement;
-  mount?.appendChild(preview);
-  try {
-    const themeKey =
-      forcedThemeKey || getMermaidThemeKey(doc, anchor || preview);
+  return enqueueMermaidRender(async () => {
+    const themeKey = forcedThemeKey || getMermaidThemeKey(doc, anchor);
     const mermaid = await getMermaidRenderer(doc);
     await initializeMermaidRenderer(mermaid, doc, themeKey);
     const svg = await renderMermaidSvgWithRetry(
       mermaid,
       doc,
       normalizedSource,
-      preview,
       themeKey,
     );
     const sanitized = sanitizeRenderedMermaidSvgWithReason(
       svg,
       MERMAID_RENDERED_SVG_MAX_CHARS,
     );
-    return sanitized.ok ? sanitized.svg : null;
-  } finally {
-    removeMermaidRenderNode(preview);
-  }
+    if (
+      !sanitized.ok ||
+      !createInlineMermaidSvgElement(
+        doc,
+        sanitized.svg,
+        "llm-mermaid-static-svg",
+      )
+    )
+      return null;
+    return sanitized.svg;
+  });
 }
 
 export function renderMermaidBlocks(
