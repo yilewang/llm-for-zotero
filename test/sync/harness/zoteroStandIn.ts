@@ -436,8 +436,31 @@ function saveState(): void {
       fields: [...item.fields.entries()],
     })),
   };
-  fs.writeFileSync(`${stateFile}.part`, JSON.stringify(state));
-  fs.renameSync(`${stateFile}.part`, stateFile);
+  const pending = `${stateFile}.part`;
+  fs.writeFileSync(pending, JSON.stringify(state));
+  // Windows can briefly deny replacing the previous state file. Retry
+  // only that rename, keeping the old state intact until it succeeds.
+  // saveState is synchronous and runs in this simulated computer's worker.
+  for (let retry = 0; ; retry++) {
+    try {
+      fs.renameSync(pending, stateFile);
+      return;
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        (error as NodeJS.ErrnoException).code !== "EPERM" ||
+        retry === 4
+      ) {
+        throw error;
+      }
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        5 * 2 ** retry,
+      );
+    }
+  }
 }
 
 function loadState(): void {
