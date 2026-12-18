@@ -13,17 +13,25 @@ type Timed = {
   longestStallMs: number;
   /** The thread's CPU time during that stall. */
   longestStallCpuMs: number;
+  /**
+   * How long the sync code held the thread: the most CPU time it spent
+   * between two turns, or the largest GC pause if longer. The budget judges
+   * this, not the longest stall, which also counts time the machine spent
+   * running something else.
+   */
+  longestHeldMs: number;
   largestGcMs: number;
   /** minor, major, incremental or weak callbacks. */
   largestGcKind: string;
 };
 
 /**
- * "longest stall 31 ms (28 ms on the CPU, largest GC pause 12 ms)": CPU
- * time well under the stall means the thread waited for the machine.
+ * "held the thread 28 ms; longest stall 31 ms (28 ms on the CPU, largest
+ * GC pause 12 ms)": CPU time well under the stall means the thread waited
+ * for the machine.
  */
 function stallText(timed: Timed): string {
-  return `longest stall ${Math.round(timed.longestStallMs)} ms (${Math.round(timed.longestStallCpuMs)} ms on the CPU, largest GC pause ${Math.round(timed.largestGcMs)} ms${timed.largestGcKind ? `, ${timed.largestGcKind}` : ""})`;
+  return `held the thread ${Math.round(timed.longestHeldMs)} ms; longest stall ${Math.round(timed.longestStallMs)} ms (${Math.round(timed.longestStallCpuMs)} ms on the CPU, largest GC pause ${Math.round(timed.largestGcMs)} ms${timed.largestGcKind ? `, ${timed.largestGcKind}` : ""})`;
 }
 
 describe("sync speed", function () {
@@ -106,11 +114,11 @@ describe("sync speed", function () {
       await world.settle();
       const settleMs = performance.now() - started;
       const best = quiet.reduce((a, b) => (a.ms < b.ms ? a : b));
-      const stall = Math.max(...quiet.map((q) => q.longestStallMs));
+      const stall = Math.max(...quiet.map((q) => q.longestHeldMs));
       console.log(
         `      first sync, sending: ${Math.round(firstOut.ms)} ms, ${stallText(firstOut)}\n` +
           `      first sync, taking in: ${Math.round(firstIn.ms)} ms, ${stallText(firstIn)}\n` +
-          `      quiet cycle: ${quiet.map((q) => Math.round(q.ms)).join(", ")} ms, longest stall ${Math.round(stall)} ms (largest GC pause ${Math.round(Math.max(...quiet.map((q) => q.largestGcMs)))} ms)\n` +
+          `      quiet cycle: ${quiet.map((q) => Math.round(q.ms)).join(", ")} ms, held the thread ${Math.round(stall)} ms (largest GC pause ${Math.round(Math.max(...quiet.map((q) => q.largestGcMs)))} ms)\n` +
           `      cycle after one new turn: ${Math.round(changed.ms)} ms, ${stallText(changed)}\n` +
           `      that turn reaching the other computer: ${Math.round(settleMs)} ms`,
       );
@@ -121,7 +129,7 @@ describe("sync speed", function () {
         ["taking in", firstIn],
       ] as const) {
         assert.ok(
-          timed.longestStallMs < 50,
+          timed.longestHeldMs < 50,
           `the first sync, ${what}, held the thread: ${stallText(timed)}`,
         );
       }
@@ -131,7 +139,7 @@ describe("sync speed", function () {
         `a quiet cycle held the thread ${Math.round(stall)} ms`,
       );
       assert.ok(
-        changed.longestStallMs < 50,
+        changed.longestHeldMs < 50,
         `a cycle after one turn held the thread: ${stallText(changed)}`,
       );
     } finally {
@@ -181,7 +189,7 @@ describe("sync speed", function () {
         `      merge of a 10,000-message chat: ${Math.round(merged.ms)} ms, ${stallText(merged)}`,
       );
       assert.ok(
-        merged.longestStallMs < 50,
+        merged.longestHeldMs < 50,
         `merging the long chat held the thread: ${stallText(merged)}`,
       );
     } finally {
@@ -236,7 +244,7 @@ describe("sync speed", function () {
       );
       for (const timed of rewrites) {
         assert.ok(
-          timed.longestStallMs < 50,
+          timed.longestHeldMs < 50,
           `rewriting the file held the thread: ${stallText(timed)}`,
         );
       }
@@ -327,7 +335,7 @@ describe("sync speed", function () {
           ([what]) => what !== "merging it",
         )) {
           assert.ok(
-            t.longestStallMs < 50,
+            t.longestHeldMs < 50,
             `the 100 MB chat, ${what}, held the thread: ${stallText(t)}`,
           );
         }

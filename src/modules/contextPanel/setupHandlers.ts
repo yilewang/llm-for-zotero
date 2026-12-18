@@ -48,7 +48,10 @@ import {
   getClaudeFastModeReport,
   onClaudeFastModeReport,
 } from "../../claudeCode/fastModeStatus";
-import { observeHistoryActivity } from "./historyActivity";
+import {
+  bindHistoryOriginCard,
+  observeHistoryActivity,
+} from "./historyActivity";
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { isReaderApiEntry } from "../../agent/reader/readerChoiceFromSelection";
@@ -396,6 +399,7 @@ import {
   resolveConversationBaseItem,
   resolvePaperChatSourceItem,
   resolveInitialPanelItemState,
+  isPaperlessSelection,
   resolvePreferredConversationSystem,
   resolveShortcutMode,
 } from "./portalScope";
@@ -518,7 +522,6 @@ import {
 } from "./setupHandlers/controllers/historyLifecycleController";
 import { resolveUnifiedHistorySystems } from "./unifiedHistorySource";
 import { attachComposePreviewInteractionController } from "./setupHandlers/controllers/composePreviewInteractionController";
-import { resolveNoteEditingParentItem } from "../../services/notes/scope";
 import {
   canRemoveOpenNotePaper,
   isOpenNotePaperRemoved,
@@ -2079,13 +2082,10 @@ export function setupHandlers(
       // standalone window's writes stay in its own slots.
       const surface = selectionSurface();
       const runtimeSystem = getRuntimeConversationSystem();
-      // A standalone note has no paper, so its Library chat is no choice of
-      // the user's: the mode the next paper opens in stays as it was.
-      const rawPanelItemNow = resolveLiveRawPanelItem();
-      const modeIsChosen = !(
-        (rawPanelItemNow as any)?.isNote?.() &&
-        !resolveNoteEditingParentItem(rawPanelItemNow)
-      );
+      // A selection without a paper (a standalone note, a file the plugin
+      // cannot read, a sync item) opens Library chat by itself, not by the
+      // user's choice: the mode the next paper opens in stays as it was.
+      const modeIsChosen = !isPaperlessSelection(resolveLiveRawPanelItem());
       const rememberChosenMode = (system: ConversationSystem) => {
         if (modeIsChosen) rememberMode(system, libraryID, mode, { surface });
       };
@@ -5106,6 +5106,14 @@ export function setupHandlers(
   activeContextPanelStateSync.set(body, syncConversationPanelState);
   const disposeHistoryActivity = historyMenu
     ? observeHistoryActivity(historyMenu)
+    : null;
+  // The menu is emptied on every redraw; the card lives in the panel root.
+  const disposeHistoryOriginCard = historyMenu
+    ? bindHistoryOriginCard(
+        body.ownerDocument as Document,
+        historyMenu,
+        panelRoot,
+      )
     : null;
   const runPanelStateRefreshNow = () => {
     if (!panelRoot.isConnected) return;
@@ -10039,6 +10047,7 @@ export function setupHandlers(
     cleanupModelProviderSync?.();
     cleanupModelProviderSync = null;
     disposeHistoryActivity?.();
+    disposeHistoryOriginCard?.();
     // Before the panel's teardown, which would repaint the button.
     unbindTaskProgressToggle?.();
     uninstallChatShellResize?.();

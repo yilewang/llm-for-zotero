@@ -1802,10 +1802,11 @@
    *       action sits (title row, answer text, message actions, Task
    *       progress row, status line). The composer keeps the side panel's
    *       inner padding instead.
-   * The strip between B and L (--llm-standalone-text-inset) is the gutter
-   * the turn navigator lives in. The floating boxes (Task progress, chips,
-   * composer) stand --llm-standalone-box-inset in from B, clear of the
-   * navigator's strip, and still reach past L so they read as panels.
+   * The strip between B and L (--llm-standalone-text-inset) keeps the text
+   * clear of the turn navigator, which stands 12px in from the container's
+   * left edge (on B when the chat is not centred). The floating boxes
+   * (Task progress, chips, composer) stand --llm-standalone-box-inset in
+   * from B, clear of the navigator's strip, and still reach past L so they read as panels.
    * Indents inside an answer (quotes, lists) all use one step,
    * --llm-standalone-content-indent. cqw and em resolve where a descendant
    * reads the value, so each chat measures from its own container and font
@@ -1845,6 +1846,25 @@
   --llm-standalone-title-row-height: max(
     38px,
     calc(6px + var(--llm-standalone-ui-line-height))
+  );
+  /* The main window's chat title: its button's height, and the room left
+     under it before the chat's top. */
+  --llm-standalone-title-trigger-height: calc(
+    var(--llm-standalone-ui-line-height) + 4px
+  );
+  /* Header geometry: the History pane's rows rise by the nav lift and the
+     chat's title by the title lift, so the title's middle meets New chat's
+     and the chat starts on the Search history row. */
+  --llm-standalone-nav-lift: 8px;
+  /* The chat starts this much lower, on the Search history row, so the
+     Task progress card needs no offset of its own. */
+  --llm-standalone-task-progress-drop: 6px;
+  --llm-standalone-title-lift: 4px;
+  --llm-standalone-title-chat-gap: calc(
+    var(--llm-standalone-title-row-height) - 5px -
+      var(--llm-standalone-title-trigger-height) +
+      var(--llm-standalone-title-lift) - var(--llm-standalone-nav-lift) +
+      var(--llm-standalone-task-progress-drop)
   );
   --llm-message-line-height: 1.5;
   --llm-message-paragraph-spacing: 12px;
@@ -2048,6 +2068,16 @@
 .llm-standalone-more-item[data-action="pin"]::before {
   mask-image: url("icons/action-pin.svg");
   -webkit-mask-image: url("icons/action-pin.svg");
+}
+
+.llm-standalone-more-item[data-action="rename"]::before {
+  mask-image: url("icons/action-edit.svg");
+  -webkit-mask-image: url("icons/action-edit.svg");
+}
+
+.llm-standalone-more-item[data-action="show-in-library"]::before {
+  mask-image: url("icons/action-library.svg");
+  -webkit-mask-image: url("icons/action-library.svg");
 }
 
 .llm-standalone-icon-pin[aria-pressed="true"]::before {
@@ -2361,6 +2391,53 @@
 
 .llm-standalone-conv-item > .llm-history-runtime-label {
   margin-inline-start: 6px;
+}
+
+/* A chat last continued on another computer: a small grey computer after
+ * its title; pointing at it opens a card with the computer's name. */
+.llm-history-origin {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  background-color: var(--fill-secondary);
+  mask: url("icons/pref-display.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/pref-display.svg") center / contain no-repeat;
+}
+
+.llm-standalone-conv-item > .llm-history-origin {
+  margin-inline-start: 6px;
+}
+
+.llm-hover-card.llm-history-origin-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 6px 10px;
+  color: var(--fill-primary);
+  white-space: nowrap;
+}
+
+.llm-hover-card.llm-history-origin-card[hidden] {
+  display: none;
+}
+
+.llm-history-origin-card-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-history-origin-card-lead {
+  color: var(--fill-secondary);
+}
+
+.llm-history-origin-card-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  background-color: var(--color-accent);
+  mask: url("icons/pref-display.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/pref-display.svg") center / contain no-repeat;
 }
 
 .llm-standalone-search-title {
@@ -2946,6 +3023,7 @@
 
 .llm-standalone-primary-nav {
   position: relative;
+  margin-top: calc(-1 * var(--llm-standalone-nav-lift, 0px));
   display: flex;
   flex-direction: column;
   flex: 0 0 auto;
@@ -3200,6 +3278,18 @@
   color: #fff;
 }
 
+/* An optional beta: a soft chip, so it does not read as an update due. */
+.llm-standalone-update-btn[data-state="beta"] {
+  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+.llm-standalone-update-btn[data-state="beta"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 24%, transparent);
+  color: var(--color-accent);
+}
+
 .llm-standalone-update-btn[data-state="updating"] {
   width: 24px;
   padding: 0;
@@ -3419,6 +3509,57 @@
   padding: 18px 0 22px;
 }
 
+/* "Get beta versions" under the release list. */
+.llm-standalone-release-notes-footer {
+  flex: none;
+  padding: 10px 16px;
+  border-top: 1px solid var(--stroke-secondary);
+  background: color-mix(in srgb, var(--fill-primary) 3%, transparent);
+}
+
+.llm-standalone-beta-row {
+  appearance: none;
+  -moz-appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fill-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.llm-standalone-beta-row:hover {
+  background: var(--fill-quinary);
+}
+
+.llm-standalone-beta-row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.llm-standalone-beta-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.llm-standalone-beta-name {
+  font-size: var(--llm-fs-13, 13px);
+  font-weight: 600;
+}
+
+.llm-standalone-beta-description {
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-12, 12px);
+}
+
 .llm-standalone-release-notes-release + .llm-standalone-release-notes-release {
   border-top: 1px solid var(--stroke-secondary);
 }
@@ -3596,6 +3737,12 @@
 
 .llm-standalone-update-link:hover {
   text-decoration: underline;
+}
+
+.llm-standalone-update-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
 }
 
 .llm-standalone-update-actions {
@@ -4503,6 +4650,16 @@
   box-shadow: none;
   gap: 8px;
 }
+/* In the main window the side panel's title keeps its full row, but its
+   content sits as high as the chat's title so the two read as one line. */
+#llmforzotero-standalone-chat-root[data-window-role="leader"]
+  .llm-standalone-content-title.llm-standalone-side-panel-title {
+  padding-bottom: calc(
+    var(--llm-standalone-title-row-height) -
+      var(--llm-standalone-title-trigger-height) + 2 *
+      var(--llm-standalone-title-lift)
+  );
+}
 
 .llm-standalone-side-panel-title .llm-standalone-content-title-text {
   flex: 0 1 auto;
@@ -4895,14 +5052,20 @@
   padding-inline-end: var(--llm-standalone-chrome-gap);
 }
 
-/* The main window's second row: the chat's title. The chat runs up under
-   the lower part of the row, with no rule between them. The row paints above
-   the chat and the task-progress card (z-index 8); only the title takes
-   clicks, and the strip beside it belongs to the chat. */
+/* The main window's second row: the chat's title, level with the History
+   pane's New chat row. The chat starts on the Search history row, which
+   keeps the Task progress row level with Search history. The row paints
+   above the chat and the task-progress card (z-index 8); only the title
+   takes clicks, and the strip beside it belongs to the chat. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
+  /* The row is as tall as the title button; the margins lift it toward
+     the switch and put the chat's top on the Search history row. */
   position: relative;
   z-index: 9;
-  margin-bottom: -5px;
+  height: var(--llm-standalone-title-trigger-height);
+  min-height: var(--llm-standalone-title-trigger-height);
+  margin-top: calc(-1 * var(--llm-standalone-title-lift));
+  margin-bottom: var(--llm-standalone-title-chat-gap);
   box-shadow: none;
   pointer-events: none;
 }
@@ -4912,17 +5075,40 @@
 .llm-standalone-content-wrapper > .llm-standalone-content-title [hidden] {
   display: none;
 }
-.llm-standalone-content-title > .llm-standalone-title-icon:not([hidden]) {
+/* The kind icon and the title open the chat's menu. The padding gives the
+   hover fill room; the negative margin keeps the icon on the text edge. */
+.llm-standalone-title-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: calc(100% + 12px);
+  margin-inline: -6px;
+  padding: 2px 6px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  font-size: var(--llm-fs-13);
+  font-weight: 600;
+  color: var(--fill-primary);
+  cursor: default;
+}
+.llm-standalone-title-trigger:hover,
+.llm-standalone-title-trigger[aria-expanded="true"] {
+  background: var(--fill-quinary);
+}
+.llm-standalone-title-trigger:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.llm-standalone-title-trigger > .llm-standalone-title-icon {
   display: block;
   flex: none;
-  margin-inline-end: -6px;
   color: var(--fill-secondary);
 }
-.llm-standalone-more-title {
-  max-width: 24em;
-  padding: 4px 8px;
-  color: var(--fill-secondary);
-  overflow-wrap: anywhere;
+.llm-standalone-title-trigger > .llm-standalone-content-title-text {
+  cursor: inherit;
+  -moz-user-select: none;
+  user-select: none;
 }
 @container (max-width: 620px) {
   .llm-standalone-content-title-actions .llm-standalone-icon-export {
@@ -5103,8 +5289,9 @@
   color: var(--fill-primary);
 }
 
-/* The unlinked icon's hover card: one per follower window, under the icon. */
-.llm-unlinked-card {
+/* A small card that explains an icon on hover (hoverCard.ts): the follower
+ * window's unlinked icon, the history rows' computer icon. */
+.llm-hover-card {
   position: fixed;
   z-index: 2147483600;
   box-sizing: border-box;
@@ -5123,11 +5310,11 @@
   user-select: none;
 }
 
-.llm-unlinked-card[hidden] {
+.llm-hover-card[hidden] {
   display: none;
 }
 
-.llm-unlinked-card-title {
+.llm-hover-card-title {
   margin-bottom: 2px;
   font-weight: 600;
   color: var(--fill-primary);
@@ -5389,9 +5576,27 @@
   padding-inline: var(--llm-standalone-text-inset);
 }
 
-/* The navigator sits at the start of the B–L gutter and draws a track
-   behind its marks, so the marks read as one control rather than loose
-   dashes. */
+/* The navigator keeps to the chat's left edge: 12px in from its container
+   (the divider), not on B. In a narrow chat B is 12px in anyway; in a wide
+   one the centred column leaves the navigator at the divider rather than
+   beside the text. The shell clips with a margin wide enough to show it
+   there, and its preview opens beside it. */
+[data-standalone="true"] .llm-chat-shell {
+  --llm-turn-navigator-shift: calc(var(--llm-standalone-box-edge) - 12px);
+  overflow: clip;
+  overflow-clip-margin: var(--llm-turn-navigator-shift);
+}
+
+[data-standalone="true"] .llm-turn-navigator {
+  left: calc(-1 * var(--llm-turn-navigator-shift));
+}
+
+[data-standalone="true"] .llm-turn-navigator-preview {
+  left: calc(24px - var(--llm-turn-navigator-shift));
+}
+
+/* The navigator draws a track behind its marks, so the marks read as one
+   control rather than loose dashes. */
 [data-standalone="true"] .llm-turn-navigator-list {
   position: relative;
 }
@@ -18383,7 +18588,8 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--accent-orange, #b25000);
 }
 
-.llm-reasoning-toggle-switch {
+.llm-reasoning-toggle-switch,
+.llm-standalone-beta-switch {
   position: relative;
   flex: 0 0 auto;
   width: 26px;
@@ -18392,7 +18598,8 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-reasoning-toggle-switch::after {
+.llm-reasoning-toggle-switch::after,
+.llm-standalone-beta-switch::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -18403,11 +18610,13 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: #fff;
 }
 
-.llm-reasoning-toggle-switch-on {
+.llm-reasoning-toggle-switch-on,
+.llm-standalone-beta-switch-on {
   background: var(--color-accent, #3584e4);
 }
 
-.llm-reasoning-toggle-switch-on::after {
+.llm-reasoning-toggle-switch-on::after,
+.llm-standalone-beta-switch-on::after {
   left: 13px;
 }
 
@@ -19276,6 +19485,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 
 /* The chat title and chat rows tear a chat off into its own window when
  * dragged; macOS must never take them as a window-move region. */
+:root[customtitlebar] .llm-standalone-title-trigger,
 :root[customtitlebar] .llm-standalone-content-title-text[draggable="true"],
 :root[customtitlebar] .llm-standalone-conv-item[draggable="true"] {
   -moz-window-dragging: no-drag;
@@ -19814,14 +20024,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 1px;
+  margin-top: calc(1px - var(--llm-standalone-task-progress-drop, 0px));
 }
 
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 6px;
+  margin-top: calc(6px - var(--llm-standalone-task-progress-drop, 0px));
 }
 
 :root:not([data-llm-pane-view="stacked"])
@@ -19840,10 +20050,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
    it paint past the shell's edges instead of being cut off. */
 :root:not([data-llm-pane-view="stacked"])
   .llm-dedicated-chat-pane
-  .llm-chat-shell.llm-task-progress-present,
-[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
+  .llm-chat-shell.llm-task-progress-present {
   overflow: clip;
   overflow-clip-margin: 24px;
+}
+
+/* In the chat window the margin also keeps the turn navigator showing. */
+[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
+  overflow-clip-margin: max(24px, var(--llm-turn-navigator-shift));
 }
 
 .llm-chat-shell.llm-task-progress-present > .llm-messages {
@@ -21565,6 +21779,32 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 .llm-task-progress-docked > .llm-task-progress {
   padding-left: 12px;
   cursor: default;
+}
+/* In the main window its title sits as high as the chat's title, which is
+ * close under the switch; the row keeps its height. */
+#llmforzotero-standalone-chat-root[data-window-role="leader"]
+  .llm-task-progress-docked
+  > .llm-task-progress {
+  /* The row is shorter by as much as the chat rose, so the questions
+     still start 5px under the chat's top. */
+  --llm-docked-row-height: calc(
+    38px - var(--llm-standalone-nav-lift) +
+      var(--llm-standalone-task-progress-drop)
+  );
+  height: var(--llm-docked-row-height);
+  min-height: var(--llm-docked-row-height);
+  padding-bottom: calc(
+    var(--llm-docked-row-height) - var(--llm-standalone-title-trigger-height) +
+      2 * var(--llm-standalone-title-lift)
+  );
+}
+#llmforzotero-standalone-chat-root[data-window-role="leader"]
+  .llm-task-progress-docked
+  > .llm-task-progress-back {
+  top: calc(
+    (var(--llm-standalone-title-trigger-height) - 24px) / 2 -
+      var(--llm-standalone-title-lift)
+  );
 }
 
 .llm-task-progress-docked > .llm-task-progress:hover,

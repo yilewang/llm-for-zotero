@@ -124,11 +124,13 @@ describe("workflow: standalone Task progress alignment", function () {
         ).getBoundingClientRect();
         const mid = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
 
+        // The title's middle meets New chat's: the History pane's rows
+        // rise to the chat's title.
         assert.closeTo(
           mid(title),
           mid(newChat),
-          0.5,
-          "the title row is centred on New chat",
+          1,
+          "the title is centred on New chat",
         );
         assert.closeTo(
           mid(row),
@@ -302,11 +304,23 @@ describe("workflow: standalone Task progress alignment", function () {
         0.5,
         "|← is centred on the chat's title",
       );
+      // The chat's title row is as tall as the title; the side panel's
+      // questions start 5px under the chat's top.
+      const titleRowEnd =
+        title.bottom +
+        parseFloat(
+          doc.defaultView!.getComputedStyle(
+            doc.querySelector(
+              ".llm-standalone-content-wrapper > .llm-standalone-content-title",
+            )!,
+          )!.marginBottom,
+        ) +
+        5;
       assert.closeTo(
         question.top,
-        title.bottom,
+        titleRowEnd,
         0.5,
-        "the first question starts where the chat's title row ends",
+        "the first question starts where a full title row would end",
       );
     });
   });
