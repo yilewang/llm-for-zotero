@@ -251,7 +251,6 @@ type CodexNativeApprovalTrace = {
 export async function resolveCodexNativeHostInteractionWithTrace(params: {
   body: Element;
   action: AgentPendingAction;
-  signal?: AbortSignal;
   trace?: CodexNativeApprovalTrace | null;
   showActionCard?: typeof showNativeMcpActionCard;
   nextRequestId?: () => string;
@@ -268,7 +267,7 @@ export async function resolveCodexNativeHostInteractionWithTrace(params: {
       params.body,
       requestId,
       params.action,
-      params.signal,
+      undefined,
       Boolean(params.trace?.noteMcpConfirmationRequired),
     );
   } catch (error) {
@@ -762,11 +761,10 @@ function buildCodexNativeTurnCallbacks(ctx: {
         "sending",
       );
     },
-    onHostInteraction: async (action, signal) => {
+    onHostInteraction: async (action) => {
       return resolveCodexNativeHostInteractionWithTrace({
         body,
         action,
-        signal,
         trace: codexActivityTrace,
         isCurrent: isLive,
       });

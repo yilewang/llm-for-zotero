@@ -39,6 +39,8 @@ export type FakeCodexAppServer = {
   setHoldTurns: (hold: boolean) => void;
   /** Finishes the turns held so far. */
   releaseTurns: () => void;
+  /** Release a deliberately late missing-thread response after Stop. */
+  releaseResumes: () => void;
   /** Finishes the turns held so far on this thread only. */
   releaseTurnsOf: (threadId: string) => void;
   /** While true, `turn/interrupt` fails, as when codex cannot take it. */
@@ -55,7 +57,14 @@ export function createFakeCodexAppServer(script: {
   /** The answers of successive turns; the last repeats. */
   answers: string[];
   /** The default remains a missing thread. Script recoverable failures separately. */
-  resume?: ("timeout" | "disconnect" | "empty" | "ok")[];
+  resume?: (
+    | "timeout"
+    | "disconnect"
+    | "empty"
+    | "wrongThread"
+    | "heldMissing"
+    | "ok"
+  )[];
 }): FakeCodexAppServer {
   const requests: FakeCodexRequest[] = [];
   // Each live thread and the child (app-server process) that writes it.
@@ -68,6 +77,7 @@ export function createFakeCodexAppServer(script: {
   let holdTurns = false;
   let failingThreadStarts = 0;
   const resumes = [...(script.resume || [])];
+  const heldResumes: Array<() => void> = [];
   let interruptDelayMs = 0;
   let interruptFails = false;
   const heldTurns: Array<{ threadId: string; finish: () => void }> = [];
@@ -111,6 +121,13 @@ export function createFakeCodexAppServer(script: {
         switch (resumes.shift()) {
           case "timeout":
             return fail("temporary timeout");
+          case "wrongThread":
+            return fail("thread not found: some-other-thread");
+          case "heldMissing":
+            heldResumes.push(() =>
+              fail(`no rollout found for thread id ${threadId}`),
+            );
+            return;
           case "disconnect":
             void child.kill();
             return;
@@ -260,6 +277,9 @@ export function createFakeCodexAppServer(script: {
     },
     releaseTurns: () => {
       for (const { finish } of heldTurns.splice(0)) finish();
+    },
+    releaseResumes: () => {
+      for (const finish of heldResumes.splice(0)) finish();
     },
     releaseTurnsOf: (threadId) => {
       for (let i = heldTurns.length - 1; i >= 0; i -= 1) {

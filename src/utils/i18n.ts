@@ -339,15 +339,8 @@ const zhCN: Record<string, string> = {
   "tokens used": "个 token 已使用",
   Send: "发送",
   Cancel: "取消",
-  "Could not resume the Codex thread. The original thread was kept.":
-    "Codex 暂时无法恢复会话，原线程已保留。",
-  "Codex could not resume this chat": "Codex 暂时无法恢复此对话",
-  "Retry original thread": "重试原线程",
-  "Start a new thread": "改用新线程",
-  "Retry to keep the original thread. Starting a new thread keeps Zotero messages but replaces the Codex session. Cancel leaves it unchanged.":
-    "重试会继续使用原线程。改用新线程会替换 Codex 会话，保留 Zotero 中的消息。取消则保持原状。",
-  "The Codex thread changed. Open the chat again before sending.":
-    "Codex 线程已变更，请重新打开对话后再发送。",
+  "Could not resume the Codex thread. The original thread was kept. Send again to retry. If this keeps happening, start a new chat.":
+    "Codex 暂时无法恢复会话，原线程已保留。再次发送即可重试。若仍无法恢复，请新建对话。",
   Save: "保存",
   "Add Shortcut": "添加快捷操作",
   "Edit Shortcut": "编辑快捷操作",

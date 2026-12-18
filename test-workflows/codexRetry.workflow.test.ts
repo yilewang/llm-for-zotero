@@ -490,50 +490,57 @@ describe("workflow: Codex retry", function () {
       "once the turn settled the reset runs",
     );
   });
-  async function interruptResume(
-    failure: "timeout" | "disconnect" | "empty",
-    timeout = TIMEOUT_MS,
-  ) {
-    const server = createFakeCodexAppServer({
-      answers: ["FIRST", "SECOND"],
-      resume: [failure, "ok"],
-    });
-    const panelId = await openCodexPanel(server, ["A page for the panel."]);
-    await sendTurn(panelId, "First.", TIMEOUT_MS);
-    const threadId = server.turnStarts()[0]?.params.threadId;
-    const sending = sendTurn(panelId, "Follow up.", timeout).catch(() => null);
-    const find = () =>
-      panelBody(panelId).querySelector<HTMLButtonElement>(
-        'button[data-action-id="replace"]:not(:disabled)',
+  for (const failure of [
+    "timeout",
+    "disconnect",
+    "empty",
+    "wrongThread",
+    "heldMissing",
+  ] as const) {
+    it(`keeps the original thread after ${failure} and retries only on the next send`, async function () {
+      const server = createFakeCodexAppServer({
+        answers: ["FIRST", "SECOND"],
+        resume: [failure, "ok"],
+      });
+      const panelId = await openCodexPanel(server, ["A page for the panel."]);
+      await sendTurn(panelId, "First.", TIMEOUT_MS);
+      const threadId = server.turnStarts()[0].params.threadId;
+      const body = () => panelBody(panelId);
+      const sending = sendTurn(panelId, "Follow up.", 5500).catch(
+        (e: unknown) => String(e),
       );
-    for (let i = 0; i < 150 && !find(); i++) await Zotero.Promise.delay(50);
-    const replace = find();
-    assert.isOk(
-      replace,
-      "resume decision appears in the chat: " +
-        (panelBody(panelId).querySelector("#llm-status")?.textContent || ""),
-    );
-    const card = replace!.closest<HTMLElement>(".llm-agent-hitl-card")!;
-    assert.include(card.textContent || "", "Retry original thread");
-    assert.lengthOf(server.turnStarts(), 1);
-    assert.lengthOf(
-      server.requests().filter((r) => r.method === "thread/start"),
-      1,
-    );
-    assert.isFalse(
-      server.requests().some((r) => r.method === "thread/archive"),
-    );
-    return { server, panelId, sending, threadId, card, replace: replace! };
-  }
-
-  for (const failure of ["timeout", "disconnect"] as const) {
-    it(`retries a Codex resume after ${failure} without replacing the thread or duplicating the turn`, async function () {
-      const { server, sending, threadId, card } =
-        await interruptResume(failure);
-      card
-        .querySelector<HTMLButtonElement>('button[data-kind="save"]')!
-        .click();
-      assert.include((await sending)?.text || "", "SECOND");
+      if (failure === "heldMissing") {
+        const resumed = () =>
+          server.requests().some((r) => r.method === "thread/resume");
+        for (let n = 0; n < 100 && !resumed(); n++)
+          await Zotero.Promise.delay(35);
+        assert.isTrue(resumed(), "waiting for resume");
+        body().querySelector<HTMLButtonElement>("#llm-cancel")!.click();
+        server.releaseResumes();
+      }
+      const result = await sending;
+      if (failure !== "heldMissing") {
+        const reason = typeof result === "string" ? result : result.text;
+        assert.match(
+          reason + " " + (body().textContent || ""),
+          /start a new chat|请新建对话/i,
+          "a short actionable error",
+        );
+      }
+      assert.isNull(
+        body().querySelector('button[data-action-id="replace"]'),
+        "no decision card",
+      );
+      assert.lengthOf(server.turnStarts(), 1);
+      assert.lengthOf(
+        server.requests().filter((r) => r.method === "thread/start"),
+        1,
+      );
+      assert.isFalse(
+        server.requests().some((r) => r.method === "thread/archive"),
+      );
+      const next = await sendTurn(panelId, "Try again.", TIMEOUT_MS);
+      assert.include(next.text, "SECOND");
       assert.deepEqual(
         server
           .requests()
@@ -549,55 +556,6 @@ describe("workflow: Codex retry", function () {
         server.requests().some((r) => r.method === "thread/archive"),
       );
       if (failure === "disconnect") assert.isAtLeast(server.launches(), 2);
-    });
-  }
-
-  it("waits for an explicit replacement after an empty resume response", async function () {
-    const { server, sending, threadId, replace } =
-      await interruptResume("empty");
-    replace.click();
-    assert.include((await sending)?.text || "", "SECOND");
-    assert.lengthOf(server.turnStarts(), 2);
-    assert.notEqual(server.turnStarts()[1].params.threadId, threadId);
-  });
-
-  it("leaves the original thread usable when the chosen replacement fails to start", async function () {
-    const { server, panelId, sending, threadId, replace } =
-      await interruptResume("timeout");
-    server.failThreadStarts(1);
-    replace.click();
-    await sending;
-    assert.lengthOf(server.turnStarts(), 1);
-    assert.isFalse(
-      server.requests().some((r) => r.method === "thread/archive"),
-    );
-    const next = await sendTurn(panelId, "Try the original again.", TIMEOUT_MS);
-    assert.include(next.text, "SECOND");
-    assert.equal(server.turnStarts()[1].params.threadId, threadId);
-  });
-
-  for (const choice of ["cancel", "stop"] as const) {
-    it(`keeps the binding on ${choice} while a resume decision is pending`, async function () {
-      const { server, panelId, threadId, sending, card } =
-        await interruptResume("timeout", 5000);
-      const cancel =
-        choice === "stop"
-          ? panelBody(panelId).querySelector<HTMLButtonElement>("#llm-cancel")
-          : card.querySelector<HTMLButtonElement>('button[data-kind="cancel"]');
-      cancel!.click();
-      await sending;
-      assert.lengthOf(server.turnStarts(), 1);
-      assert.isFalse(
-        server.requests().some((r) => r.method === "thread/archive"),
-      );
-      assert.isFalse(
-        !!panelBody(panelId).querySelector(
-          'button[data-action-id="replace"]:not(:disabled)',
-        ),
-      );
-      const next = await sendTurn(panelId, "Try again.", TIMEOUT_MS);
-      assert.include(next.text, "SECOND");
-      assert.equal(server.turnStarts()[1].params.threadId, threadId);
     });
   }
 
