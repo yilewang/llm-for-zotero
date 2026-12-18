@@ -93,6 +93,8 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   contextCacheTelemetry: "never",
   locale: "synced",
   lastSeenVersion: "never",
+  // Which versions this computer installs is its own choice.
+  betaUpdates: "device",
 
   // Which agent runtime is in use and which are turned on: each needs its
   // program installed on this computer. The on/off choice still travels, as

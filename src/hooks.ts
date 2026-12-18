@@ -451,7 +451,7 @@ function scheduleSyncStartup(): void {
       { settingsSyncSection },
       { memorySyncSection },
       { skillsSyncSection },
-      { chatSyncSection, setChatImportHooks },
+      { chatSyncSection, setChatImportHooks, startChatOriginTracking },
       { shortcutsSyncSection },
       { runtimeChoiceSyncSection, checkWishedRuntimes },
       { detachRuntimeSessionForSyncWithinWriteLock, isConversationTurnRunning },
@@ -500,10 +500,12 @@ function scheduleSyncStartup(): void {
       registerSyncSection(chatSyncSection),
     ];
     const stopService = startSyncService();
+    const stopOrigins = startChatOriginTracking();
     // A runtime turned on elsewhere whose program was installed here since.
     if (isSyncEnabled() && isSyncDataEnabled()) void checkWishedRuntimes();
     stopSync = () => {
       stopService();
+      stopOrigins();
       for (const stop of unregister) stop();
       setChatImportHooks(null);
     };

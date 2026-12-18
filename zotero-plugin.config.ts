@@ -37,9 +37,12 @@ export default defineConfig({
   name: pkg.config.addonName,
   id: pkg.config.addonID,
   namespace: pkg.config.addonRef,
-  updateURL: `https://github.com/{{owner}}/{{repo}}/releases/download/release/${
-    pkg.version.includes("-") ? "update-beta.json" : "update.json"
-  }`,
+  // Every build, betas included, lets Zotero update it from the stable
+  // list only. Betas are offered by the plugin itself, from update-beta.json,
+  // while the user has "Get beta versions" on; turning that off then really
+  // stops betas, and the next stable still reaches people on a beta.
+  updateURL:
+    "https://github.com/{{owner}}/{{repo}}/releases/download/release/update.json",
   xpiDownloadLink:
     "https://github.com/{{owner}}/{{repo}}/releases/download/v{{version}}/{{xpiName}}.xpi",
 

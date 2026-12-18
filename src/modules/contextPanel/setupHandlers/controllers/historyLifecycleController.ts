@@ -3,7 +3,10 @@ import { appLogger } from "../../../../core/logging";
 import { getWorkflowTestConversationOpenFailure } from "../../workflowTestHooks";
 import { createElement } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
-import { createHistoryActivityIndicator } from "../../historyActivity";
+import {
+  createHistoryActivityIndicator,
+  createHistoryOriginIcon,
+} from "../../historyActivity";
 import type { ConversationSystem } from "../../../../shared/types";
 import {
   assertNeverConversationSystem,
@@ -1552,6 +1555,13 @@ export function createHistoryLifecycleController(
           titleSpan.textContent = displayTitle;
         }
         titleRow.appendChild(titleSpan);
+
+        const originIcon = createHistoryOriginIcon(
+          body.ownerDocument as Document,
+          entry,
+          t,
+        );
+        if (originIcon) titleRow.appendChild(originIcon);
 
         const runtimeLabel = getHistoryRowRuntimeLabel(entry.system);
         if (runtimeLabel) {

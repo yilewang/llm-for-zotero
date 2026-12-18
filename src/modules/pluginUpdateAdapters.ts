@@ -1,5 +1,6 @@
 import { config } from "../../package.json";
 import {
+  betaUpdateListUrl,
   pluginRepoSlug,
   releaseListApiUrl,
   releasePageUrl,
@@ -50,11 +51,130 @@ async function checkForUpdate(): Promise<AvailableUpdate | null> {
   });
 }
 
+/** A beta found in the beta list: installed from its download link. */
+type BetaDownload = { url: string; hash: string | null };
+
+type BetaListEntry = {
+  version?: unknown;
+  update_link?: unknown;
+  update_hash?: unknown;
+  applications?: {
+    zotero?: { strict_min_version?: unknown; strict_max_version?: unknown };
+  };
+};
+
+function compareVersions(a: string, b: string): number {
+  return Services.vc.compare(a, b);
+}
+
+function runsOnThisZotero(entry: BetaListEntry): boolean {
+  const app = entry.applications?.zotero;
+  const min =
+    typeof app?.strict_min_version === "string" ? app.strict_min_version : "";
+  const max =
+    typeof app?.strict_max_version === "string" ? app.strict_max_version : "";
+  const zotero = Zotero.version;
+  if (min && compareVersions(zotero, min) < 0) return false;
+  if (max && compareVersions(zotero, max) > 0) return false;
+  return true;
+}
+
+/**
+ * Zotero's own check reads only the stable list (every build points its
+ * update address there), so betas are looked up here, in the list the
+ * release tool writes for every release, beta or stable.
+ */
+async function checkForBeta(
+  runningVersion: string,
+): Promise<AvailableUpdate | null> {
+  const slug = pluginRepoSlug();
+  if (!slug) throw new Error("repository URL is not a GitHub URL");
+  const xhr = await Zotero.HTTP.request("GET", betaUpdateListUrl(slug), {
+    responseType: "text",
+    successCodes: false,
+    timeout: REQUEST_TIMEOUT_MS,
+  });
+  if (xhr.status !== 200) throw new Error(`GitHub returned ${xhr.status}`);
+  const data = JSON.parse(xhr.responseText || "null") as {
+    addons?: Record<string, { updates?: BetaListEntry[] } | undefined>;
+  } | null;
+  const updates = data?.addons?.[config.addonID]?.updates;
+  if (!Array.isArray(updates)) throw new Error("bad beta list JSON");
+  let best: { version: string; download: BetaDownload } | null = null;
+  for (const entry of updates) {
+    if (!entry || typeof entry !== "object") continue;
+    const version = typeof entry.version === "string" ? entry.version : "";
+    const url = typeof entry.update_link === "string" ? entry.update_link : "";
+    if (!version || !/^https:\/\//i.test(url)) continue;
+    if (compareVersions(version, runningVersion) <= 0) continue;
+    if (!runsOnThisZotero(entry)) continue;
+    if (best && compareVersions(version, best.version) <= 0) continue;
+    const hash =
+      typeof entry.update_hash === "string" && entry.update_hash
+        ? entry.update_hash
+        : null;
+    best = { version, download: { url, hash } };
+  }
+  return best ? { version: best.version, handle: best.download } : null;
+}
+
 function installUpdate(
   update: AvailableUpdate,
   onFailed: () => void,
 ): () => void {
-  const install = update.handle as AddonInstallLike;
+  if (update.beta) return installBeta(update, onFailed);
+  return startInstall(update.handle as AddonInstallLike, onFailed);
+}
+
+/**
+ * A beta has no AddonInstall until the user confirms: one is made from the
+ * download link (checked against the list's hash), then installed the same
+ * way as a stable update.
+ */
+function installBeta(
+  update: AvailableUpdate,
+  onFailed: () => void,
+): () => void {
+  const download = update.handle as BetaDownload;
+  let removed = false;
+  let remove: (() => void) | null = null;
+  const { AddonManager } = ChromeUtils.importESModule(
+    "resource://gre/modules/AddonManager.sys.mjs",
+  ) as { AddonManager: any };
+  void (
+    AddonManager.getInstallForURL(download.url, {
+      hash: download.hash ?? undefined,
+      version: update.version,
+      telemetryInfo: { source: "plugin" },
+    }) as Promise<AddonInstallLike>
+  ).then(
+    (install) => {
+      if (removed) {
+        // The window closed after the user confirmed: install anyway, as a
+        // stable update would, with nobody left to report a failure to.
+        (install.install() as Promise<unknown> | undefined)?.catch?.(() => {});
+        return;
+      }
+      try {
+        remove = startInstall(install, onFailed);
+      } catch {
+        onFailed();
+      }
+    },
+    () => {
+      if (!removed) onFailed();
+    },
+  );
+  return () => {
+    removed = true;
+    remove?.();
+  };
+}
+
+function startInstall(
+  install: AddonInstallLike,
+  onFailed: () => void,
+): () => void {
   const listener = {
     onDownloadFailed: onFailed,
     onDownloadCancelled: onFailed,
@@ -126,6 +246,7 @@ async function fetchReleases(
 
 const realDeps: PluginUpdateDeps = {
   checkForUpdate,
+  checkForBeta,
   installUpdate,
   fetchReleases,
 };
@@ -133,6 +254,7 @@ const realDeps: PluginUpdateDeps = {
 // The test build never touches the network unless a test injects fakes.
 const inertDeps: PluginUpdateDeps = {
   checkForUpdate: async () => null,
+  checkForBeta: async () => null,
   installUpdate: () => {},
   fetchReleases: async () => {
     throw new Error("release notes are disabled in the test build");

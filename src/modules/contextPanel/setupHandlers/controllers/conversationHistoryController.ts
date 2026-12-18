@@ -191,8 +191,10 @@ export function normalizeConversationTitleSeed(
     : normalized;
 }
 
+/** A chat's title as history shows it: whole, with its spacing tidied. Each
+ * surface ends it with an ellipsis only where it runs out of room. */
 export function normalizeHistoryTitle(raw: unknown): string {
-  return normalizeConversationTitleSeed(raw, GLOBAL_HISTORY_TITLE_MAX_LENGTH);
+  return normalizeConversationTitleSeed(raw, Number.POSITIVE_INFINITY);
 }
 
 export function formatHistoryRowDisplayTitle(title: string): string {
