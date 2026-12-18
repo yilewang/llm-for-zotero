@@ -1,16 +1,21 @@
 import { HTML_NS } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
 
-/** The main window folds actions into More as the chat column narrows.
- * Torn-off windows always keep their conversation actions here. */
+/** The chat's menu. The main window opens it from the chat's title, with
+ * Rename or Show in library and the actions the narrow chat column folds
+ * away. Torn-off windows open it from More and always keep their
+ * conversation actions here. */
 export function bindStandaloneHeaderMenu(options: {
   root: HTMLElement;
-  button: HTMLButtonElement;
+  button: HTMLElement;
   leader: boolean;
   pin: HTMLButtonElement;
   progress: HTMLButtonElement;
   exportButton: HTMLButtonElement;
-  chatTitle: HTMLElement;
+  /** The chat's Rename action, or null when the chat on screen has none. */
+  rename?: () => (() => void) | null;
+  /** Shows the chat's paper in the library, or null without a paper. */
+  showInLibrary?: () => (() => void) | null;
   canOpenWindow: () => boolean;
   openWindow: () => void;
   exportChat: () => void;
@@ -18,15 +23,14 @@ export function bindStandaloneHeaderMenu(options: {
   deleteLabel: () => string;
   deleteChat: () => void;
 }): void {
-  const { root, button, leader, pin, progress, exportButton, chatTitle } =
-    options;
+  const { root, button, leader, pin, progress, exportButton } = options;
   const doc = root.ownerDocument;
   const win = doc.defaultView!;
   const menu = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
   menu.className = "llm-standalone-more-menu";
   if (!leader) menu.classList.add("llm-follower-more-menu");
   menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", button.title);
+  menu.setAttribute("aria-label", leader ? t("Chat options") : button.title);
   menu.style.display = "none";
   root.append(menu);
 
@@ -62,17 +66,11 @@ export function bindStandaloneHeaderMenu(options: {
   const show = () => {
     options.closeExport();
     menu.replaceChildren();
-    if (
-      leader &&
-      !chatTitle.hidden &&
-      !chatTitle.getBoundingClientRect().width &&
-      chatTitle.textContent
-    ) {
-      const label = doc.createElementNS(HTML_NS, "div");
-      label.className = "llm-standalone-more-title";
-      label.textContent = chatTitle.textContent;
-      menu.append(label);
-    }
+    const rename = options.rename?.();
+    if (rename) addItem("rename", t("Rename"), rename);
+    const showInLibrary = options.showInLibrary?.();
+    if (showInLibrary)
+      addItem("show-in-library", t("Show in library"), showInLibrary);
     if (leader && !pin.hidden && !pin.getBoundingClientRect().width)
       addItem(
         "pin",
@@ -105,7 +103,13 @@ export function bindStandaloneHeaderMenu(options: {
     }
     addItem("delete", options.deleteLabel(), options.deleteChat);
     const rect = button.getBoundingClientRect();
-    menu.style.right = `${Math.max(8, Math.round(win.innerWidth - rect.right))}px`;
+    if (leader) {
+      // Under the title, from its left edge.
+      menu.style.left = `${Math.round(rect.left)}px`;
+      menu.style.right = "auto";
+    } else {
+      menu.style.right = `${Math.max(8, Math.round(win.innerWidth - rect.right))}px`;
+    }
     menu.style.top = `${Math.round(rect.bottom + 4)}px`;
     menu.style.display = "flex";
     button.setAttribute("aria-expanded", "true");
@@ -114,6 +118,15 @@ export function bindStandaloneHeaderMenu(options: {
   button.addEventListener("click", () =>
     menu.style.display === "none" ? show() : close(),
   );
+  // The main window's title is a span with the button role: Enter and Space
+  // open it as they open a button.
+  if (button.localName !== "button") {
+    button.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      button.click();
+    });
+  }
   doc.addEventListener("mousedown", (event) => {
     const target = event.target as Node;
     if (!menu.contains(target) && !button.contains(target)) close();

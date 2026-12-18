@@ -80,8 +80,19 @@ import {
 import { stringifyWithTurns } from "../../../utils/jsonWithTurns";
 import { hashSyncData } from "../syncMerge";
 import { encodeFileInWorker, hashDataUrlInWorker } from "../syncWorkerClient";
-import { recordUserDeletion, scheduleSync } from "../syncEngine";
-import { isNewerChange, type SyncRecord } from "../syncRecords";
+import {
+  getComputerId,
+  getSyncComputers,
+  onSyncStatusChanged,
+  recordUserDeletion,
+  scheduleSync,
+} from "../syncEngine";
+import {
+  isNewerChange,
+  loadLocalSyncRecords,
+  type SyncRecord,
+} from "../syncRecords";
+import { setConversationOrigins } from "../../../core/conversations/conversationOrigins";
 import {
   SyncSectionBusyError,
   type InlineSyncFile,
@@ -1895,6 +1906,71 @@ let importHooks: ChatImportHooks | null = null;
 
 export function setChatImportHooks(hooks: ChatImportHooks | null): void {
   importHooks = hooks;
+}
+
+/**
+ * Keeps the history lists' "last continued on another computer" icons
+ * (core/conversations/conversationOrigins.ts) current: read once now and
+ * again whenever a sync cycle may have changed what this computer knows.
+ * The returned function stops it.
+ */
+export function startChatOriginTracking(): () => void {
+  let running = false;
+  let again = false;
+  let stopped = false;
+  const refresh = async (): Promise<void> => {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        again = false;
+        const origins = await loadChatOrigins();
+        if (!stopped) setConversationOrigins(origins);
+      } while (again && !stopped);
+    } catch (err) {
+      appLogger.warn("LLM sync: could not read where chats came from", err);
+    } finally {
+      running = false;
+    }
+  };
+  const unsubscribe = onSyncStatusChanged(() => void refresh());
+  void refresh();
+  return () => {
+    stopped = true;
+    unsubscribe();
+  };
+}
+
+/** Chats here whose newest known change another computer made. */
+async function loadChatOrigins() {
+  const self = getComputerId();
+  const records = await loadLocalSyncRecords(chatSyncSection.id);
+  const names = new Map(
+    getSyncComputers().map((computer) => [computer.id, computer.name]),
+  );
+  await ensureTable();
+  const rows = ((await Zotero.DB.queryAsync(
+    `SELECT sync_id, system, conversation_key FROM ${SYNC_CHATS_TABLE}
+     WHERE conversation_key IS NOT NULL`,
+  )) || []) as Array<Record<string, unknown>>;
+  const origins: Parameters<typeof setConversationOrigins>[0][number][] = [];
+  for (const row of rows) {
+    const record = records.get(String(row.sync_id));
+    const system = row.system;
+    const conversationKey = Number(row.conversation_key);
+    if (!record || record.deleted || record.by === self) continue;
+    if (!isConversationSystem(system) || !(conversationKey > 0)) continue;
+    origins.push({
+      system,
+      conversationKey,
+      computerName: names.get(record.by) || t("another computer"),
+      changedAt: record.at,
+    });
+  }
+  return origins;
 }
 
 async function getEntry(

@@ -332,15 +332,20 @@ describe("workflow: standalone responsive chrome", function () {
     }
   });
 
-  it("opens the current paper chat in a separate window and exports from its More menu", async function () {
+  it("opens the current paper chat in a separate window from its title menu and exports from the follower's More menu", async function () {
     await api.clickStandaloneTab("paper");
     const current = await api.seedStandaloneConversation([
       { role: "user", text: "Which paper is open?" },
       { role: "assistant", text: "Responsive chrome." },
     ]);
     const doc = win.document;
-    doc.querySelector<HTMLButtonElement>(".llm-standalone-more")!.click();
+    doc.querySelector<HTMLElement>(".llm-standalone-title-trigger")!.click();
     const menu = doc.querySelector<HTMLElement>(".llm-standalone-more-menu")!;
+    assert.isOk(
+      menu.querySelector('[data-action="show-in-library"]'),
+      "a paper chat's title menu shows its paper in the library",
+    );
+    assert.isNull(menu.querySelector('[data-action="rename"]'));
     const openItem = menu.querySelector<HTMLButtonElement>(
       '[data-action="open-in-new-window"]',
     )!;
@@ -480,7 +485,11 @@ describe("workflow: standalone responsive chrome", function () {
     const title = titleRow.querySelector<HTMLElement>(
       ".llm-standalone-content-title-text",
     )!;
-    const more = bar.querySelector<HTMLButtonElement>(".llm-standalone-more")!;
+    // The title opens the chat's menu; the top row has no More button.
+    const more = titleRow.querySelector<HTMLElement>(
+      ".llm-standalone-title-trigger",
+    )!;
+    assert.isNull(bar.querySelector(".llm-standalone-more"));
     assert.isEmpty(
       Array.from(titleRow.querySelectorAll("button")),
       "the title row holds only the title",
@@ -542,12 +551,14 @@ describe("workflow: standalone responsive chrome", function () {
           .querySelector(".llm-standalone-tab-row-trailing")!
           .getBoundingClientRect().left + 0.5,
       );
+      // The title row rises a little into the top row's lower padding,
+      // but stays clear of the switch.
       assert.isAtLeast(
         titleRow.getBoundingClientRect().top,
-        row.bottom - 0.5,
-        "the title row sits under the top row",
+        bounds.bottom - 0.5,
+        "the title row sits under the switch",
       );
-      if (title.hidden) {
+      if (more.hidden) {
         assert.isEmpty(
           title.textContent,
           "only an unnamed chat hides its heading",
@@ -750,7 +761,7 @@ describe("workflow: standalone responsive chrome", function () {
     checkTabLabels("open");
     await api.startNewStandaloneConversation();
     assert.isTrue(
-      title.hidden,
+      more.hidden,
       "an unnamed library chat has no duplicate heading",
     );
   });

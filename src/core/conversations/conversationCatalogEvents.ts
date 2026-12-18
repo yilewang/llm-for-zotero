@@ -19,7 +19,9 @@ export type ConversationCatalogChangeReason =
   | "created"
   | "renamed"
   | "deleted"
-  | "turns";
+  | "turns"
+  /** The computer it was last continued on changed (conversationOrigins). */
+  | "origin";
 
 export type ConversationCatalogChange = {
   reason: ConversationCatalogChangeReason;

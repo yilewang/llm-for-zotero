@@ -10,8 +10,6 @@ import {
   type MessageDeletion,
 } from "./messageRemovals";
 
-declare const Zotero: any;
-
 /**
  * Sync's write of another computer's version of one chat, in one
  * transaction: the rows named by `removeSyncIds` go, `messages` are stored

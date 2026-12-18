@@ -147,6 +147,7 @@ declare namespace _ZoteroTypes {
       "libraryTextIndexEnabled": boolean;
       "libraryTextIndexBudgetMB": number;
       "lastSeenVersion": string;
+      "betaUpdates": string;
       "codexZoteroMcpBearerToken": string;
       "mcpToolGroups": string;
       "syncEnabled": boolean;
