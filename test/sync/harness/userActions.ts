@@ -20,6 +20,10 @@ import {
 import { reconcileConversationAttachmentRefs } from "../../../src/modules/contextPanel/conversationAttachmentRefs";
 import { MESSAGE_REMOVALS_TABLE } from "../../../src/shared/conversationStore/messageRemovals";
 import {
+  newMessageSyncId,
+  type MessageSyncFields,
+} from "../../../src/shared/conversationStore/messageSyncFields";
+import {
   storedMessageCursorOf,
   type StoredMessageCursor,
 } from "../../../src/shared/conversationMessageSql";
@@ -108,20 +112,43 @@ export async function fillChats(args: {
   for (let chat = 0; chat < args.chats; chat++) {
     const key = await chatStore.createGlobalConversation(1);
     keys.push(key);
+    // Only the speed tests use this fixture. Seed each fresh chat through
+    // the store in one transaction, so setup refreshes the catalog and
+    // search index once. The timed reads, edits and syncs are unchanged.
+    const messages: {
+      message: chatStore.StoredChatMessage;
+      fields: MessageSyncFields;
+    }[] = [];
+    let parentSyncId = "";
     for (let turn = 0; turn < args.turns; turn++) {
       for (const role of ["user", "assistant"] as const) {
-        await chatStore.appendMessage(key, {
-          role,
-          // As a message is stored: no white space at its end.
-          text: `${role} ${chat}.${turn} ${filler}`
-            .slice(0, args.size)
-            .trimEnd(),
-          timestamp: at++,
-          ...(role === "assistant" && cited.length
-            ? { citationPaperContexts: cited }
-            : {}),
-        } as never);
+        // Timestamps increase by one, so each append would use its own
+        // timestamp for the order and edit stamp, and the last row as parent.
+        const syncId = newMessageSyncId();
+        const timestamp = at++;
+        messages.push({
+          message: {
+            role,
+            text: `${role} ${chat}.${turn} ${filler}`
+              .slice(0, args.size)
+              .trimEnd(),
+            timestamp,
+            ...(role === "assistant" && cited.length
+              ? { citationPaperContexts: cited }
+              : {}),
+          },
+          fields: {
+            syncId,
+            parentSyncId,
+            orderAt: timestamp,
+            editStamp: timestamp,
+          },
+        });
+        parentSyncId = syncId;
       }
+    }
+    if (messages.length) {
+      await chatStore.writeSyncedMessages(key, { removeSyncIds: [], messages });
     }
   }
   return keys;
