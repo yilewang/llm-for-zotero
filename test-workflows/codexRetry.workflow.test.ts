@@ -536,8 +536,13 @@ describe("workflow: Codex retry", function () {
         server.requests().filter((r) => r.method === "thread/start"),
         1,
       );
+      // Run the worker so a queued archive cannot escape this check.
+      await api.runCleanupJobsNowForTests(
+        Number((await api.getDiagnostics(panelId)).conversationKey),
+      );
       assert.isFalse(
         server.requests().some((r) => r.method === "thread/archive"),
+        "neither the send nor the cleanup worker should archive the thread",
       );
       const next = await sendTurn(panelId, "Try again.", TIMEOUT_MS);
       assert.include(next.text, "SECOND");
