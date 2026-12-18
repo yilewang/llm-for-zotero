@@ -6,13 +6,16 @@ import {
   maskApiKey,
 } from "../../webAccess/deepseekSearchKey";
 import { WebAccessError } from "../../webAccess/errors";
+import { SpecStreamClient } from "../../webAccess/specstreamClient";
 import { t } from "../../utils/i18n";
 import { createAbortController } from "../../utils/apiHelpers";
 import { subscribeModelProviderGroups } from "../../utils/modelProviders";
 import {
   getAnysearchApiKey,
+  getSpecStreamApiKey,
   getWebAccessProvider,
   setAnysearchApiKey,
+  setSpecStreamApiKey,
   setWebAccessProvider,
   type WebAccessProviderId,
 } from "../../webAccess/prefs";
@@ -21,7 +24,7 @@ const NO_DEEPSEEK_PROFILE =
   "Add a DeepSeek model profile with the official API address (api.deepseek.com) to use DeepSeek search. Keys from other hosts do not work.";
 
 function isProviderSetting(value: string): value is WebAccessProviderId {
-  return ["tavily", "anysearch", "deepseek"].includes(value);
+  return ["tavily", "anysearch", "deepseek", "specstream"].includes(value);
 }
 
 export type WebAccessPreferences = {
@@ -63,6 +66,18 @@ export function registerWebAccessPreferences(
   const deepseekStatus = doc.querySelector(
     `#${config.addonRef}-deepseek-search-status`,
   ) as HTMLElement | null;
+  const specstream = doc.querySelector(
+    `#${config.addonRef}-specstream-settings`,
+  ) as HTMLElement | null;
+  const specstreamKey = doc.querySelector(
+    `#${config.addonRef}-specstream-api-key`,
+  ) as HTMLInputElement | null;
+  const specstreamTest = doc.querySelector(
+    `#${config.addonRef}-specstream-test`,
+  ) as HTMLButtonElement | null;
+  const specstreamStatus = doc.querySelector(
+    `#${config.addonRef}-specstream-status`,
+  ) as HTMLElement | null;
   let settingsGeneration = 0;
   let pendingTest: AbortController | undefined;
   let shownSearchTarget = "";
@@ -74,6 +89,8 @@ export function registerWebAccessPreferences(
     if (testButton) testButton.disabled = false;
     if (deepseekStatus) deepseekStatus.textContent = "";
     if (deepseekTest) deepseekTest.disabled = false;
+    if (specstreamStatus) specstreamStatus.textContent = "";
+    if (specstreamTest) specstreamTest.disabled = false;
     previous?.abort();
   };
   const render = () => {
@@ -85,6 +102,7 @@ export function registerWebAccessPreferences(
     if (tavily) tavily.hidden = chosen !== "tavily";
     if (anysearch) anysearch.hidden = chosen !== "anysearch";
     if (deepseek) deepseek.hidden = chosen !== "deepseek";
+    if (specstream) specstream.hidden = chosen !== "specstream";
     if (deepseekKey) {
       deepseekKey.textContent = credential
         ? `${t("Key from your DeepSeek model profile")}${credential.label ? ` (${credential.label})` : ""}: ${maskApiKey(credential.apiKey)}`
@@ -101,6 +119,18 @@ export function registerWebAccessPreferences(
     key.addEventListener("input", invalidateTest);
     key.addEventListener("change", saveKey);
     key.addEventListener("blur", saveKey);
+  }
+  if (specstreamKey) {
+    specstreamKey.value = getSpecStreamApiKey();
+    const saveKey = () => {
+      if (specstreamKey.value.trim() !== getSpecStreamApiKey())
+        invalidateTest();
+      setSpecStreamApiKey(specstreamKey.value);
+      specstreamKey.value = getSpecStreamApiKey();
+    };
+    specstreamKey.addEventListener("input", invalidateTest);
+    specstreamKey.addEventListener("change", saveKey);
+    specstreamKey.addEventListener("blur", saveKey);
   }
   provider?.addEventListener("change", () => {
     invalidateTest();
@@ -218,6 +248,68 @@ export function registerWebAccessPreferences(
           pendingTest = undefined;
           deepseekTest.disabled = false;
           if (!isCurrent()) deepseekStatus.textContent = "";
+        }
+      }
+    })();
+  });
+  specstreamTest?.addEventListener("click", () => {
+    if (!specstreamStatus || specstreamTest.disabled) return;
+    if (getWebAccessProvider() !== "specstream") {
+      specstreamStatus.textContent = t("Select SpecStream before testing.");
+      return;
+    }
+    // Save the visible key, including empty: never revive a previously saved key.
+    if (specstreamKey) {
+      setSpecStreamApiKey(specstreamKey.value);
+      specstreamKey.value = getSpecStreamApiKey();
+    }
+    const testedKey = getSpecStreamApiKey();
+    if (!testedKey) {
+      specstreamStatus.textContent = t("Enter a SpecStream API key first.");
+      return;
+    }
+    const generation = ++settingsGeneration;
+    let controller: AbortController;
+    try {
+      controller = createAbortController();
+    } catch {
+      specstreamStatus.textContent = t("SpecStream test search failed.");
+      return;
+    }
+    pendingTest = controller;
+    const isCurrent = () =>
+      generation === settingsGeneration &&
+      getWebAccessProvider() === "specstream" &&
+      getSpecStreamApiKey() === testedKey &&
+      (!specstreamKey || specstreamKey.value.trim() === testedKey) &&
+      (!provider || provider.value === "specstream");
+    specstreamTest.disabled = true;
+    specstreamStatus.textContent = t("Testing…");
+    void (async () => {
+      try {
+        const result = await new SpecStreamClient(testedKey).search({
+          query: "Zotero reference management",
+          maxResults: 3,
+          signal: controller.signal,
+        });
+        if (!isCurrent()) return;
+        specstreamStatus.textContent = [
+          `${t("SpecStream results")}: ${result.results.length}`,
+          ...result.results.map((entry) => `${entry.title}\n${entry.url}`),
+          ...(result.requestId ? [`request_id: ${result.requestId}`] : []),
+        ].join("\n");
+      } catch (error) {
+        if (!isCurrent()) return;
+        specstreamStatus.textContent =
+          error instanceof WebAccessError
+            ? t(error.message)
+            : t("SpecStream test search failed.");
+      } finally {
+        // An older completion must not clear a newer test's status or controls.
+        if (generation === settingsGeneration) {
+          pendingTest = undefined;
+          specstreamTest.disabled = false;
+          if (!isCurrent()) specstreamStatus.textContent = "";
         }
       }
     })();

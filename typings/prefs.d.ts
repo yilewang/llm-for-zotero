@@ -78,6 +78,7 @@ declare namespace _ZoteroTypes {
       "openalexApiKey": string;
       "webAccessProvider": string;
       "anysearchApiKey": string;
+      "specstreamApiKey": string;
       "conversationSystem": string;
       "enableCodexAppServerMode": boolean;
       "codexAppServerModel": string;

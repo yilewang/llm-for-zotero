@@ -2,6 +2,7 @@ import type { AgentRuntimeRequest } from "../../types";
 import {
   getTavilyApiKey,
   getAnysearchApiKey,
+  getSpecStreamApiKey,
   getWebAccessProvider,
   isWebAccessConfigured,
 } from "../../../webAccess/prefs";
@@ -10,6 +11,7 @@ import { TavilyClient } from "../../../webAccess/tavilyClient";
 import { AnysearchClient } from "../../../webAccess/anysearchClient";
 import { DeepSeekSearchClient } from "../../../webAccess/deepseekSearchClient";
 import { getDeepSeekSearchCredential } from "../../../webAccess/deepseekSearchKey";
+import { SpecStreamClient } from "../../../webAccess/specstreamClient";
 
 export type WebAccessProviderFactory = () => WebAccessProvider;
 
@@ -23,6 +25,10 @@ export function createConfiguredWebAccessProvider(): WebAccessProvider {
     return new DeepSeekSearchClient(
       getDeepSeekSearchCredential()?.apiKey || "",
     );
+  }
+  if (provider === "specstream") {
+    // An empty key throws here: no other provider is tried instead.
+    return new SpecStreamClient(getSpecStreamApiKey());
   }
   return new TavilyClient(getTavilyApiKey());
 }

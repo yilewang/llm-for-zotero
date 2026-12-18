@@ -18,6 +18,10 @@ import {
   DEEPSEEK_DOMAIN_LIMIT,
   DEEPSEEK_QUERY_LIMIT,
 } from "../../../webAccess/deepseekSearchClient";
+import {
+  buildSpecStreamQuery,
+  SPECSTREAM_QUERY_LIMIT,
+} from "../../../webAccess/specstreamClient";
 import { readOnlyInvocationPlan } from "../../authorization/invocationPlan";
 import { neverSelected } from "../guidance";
 import { fail, ok, validateObject } from "../shared";
@@ -85,6 +89,7 @@ function webProviderLabel(): string {
   const provider = getWebAccessProvider();
   if (provider === "anysearch") return "AnySearch";
   if (provider === "deepseek") return "DeepSeek";
+  if (provider === "specstream") return "SpecStream";
   return "Tavily";
 }
 
@@ -256,8 +261,19 @@ export function validateWebSearchInput(
     return ok({ query, maxResults });
   }
   if (provider === "deepseek") return validateDeepSeekSearch(args, query);
-  if (args.depth !== "basic" && args.depth !== "advanced") {
+  const specstream = provider === "specstream";
+  // SpecStream runs its fast search unless the call asks for advanced.
+  if (
+    (!specstream || args.depth !== undefined) &&
+    args.depth !== "basic" &&
+    args.depth !== "advanced"
+  ) {
     return fail("depth must be one of: basic, advanced");
+  }
+  if (specstream && args.topic === "finance") {
+    return fail(
+      "SpecStream search supports topic general or news; finance is not supported.",
+    );
   }
   if (
     args.topic !== undefined &&
@@ -297,6 +313,21 @@ export function validateWebSearchInput(
   }
   if (args.excludeDomains !== undefined && !excludeDomains) {
     return fail("excludeDomains must contain at most 10 valid domain names");
+  }
+  if (specstream) {
+    const length = buildSpecStreamQuery({
+      query,
+      timeRange,
+      startDate,
+      endDate,
+      includeDomains,
+      excludeDomains,
+    }).length;
+    if (length > SPECSTREAM_QUERY_LIMIT) {
+      return fail(
+        `query with filters uses ${length} of ${SPECSTREAM_QUERY_LIMIT} characters; shorten the query or drop filters`,
+      );
+    }
   }
   return ok({
     query,
@@ -408,6 +439,61 @@ const DEEPSEEK_SEARCH_GUIDANCE = {
   instruction: `DeepSeek Search accepts query, maxResults, includeDomains, excludeDomains, startDate and endDate; do not send depth, topic or timeRange. Keep the query within ${DEEPSEEK_QUERY_LIMIT} characters including filters. Use web_read with searched URLs only when search summaries are insufficient. Every final-answer paragraph that uses web results must end with the exact hidden source marker described in the tool result, using only returned sourceId values. Do not add a references footer.`,
 };
 
+const SPECSTREAM_SEARCH_SPEC = {
+  description:
+    "Search the current public web with SpecStream; write the query in the user's language by default. Returns ranked results with snippets; web_read reads a result's page text. " +
+    OUTSIDE_SEARCH_NEED_SENTENCE +
+    ".",
+  inputSchema: {
+    type: "object",
+    required: ["query", "need"],
+    additionalProperties: false,
+    properties: {
+      query: {
+        type: "string",
+        minLength: 1,
+        maxLength: SPECSTREAM_QUERY_LIMIT,
+        description: "The focused web search query.",
+      },
+      depth: {
+        type: "string",
+        enum: ["basic", "advanced"],
+        description:
+          "basic (the default) runs the fast search. Use advanced when the user asks for a deep or advanced search, or for exploratory or ambiguous discovery, comparison or synthesis across multiple sources. Do not choose advanced solely because the query is long, non-English, or scholarly.",
+      },
+      topic: {
+        type: "string",
+        enum: ["general", "news"],
+        description: "news returns news items, newest first.",
+      },
+      maxResults: { type: "integer", minimum: 1, maximum: 10 },
+      timeRange: {
+        type: "string",
+        enum: ["day", "week", "month", "year"],
+      },
+      startDate: { type: "string", description: "YYYY-MM-DD" },
+      endDate: { type: "string", description: "YYYY-MM-DD" },
+      includeDomains: {
+        type: "array",
+        maxItems: 10,
+        items: { type: "string" },
+      },
+      excludeDomains: {
+        type: "array",
+        maxItems: 10,
+        items: { type: "string" },
+      },
+      ...OUTSIDE_SEARCH_NEED_PROPERTIES,
+    },
+  },
+};
+
+const SPECSTREAM_SEARCH_GUIDANCE = {
+  matches: neverSelected,
+  instruction:
+    "SpecStream runs the fast search unless depth is advanced; choose advanced only when the retrieval need calls for it. topic accepts general or news, not finance. Use web_read when search snippets are insufficient. Every final-answer paragraph that uses web results must end with the exact hidden source marker described in the tool result, using only returned sourceId values. Do not add a references footer.",
+};
+
 export function createWebSearchTool(
   providerFactory: WebAccessProviderFactory = createConfiguredWebAccessProvider,
 ): AgentToolDefinition<WebSearchInput, WebSearchToolResult> {
@@ -476,6 +562,8 @@ export function createWebSearchTool(
         if (!result) return null;
         if (result.provider === "anysearch") return "Searched web · AnySearch";
         if (result.provider === "deepseek") return "Searched web · DeepSeek";
+        if (result.provider === "specstream")
+          return "Searched web · SpecStream";
         const depth = validateObject<Record<string, unknown>>(args)
           ? args.depth
           : undefined;
@@ -567,6 +655,8 @@ export function createWebSearchTool(
       const provider = getWebAccessProvider();
       if (provider === "deepseek")
         return { ...tool.spec, ...DEEPSEEK_SEARCH_SPEC };
+      if (provider === "specstream")
+        return { ...tool.spec, ...SPECSTREAM_SEARCH_SPEC };
       if (provider !== "anysearch") return tool.spec;
       return {
         ...tool.spec,
@@ -589,6 +679,7 @@ export function createWebSearchTool(
     get guidance() {
       const provider = getWebAccessProvider();
       if (provider === "deepseek") return DEEPSEEK_SEARCH_GUIDANCE;
+      if (provider === "specstream") return SPECSTREAM_SEARCH_GUIDANCE;
       if (provider !== "anysearch") return tool.guidance;
       return {
         matches: neverSelected,
