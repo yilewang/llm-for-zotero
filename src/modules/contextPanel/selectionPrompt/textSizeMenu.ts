@@ -118,6 +118,11 @@ export type StepperSectionInput = {
   markDefault?: boolean;
   /** Read on every refresh. */
   current: () => number;
+  /**
+   * Whether Reset has nothing to do, for a default that is not one of
+   * `sizes`; otherwise when current() is defaultSize.
+   */
+  atDefault?: () => boolean;
   /** 1 one step up, -1 one step down, 0 back to the default. */
   onStep: (direction: number) => void;
   /** The value as shown between the two buttons. */
@@ -263,7 +268,9 @@ export function buildStepperSection(input: StepperSectionInput): {
     // Reset stays in the menu, inactive at the default: a row that came and
     // went would change the menu's height and move the buttons under the
     // pointer between two clicks.
-    const atDefault = size === defaultSize;
+    const atDefault = input.atDefault
+      ? input.atDefault()
+      : size === defaultSize;
     reset.disabled = atDefault;
     reset.style.color = atDefault ? palette.fill3 : palette.fg;
     reset.style.cursor = atDefault ? "default" : "pointer";

@@ -20,8 +20,12 @@ const MAX_WIDTH_VARIABLE = "--llm-standalone-chat-max-width";
 
 /** The whole window. */
 export const CHAT_WIDTH_FULL = Number.POSITIVE_INFINITY;
-/** The reading column, the width the CSS gives when nothing is saved. */
-export const CHAT_WIDTH_DEFAULT_PX = 1280;
+/**
+ * Nothing saved: the reading column of the window's CSS, at most 1280 px
+ * and narrower in a small window. Kept apart from an explicit 1280 px, which
+ * stays 1280 px whatever the window.
+ */
+export const CHAT_WIDTH_DEFAULT = 0;
 /** The narrowest width a drag can make. */
 export const CHAT_WIDTH_MIN_PX = 640;
 /** The More menu's steps, narrowest first; the last is the whole window. */
@@ -29,7 +33,7 @@ export const CHAT_WIDTH_STEPS: readonly number[] = [
   800,
   960,
   1120,
-  CHAT_WIDTH_DEFAULT_PX,
+  1280,
   1440,
   1600,
   CHAT_WIDTH_FULL,
@@ -37,20 +41,32 @@ export const CHAT_WIDTH_STEPS: readonly number[] = [
 
 const listeners = new Set<() => void>();
 
-/** A width that can be saved: whole pixels from the minimum up, or full. */
+/** A width that can be saved: default, full, or whole pixels from the minimum. */
 function isChatWidth(width: number): boolean {
   return (
+    width === CHAT_WIDTH_DEFAULT ||
     width === CHAT_WIDTH_FULL ||
     (Number.isInteger(width) && width >= CHAT_WIDTH_MIN_PX)
   );
 }
 
-/** The saved width in pixels, or CHAT_WIDTH_FULL. */
+/** The saved width: CHAT_WIDTH_DEFAULT, CHAT_WIDTH_FULL or pixels. */
 export function getStandaloneChatWidth(): number {
   const raw = getStandaloneChatWidthPref();
   if (raw === "full") return CHAT_WIDTH_FULL;
   const px = Number(raw);
-  return raw && isChatWidth(px) ? px : CHAT_WIDTH_DEFAULT_PX;
+  return raw && isChatWidth(px) ? px : CHAT_WIDTH_DEFAULT;
+}
+
+/**
+ * The width `column` shows: the saved one, or for the default the column's
+ * own width in this window.
+ */
+export function effectiveChatWidth(column: HTMLElement): number {
+  const width = getStandaloneChatWidth();
+  return width === CHAT_WIDTH_DEFAULT
+    ? Math.round(column.getBoundingClientRect().width)
+    : width;
 }
 
 /** "1440 px", or "Full width" for the whole window. */
@@ -71,8 +87,7 @@ export function showStandaloneChatWidth(
   root: HTMLElement,
   width: number,
 ): void {
-  if (width === CHAT_WIDTH_DEFAULT_PX) {
-    // The CSS default also narrows the column in a small window.
+  if (width === CHAT_WIDTH_DEFAULT) {
     root.style.removeProperty(MAX_WIDTH_VARIABLE);
   } else {
     root.style.setProperty(
@@ -88,7 +103,7 @@ export function setStandaloneChatWidth(width: number): void {
     return;
   }
   setStandaloneChatWidthPref(
-    width === CHAT_WIDTH_DEFAULT_PX
+    width === CHAT_WIDTH_DEFAULT
       ? ""
       : width === CHAT_WIDTH_FULL
         ? "full"
@@ -106,13 +121,24 @@ export function setStandaloneChatWidth(width: number): void {
   }
 }
 
-/** 1 one step wider, -1 one narrower, 0 back to the default. */
-export function stepStandaloneChatWidth(direction: number): void {
+/**
+ * 1 one step wider, -1 one narrower, 0 back to the default. Steps go from
+ * the width `column` shows, so from the default they always move the way
+ * asked, whatever the window makes of it.
+ */
+export function stepStandaloneChatWidth(
+  direction: number,
+  column: HTMLElement,
+): void {
+  if (direction === 0) {
+    setStandaloneChatWidth(CHAT_WIDTH_DEFAULT);
+    return;
+  }
   const next = stepTextSize(
     CHAT_WIDTH_STEPS,
-    getStandaloneChatWidth(),
+    effectiveChatWidth(column),
     direction,
-    CHAT_WIDTH_DEFAULT_PX,
+    CHAT_WIDTH_DEFAULT,
   );
   if (next !== null) setStandaloneChatWidth(next);
 }

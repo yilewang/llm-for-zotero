@@ -10,10 +10,10 @@
 
 import { t } from "../../utils/i18n";
 import {
-  CHAT_WIDTH_DEFAULT_PX,
+  CHAT_WIDTH_DEFAULT,
   formatChatWidth,
   chatWidthForDrag,
-  getStandaloneChatWidth,
+  effectiveChatWidth,
   setStandaloneChatWidth,
   showStandaloneChatWidth,
 } from "./standaloneChatWidth";
@@ -44,7 +44,7 @@ export function attachChatWidthHandles(host: HTMLElement): void {
 
     handle.addEventListener("dblclick", (event: MouseEvent) => {
       event.preventDefault();
-      setStandaloneChatWidth(CHAT_WIDTH_DEFAULT_PX);
+      setStandaloneChatWidth(CHAT_WIDTH_DEFAULT);
     });
     handle.addEventListener("pointerdown", (event: PointerEvent) => {
       if (event.button !== 0) return;
@@ -63,7 +63,7 @@ export function attachChatWidthHandles(host: HTMLElement): void {
         host.clientWidth -
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight);
-      let width = getStandaloneChatWidth();
+      let width = effectiveChatWidth(panel);
       label.textContent = formatChatWidth(width);
       host.classList.add("llm-standalone-width-dragging");
       const onMove = (move: PointerEvent) => {

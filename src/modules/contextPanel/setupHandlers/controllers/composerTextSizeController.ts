@@ -33,8 +33,9 @@ import {
   type TextSizeMenu,
 } from "../../selectionPrompt/textSizeMenu";
 import {
-  CHAT_WIDTH_DEFAULT_PX,
+  CHAT_WIDTH_DEFAULT,
   CHAT_WIDTH_STEPS,
+  effectiveChatWidth,
   formatChatWidth,
   getStandaloneChatWidth,
   onStandaloneChatWidthChange,
@@ -98,17 +99,24 @@ export function attachComposerTextSizeController(deps: {
     });
     const node = menu.node;
     node.setAttribute("id", "llm-text-size-menu");
-    const chatWidth = deps.chatWidth
+    // The window's chat column, whose shown width the steps start from.
+    const column = deps.chatWidth
+      ? (button.closest(
+          '[data-standalone="true"].llm-panel',
+        ) as HTMLElement | null)
+      : null;
+    const chatWidth = column
       ? buildStepperSection({
           doc: panelDoc,
           palette,
           heading: t("Chat width"),
           resetLabel: t("Reset to default"),
           sizes: CHAT_WIDTH_STEPS,
-          defaultSize: CHAT_WIDTH_DEFAULT_PX,
-          markDefault: true,
-          current: getStandaloneChatWidth,
-          onStep: stepStandaloneChatWidth,
+          // The default is the window's reading column, not a step.
+          defaultSize: CHAT_WIDTH_DEFAULT,
+          current: () => effectiveChatWidth(column),
+          atDefault: () => getStandaloneChatWidth() === CHAT_WIDTH_DEFAULT,
+          onStep: (direction) => stepStandaloneChatWidth(direction, column),
           format: formatChatWidth,
           // Three lines, short for narrower and long for wider.
           glyph: (step, stepButton) => {

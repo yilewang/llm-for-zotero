@@ -862,4 +862,49 @@ describe("workflow: standalone responsive chrome", function () {
       Zotero.Prefs.clear(key, true);
     }
   });
+
+  it("steps the chat width from the reading column a small window shows", async function () {
+    const key = "extensions.zotero.llmforzotero.standaloneChatWidth";
+    Zotero.Prefs.clear(key, true);
+    try {
+      await api.resizeStandaloneWindow(1200, 800);
+      const doc = win.document;
+      if (doc.getElementById("llm-text-size-menu")) {
+        doc.querySelector<HTMLButtonElement>("#llm-text-size")!.click();
+      }
+      const panel = doc.querySelector<HTMLElement>(
+        '.llm-standalone-content-wrapper [data-standalone="true"].llm-panel',
+      )!;
+      const width = () => Math.round(panel.getBoundingClientRect().width);
+      const reading = width();
+      assert.isBelow(reading, 1120, "a small window narrows the default");
+      doc.querySelector<HTMLButtonElement>("#llm-text-size")!.click();
+      const menu = doc.getElementById("llm-text-size-menu")!;
+      assert.exists(menu);
+      const value = menu.querySelector("[data-llm-composer-chat-width-value]")!;
+      assert.equal(value.textContent, `${reading} px`, "shows what it shows");
+      const step = (name: string) =>
+        menu
+          .querySelector<HTMLButtonElement>(
+            `[data-llm-composer-chat-width-step="${name}"]`,
+          )!
+          .click();
+      // Wider goes to the next step above the reading column, never back
+      // to it, and 1280 px stays 1280 px even in this window.
+      const steps = [800, 960, 1120, 1280];
+      for (const next of steps.filter((px) => px > reading)) {
+        step("larger");
+        assert.equal(Zotero.Prefs.get(key, true), String(next));
+        assert.isAtLeast(width(), reading);
+      }
+      step("reset");
+      assert.equal(Zotero.Prefs.get(key, true), "");
+      assert.equal(width(), reading);
+      step("smaller");
+      assert.isBelow(width(), reading, "narrower narrows");
+      doc.querySelector<HTMLButtonElement>("#llm-text-size")!.click();
+    } finally {
+      Zotero.Prefs.clear(key, true);
+    }
+  });
 });

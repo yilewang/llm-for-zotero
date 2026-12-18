@@ -5562,8 +5562,11 @@
   bottom: 0;
 }
 
+/* Below the turn navigator (z-index 6), which a wide column brings under
+   the left handle: its marks stay clickable, and the edge around them
+   still stretches. */
 .llm-standalone-width-handle {
-  z-index: 8;
+  z-index: 5;
   width: 16px;
   cursor: ew-resize;
   touch-action: none;
