@@ -146,6 +146,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   trimLikeOlderVersion: (args) => actions.trimLikeOlderVersion(args),
   readByPages: (args) => actions.readByPages(args),
   readWhole: (args) => actions.readWhole(args),
+  storedMessages: ({ key }) => actions.storedMessages(key),
   timedPageReads: (args) => actions.timedPageReads(args),
   renameChat: (args) => actions.renameChat(args),
   renameBeforeSyncTitle: (args) => actions.renameBeforeSyncTitle(args),

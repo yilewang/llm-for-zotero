@@ -6,6 +6,7 @@
  * breaks the budget.
  */
 import assert from "node:assert/strict";
+import type { StoredChatMessage } from "../../src/utils/chatStore";
 import { World } from "./harness/world";
 
 type Timed = {
@@ -36,6 +37,54 @@ function stallText(timed: Timed): string {
 
 describe("sync speed", function () {
   this.timeout(10 * 60_000);
+
+  it("seeds a separate message chain per chat that a real append can continue", async function () {
+    const world = await World.create(["A"], { syncOn: false });
+    try {
+      const { A } = world.computers;
+      const { id } = await A.call<{ id: number }>("addPaper", {
+        title: "A cited paper",
+      });
+      const at = await world.later();
+      const keys = await A.call<number[]>("fillChats", {
+        chats: 2,
+        turns: 2,
+        size: 80,
+        citations: 1,
+        citedItemID: id,
+        at,
+      });
+      assert.equal(keys.length, 2);
+      assert.notEqual(keys[0], keys[1]);
+      for (const [index, key] of keys.entries()) {
+        const start = at + index * 4;
+        await A.call("appendMessage", {
+          key,
+          role: "user",
+          text: "continue",
+          timestamp: start + 4,
+        });
+        const rows = await A.call<StoredChatMessage[]>("storedMessages", {
+          key,
+        });
+        assert.equal(rows.length, 5);
+        assert.equal(rows[4].text, "continue");
+        assert.equal(rows[1].citationPaperContexts?.[0].itemId, id);
+        const ids = new Set<string>();
+        for (const [i, row] of rows.entries()) {
+          assert.ok(row.syncId && !ids.has(row.syncId));
+          ids.add(row.syncId);
+          assert.equal(row.parentSyncId, i ? rows[i - 1].syncId : "");
+          assert.equal(row.role, i % 2 ? "assistant" : "user");
+          assert.equal(row.timestamp, start + i);
+          assert.equal(row.orderAt, row.timestamp);
+          assert.equal(row.editStamp, row.timestamp);
+        }
+      }
+    } finally {
+      await world.stop();
+    }
+  });
 
   it("a 10,000-message chat: a page of it reads within the budget", async function () {
     const world = await World.create(["A"], { syncOn: false });
