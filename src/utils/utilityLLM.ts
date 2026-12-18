@@ -21,7 +21,13 @@ import {
 } from "../modelCapabilities";
 import type { ReasoningLevel, ReasoningProvider } from "./reasoningProfiles";
 import type { ModelTurnOutcome } from "../shared/llm";
-import type { ReaderLevel } from "../shared/readerSelection";
+import {
+  AUTO_READER_LEVEL,
+  pickReaderLevel,
+  sortReaderLevels,
+  type ReaderLevel,
+} from "../shared/readerSelection";
+import { formatCodexReasoningLabel } from "../codex/catalogSelection";
 import {
   getAnthropicReasoningProfileForModel,
   getGeminiReasoningProfileForModel,
@@ -545,37 +551,31 @@ export async function callUtilityLLM(
 
 export { buildReasoningPlan as resolveUtilityReasoningPlan };
 
-/**
- * The plan for a reader at `level` (the subagent's thinking level): Low is
- * the provider-safe level (`buildReasoningPlan`'s own choice); Medium and
- * High are that level, else the nearest lower one the model has, else the
- * provider-safe level.
- */
-export function resolveReaderReasoningPlan(
-  params: Omit<Parameters<typeof buildReasoningPlan>[0], "reasoning">,
-  level: ReaderLevel,
-): UtilityReasoningPlan | null {
-  const preferredLevels =
-    level === "high"
-      ? ["high", "medium", "low"]
-      : level === "medium"
-        ? ["medium", "low"]
-        : undefined;
-  return buildReasoningPlan({ ...params, preferredLevels });
-}
+/** One level a reader on a model can think at: its id and its name. */
+export type ReaderLevelOption = { id: string; label: string };
+
+/** The levels a reader on a model can think at, least first, and its
+ *  provider-default choice ("default" or "auto"), if the model has one. */
+export type ReaderLevelChoices = {
+  auto: ReaderLevelOption | null;
+  levels: ReaderLevelOption[];
+};
+
+const READER_AUTO_OPTION_IDS = new Set(["auto", "default"]);
 
 /**
- * Whether a reader on this model can think at a level the user picks: the
- * model has a level besides off and a provider to send it to. A model whose
- * levels are unknown has none, as a read sends it no level.
+ * The levels a reader on this model can think at, as `buildReasoningPlan`
+ * sends them: the model's enabled levels besides off, when it has a provider
+ * to send them to, least first. Empty for a model whose levels are unknown,
+ * as a read sends it no level.
  */
-export function modelHasReaderLevels(params: {
+export function readerLevelChoices(params: {
   model: string;
   apiBase?: string;
   authMode?: ModelProviderAuthMode;
   providerProtocol?: ProviderProtocol;
   profileOverride?: ModelProfileOverride;
-}): boolean {
+}): ReaderLevelChoices {
   const capabilities = getModelCapabilities({
     model: params.model,
     apiBase: params.apiBase,
@@ -588,12 +588,51 @@ export function modelHasReaderLevels(params: {
     authMode: params.authMode,
     profileOverride: params.profileOverride,
   });
-  return (
-    Boolean(
-      providerForReasoning(capabilities.provider, params.providerProtocol),
-    ) &&
-    capabilities.reasoning.options.some(
-      (option) => option.enabled !== false && !isDisabledOption(option),
-    )
+  if (!providerForReasoning(capabilities.provider, params.providerProtocol))
+    return { auto: null, levels: [] };
+  const options = capabilities.reasoning.options
+    .filter((option) => option.enabled !== false && !isDisabledOption(option))
+    .map((option) => {
+      const id = normalize(option.id);
+      return {
+        id,
+        label:
+          option.label && normalize(option.label) !== id
+            ? option.label
+            : formatCodexReasoningLabel(id),
+      };
+    });
+  const auto = options.find((option) => READER_AUTO_OPTION_IDS.has(option.id));
+  const levels = options.filter(
+    (option) => !READER_AUTO_OPTION_IDS.has(option.id),
   );
+  return {
+    auto: auto || null,
+    levels: sortReaderLevels(levels, (option) => option.id),
+  };
+}
+
+/**
+ * The plan for a reader at `level` (the subagent's thinking level): the
+ * level the subagent page shows checked for this model (`pickReaderLevel`:
+ * the level, else the nearest lower one it has, else its lowest). A model
+ * with no levels to pick reads at the provider-safe level
+ * (`buildReasoningPlan`'s own choice).
+ */
+export function resolveReaderReasoningPlan(
+  params: Omit<Parameters<typeof buildReasoningPlan>[0], "reasoning">,
+  level: ReaderLevel,
+): UtilityReasoningPlan | null {
+  const choices = readerLevelChoices(params);
+  const picked = pickReaderLevel(
+    level,
+    choices.levels.map((option) => option.id),
+    Boolean(choices.auto),
+  );
+  const preferred =
+    picked === AUTO_READER_LEVEL ? choices.auto?.id : picked || undefined;
+  return buildReasoningPlan({
+    ...params,
+    ...(preferred ? { preferredLevels: [preferred] } : {}),
+  });
 }

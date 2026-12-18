@@ -89,8 +89,18 @@ describe("workflow: Codex model catalog refresh", function () {
     )!;
   }
 
+  /** Clicks the model button, which opens or closes the model menu. */
   function openModels(root: ParentNode): void {
     root.querySelector<HTMLButtonElement>("#llm-model-toggle")!.click();
+  }
+
+  /** The effort rows on the menu's effort page, Auto first. */
+  function effortRows(root: ParentNode): HTMLButtonElement[] {
+    return Array.from(
+      root.querySelectorAll(
+        "#llm-model-menu .llm-model-picker-levels .llm-model-picker-level",
+      ),
+    ) as HTMLButtonElement[];
   }
 
   for (const surface of ["panel", "standalone"] as const) {
@@ -134,25 +144,27 @@ describe("workflow: Codex model catalog refresh", function () {
         () => Boolean(modelOption(root, newerModel.model)),
         "reopening must discover the new model",
       );
+      // Picking the model turns the menu back to its effort page, which
+      // offers the new model's own efforts as rows.
       modelOption(root, newerModel.model)!.click();
-      root.querySelector<HTMLButtonElement>("#llm-reasoning-toggle")!.click();
-      const reasoning = Array.from(
-        root.querySelectorAll<HTMLButtonElement>(
-          "#llm-reasoning-menu .llm-reasoning-option",
-        ),
-      ) as HTMLButtonElement[];
-      const max = reasoning.find((row) => row.textContent?.trim() === "Max");
-      assert.isOk(max, "new model must use its advertised reasoning efforts");
-      max!.click();
-      assert.include(
-        root.querySelector("#llm-model-toggle")!.textContent,
-        newerModel.model,
+      await waitFor(
+        () =>
+          effortRows(root).some(
+            (row) => (row.textContent || "").trim() === "Max",
+          ),
+        "new model must use its advertised reasoning efforts",
       );
-      assert.equal(
-        root.querySelector<HTMLButtonElement>("#llm-reasoning-toggle")!.dataset
-          .reasoningLabel,
-        "Max",
+      effortRows(root)
+        .find((row) => (row.textContent || "").trim() === "Max")!
+        .click();
+      const button =
+        root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
+      // The row redraws the button on its next layout frame.
+      await waitFor(
+        () => (button.textContent || "").includes(newerModel.model),
+        "the button names the new model",
       );
+      assert.equal(button.dataset.effortLabel, "Max");
       assert.equal(
         Zotero.Prefs.get(PREFIX + "codexAppServerModel", true),
         surface === "panel" ? newerModel.model : olderModel.model,

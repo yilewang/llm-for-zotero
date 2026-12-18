@@ -9,9 +9,10 @@ import { sendTurn } from "../test/helpers/panelTurnActions";
 
 /**
  * A Codex chat can run at a faster service tier the model reports, such as
- * Fast (id "priority"). The effort menu shows one on/off row per tier, and
- * each turn sends the choice as turn/start `serviceTierForTurn`. Until the
- * user picks, the turn sends nothing and Codex applies its own default.
+ * Fast (id "priority"). The model card's effort page shows one on/off row
+ * per tier, and each turn sends the choice as turn/start
+ * `serviceTierForTurn`. Until the user picks, the turn sends nothing and
+ * Codex applies its own default.
  */
 const PREFIX = "extensions.zotero.llmforzotero.";
 const FAST = {
@@ -117,54 +118,83 @@ describe("workflow: Codex speed (service tier)", function () {
     return { panelId: panel.panelId, root };
   }
 
-  const effortButton = (root: HTMLElement) =>
-    root.querySelector<HTMLButtonElement>("#llm-reasoning-toggle")!;
+  const modelButton = (root: HTMLElement) =>
+    root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
   const speedRows = (root: HTMLElement) =>
     Array.from(
       root.querySelectorAll<HTMLButtonElement>(
-        "#llm-reasoning-menu .llm-reasoning-toggle",
+        "#llm-model-menu .llm-model-picker-speed",
       ),
     ) as HTMLButtonElement[];
-  /** The effort button: its label, and the bolt and hint while Fast is on. */
-  function assertShowsFast(root: HTMLElement, on: boolean): void {
-    const button = effortButton(root);
-    assert.equal(button.dataset.reasoningLabel, "High");
-    assert.equal(button.classList.contains("llm-reasoning-btn-fast"), on);
-    const view = root.ownerDocument.defaultView!;
-    const bolt = view.getComputedStyle(button, "::before")!;
+  /** The model button: its effort, and the bolt and hint while Fast is on. */
+  async function assertShowsFast(
+    root: HTMLElement,
+    on: boolean,
+  ): Promise<void> {
+    const button = modelButton(root);
+    // The row redraws the button on its next layout frame.
+    await waitFor(
+      () => !!button.querySelector(".llm-model-btn-bolt") === on,
+      on ? "the bolt appears" : "the bolt goes away",
+    ).catch(() => undefined);
+    assert.equal(button.dataset.effortLabel, "High");
+    assert.equal(button.dataset.fast, on ? "true" : "");
+    const bolt = button.querySelector<HTMLElement>(".llm-model-btn-bolt");
+    const hintLine = (button.dataset.modelHint || "").split("\n")[0];
     if (on) {
-      assert.notEqual(bolt.content, "none", "the bolt is drawn");
-      assert.isAbove(parseFloat(bolt.width), 0, "the bolt has a size");
-      // The bolt belongs to the effort label ("⚡ High"): it sits well clear
-      // of the model name and close to the label. A live pass once showed it
-      // 6px from a clipped model name, reading as part of the model.
-      const padding = parseFloat(view.getComputedStyle(button)!.paddingLeft);
-      const gap = parseFloat(view.getComputedStyle(button)!.columnGap);
-      assert.isAtLeast(padding, 12, "space between model name and bolt");
-      assert.isAtMost(gap, 4, "the bolt is close to its label");
-      assert.include(button.dataset.reasoningHint || "", "Speed: Fast");
+      assert.isOk(bolt, "the bolt is drawn");
+      assert.isAbove(
+        bolt!.getBoundingClientRect().width,
+        0,
+        "the bolt has a size",
+      );
+      // The bolt belongs to the effort ("⚡ High"): it sits in the effort
+      // part, clear of the model name and close to the effort word. A live
+      // pass once showed it 6px from a clipped model name, reading as part
+      // of the model.
+      const effort = bolt!.parentElement!;
+      assert.isTrue(effort.classList.contains("llm-model-btn-effort"));
+      const view = root.ownerDocument.defaultView!;
+      assert.isAtMost(
+        parseFloat(view.getComputedStyle(effort)!.columnGap),
+        4,
+        "the bolt is close to its effort",
+      );
+      const name = button.querySelector<HTMLElement>(".llm-model-btn-name");
+      if (name) {
+        assert.isAtLeast(
+          bolt!.getBoundingClientRect().left -
+            name.getBoundingClientRect().right,
+          6,
+          "space between model name and bolt",
+        );
+      }
+      assert.match(hintLine, / · High · Fast$/, "the hint names the speed");
     } else {
-      assert.notInclude(button.dataset.reasoningHint || "", "Speed");
+      assert.isNull(bolt, "no bolt at the standard speed");
+      assert.notInclude(hintLine, "Fast");
     }
   }
   const savedTier = () =>
     Zotero.Prefs.get(PREFIX + "codexAppServerServiceTier", true);
 
-  /** Opens the effort menu once Codex's catalog has loaded. */
+  /** Opens the model card, on its effort page, once Codex's catalog loads. */
   async function openEffortMenu(root: HTMLElement): Promise<void> {
-    effortButton(root).click();
+    modelButton(root).click();
     await waitFor(
       () => api.getCodexModelCatalogRequests().length > 0,
-      "the menu asks Codex for its catalog",
+      "the card asks Codex for its catalog",
     );
-    // An open menu rebuilds itself when the catalog arrives.
+    // An open card rebuilds itself when the catalog arrives.
     await Zotero.Promise.delay(100);
     await waitFor(
       () =>
         Boolean(
-          root.querySelector("#llm-reasoning-menu .llm-reasoning-option"),
+          root.querySelector(
+            "#llm-model-menu .llm-model-picker-levels .llm-model-picker-level",
+          ),
         ),
-      "the effort menu opens",
+      "the card's effort page opens",
     );
   }
 
@@ -178,18 +208,18 @@ describe("workflow: Codex speed (service tier)", function () {
     assert.include(fast.textContent || "", "2x speed, increased usage");
     assert.equal(fast.getAttribute("role"), "switch");
     assert.equal(fast.getAttribute("aria-checked"), "false");
-    assertShowsFast(root, false);
+    await assertShowsFast(root, false);
 
     fast.click();
     assert.equal(savedTier(), "priority");
     assert.equal(fast.getAttribute("aria-checked"), "true");
     assert.isTrue(fast.isConnected, "the row updates in place");
-    assertShowsFast(root, true);
+    await assertShowsFast(root, true);
 
     fast.click();
     assert.equal(savedTier(), "default", "off is an explicit standard speed");
     assert.equal(fast.getAttribute("aria-checked"), "false");
-    assertShowsFast(root, false);
+    await assertShowsFast(root, false);
   });
 
   it("marks Fast on for a model whose catalog default is Fast", async function () {
@@ -198,7 +228,7 @@ describe("workflow: Codex speed (service tier)", function () {
     await openEffortMenu(root);
     const [fast] = speedRows(root);
     assert.equal(fast!.getAttribute("aria-checked"), "true");
-    assertShowsFast(root, true);
+    await assertShowsFast(root, true);
     assert.equal(savedTier(), "", "Codex's default is not saved as a pick");
   });
 
@@ -213,7 +243,7 @@ describe("workflow: Codex speed (service tier)", function () {
     await openEffortMenu(root);
     const [fast] = speedRows(root);
     assert.equal(fast!.getAttribute("aria-checked"), "true");
-    assertShowsFast(root, true);
+    await assertShowsFast(root, true);
     fast!.click();
     assert.equal(savedTier(), "default", "turning it off overrides the config");
     assert.equal(fast!.getAttribute("aria-checked"), "false");
@@ -243,9 +273,9 @@ describe("workflow: Codex speed (service tier)", function () {
     const { root } = await renderPanel();
     await openEffortMenu(root);
     assert.lengthOf(speedRows(root), 0);
-    assert.notInclude(
-      root.querySelector("#llm-reasoning-menu")!.textContent || "",
-      "Speed",
+    assert.isNull(
+      root.querySelector("#llm-model-menu .llm-model-picker-speed"),
+      "no speed rows",
     );
   });
 

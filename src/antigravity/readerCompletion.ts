@@ -13,9 +13,9 @@
  * each in its own session.
  *
  * The read runs at the reader's thinking level (`options.reasoning.level`,
- * the subagent level the user picked): Low is the model's lowest thinking
- * level, Medium and High that level or the nearest lower one it has. agy's
- * own default is High, which a read does not need.
+ * the subagent level the user picked): that level or the nearest lower one
+ * the model has, else its lowest. No level (the subagent's Default) keeps
+ * agy's own default, High, which a read rarely needs.
  *
  * Measured on agy 1.5.17 (2026-11-28): a session opens in about 0.6 s and a
  * 100,000-character paper reads in 4 to 9 s, four in parallel, with no tool
@@ -28,6 +28,7 @@ import type {
   ReaderCompletionOptions,
 } from "../shared/readerCompletion";
 import { getAbortController } from "../utils/apiHelpers";
+import { pickReaderLevel } from "../shared/readerSelection";
 import { ensureDir } from "../utils/geckoFs";
 import type { AcpClient } from "./acpClient";
 import {
@@ -148,11 +149,14 @@ async function readOnce(
   try {
     const model = options.model.trim();
     const picked = model && model !== ANTIGRAVITY_DEFAULT_READER_MODEL;
-    const levelled = antigravityReaderModelId(
-      buildAntigravityModelCatalog(session),
-      picked ? model : "",
-      String(options.reasoning?.level || "low"),
-    );
+    // No level (Auto): the model at its own default level.
+    const levelled = options.reasoning?.level
+      ? antigravityReaderModelId(
+          buildAntigravityModelCatalog(session),
+          picked ? model : "",
+          String(options.reasoning.level),
+        )
+      : "";
     if (levelled) await client.setModel(sessionId, levelled);
     else if (picked)
       await client.setConfigOption(
@@ -187,13 +191,11 @@ async function readOnce(
   }
 }
 
-const READER_LEVEL_ORDER = ["low", "medium", "high"];
-
 /**
  * The model id, level included (`gemini-4-neon-low`), a read at `level` asks
- * agy for: `model` (agy's own default when empty) at its lowest thinking
- * level for Low, else at `level` or the nearest lower level it has. Empty
- * when agy lists no levels for the model: the read keeps the model's own.
+ * agy for: `model` (agy's own default when empty) at `level`, or the nearest
+ * lower level it has, else its lowest (`pickReaderLevel`). Empty when agy
+ * lists no levels for the model: the read keeps the model's own.
  */
 export function antigravityReaderModelId(
   catalog: AntigravityModelCatalog | null,
@@ -207,13 +209,7 @@ export function antigravityReaderModelId(
       .find((entry) => entry.id === id)
       ?.thoughtLevels.map((entry) => entry.value) || [];
   if (!levels.length) return "";
-  const wanted = READER_LEVEL_ORDER.indexOf(level);
-  const chosen =
-    wanted <= 0
-      ? levels[0]
-      : READER_LEVEL_ORDER.slice(0, wanted + 1)
-          .reverse()
-          .find((candidate) => levels.includes(candidate)) || levels[0];
+  const chosen = pickReaderLevel(level, levels, false);
   const levelled = `${id}-${chosen}`;
   return catalog.modelIds.includes(levelled) ? levelled : "";
 }

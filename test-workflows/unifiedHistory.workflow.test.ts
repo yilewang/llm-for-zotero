@@ -673,6 +673,8 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
         ) as HTMLElement;
         const root = () =>
           body.querySelector("#llm-main") as HTMLElement | null;
+        // The model button opens its menu, the model list under the
+        // thinking levels.
         (body.querySelector("#llm-model-toggle") as HTMLElement).click();
         const optionSelector = `.llm-model-option[data-entry-id="${webChatEntry}"]`;
         let option: HTMLElement | null = null;

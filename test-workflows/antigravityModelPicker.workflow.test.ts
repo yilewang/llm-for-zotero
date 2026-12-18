@@ -41,10 +41,20 @@ function modelOptions(root: ParentNode): HTMLButtonElement[] {
   ) as HTMLButtonElement[];
 }
 
-function reasoningOptions(root: ParentNode): HTMLButtonElement[] {
+/** The thinking rows of the model menu's effort page, Default first. */
+function effortRows(root: ParentNode): HTMLButtonElement[] {
   return Array.from(
-    root.querySelectorAll("#llm-reasoning-menu .llm-reasoning-option"),
+    root.querySelectorAll(
+      "#llm-model-menu .llm-model-picker-levels .llm-model-picker-level",
+    ),
   ) as HTMLButtonElement[];
+}
+
+/** Opens the model menu if it is closed; the model list is on its first page. */
+function openModelPage(root: ParentNode): void {
+  const menu = root.querySelector<HTMLElement>("#llm-model-menu")!;
+  if (!menu.classList.contains("llm-model-menu-open"))
+    root.querySelector<HTMLButtonElement>("#llm-model-toggle")!.click();
 }
 
 function label(button: HTMLElement): string {
@@ -109,11 +119,8 @@ describe("workflow: Antigravity model picker", function () {
     )!;
     const modelButton =
       root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
-    const reasoningButton = root.querySelector<HTMLButtonElement>(
-      "#llm-reasoning-toggle",
-    )!;
 
-    modelButton.click();
+    openModelPage(root);
     await waitFor(
       () => modelOptions(root).length === 3,
       "the model menu must list Default and both catalog models",
@@ -136,32 +143,30 @@ describe("workflow: Antigravity model picker", function () {
       "gemini-4-argon",
     );
     assert.include(modelButton.dataset.modelLabel || "", "Gemini 4 Argon");
-    assert.isFalse(
-      reasoningButton.classList.contains("llm-reasoning-btn-unavailable"),
-      "a model with thinking levels must offer the reasoning control",
-    );
 
-    reasoningButton.click();
+    // Picking the model turns the menu back to its effort page, which offers
+    // agy's Default and then the model's thinking levels.
     await waitFor(
-      () => reasoningOptions(root).length > 0,
-      "the reasoning menu must open",
+      () => effortRows(root).length > 0,
+      "a model with thinking levels must offer the thinking control",
     );
-    assert.deepEqual(reasoningOptions(root).map(label), [
+    assert.deepEqual(effortRows(root).map(label), [
       "Default",
       "Low",
       "Medium",
       "High",
     ]);
-    reasoningOptions(root)
-      .find((option) => label(option) === "High")!
+    assert.isNull(root.querySelector("#llm-model-menu .llm-model-picker-none"));
+    effortRows(root)
+      .find((row) => label(row) === "High")!
       .click();
     assert.equal(
       Zotero.Prefs.get(PREFIX + "antigravityThoughtLevel", true),
       "high",
     );
-    assert.equal(reasoningButton.dataset.reasoningLabel, "High");
+    assert.equal(modelButton.dataset.effortLabel, "High");
 
-    modelButton.click();
+    openModelPage(root);
     await waitFor(
       () => modelOptions(root).length === 3,
       "the model menu must reopen",
@@ -178,13 +183,15 @@ describe("workflow: Antigravity model picker", function () {
       "",
       "a level the new model lacks must fall back to Default",
     );
-    assert.isTrue(
-      reasoningButton.classList.contains("llm-reasoning-btn-unavailable"),
-      "a model without thinking levels must not offer the reasoning control",
+    await waitFor(
+      () =>
+        Boolean(root.querySelector("#llm-model-menu .llm-model-picker-none")),
+      "a model without thinking levels must not offer the thinking control",
     );
-    assert.equal(reasoningButton.dataset.reasoningLabel, "Default");
+    assert.lengthOf(effortRows(root), 0);
+    assert.equal(modelButton.dataset.effortLabel, "", "no effort is shown");
 
-    modelButton.click();
+    openModelPage(root);
     await waitFor(
       () => modelOptions(root).length === 3,
       "the model menu must reopen",

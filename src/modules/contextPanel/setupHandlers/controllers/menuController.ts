@@ -1,5 +1,4 @@
 export const MODEL_MENU_OPEN_CLASS = "llm-model-menu-open";
-export const REASONING_MENU_OPEN_CLASS = "llm-reasoning-menu-open";
 export const RETRY_MODEL_MENU_OPEN_CLASS = "llm-model-menu-open";
 export const SLASH_MENU_OPEN_CLASS = "llm-slash-menu-open";
 export const MENU_OPTION_SELECTED_CLASS = "llm-menu-option-selected";
@@ -32,13 +31,20 @@ export function positionFloatingMenu(
     verticalPlacement?: "adaptive" | "above";
     /** Caps the menu height; it scrolls past this. */
     maxHeightPx?: number;
+    /**
+     * The element an "above" menu sits over, when not the anchor itself
+     * (the composer box, which the menu must not cover).
+     */
+    aboveElement?: Element | null;
+    /** The space between the menu and what it sits over; 6px by default. */
+    gapPx?: number;
   } = {},
 ): void {
   const win = owner.ownerDocument?.defaultView;
   if (!win) return;
 
   const viewportMargin = 8;
-  const gap = 6;
+  const gap = options.gapPx ?? 6;
   const ownerRect = owner.getBoundingClientRect();
   const hasOwnerBounds = ownerRect.width > 0 && ownerRect.height > 0;
   const boundaryLeft = hasOwnerBounds
@@ -62,8 +68,10 @@ export function positionFloatingMenu(
   const availableWidth = Math.max(120, boundaryRight - boundaryLeft);
   const availableHeight = Math.max(120, boundaryBottom - boundaryTop);
   const anchorRect = anchor.getBoundingClientRect();
+  const aboveEdge = (options.aboveElement || anchor).getBoundingClientRect()
+    .top;
   // An "above" menu fits in the space over its anchor, so it never covers it.
-  const spaceAbove = anchorRect.top - gap - boundaryTop;
+  const spaceAbove = aboveEdge - gap - boundaryTop;
   let maxHeight =
     options.verticalPlacement === "above" && spaceAbove >= 120
       ? Math.min(availableHeight, spaceAbove)
@@ -89,7 +97,7 @@ export function positionFloatingMenu(
   left = Math.min(Math.max(boundaryLeft, left), maxLeft);
 
   const belowTop = anchorRect.bottom + gap;
-  const aboveTop = anchorRect.top - gap - menuRect.height;
+  const aboveTop = aboveEdge - gap - menuRect.height;
   let top = options.verticalPlacement === "above" ? aboveTop : belowTop;
 
   if (options.verticalPlacement === "above" && aboveTop < boundaryTop) {
@@ -113,7 +121,10 @@ export function positionFloatingMenu(
   menu.style.visibility = "visible";
 }
 
-/** The composer's model and effort menus open like the runtime menu. */
+/**
+ * The composer's model picker card: centred on its button, it floats over
+ * the composer box with a small gap, never over the box's edge.
+ */
 export function positionComposerMenu(
   owner: Element,
   menu: HTMLDivElement,
@@ -123,6 +134,8 @@ export function positionComposerMenu(
     horizontalAlignment: "center",
     verticalPlacement: "above",
     maxHeightPx: 480,
+    aboveElement: anchor.closest(".llm-input-section"),
+    gapPx: 8,
   });
   if (menu.scrollHeight <= menu.clientHeight) menu.style.overflowY = "hidden";
 }

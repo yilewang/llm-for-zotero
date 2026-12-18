@@ -449,16 +449,16 @@ describe("workflow: sidebar pointer reentry", function () {
   it("still applies external model and reasoning changes when the pointer returns", async function () {
     const before = await readAt((box.scrollHeight - box.clientHeight) / 2);
     const model = body.querySelector<HTMLElement>("#llm-model-toggle")!;
-    const reasoning = body.querySelector<HTMLElement>("#llm-reasoning-toggle")!;
+    // The one model button shows the model and its effort.
     assert.include(model.dataset.modelLabel, "gpt-5.4");
-    assert.equal(reasoning.dataset.reasoningLabel, "Auto");
+    assert.equal(model.dataset.effortLabel, "Auto");
     Zotero.Prefs.set(prefix + "codexAppServerModel", "gpt-5.4-mini", true);
     Zotero.Prefs.set(prefix + "codexAppServerReasoning", "high", true);
 
     await reenter();
 
     assert.include(model.dataset.modelLabel, "gpt-5.4-mini");
-    assert.equal(reasoning.dataset.reasoningLabel, "High");
+    assert.equal(model.dataset.effortLabel, "High");
     assertReadingPosition(before);
   });
 });

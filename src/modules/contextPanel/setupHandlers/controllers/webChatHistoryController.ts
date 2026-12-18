@@ -26,7 +26,7 @@ type WebChatHistoryControllerDeps = {
     itemId: number,
     provider: "unsupported",
   ) => void;
-  updateReasoningButton: () => void;
+  updateModelButton: () => void;
   setStatusMessage?: (
     message: string,
     level: "ready" | "sending" | "error",
@@ -215,7 +215,7 @@ export function createWebChatHistoryController(
               lastAssistant?.reasoningDetails ? "high" : "none",
             );
             deps.setSelectedReasoningProvider(item.id, "unsupported");
-            deps.updateReasoningButton();
+            deps.updateModelButton();
             deps.refreshChatPreservingScroll();
           } catch (err) {
             deps.log("[webchat] Failed to load chat:", err);

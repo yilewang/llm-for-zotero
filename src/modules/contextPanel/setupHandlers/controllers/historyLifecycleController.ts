@@ -326,7 +326,6 @@ export type HistoryLifecycleControllerDeps = {
   refreshOwnChatPreservingScroll: () => void;
   resetComposePreviewUI: () => void;
   updateModelButton: () => void;
-  updateReasoningButton: () => void;
   updatePaperPreviewPreservingScroll: () => void;
   clearForcedSkill: () => void;
   closePaperPicker: () => void;
@@ -349,7 +348,6 @@ export type HistoryLifecycleControllerDeps = {
   notifyConversationHistoryChanged: () => void;
   renderWebChatHistoryMenu: () => Promise<void>;
   closeModelMenu: () => void;
-  closeReasoningMenu: () => void;
   closeSlashMenu: () => void;
   getSelectedModelInfo: () => {
     selectedEntryId: string;
@@ -547,7 +545,6 @@ export function createHistoryLifecycleController(
   };
   const resetComposePreviewUI = deps.resetComposePreviewUI;
   const updateModelButton = deps.updateModelButton;
-  const updateReasoningButton = deps.updateReasoningButton;
   const clearForcedSkill = deps.clearForcedSkill;
   const closePaperPicker = deps.closePaperPicker;
   const closePromptMenu = deps.closePromptMenu;
@@ -582,7 +579,6 @@ export function createHistoryLifecycleController(
     deps.notifyConversationHistoryChanged;
   const renderWebChatHistoryMenu = deps.renderWebChatHistoryMenu;
   const closeModelMenu = deps.closeModelMenu;
-  const closeReasoningMenu = deps.closeReasoningMenu;
   const closeSlashMenu = deps.closeSlashMenu;
   const getSelectedModelInfo = deps.getSelectedModelInfo;
   const markNextWebChatSendAsNewChat = deps.markNextWebChatSendAsNewChat;
@@ -2270,7 +2266,6 @@ export function createHistoryLifecycleController(
     refreshChatAfterSwitchLoad(normalizedConversationKey, historyBeforeLoad);
     resetComposePreviewUI();
     updateModelButton();
-    updateReasoningButton();
     void refreshGlobalHistoryHeader({ quiet: options?.quietHistory === true });
     return true;
   };
@@ -2542,7 +2537,6 @@ export function createHistoryLifecycleController(
     refreshChatAfterSwitchLoad(resolvedConversationKey, historyBeforeLoad);
     resetComposePreviewUI();
     updateModelButton();
-    updateReasoningButton();
     void refreshGlobalHistoryHeader({ quiet: options?.quietHistory === true });
     if (moveToOwnWebChatSession) {
       void deps.moveToOwnWebChatSession().catch((error) => {
@@ -4118,7 +4112,6 @@ export function createHistoryLifecycleController(
       if (!item) return;
       // Allow creating new conversations even if another is generating.
       closeModelMenu();
-      closeReasoningMenu();
       closeRetryModelMenu();
       closeSlashMenu();
       closeResponseMenu();
@@ -4569,7 +4562,6 @@ export function createHistoryLifecycleController(
       // Allow history navigation even during generation.
       void (async () => {
         closeModelMenu();
-        closeReasoningMenu();
         closeRetryModelMenu();
         closeSlashMenu();
         closeResponseMenu();
@@ -4785,7 +4777,6 @@ export function createHistoryLifecycleController(
       e.stopPropagation();
       closeHistoryNewMenu();
       closeModelMenu();
-      closeReasoningMenu();
       closeRetryModelMenu();
       closeSlashMenu();
       closeResponseMenu();

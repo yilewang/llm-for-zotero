@@ -2363,6 +2363,50 @@ async function exercisePanelDraftStateRefresh(
 }
 
 /**
+ * Opens the composer's model menu (if closed) on its main page, where the
+ * current model is open with its thinking levels; from the subagent page it goes
+ * back.
+ */
+export function openComposerModelPage(root: ParentNode): HTMLElement {
+  const toggle = root.querySelector<HTMLButtonElement>("#llm-model-toggle");
+  const menu = root.querySelector<HTMLElement>("#llm-model-menu");
+  if (!toggle || !menu) throw new Error("The composer has no model picker");
+  if (menu.style.display === "none") toggle.click();
+  menu
+    .querySelector<HTMLButtonElement>('[data-model-menu-back="subagent"]')
+    ?.click();
+  return menu;
+}
+
+/** The effort rows of the composer's open model menu, Auto first. */
+function composerEffortRows(root: ParentNode): HTMLButtonElement[] {
+  return Array.from(
+    root.querySelectorAll(
+      "#llm-model-menu .llm-model-picker-levels .llm-model-picker-level",
+    ),
+  ) as HTMLButtonElement[];
+}
+
+/**
+ * Picks the effort named `label` in the composer's model menu the way a user
+ * does: opens the menu and clicks that level's row, which closes it.
+ */
+export function chooseComposerEffort(root: ParentNode, label: string): void {
+  const toggle = root.querySelector<HTMLButtonElement>("#llm-model-toggle");
+  const menu = root.querySelector<HTMLElement>("#llm-model-menu");
+  if (!toggle || !menu) throw new Error("The composer has no model picker");
+  if (menu.style.display === "none") toggle.click();
+  if (!menu.querySelector(".llm-model-picker-levels"))
+    throw new Error("The model menu is not on its effort page");
+  const row = composerEffortRows(root).find(
+    (button) =>
+      (button.textContent || "").trim().toLowerCase() === label.toLowerCase(),
+  );
+  if (!row) throw new Error(`The model menu has no effort ${label}`);
+  row.click();
+}
+
+/**
  * Pick a model entry from the panel's model menu the way a user does: open
  * the menu, click the entry's option, then wait until the panel has finished
  * entering or leaving WebChat for that entry (the WebChat session anchoring
@@ -2382,7 +2426,7 @@ async function selectPanelModelEntry(
   if (toggle.disabled) {
     throw new Error(`Panel ${panelId} model toggle is disabled`);
   }
-  toggle.click();
+  openComposerModelPage(panel.body);
   const option = panel.body.querySelector(
     `#llm-model-menu .llm-model-option[data-entry-id="${entryId}"]`,
   ) as HTMLButtonElement | null;
@@ -14198,22 +14242,7 @@ export function installWorkflowTestHarness(targetAddon: {
     clickStandaloneReasoningOption: async (label) => {
       assertWorkflowTestEnabled();
       const doc = await waitForStandaloneReady();
-      doc.querySelector<HTMLButtonElement>("#llm-reasoning-toggle")?.click();
-      const options = Array.from(
-        doc.querySelectorAll<HTMLButtonElement>(
-          "#llm-reasoning-menu .llm-reasoning-option",
-        ),
-      ) as HTMLButtonElement[];
-      const matches = options.filter(
-        (option) =>
-          !option.disabled &&
-          option.textContent?.replace(/^\s*✓\s*/, "").trim() === label,
-      );
-      if (matches.length !== 1)
-        throw new Error(
-          `Expected one visible reasoning option for ${label}, found ${matches.length}`,
-        );
-      matches[0].click();
+      chooseComposerEffort(doc, label);
     },
     renderToolResultForPanel: (panelId, result, options) => {
       assertWorkflowTestEnabled();

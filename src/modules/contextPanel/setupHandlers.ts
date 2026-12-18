@@ -61,6 +61,7 @@ import {
   isConversationSystem,
   isRuntimeConversationSystem as isRuntimeSystem,
   mapRuntimeConversationSystems,
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
   RUNTIME_CONVERSATION_SYSTEMS,
   usesExternalTurnHost,
 } from "../../core/conversations/conversationSystems";
@@ -204,7 +205,6 @@ import { refreshConfiguredProviderModelCatalogs } from "../../utils/modelProvide
 import {
   refreshModelCapabilityRegistry,
   subscribeModelCapabilities,
-  getModelCapabilities,
 } from "../../modelCapabilities";
 import type { ModelProfileOverride } from "../../modelCapabilities";
 import {
@@ -385,7 +385,6 @@ import type {
   ResolvedContextSource,
 } from "./types";
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
-import { isReasoningLevelActive } from "../../utils/llmClient";
 import type { ReasoningConfig as LLMReasoningConfig } from "../../utils/llmClient";
 import {
   parsePaperSearchSlashToken,
@@ -427,7 +426,6 @@ import { createWebChatFeature } from "./setupHandlers/features/webChat";
 import {
   MENU_OPTION_SELECTED_CLASS,
   MODEL_MENU_OPEN_CLASS,
-  REASONING_MENU_OPEN_CLASS,
   RETRY_MODEL_MENU_OPEN_CLASS,
   SLASH_MENU_OPEN_CLASS,
   isFloatingMenuOpen,
@@ -436,15 +434,31 @@ import {
   setFloatingMenuOpen,
 } from "./setupHandlers/controllers/menuController";
 import {
+  appendSpeedToggles,
+  appendModelLevels,
+  effortLabel,
+  fillModelRow,
+  isEffortAuto,
+  sameEffortValue,
+  type EffortChoice,
+  type EffortControl,
+} from "./setupHandlers/controllers/modelPickerCard";
+import {
   createReaderMenuController,
   describeReaderSelection,
   formatReaderTooltipLine,
+  type ReaderLevelChoices,
 } from "./setupHandlers/controllers/readerMenuController";
-import { readerRuntimeKeyForSystem } from "../../shared/readerSelection";
-import { modelHasReaderLevels } from "../../utils/utilityLLM";
+import {
+  AUTO_READER_LEVEL,
+  readerRuntimeKeyForSystem,
+  sortReaderLevels,
+  type ReaderRuntimeKey,
+  type ReaderSelection,
+} from "../../shared/readerSelection";
+import { readerLevelChoices } from "../../utils/utilityLLM";
 import {
   MENUS_CLOSED_BY_MODEL_MENU,
-  MENUS_CLOSED_BY_REASONING_MENU,
   MENUS_CLOSED_BY_RETRY_MODEL_MENU,
   createMenuRegistry,
 } from "./setupHandlers/controllers/menuRegistry";
@@ -577,6 +591,7 @@ import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/bina
 import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
 import {
   buildCodexRuntimeModelEntries,
+  formatCodexAppServerReasoningLabel,
   getCodexAppServerReasoningChoices,
   getCodexServiceTierChoices,
   loadCodexAppServerModelCatalog,
@@ -756,11 +771,8 @@ export function setupHandlers(
     modelBtn,
     modelSlot,
     modelMenu,
-    reasoningBtn,
     runtimeModeBtn,
     runtimeMenu,
-    reasoningSlot,
-    reasoningMenu,
     actionsRow,
     actionsLeft,
     popoutBtn,
@@ -1332,11 +1344,6 @@ export function setupHandlers(
   };
   const refreshOpenRuntimeModelMenus = () => {
     updateModelButton();
-    updateReasoningButton();
-    if (reasoningMenu && reasoningBtn && isFloatingMenuOpen(reasoningMenu)) {
-      rebuildReasoningMenu();
-      positionComposerMenu(body, reasoningMenu, reasoningBtn);
-    }
     if (!modelMenu || !modelBtn || !isFloatingMenuOpen(modelMenu)) return;
     rebuildModelMenu();
     if (!modelMenu.childElementCount) {
@@ -1693,7 +1700,7 @@ export function setupHandlers(
   };
   let resetComposePreviewUI = () => {};
   let updateModelButton: (onlyIfChanged?: boolean) => void = () => {};
-  let updateReasoningButton: (onlyIfChanged?: boolean) => void = () => {};
+  let getEffortControl: () => EffortControl | null = () => null;
   let getSelectedModelInfo: () => {
     selectedEntryId: string;
     selectedEntry: RuntimeModelEntry | null;
@@ -1831,7 +1838,6 @@ export function setupHandlers(
       refreshChatPreservingScroll();
       resetComposePreviewUI();
       updateModelButton();
-      updateReasoningButton();
       updateRuntimeSwitchControls();
       void refreshGlobalHistoryHeader();
       return false;
@@ -1941,7 +1947,6 @@ export function setupHandlers(
     refreshChatPreservingScroll();
     resetComposePreviewUI();
     updateModelButton();
-    updateReasoningButton();
     updateRuntimeSwitchControls();
     void refreshGlobalHistoryHeader();
     return true;
@@ -2509,10 +2514,6 @@ export function setupHandlers(
     disposeFooterPermissionControl = controller.dispose;
     void syncFooterPermissionControl();
   }
-  let openReasoningMenu = () => {};
-  let closeReasoningMenu = () => {
-    setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-  };
   const isHistoryMenuOpen = () =>
     Boolean(historyMenu && historyMenu.style.display !== "none");
   const isHistoryNewMenuOpen = () =>
@@ -2528,7 +2529,6 @@ export function setupHandlers(
   menus.register("history", closeHistoryMenu, isHistoryMenuOpen);
   menus.register("slash", closeSlashMenu);
   menus.register("model", closeModelMenu);
-  menus.register("reasoning", closeReasoningMenu);
   menus.register("retryModel", closeRetryModelMenu);
 
   // The Stacked header's More menu; its items click the Task progress, Open
@@ -2549,7 +2549,6 @@ export function setupHandlers(
         "slash",
         "retryModel",
         "model",
-        "reasoning",
         "response",
         "prompt",
         "export",
@@ -2676,8 +2675,6 @@ export function setupHandlers(
     actionsLeft,
     modelBtn,
     modelSlot,
-    reasoningBtn,
-    reasoningSlot,
     uploadBtn,
     selectTextBtn,
     screenshotBtn,
@@ -5473,11 +5470,8 @@ export function setupHandlers(
   // A Claude Code turn reported whether it really ran in fast mode.
   cleanupClaudeFastModeReports = onClaudeFastModeReport(() => {
     if (setupHandlersCleaned) return;
-    updateReasoningButton();
-    if (reasoningMenu && reasoningBtn && isFloatingMenuOpen(reasoningMenu)) {
-      rebuildReasoningMenu();
-      positionComposerMenu(body, reasoningMenu, reasoningBtn);
-    }
+    updateModelButton();
+    if (isFloatingMenuOpen(modelMenu)) refreshOpenModelMenu();
   });
   cleanupMineruPaperSourceObservers = (() => {
     const unsubscribeProcessing = onProcessingStatusChange(() => {
@@ -5588,7 +5582,6 @@ export function setupHandlers(
     refreshOwnChatPreservingScroll,
     resetComposePreviewUI,
     updateModelButton: () => updateModelButton(),
-    updateReasoningButton: () => updateReasoningButton(),
     updatePaperPreviewPreservingScroll,
     clearForcedSkill: () => clearForcedSkill(),
     closePaperPicker: () => closePaperPicker(),
@@ -5611,7 +5604,6 @@ export function setupHandlers(
     notifyConversationHistoryChanged,
     renderWebChatHistoryMenu: () => renderWebChatHistoryMenu(),
     closeModelMenu: () => closeModelMenu(),
-    closeReasoningMenu: () => closeReasoningMenu(),
     closeSlashMenu: () => closeSlashMenu(),
     getSelectedModelInfo: () => getSelectedModelInfo(),
     markNextWebChatSendAsNewChat: () => markNextWebChatSendAsNewChat(),
@@ -5840,9 +5832,19 @@ export function setupHandlers(
   updateModelButton = (onlyIfChanged = false) => {
     void quotaControl?.sync();
     if (!item || !modelBtn) return;
-    const { choices, currentModel, currentModelDisplay, currentModelHint } =
+    const { currentModel, currentModelDisplay, selectedEntry } =
       getSelectedModelInfo();
     const modelLabel = `${currentModelDisplay || currentModel || "default"}`;
+    // One button shows the model and its effort; the action row's layout
+    // draws them (actionLayoutController.ts).
+    const control = getEffortControl();
+    const effort = control ? effortLabel(control) : "";
+    const effortLevel =
+      control && effort && !isEffortAuto(control)
+        ? effortGaugeLevel(control.current)
+        : "auto";
+    // The speed beyond standard this chat runs at, shown as a bolt.
+    const fastSpeedName = getActiveFastSpeedName();
     const readerRuntime = readerRuntimeKeyForSystem(getConversationSystem());
     // Only the tooltip names the reader; the button shows the main model.
     const readerLine = formatReaderTooltipLine(
@@ -5857,13 +5859,22 @@ export function setupHandlers(
             : [],
       }),
     );
-    const mainModelHint =
-      choices.length > 1
-        ? currentModelHint
-        : currentModelHint || "Only one model is configured";
-    const modelHint = readerLine
-      ? `${mainModelHint}\n${readerLine}`
-      : mainModelHint;
+    // "<Runtime> · <model> · <effort>", e.g. "Codex · gpt-6.2-sol · Medium".
+    const summary = [
+      selectedEntry?.providerLabel || t("Agent"),
+      modelLabel,
+      effort,
+      fastSpeedName,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const modelHint = [
+      summary,
+      readerLine,
+      effort && reasoningAdjustmentNote ? t(reasoningAdjustmentNote) : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
     // A model can keep its name while its image-input capability changes in
     // settings. Keep that real change eligible for the preview refresh too.
     const { screenshotUnsupported } = getSelectedScreenshotSupport();
@@ -5873,21 +5884,29 @@ export function setupHandlers(
       (screenshotBtn.disabled !==
         (screenshotUnsupported || imageCount >= MAX_SELECTED_IMAGES) ||
         (screenshotUnsupported && imageCount > 0));
+    const fast = fastSpeedName ? "true" : "";
+    const modelChanged = modelBtn.dataset.modelLabel !== modelLabel;
     const buttonChanged =
-      modelBtn.dataset.modelLabel !== modelLabel ||
+      modelChanged ||
       modelBtn.dataset.modelHint !== modelHint ||
+      modelBtn.dataset.effortLabel !== effort ||
+      modelBtn.dataset.effortLevel !== effortLevel ||
+      (modelBtn.dataset.fast || "") !== fast ||
       modelBtn.disabled !== !item;
     if (onlyIfChanged && !screenshotStateChanged && !buttonChanged) return;
     withScrollGuard(chatBox, conversationKey, () => {
       modelBtn.dataset.modelLabel = modelLabel;
       modelBtn.dataset.modelHint = modelHint;
+      modelBtn.dataset.effortLabel = effort;
+      modelBtn.dataset.effortLevel = effortLevel;
+      modelBtn.dataset.fast = fast;
       modelBtn.disabled = !item;
       scheduleResponsiveLayoutSync();
       // The image preview shows the model's screenshot support and names the
       // model in its disabled hint. Rebuilding every preview (paper chips,
       // files, task progress) when neither changed made each model-menu open
       // pay for a full panel-state refresh.
-      if (buttonChanged || screenshotStateChanged) {
+      if (modelChanged || screenshotStateChanged) {
         updateImagePreviewPreservingScroll();
       }
     });
@@ -5896,23 +5915,6 @@ export function setupHandlers(
   const isPrimaryPointerEvent = (e: Event): boolean => {
     const me = e as MouseEvent;
     return typeof me.button !== "number" || me.button === 0;
-  };
-
-  const appendDropdownInstruction = (
-    menu: HTMLDivElement,
-    text: string,
-    className: string,
-  ) => {
-    const hint = createElement(
-      body.ownerDocument as Document,
-      "div",
-      className,
-      {
-        textContent: text,
-      },
-    );
-    hint.setAttribute("aria-hidden", "true");
-    menu.appendChild(hint);
   };
 
   const appendModelProviderSection = (
@@ -6111,7 +6113,79 @@ export function setupHandlers(
       .join("\n");
   };
 
-  /** The subagent card and page of the model menu. */
+  /**
+   * The levels a subagent can think at, as its route picks them
+   * (`resolveReaderCompletion`): an API model's registry levels (and its
+   * provider default, if it has one); the levels Codex's catalog lists for a
+   * Codex model, with Auto; Claude Code's efforts, with Auto; agy's levels
+   * for the chat's model, with Default. Null is Same as main agent.
+   */
+  const getReaderLevelChoices = (
+    runtime: ReaderRuntimeKey,
+    selection: ReaderSelection | null,
+  ): ReaderLevelChoices => {
+    const autoChoice = (label: string) => ({
+      value: AUTO_READER_LEVEL,
+      label,
+    });
+    const fromEntry = (
+      entry: RuntimeModelEntry | null | undefined,
+    ): ReaderLevelChoices => {
+      if (!entry) return { auto: null, levels: [] };
+      const choices = readerLevelChoices({
+        model: entry.model,
+        apiBase: entry.apiBase,
+        authMode: entry.authMode,
+        providerProtocol: entry.providerProtocol,
+        profileOverride: entry.advanced?.profileOverride,
+      });
+      return {
+        auto: choices.auto ? autoChoice(choices.auto.label) : null,
+        levels: choices.levels.map((option) => ({
+          value: option.id,
+          label: option.label,
+        })),
+      };
+    };
+    if (selection?.kind === "entry")
+      return fromEntry(getModelEntryById(selection.entryId));
+    if (runtime === "claude")
+      return {
+        auto: autoChoice(t("Auto")),
+        levels: CLAUDE_EFFORT_CHOICES.filter(
+          (choice) => choice.value !== "auto",
+        ),
+      };
+    if (runtime === "codex") {
+      const model = (
+        selection?.kind === "model"
+          ? selection.model
+          : panelChoices.getCodexRuntimeModel()
+      ).toLowerCase();
+      const efforts =
+        codexModelCatalogModels.find(
+          (entry) => entry.model.toLowerCase() === model,
+        )?.supportedReasoningEfforts || [];
+      return {
+        auto: autoChoice(t("Auto")),
+        levels: sortReaderLevels(efforts, (effort) => effort).map((effort) => ({
+          value: effort,
+          label: formatCodexAppServerReasoningLabel(effort),
+        })),
+      };
+    }
+    if (runtime === "antigravity") {
+      const choices = getAntigravityThoughtLevelChoices();
+      const fallback = choices.find((choice) => !choice.value);
+      return {
+        auto: fallback ? autoChoice(fallback.label) : null,
+        levels: choices.filter((choice) => choice.value),
+      };
+    }
+    return fromEntry(getSelectedModelInfo().selectedEntry);
+  };
+
+  /** The subagent row and page of the model menu. */
   const readerMenu = createReaderMenuController({
     doc: body.ownerDocument as Document,
     getRuntime: () => readerRuntimeKeyForSystem(getConversationSystem()),
@@ -6139,60 +6213,68 @@ export function setupHandlers(
     onPageChange: () => refreshOpenModelMenu(),
     onPick: () => {
       updateModelButton();
+      refreshOpenModelMenu();
+    },
+    onLevelPick: () => {
+      updateModelButton();
+      closeModelMenu();
     },
     getLevel: (runtime) => panelChoices.getReaderLevel(runtime),
     setLevel: (runtime, level) => panelChoices.setReaderLevel(runtime, level),
-    hasLevels: (runtime, selection) => {
-      // A picked API model, or the plugin Agent's own model: what the model
-      // registry knows of its levels.
-      const entry =
-        selection?.kind === "entry"
-          ? getModelEntryById(selection.entryId)
-          : runtime === "agent"
-            ? getSelectedModelInfo().selectedEntry
-            : null;
-      if (entry)
-        return modelHasReaderLevels({
-          model: entry.model,
-          apiBase: entry.apiBase,
-          authMode: entry.authMode,
-          providerProtocol: entry.providerProtocol,
-          profileOverride: entry.advanced?.profileOverride,
-        });
-      // Antigravity: the levels agy lists for the model; Codex and Claude
-      // Code models all have levels.
-      if (runtime === "antigravity" && antigravityModelCatalog) {
-        const model =
-          (selection?.kind === "model" ? selection.model : "") ||
-          getSelectedModelInfo().selectedEntry?.model ||
-          antigravityModelCatalog.defaultModel;
-        const known = antigravityModelCatalog.models.find(
-          (candidate) => candidate.id === model,
-        );
-        return !known || known.thoughtLevels.length > 0;
-      }
-      return true;
-    },
-    onLevelChange: () => {
-      refreshOpenModelMenu();
-      updateModelButton();
-    },
+    getLevelChoices: (runtime, selection) =>
+      getReaderLevelChoices(runtime, selection),
+    getMainModelLabel: () =>
+      modelBtn?.dataset.modelLabel ||
+      getSelectedModelInfo().currentModel ||
+      "default",
   });
 
   /** Rebuilds the open model menu in place, as wide as it was or wider. */
   const refreshOpenModelMenu = () => {
     if (!modelMenu || !modelBtn) return;
-    // The menu fits its names, and the two pages list different names.
-    // Keep the wider of the two widths while the menu is open, so turning
-    // the page never makes it jump narrower.
-    const widthBefore = modelMenu.getBoundingClientRect().width;
-    modelMenu.style.width = "";
+    // The card has one width on every page; only its height changes.
     rebuildModelMenu();
     positionComposerMenu(body, modelMenu, modelBtn);
-    if (widthBefore > modelMenu.getBoundingClientRect().width) {
-      modelMenu.style.width = `${widthBefore}px`;
-      positionComposerMenu(body, modelMenu, modelBtn);
+  };
+
+  /** After a model pick: the button and the menu show the new model, whose
+   *  levels the Thinking section now lists. */
+  const showEffortPageAfterModelPick = () => {
+    updateModelButton();
+    refreshOpenModelMenu();
+  };
+
+  /** Whether the current model's levels are folded away in the open menu;
+   *  it opens unfolded, and a newly picked model opens too. */
+  let mainModelClosed = false;
+
+  /**
+   * Whether a model of the list has thinking levels, for its chevron: Claude
+   * Code's and agy's models all have them; a Codex model, if the Codex
+   * catalog lists levels for it; an API model, if the model registry does
+   * (Codex Direct models always, whose levels come from their own catalog).
+   */
+  const entryHasThinkingLevels = (entry: RuntimeModelEntry): boolean => {
+    if (isClaudeConversationSystem() || isAntigravityConversationSystem())
+      return true;
+    if (isCodexConversationSystem()) {
+      const model = entry.model.toLowerCase();
+      return Boolean(
+        codexModelCatalogModels.find(
+          (catalogEntry) => catalogEntry.model.toLowerCase() === model,
+        )?.supportedReasoningEfforts?.length,
+      );
     }
+    if (entry.authMode === "webchat") return false;
+    if (entry.providerProtocol === "codex_responses") return true;
+    const choices = readerLevelChoices({
+      model: entry.model,
+      apiBase: entry.apiBase,
+      authMode: entry.authMode,
+      providerProtocol: entry.providerProtocol,
+      profileOverride: entry.advanced?.profileOverride,
+    });
+    return choices.levels.length > 0;
   };
 
   const rebuildModelMenu = () => {
@@ -6201,23 +6283,95 @@ export function setupHandlers(
     // rebuild an open menu. openModelMenu starts the refresh once per open.
     const { groupedChoices, selectedEntryId } = getSelectedModelInfo();
 
-    // The menu itself is only a frame; its cards sit in one column inside it.
+    // A rebuild (a pick, a catalog update) keeps the list where it was.
+    const listScroll =
+      modelMenu.querySelector<HTMLElement>(".llm-model-menu-list")?.scrollTop ||
+      0;
+    const previousPage = modelMenu.querySelector<HTMLElement>(
+      ".llm-model-menu-stack",
+    )?.dataset.modelPickerPage;
+    // The menu itself is only a frame; the panel inside it shows one page:
+    // the main agent's (the first) or the subagent's.
     modelMenu.innerHTML = "";
+    const doc = body.ownerDocument as Document;
     const stack = createElement(
-      body.ownerDocument as Document,
+      doc,
       "div",
       "llm-model-menu-stack",
     ) as HTMLDivElement;
     modelMenu.appendChild(stack);
-    if (readerMenu.getPage() === "subagent") {
-      readerMenu.appendReaderList(stack);
+    const page = readerMenu.getPage();
+    stack.dataset.modelPickerPage = page;
+    openCardSignature = currentCardSignature();
+    const settleList = (list: HTMLElement, openRow?: HTMLElement | null) => {
+      // In a short pane the list gives up its height first, but keeps about
+      // three rows (fewer if it has fewer).
+      const scale =
+        parseFloat(
+          list.ownerDocument.defaultView
+            ?.getComputedStyle(list)
+            ?.getPropertyValue("--llm-font-scale") || "",
+        ) || 1;
+      list.style.minHeight = `${Math.min(list.scrollHeight, 108 * scale)}px`;
+      if (previousPage === page && listScroll) {
+        list.scrollTop = listScroll;
+        return;
+      }
+      // Newly opened: the open model and its levels are in view.
+      const block = openRow?.nextElementSibling as HTMLElement | null;
+      if (!openRow) return;
+      const listBox = list.getBoundingClientRect();
+      const bottom = (block || openRow).getBoundingClientRect().bottom;
+      if (bottom > listBox.bottom)
+        list.scrollTop += bottom - listBox.bottom + 6;
+      const top = openRow.getBoundingClientRect().top;
+      if (top < listBox.top) list.scrollTop -= listBox.top - top + 6;
+    };
+    if (page === "subagent") {
+      readerMenu.appendSubagentPage(stack);
+      const readerList = stack.querySelector<HTMLElement>(
+        ".llm-model-menu-list",
+      );
+      if (readerList)
+        settleList(
+          readerList,
+          readerList.querySelector<HTMLElement>(".llm-model-picker-row-open"),
+        );
       return;
     }
-    // Card 1: the subagent, small, on top. Card 2: the chat models.
-    readerMenu.appendSubagentCard(stack);
-    const list = readerMenu.createCard("llm-model-menu-list");
+    // The main page: the model list, where the current model is open and
+    // shows its thinking levels under it; then the speed rows and the
+    // subagent row, which stay in view while the list scrolls.
+    const control = getEffortControl();
+    if (!control) return;
+    const onEffortChange = () => {
+      updateModelButton();
+      openCardSignature = currentCardSignature();
+      // A speed notice changes the menu's height; place it again so it
+      // stays clear of the button.
+      if (modelMenu && modelBtn)
+        positionComposerMenu(body, modelMenu, modelBtn);
+    };
+    const list = createElement(
+      doc,
+      "div",
+      "llm-model-menu-list",
+    ) as HTMLDivElement;
     stack.appendChild(list);
-    readerMenu.appendCardTitle(list, t("Main Agent"));
+    if (control.speeds?.tiers.length) {
+      stack.appendChild(createElement(doc, "div", "llm-model-menu-divider"));
+      const speedRows = createElement(doc, "div", "llm-model-picker-footer");
+      stack.appendChild(speedRows);
+      appendSpeedToggles({
+        doc,
+        container: speedRows,
+        speeds: control.speeds,
+        isPrimaryPointerEvent,
+        onChange: onEffortChange,
+      });
+    }
+    stack.appendChild(createElement(doc, "div", "llm-model-menu-divider"));
+    readerMenu.appendSubagentRow(stack);
     appendClaudeModelCatalogStatus(list);
     appendCodexModelCatalogStatus(list);
     appendAntigravityModelCatalogStatus(list);
@@ -6232,6 +6386,7 @@ export function setupHandlers(
       return;
     }
 
+    let openModelRow: HTMLElement | null = null;
     for (const group of groupedChoices) {
       appendModelProviderSection(list, group.providerLabel);
       for (const entry of group.entries) {
@@ -6242,10 +6397,19 @@ export function setupHandlers(
           "llm-response-menu-item llm-model-option",
           {
             type: "button",
-            textContent: entry.displayModelLabel || "default",
             title: getModelOptionTitle(entry),
           },
         );
+        const hasLevels = isSelected
+          ? control.levels.length > 0
+          : entryHasThinkingLevels(entry);
+        const open = isSelected && !mainModelClosed;
+        fillModelRow(doc, option, {
+          name: entry.displayModelLabel || "default",
+          value: isSelected && !open ? effortLabel(control) : "",
+          hasLevels,
+          open,
+        });
         option.classList.toggle(MENU_OPTION_SELECTED_CLASS, isSelected);
         option.dataset.entryId = entry.entryId;
         if (entry.catalogAvailability === "saved-unavailable") {
@@ -6261,30 +6425,18 @@ export function setupHandlers(
           e.preventDefault();
           e.stopPropagation();
           if (!item) return;
+          // The picked model opens, showing its levels.
+          mainModelClosed = false;
           if (isClaudeConversationSystem()) {
             clearClaudeReasoningDisplayOverride();
             panelChoices.setClaudeRuntimeModel(entry.model);
-            setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
-            setFloatingMenuOpen(
-              reasoningMenu,
-              REASONING_MENU_OPEN_CLASS,
-              false,
-            );
-            updateModelButton();
-            updateReasoningButton();
+            showEffortPageAfterModelPick();
             return;
           }
           if (isCodexConversationSystem()) {
             panelChoices.setCodexRuntimeModel(entry.model);
             reconcileSelectedCodexReasoningMode();
-            setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
-            setFloatingMenuOpen(
-              reasoningMenu,
-              REASONING_MENU_OPEN_CLASS,
-              false,
-            );
-            updateModelButton();
-            updateReasoningButton();
+            showEffortPageAfterModelPick();
             return;
           }
           if (isAntigravityConversationSystem()) {
@@ -6292,23 +6444,15 @@ export function setupHandlers(
               entry.entryId === ANTIGRAVITY_DEFAULT_ENTRY_ID ? "" : entry.model,
             );
             reconcileSelectedAntigravityThoughtLevel();
-            setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
-            setFloatingMenuOpen(
-              reasoningMenu,
-              REASONING_MENU_OPEN_CLASS,
-              false,
-            );
-            updateModelButton();
-            updateReasoningButton();
+            showEffortPageAfterModelPick();
             return;
           }
           const wasWebChat = isWebChatMode();
-          setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
           // [webchat] Picking an API model from inside webchat is a mode exit:
           // the shared owner restores the entry, drops the hidden session
           // row, and returns to the paper's remembered conversation.
           if (wasWebChat && entry.authMode !== "webchat") {
+            closeModelMenu();
             void leaveWebChatMode({ targetEntryId: entry.entryId });
             return;
           }
@@ -6453,14 +6597,46 @@ export function setupHandlers(
             applyWebChatModeUI();
           }
 
-          updateModelButton();
-          updateReasoningButton();
+          // WebChat changes the whole panel; any other model goes back to
+          // the effort page, which now shows the new model's levels.
+          if (entry.authMode === "webchat") {
+            closeModelMenu();
+            updateModelButton();
+          } else {
+            showEffortPageAfterModelPick();
+          }
         };
-        option.addEventListener("pointerdown", applyModelSelection);
-        option.addEventListener("click", applyModelSelection);
+        if (isSelected) {
+          // The current model opens or closes; click only, so a pointerdown
+          // and its click never toggle twice.
+          option.addEventListener("click", (event: Event) => {
+            if (!isPrimaryPointerEvent(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            mainModelClosed = !mainModelClosed;
+            refreshOpenModelMenu();
+          });
+        } else {
+          option.addEventListener("pointerdown", applyModelSelection);
+          option.addEventListener("click", applyModelSelection);
+        }
         list.appendChild(option);
+        if (open) {
+          openModelRow = option;
+          appendModelLevels({
+            doc,
+            container: list,
+            control,
+            isPrimaryPointerEvent,
+            onPick: () => {
+              onEffortChange();
+              closeModelMenu();
+            },
+          });
+        }
       }
     }
+    settleList(list, openModelRow);
   };
 
   const rebuildRetryModelMenu = () => {
@@ -6611,16 +6787,6 @@ export function setupHandlers(
     return panelChoices.getClaudeReasoningMode();
   };
 
-  const getClaudeReasoningDisplayLabel = (mode: ClaudeReasoningDisplayMode) => {
-    if (mode === "auto") return "Auto";
-    if (mode === "xhigh") return "XHigh";
-    if (mode === "max") return "Max";
-    if (mode === "high") return "High";
-    if (mode === "medium") return "Medium";
-    if (mode === "low") return "Low";
-    return "Auto";
-  };
-
   const buildClaudeReasoningConfigForDisplayMode = (
     mode: ClaudeReasoningDisplayMode,
   ): LLMReasoningConfig | undefined => {
@@ -6647,11 +6813,12 @@ export function setupHandlers(
         modelKey: getClaudeReasoningDisplayScopeKey(),
       };
     }
-    updateReasoningButton();
-    if (isFloatingMenuOpen(reasoningMenu)) {
-      rebuildReasoningMenu();
-    }
+    updateModelButton();
+    if (isFloatingMenuOpen(modelMenu)) refreshOpenModelMenu();
   };
+
+  /** Why the effort fell back to Auto, for the button's tooltip; or "". */
+  let reasoningAdjustmentNote = "";
 
   const getReasoningState = () => {
     if (!item) {
@@ -6750,7 +6917,6 @@ export function setupHandlers(
           directSelection.mode === "auto"
             ? "none"
             : (directSelection.mode as ReasoningLevelSelection),
-        activeThinking: directSelection.mode !== "none",
       };
     }
     const selectedProfile = panelChoices.getSelectedModelEntry();
@@ -6784,13 +6950,12 @@ export function setupHandlers(
     );
     const selectedLevel = resolved?.level || "auto";
     if (
-      reasoningBtn &&
       previousLevel &&
       previousLevel !== "auto" &&
       previousLevel !== "default" &&
       selectedLevel === "auto"
     ) {
-      reasoningBtn.dataset.reasoningAdjustment =
+      reasoningAdjustmentNote =
         "The previous reasoning level is unavailable for this model. Using Auto.";
     }
     return {
@@ -6799,40 +6964,8 @@ export function setupHandlers(
       options,
       enabledLevels,
       selectedLevel,
-      // Judged by the request the level sends, not by what it is called.
-      activeThinking:
-        selectedLevel === "auto" ||
-        isReasoningLevelActive(
-          getModelCapabilities({
-            provider,
-            model: currentModel,
-            apiBase: selectedProfile?.apiBase,
-            protocol: selectedProfile?.providerProtocol,
-            profileOverride: selectedProfile?.advanced?.profileOverride,
-          }),
-          selectedLevel,
-        ),
     };
   };
-
-  // [webchat] ChatGPT mode options: maps reasoning levels to ChatGPT modes
-  const WEBCHAT_MODES: Array<{
-    level: string;
-    label: string;
-    chatgptMode: string | undefined;
-  }> = [
-    { level: "none", label: "Instant", chatgptMode: "instant" },
-    {
-      level: "medium",
-      label: "Standard Thinking",
-      chatgptMode: "thinking_standard",
-    },
-    {
-      level: "high",
-      label: "Extended Thinking",
-      chatgptMode: "thinking_extended",
-    },
-  ];
 
   isWebChatMode = () => {
     const { selectedEntry } = getSelectedModelInfo();
@@ -6985,7 +7118,6 @@ export function setupHandlers(
     clearNewChatIntent: clearNextWebChatNewChatIntent,
     applyWebChatModeUI: () => applyWebChatModeUI(),
     updateModelButton: () => updateModelButton(),
-    updateReasoningButton: () => updateReasoningButton(),
     readComposerText: () => inputBox?.value || "",
     writeComposerText: (text) => {
       if (!inputBox) return;
@@ -7009,489 +7141,168 @@ export function setupHandlers(
       leaveWebChatMode({ restoreConversation: false });
   }
 
-  updateReasoningButton = (onlyIfChanged = false) => {
-    if (!item || !reasoningBtn) return;
-    // [webchat] Hide reasoning dropdown — users control thinking mode on chatgpt.com
-    if (isWebChatMode()) {
-      if (onlyIfChanged && reasoningBtn.style.display === "none") return;
-      withScrollGuard(chatBox, conversationKey, () => {
-        reasoningBtn.style.display = "none";
-        scheduleResponsiveLayoutSync();
-      });
-      return;
-    }
-
-    const {
-      provider,
-      currentModel,
-      options,
-      enabledLevels,
-      selectedLevel,
-      activeThinking,
-    } = getReasoningState();
-    const directSelection =
-      codexDirectController?.resolveReasoningSelection() || {
-        mode: "auto",
-        choices: [] as CodexReasoningChoice[],
-      };
-    const available =
-      directSelection.choices.length > 0 || enabledLevels.length > 0;
-    const resolvedReasoningLabel = isClaudeConversationSystem()
-      ? (() => {
-          return getClaudeReasoningDisplayLabel(
-            getClaudeReasoningDisplayMode(),
-          );
-        })()
-      : isCodexConversationSystem()
-        ? (() => {
-            const mode = panelChoices.getCodexReasoningMode();
-            return (
-              getCodexReasoningChoices().find(
-                (choice) => choice.value.toLowerCase() === mode.toLowerCase(),
-              )?.label || "Auto"
-            );
-          })()
-        : isAntigravityConversationSystem()
-          ? (() => {
-              const level = panelChoices.getAntigravityThoughtLevel();
-              return (
-                getAntigravityThoughtLevelChoices().find(
-                  (choice) => choice.value === level,
-                )?.label || t("Default")
-              );
-            })()
-          : directSelection.choices.length
-            ? directSelection.choices.find(
-                (choice) =>
-                  choice.value.toLowerCase() ===
-                  directSelection.mode.toLowerCase(),
-              )?.label || "Auto"
-            : available
-              ? getReasoningLevelDisplayLabel(
-                  selectedLevel as LLMReasoningLevel,
-                  provider,
-                  currentModel,
-                  options,
-                )
-              : "Not supported";
-    const active = Boolean(available && activeThinking);
-    const reasoningLabel = resolvedReasoningLabel;
-    // The collapsed button's gauge shows this level (effortGauge.ts).
-    const effortLevel = effortGaugeLevel(
-      isClaudeConversationSystem()
-        ? getClaudeReasoningDisplayMode()
-        : isCodexConversationSystem()
-          ? panelChoices.getCodexReasoningMode()
-          : isAntigravityConversationSystem()
-            ? panelChoices.getAntigravityThoughtLevel()
-            : directSelection.choices.length
-              ? directSelection.mode
-              : selectedLevel,
-    );
-    // The speed beyond standard this chat runs at, shown as a bolt.
-    const fastSpeedName = getActiveFastSpeedName();
-    const adjustHint =
-      reasoningBtn.dataset.reasoningAdjustment ||
-      "Click to adjust reasoning level";
-    const reasoningHint = fastSpeedName
-      ? `${t("Speed")}: ${fastSpeedName}\n${adjustHint}`
-      : adjustHint;
-    if (
-      onlyIfChanged &&
-      reasoningBtn.style.display === "" &&
-      reasoningBtn.disabled === !item &&
-      reasoningBtn.classList.contains("llm-reasoning-btn-unavailable") ===
-        !available &&
-      reasoningBtn.classList.contains("llm-reasoning-btn-active") === active &&
-      reasoningBtn.classList.contains("llm-reasoning-btn-fast") ===
-        Boolean(fastSpeedName) &&
-      reasoningBtn.dataset.effortLevel === effortLevel &&
-      reasoningBtn.dataset.reasoningLabel === reasoningLabel &&
-      reasoningBtn.dataset.reasoningHint === reasoningHint
-    )
-      return;
-    withScrollGuard(chatBox, conversationKey, () => {
-      reasoningBtn.style.display = "";
-      reasoningBtn.disabled = !item;
-      reasoningBtn.classList.toggle(
-        "llm-reasoning-btn-unavailable",
-        !available,
-      );
-      reasoningBtn.classList.toggle("llm-reasoning-btn-active", active);
-      reasoningBtn.classList.toggle(
-        "llm-reasoning-btn-fast",
-        Boolean(fastSpeedName),
-      );
-      reasoningBtn.dataset.effortLevel = effortLevel;
-      reasoningBtn.style.background = "";
-      reasoningBtn.style.borderColor = "";
-      reasoningBtn.style.color = "";
-      reasoningBtn.dataset.reasoningLabel = reasoningLabel;
-      reasoningBtn.dataset.reasoningHint = reasoningHint;
-      scheduleResponsiveLayoutSync();
-    });
-  };
-
-  const appendReasoningChoiceButtons = (params: {
-    menu: HTMLDivElement;
-    choices: CodexReasoningChoice[];
-    currentValue: string;
-    onSelect: (value: string) => void;
-    disabled?: boolean;
-  }) => {
-    for (const choice of params.choices) {
-      const option = createElement(
-        body.ownerDocument as Document,
-        "button",
-        "llm-response-menu-item llm-reasoning-option",
-        {
-          type: "button",
-          textContent: choice.label,
-        },
-      );
-      option.classList.toggle(
-        MENU_OPTION_SELECTED_CLASS,
-        params.currentValue.toLowerCase() === choice.value.toLowerCase(),
-      );
-      const applySelection = (event: Event) => {
-        if (!isPrimaryPointerEvent(event) || params.disabled) return;
-        event.preventDefault();
-        event.stopPropagation();
-        params.onSelect(choice.value);
-      };
-      if (params.disabled) {
-        option.disabled = true;
-        option.classList.add("llm-reasoning-option-disabled");
-      } else {
-        option.addEventListener("pointerdown", applySelection);
-        option.addEventListener("click", applySelection);
-      }
-      params.menu.appendChild(option);
-    }
-  };
+  // Claude Code's effort levels, least first; Auto lets Claude Code decide.
+  const CLAUDE_EFFORT_CHOICES: EffortChoice[] = [
+    { value: "auto", label: "Auto" },
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "xhigh", label: "XHigh" },
+    { value: "max", label: "Max" },
+  ];
 
   /**
-   * The Speed section of an effort menu: one on/off row per speed beyond
-   * standard the selected model offers, with its description. Off is
-   * standard speed. A model that offers none shows no section.
+   * The selected model's effort, described the same way for every runtime:
+   * the button and the picker card read only this.
    */
-  const appendSpeedToggles = (
-    menu: HTMLDivElement,
-    speeds: {
-      tiers: Array<{
-        id: string;
-        name: string;
-        description: string;
-        /** Shown instead of the description while the tier is on. */
-        notice?: string;
-      }>;
-      /** The tier the chat runs at; "" for standard. */
-      getActive: () => string;
-      /** Turns a tier on, or standard speed on for "". */
-      setActive: (id: string) => void;
-    },
-  ) => {
-    const { tiers } = speeds;
-    if (!tiers.length) return;
-    const doc = body.ownerDocument as Document;
-    appendDropdownInstruction(
-      menu,
-      t("Speed"),
-      "llm-reasoning-menu-section llm-reasoning-menu-section-divided",
-    );
-    const rows = tiers.map((tier) => {
-      const row = createElement(
-        doc,
-        "button",
-        "llm-response-menu-item llm-reasoning-option llm-reasoning-toggle",
-        { type: "button" },
-      );
-      row.setAttribute("role", "switch");
-      const text = createElement(doc, "span", "llm-reasoning-toggle-text");
-      text.appendChild(
-        createElement(doc, "span", "llm-reasoning-toggle-name", {
-          textContent: tier.name,
-        }),
-      );
-      const description = createElement(
-        doc,
-        "span",
-        "llm-reasoning-toggle-description",
-      );
-      text.appendChild(description);
-      const track = createElement(doc, "span", "llm-reasoning-toggle-switch");
-      track.setAttribute("aria-hidden", "true");
-      row.append(text, track);
-      menu.appendChild(row);
-      return { tier, row, track, description };
+  getEffortControl = (): EffortControl => {
+    const autoHint = t("The model decides how hard to think");
+    const noThinking = t("This model has no thinking setting");
+    const without = (emptyNote: string): EffortControl => ({
+      auto: null,
+      autoHint,
+      levels: [],
+      current: "",
+      select: () => {},
+      speeds: null,
+      emptyNote,
     });
-    const sync = () => {
-      const activeTier = speeds.getActive();
-      for (const { tier, row, track, description } of rows) {
-        const on = activeTier === tier.id;
-        row.setAttribute("aria-checked", on ? "true" : "false");
-        track.classList.toggle("llm-reasoning-toggle-switch-on", on);
-        const notice = on ? tier.notice : undefined;
-        description.textContent = notice || tier.description;
-        description.hidden = !description.textContent;
-        description.classList.toggle(
-          "llm-reasoning-toggle-description-notice",
-          Boolean(notice),
-        );
-      }
+    /** A runtime's list, whose Auto (or Default) choice is `autoValue`. */
+    const fromChoices = (params: {
+      choices: EffortChoice[];
+      autoValue: string;
+      current: string;
+      select: (value: string) => void;
+      speeds?: EffortControl["speeds"];
+      autoHint?: string;
+    }): EffortControl => {
+      const auto =
+        params.choices.find((choice) =>
+          sameEffortValue(choice.value, params.autoValue),
+        ) || null;
+      return {
+        auto,
+        autoHint: params.autoHint || autoHint,
+        levels: params.choices.filter((choice) => choice !== auto),
+        current: params.current,
+        select: params.select,
+        speeds: params.speeds || null,
+        emptyNote: noThinking,
+      };
     };
-    for (const { tier, row } of rows) {
-      // Click only: a toggle that also ran on pointerdown would flip twice.
-      // The menu stays open and the rows update in place, keeping focus.
-      row.addEventListener("click", (event: Event) => {
-        if (!isPrimaryPointerEvent(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        speeds.setActive(speeds.getActive() === tier.id ? "" : tier.id);
-        sync();
-        updateReasoningButton();
-      });
-    }
-    sync();
-  };
-
-  const rebuildReasoningMenu = () => {
-    if (!item || !reasoningMenu) return;
-    const { provider, currentModel, options, selectedLevel, enabledLevels } =
-      getReasoningState();
-    reasoningMenu.innerHTML = "";
-
-    // [webchat] Show dedicated ChatGPT mode options
-    if (isWebChatMode()) {
-      reasoningMenu.innerHTML = "";
-      appendDropdownInstruction(
-        reasoningMenu,
-        "Webchat mode",
-        "llm-reasoning-menu-section",
-      );
-      const currentSel =
-        selectedReasoningCache.get(
-          reasoningCacheKey(selectionSurface(), item.id),
-        ) || "none";
-      for (const mode of WEBCHAT_MODES) {
-        const isSelected = currentSel === mode.level;
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-reasoning-option",
-          {
-            type: "button",
-            textContent: mode.label,
-          },
-        );
-        option.classList.toggle(MENU_OPTION_SELECTED_CLASS, isSelected);
-        const applyMode = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          if (isClaudeConversationSystem()) {
-            clearClaudeReasoningDisplayOverride();
-            panelChoices.setClaudeReasoningMode(
-              mode.level === "none" ? "auto" : (mode.level as any),
-            );
-          } else {
-            const reasoningKey = reasoningCacheKey(selectionSurface(), item.id);
-            clearSelectedReasoningForSurface(selectionSurface());
-            selectedReasoningCache.set(reasoningKey, mode.level as any);
-            selectedReasoningProviderCache.set(reasoningKey, "unsupported");
-            panelChoices.setLastUsedReasoningLevel(mode.level as any);
-          }
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
-        };
-        option.addEventListener("pointerdown", applyMode);
-        option.addEventListener("click", applyMode);
-        reasoningMenu.appendChild(option);
-      }
-      return;
-    }
-
+    if (!item) return without(noThinking);
+    // [webchat] The website's own picker sets thinking.
+    if (isWebChatMode()) return without(t("Thinking is set on the website"));
     if (isClaudeConversationSystem()) {
-      const claudeModes: Array<{
-        value: "auto" | "low" | "medium" | "high" | "xhigh" | "max";
-        label: string;
-      }> = [
-        { value: "auto", label: "Auto" },
-        { value: "low", label: "Low" },
-        { value: "medium", label: "Medium" },
-        { value: "high", label: "High" },
-        { value: "xhigh", label: "XHigh" },
-        { value: "max", label: "Max" },
-      ];
-      const currentMode = getClaudeReasoningDisplayMode();
-      for (const mode of claudeModes) {
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-reasoning-option",
-          {
-            type: "button",
-            textContent: mode.label,
-          },
-        );
-        option.classList.toggle(
-          MENU_OPTION_SELECTED_CLASS,
-          currentMode === mode.value,
-        );
-        const applyClaudeSelection = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
+      return fromChoices({
+        choices: CLAUDE_EFFORT_CHOICES,
+        autoValue: "auto",
+        current: getClaudeReasoningDisplayMode(),
+        select: (value) => {
           clearClaudeReasoningDisplayOverride();
-          panelChoices.setClaudeReasoningMode(mode.value as any);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
-        };
-        option.addEventListener("pointerdown", applyClaudeSelection);
-        option.addEventListener("click", applyClaudeSelection);
-        reasoningMenu.appendChild(option);
-      }
-      appendSpeedToggles(reasoningMenu, {
-        tiers: getClaudeFastModeTiers(),
-        getActive: () =>
-          panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
-        setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
+          panelChoices.setClaudeReasoningMode(
+            value as ClaudeReasoningDisplayMode,
+          );
+        },
+        speeds: {
+          tiers: getClaudeFastModeTiers(),
+          getActive: () =>
+            panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
+          setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
+        },
       });
-      return;
     }
     if (isCodexConversationSystem()) {
-      const codexModes = getCodexReasoningChoices();
-      const currentMode = panelChoices.getCodexReasoningMode();
-      appendReasoningChoiceButtons({
-        menu: reasoningMenu,
-        choices: codexModes,
-        currentValue: currentMode,
-        onSelect: (value) => {
-          panelChoices.setCodexReasoningMode(value);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
+      return fromChoices({
+        choices: getCodexReasoningChoices(),
+        autoValue: "auto",
+        current: panelChoices.getCodexReasoningMode(),
+        select: (value) => panelChoices.setCodexReasoningMode(value),
+        speeds: {
+          tiers: getCodexServiceTiers(),
+          getActive: getActiveCodexServiceTier,
+          setActive: (id) =>
+            panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
         },
       });
-      appendSpeedToggles(reasoningMenu, {
-        tiers: getCodexServiceTiers(),
-        getActive: getActiveCodexServiceTier,
-        setActive: (id) =>
-          panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
-      });
-      return;
     }
     if (isAntigravityConversationSystem()) {
-      appendReasoningChoiceButtons({
-        menu: reasoningMenu,
+      return fromChoices({
         choices: getAntigravityThoughtLevelChoices(),
-        currentValue: panelChoices.getAntigravityThoughtLevel(),
-        onSelect: (value) => {
-          panelChoices.setAntigravityThoughtLevel(value);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
+        autoValue: "",
+        current: panelChoices.getAntigravityThoughtLevel(),
+        select: (value) => panelChoices.setAntigravityThoughtLevel(value),
+        autoHint: t("Uses the model's own default"),
+      });
+    }
+    const direct = codexDirectController;
+    if (direct?.getSelectedEntry()) {
+      const selection = direct.resolveReasoningSelection();
+      return fromChoices({
+        choices: selection.choices,
+        autoValue: "auto",
+        current: selection.mode,
+        select: direct.selectReasoning,
+        speeds: {
+          tiers: direct.getServiceTiers(),
+          getActive: direct.getActiveServiceTier,
+          setActive: direct.setServiceTier,
         },
       });
-      return;
     }
-    if (
-      codexDirectController?.appendReasoningChoices({
-        menu: reasoningMenu,
-        renderChoices: appendReasoningChoiceButtons,
-        closeMenu: () => {
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-        },
-      })
-    ) {
-      const direct = codexDirectController;
-      appendSpeedToggles(reasoningMenu, {
-        tiers: direct.getServiceTiers(),
-        getActive: direct.getActiveServiceTier,
-        setActive: direct.setServiceTier,
-      });
-      return;
-    }
-    if (!enabledLevels.length) {
-      const unavailable = createElement(
-        body.ownerDocument as Document,
-        "button",
-        "llm-response-menu-item llm-reasoning-option",
-        {
-          type: "button",
-          textContent: "Not supported",
-        },
-      );
-      unavailable.disabled = true;
-      reasoningMenu.appendChild(unavailable);
-      return;
-    }
-    for (const optionState of options) {
-      const level = optionState.level;
-      const option = createElement(
-        body.ownerDocument as Document,
-        "button",
-        "llm-response-menu-item llm-reasoning-option",
-        {
-          type: "button",
-          textContent: getReasoningLevelDisplayLabel(
-            level,
+    // The plugin's own agent: the levels the model registry lists.
+    const { provider, currentModel, options, selectedLevel } =
+      getReasoningState();
+    return fromChoices({
+      choices: options
+        .filter((option) => option.enabled)
+        .map((option) => ({
+          value: option.level,
+          label: getReasoningLevelDisplayLabel(
+            option.level,
             provider,
             currentModel,
             options,
           ),
-        },
-      );
-      option.classList.toggle(
-        MENU_OPTION_SELECTED_CLASS,
-        selectedLevel === level,
-      );
-      if (optionState.enabled) {
-        const applyReasoningSelection = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          if (isClaudeConversationSystem()) {
-            const nextMode = optionState.label === "Max" ? "max" : level;
-            clearClaudeReasoningDisplayOverride();
-            panelChoices.setClaudeReasoningMode(nextMode as any);
-          } else {
-            if (reasoningBtn) delete reasoningBtn.dataset.reasoningAdjustment;
-            const reasoningKey = reasoningCacheKey(selectionSurface(), item.id);
-            clearSelectedReasoningForSurface(selectionSurface());
-            selectedReasoningCache.set(reasoningKey, level);
-            selectedReasoningProviderCache.set(
-              reasoningKey,
-              provider === "unsupported" ? "customized" : provider,
-            );
-            panelChoices.setLastUsedReasoningLevelForProvider(provider, level);
-            if (provider !== "anthropic") {
-              panelChoices.setLastUsedReasoningLevel(level);
-            }
-          }
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
-        };
-        option.addEventListener("pointerdown", applyReasoningSelection);
-        option.addEventListener("click", applyReasoningSelection);
-      } else {
-        option.disabled = true;
-        option.classList.add("llm-reasoning-option-disabled");
-      }
-      reasoningMenu.appendChild(option);
-    }
+        })),
+      autoValue: "auto",
+      current: selectedLevel,
+      select: (value) => {
+        if (!item) return;
+        const level = value as LLMReasoningLevel;
+        reasoningAdjustmentNote = "";
+        const reasoningKey = reasoningCacheKey(selectionSurface(), item.id);
+        clearSelectedReasoningForSurface(selectionSurface());
+        selectedReasoningCache.set(reasoningKey, level);
+        selectedReasoningProviderCache.set(
+          reasoningKey,
+          provider === "unsupported" ? "customized" : provider,
+        );
+        panelChoices.setLastUsedReasoningLevelForProvider(provider, level);
+        if (provider !== "anthropic") {
+          panelChoices.setLastUsedReasoningLevel(level);
+        }
+      },
+    });
   };
+
+  /** What the open card shows; a sync that changes none of it skips the rebuild. */
+  let openCardSignature = "";
+  const currentCardSignature = () =>
+    [
+      modelBtn?.dataset.modelLabel || "",
+      modelBtn?.dataset.effortLabel || "",
+      modelBtn?.dataset.fast || "",
+      readerMenu.getPage(),
+    ].join("\u0001");
 
   const syncModelFromPrefs = (onlyIfChanged = false) => {
     updateModelButton(onlyIfChanged);
-    updateReasoningButton(onlyIfChanged);
-    if (isFloatingMenuOpen(modelMenu)) {
-      rebuildModelMenu();
-    }
-    if (isFloatingMenuOpen(reasoningMenu)) {
-      rebuildReasoningMenu();
-    }
+    if (!isFloatingMenuOpen(modelMenu)) return;
+    // Settings sync and pointer re-entry pass onlyIfChanged; the card's own
+    // choices already updated it in place (a rebuild would end a drag).
+    if (onlyIfChanged && openCardSignature === currentCardSignature()) return;
+    refreshOpenModelMenu();
   };
 
   cleanupModelCapabilitySubscription = subscribeModelCapabilities(() => {
@@ -7887,7 +7698,7 @@ export function setupHandlers(
         provider,
       );
     },
-    updateReasoningButton,
+    updateModelButton: () => updateModelButton(),
     setStatusMessage: status
       ? (message, level) => {
           setStatus(status, message, level);
@@ -8308,7 +8119,6 @@ export function setupHandlers(
     getDoSend: () => doSend,
     closeRetryModelMenu,
     closeModelMenu,
-    closeReasoningMenu,
     closeHistoryNewMenu,
     closeHistoryMenu,
     closeResponseMenu,
@@ -9637,7 +9447,6 @@ export function setupHandlers(
     slashSideQuestionOption,
     activateSideQuestion,
     modelMenu,
-    reasoningMenu,
     retryModelMenu,
     getItem: () => item,
     getConversationKey,
@@ -9708,9 +9517,9 @@ export function setupHandlers(
     updateModelButton();
     flushResponsiveLayoutSyncNow();
     flushPanelStateRefreshNow();
-    // The menu always opens on the chat model page, at its own width.
+    // The card always opens on the effort page.
     readerMenu.resetPage();
-    modelMenu.style.width = "";
+    mainModelClosed = false;
     rebuildModelMenu();
     if (!modelMenu.childElementCount) {
       closeModelMenu();
@@ -9724,32 +9533,6 @@ export function setupHandlers(
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
   };
   menus.register("model", closeModelMenu);
-
-  openReasoningMenu = () => {
-    if (!reasoningMenu || !reasoningBtn) return;
-    menus.closeMany(MENUS_CLOSED_BY_REASONING_MENU);
-    if (isCodexConversationSystem()) {
-      void ensureCodexModelCatalogLoaded();
-    } else if (isAntigravityConversationSystem()) {
-      void ensureAntigravityModelCatalogLoaded();
-    } else if (codexDirectController?.getSelectedEntry()) {
-      codexDirectController.ensureCatalog();
-    }
-    updateReasoningButton();
-    flushResponsiveLayoutSyncNow();
-    rebuildReasoningMenu();
-    if (!reasoningMenu.childElementCount) {
-      closeReasoningMenu();
-      return;
-    }
-    positionComposerMenu(body, reasoningMenu, reasoningBtn);
-    setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, true);
-  };
-
-  closeReasoningMenu = () => {
-    setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-  };
-  menus.register("reasoning", closeReasoningMenu);
 
   const openRetryModelMenu = (anchor: HTMLButtonElement) => {
     if (!item || !retryModelMenu) return;
@@ -9768,9 +9551,7 @@ export function setupHandlers(
     panelDoc,
     chatBox,
     modelBtn,
-    reasoningBtn,
     modelMenu,
-    reasoningMenu,
     retryModelMenu,
     slashMenu,
     historyMenu,
@@ -9795,8 +9576,6 @@ export function setupHandlers(
     openRetryModelMenu,
     openModelMenu,
     closeModelMenu,
-    openReasoningMenu,
-    closeReasoningMenu,
     isElementNode,
   });
 

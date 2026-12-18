@@ -14,14 +14,13 @@
  * An explicit `choice` overrides the default; it is the seam a reader picker
  * plugs into. Nothing here reads preferences.
  *
- * A reader thinks at the level the user picked for it next to its model
+ * A reader thinks at the level the user picked for it above its model list
  * (`request.readerLevel`, Low when unset), never at the chat's: reading is
  * bounded extraction for a later answer, and at the chat's level a chat set
- * high spends most of a full read thinking. Low is the lowest level each
- * route is known to accept: the turn model's and Codex's provider-safe level
- * (none for a model whose levels are unknown), Claude Code's lowest effort,
- * agy's lowest thinking level. Medium and High are that level, or the
- * nearest lower one the model has.
+ * high spends most of a full read thinking. Each route reads at that level,
+ * or the nearest lower one its model has, else its lowest
+ * (`pickReaderLevel`), as the subagent page shows it. Auto sends no level on
+ * the routes that have one (Codex, Claude Code, agy's Default).
  */
 import type {
   ReaderCompletion,
@@ -35,11 +34,15 @@ import {
 import { createCodexResponsesCompletion } from "../../codexAppServer/readerCompletion";
 import { resolveReaderReasoningPlan } from "../../utils/utilityLLM";
 import {
+  AUTO_READER_LEVEL,
   normalizeReaderLevel,
+  pickReaderLevel,
+  sortReaderLevels,
   type ReaderLevel,
 } from "../../shared/readerSelection";
-import { DEFAULT_CODEX_API_BASE } from "../../utils/llmClient";
+import { getLoadedCodexModelEfforts } from "../../codexAppServer/loadedCatalog";
 import type { ReasoningConfig } from "../../shared/llm";
+import type { ReasoningLevel } from "../../utils/reasoningProfiles";
 import { createClaudeBridgeCompletion } from "../../claudeCode/structuredCompletion";
 import {
   ANTIGRAVITY_DEFAULT_READER_MODEL,
@@ -48,6 +51,9 @@ import {
 import { resolveModelInputTokenLimit } from "../../utils/modelInputCap";
 import { DEFAULT_INPUT_TOKEN_CAP } from "../../utils/llmDefaults";
 import type { AgentRuntimeRequest } from "../types";
+
+/** Claude Code's efforts, least first; every model it lists accepts them. */
+const CLAUDE_READER_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /** The placeholder model name of a Codex chat with no model picked. */
 const CODEX_PLACEHOLDER_MODEL = "codex-app-server";
@@ -195,6 +201,13 @@ export function resolveReaderCompletion(params: {
         detail: "The Codex reader has no selected model.",
       };
     }
+    // The level the subagent page shows for this model, from the levels
+    // the loaded Codex catalog lists for it; Auto sends none.
+    const effort = pickReaderLevel(
+      level,
+      sortReaderLevels(getLoadedCodexModelEfforts(model), (value) => value),
+      true,
+    );
     return {
       ok: true,
       reader: {
@@ -204,16 +217,9 @@ export function resolveReaderCompletion(params: {
           factories.codexResponses
             ? factories.codexResponses()
             : createCodexResponsesCompletion({ profileOverride }),
-          resolveReaderReasoningPlan(
-            {
-              model,
-              apiBase: DEFAULT_CODEX_API_BASE,
-              authMode: "codex_auth",
-              providerProtocol: "codex_responses",
-              profileOverride,
-            },
-            level,
-          )?.reasoning,
+          effort && effort !== AUTO_READER_LEVEL
+            ? { provider: "openai", level: effort as ReasoningLevel }
+            : undefined,
         ),
         windowTokens: choice
           ? registryWindowTokens(model, {
@@ -233,6 +239,7 @@ export function resolveReaderCompletion(params: {
     if (!model) {
       return { ok: false, detail: "The Claude reader has no selected model." };
     }
+    const effort = pickReaderLevel(level, CLAUDE_READER_LEVELS, true);
     return {
       ok: true,
       reader: {
@@ -242,8 +249,9 @@ export function resolveReaderCompletion(params: {
           factories.claudeBridge
             ? factories.claudeBridge()
             : createClaudeBridgeCompletion(),
-          // Every Claude model Claude Code lists accepts these efforts.
-          { provider: "anthropic", level },
+          effort === AUTO_READER_LEVEL || !effort
+            ? undefined
+            : { provider: "anthropic", level: effort as ReasoningLevel },
         ),
         windowTokens: choice
           ? registryWindowTokens(model, { protocol: "anthropic_messages" })
@@ -265,12 +273,14 @@ export function resolveReaderCompletion(params: {
         route,
         model: agyModel,
         // agy reads the level as its thinking level, the nearest the model
-        // has (`readerCompletion.ts`).
+        // has (`readerCompletion.ts`); Auto keeps the model's own default.
         complete: atReaderReasoning(
           factories.antigravity
             ? factories.antigravity()
             : createAntigravityReaderCompletion(),
-          { provider: "gemini", level },
+          level === AUTO_READER_LEVEL
+            ? undefined
+            : { provider: "gemini", level: level as ReasoningLevel },
         ),
         windowTokens: registryWindowTokens(
           agyModel,
@@ -312,20 +322,18 @@ export function resolveReaderCompletion(params: {
   const maxOutputTokens = model
     ? utilityReaderOutputCeiling({ ...config, model }, level)
     : undefined;
-  // Low leaves the level to the utility layer's provider-safe choice.
-  const reasoning =
-    level !== "low" && model
-      ? resolveReaderReasoningPlan(
-          {
-            model,
-            apiBase: config.apiBase,
-            authMode: config.authMode,
-            providerProtocol: config.providerProtocol,
-            profileOverride: config.profileOverride,
-          },
-          level,
-        )?.reasoning
-      : undefined;
+  const reasoning = model
+    ? resolveReaderReasoningPlan(
+        {
+          model,
+          apiBase: config.apiBase,
+          authMode: config.authMode,
+          providerProtocol: config.providerProtocol,
+          profileOverride: config.profileOverride,
+        },
+        level,
+      )?.reasoning
+    : undefined;
   const turnComplete = factories.turnModel
     ? factories.turnModel(config)
     : createUtilityReaderCompletion(config);

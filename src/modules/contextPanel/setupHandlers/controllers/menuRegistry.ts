@@ -8,7 +8,6 @@ export type MenuId =
   | "historyRow"
   | "slash"
   | "model"
-  | "reasoning"
   | "retryModel"
   | "textSize";
 
@@ -16,18 +15,6 @@ export type MenuId =
 export const MENUS_CLOSED_BY_MODEL_MENU: readonly MenuId[] = [
   "slash",
   "retryModel",
-  "reasoning",
-  "prompt",
-  "historyNew",
-  "history",
-  "textSize",
-];
-
-/** Menus that close, in this order, before the reasoning menu opens. */
-export const MENUS_CLOSED_BY_REASONING_MENU: readonly MenuId[] = [
-  "slash",
-  "retryModel",
-  "model",
   "prompt",
   "historyNew",
   "history",
@@ -43,7 +30,6 @@ export const MENUS_CLOSED_BY_RETRY_MODEL_MENU: readonly MenuId[] = [
   "historyNew",
   "history",
   "model",
-  "reasoning",
   "textSize",
 ];
 
@@ -52,7 +38,6 @@ export const MENUS_CLOSED_BY_TEXT_SIZE_MENU: readonly MenuId[] = [
   "slash",
   "retryModel",
   "model",
-  "reasoning",
   "prompt",
   "historyNew",
   "history",

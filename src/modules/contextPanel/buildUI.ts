@@ -1097,29 +1097,23 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   const uploadSlot = createElement(doc, "div", "llm-action-slot");
   uploadSlot.append(uploadBtn, uploadInput);
 
-  const { slot: modelDropdown } = createActionDropdown(doc, {
-    slotId: "llm-model-dropdown",
-    slotClassName: "llm-model-dropdown",
-    buttonId: "llm-model-toggle",
-    buttonClassName:
-      "llm-shortcut-btn llm-action-btn llm-action-btn-secondary llm-model-btn",
-    buttonText: "Model: ...",
-    menuId: "llm-model-menu",
-    menuClassName: "llm-model-menu",
-    disabled: !hasItem,
-  });
-
-  const { slot: reasoningDropdown } = createActionDropdown(doc, {
-    slotId: "llm-reasoning-dropdown",
-    slotClassName: "llm-reasoning-dropdown",
-    buttonId: "llm-reasoning-toggle",
-    buttonClassName:
-      "llm-shortcut-btn llm-action-btn llm-action-btn-secondary llm-reasoning-btn",
-    buttonText: t("Reasoning"),
-    menuId: "llm-reasoning-menu",
-    menuClassName: "llm-reasoning-menu",
-    disabled: !hasItem,
-  });
+  // One button for the model and its effort; it opens the model picker
+  // card (setupHandlers/controllers/modelPickerCard.ts).
+  const { slot: modelDropdown, button: modelButton } = createActionDropdown(
+    doc,
+    {
+      slotId: "llm-model-dropdown",
+      slotClassName: "llm-model-dropdown",
+      buttonId: "llm-model-toggle",
+      buttonClassName:
+        "llm-shortcut-btn llm-action-btn llm-action-btn-secondary llm-model-btn",
+      buttonText: "",
+      menuId: "llm-model-menu",
+      menuClassName: "llm-model-menu",
+      disabled: !hasItem,
+    },
+  );
+  modelButton.setAttribute("aria-haspopup", "dialog");
 
   const sendBtn = createElement(
     doc,
@@ -1238,13 +1232,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   footerControls.append(providerQuota);
   statusBar.append(statusLine, footerControls);
 
-  actionsLeft.append(
-    uploadSlot,
-    selectTextSlot,
-    screenshotSlot,
-    modelDropdown,
-    reasoningDropdown,
-  );
+  actionsLeft.append(uploadSlot, selectTextSlot, screenshotSlot, modelDropdown);
   // Hide PDF-reader-specific buttons in standalone library chat
   if (isStandaloneBody && isGlobalMode) {
     selectTextSlot.style.display = "none";

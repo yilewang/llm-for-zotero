@@ -483,7 +483,16 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
   const isModelMenuOpen = (body: HTMLElement) =>
     Boolean(modelMenuOf(body)?.classList.contains("llm-model-menu-open"));
 
-  /** Opens the panel's model menu (rebuilt on open), reads it, closes it. */
+  /**
+   * Opens the panel's model menu afresh (it is rebuilt on open), with the
+   * model list on its first page.
+   */
+  function openModelPage(body: HTMLElement, toggle: HTMLButtonElement): void {
+    if (isModelMenuOpen(body)) toggle.click();
+    toggle.click();
+  }
+
+  /** Opens the panel's model list (rebuilt on open), reads it, closes it. */
   async function readModelMenu(
     body: HTMLElement,
     name: string,
@@ -492,8 +501,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       "#llm-model-toggle",
     ) as HTMLButtonElement | null;
     assert.isOk(toggle, `the ${name} has a model button`);
-    if (isModelMenuOpen(body)) toggle!.click();
-    toggle!.click();
+    openModelPage(body, toggle!);
     await until(
       () => isModelMenuOpen(body) && modelOptions(body).length > 0,
       () => `the ${name}'s model menu opens`,
@@ -521,8 +529,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       "#llm-model-toggle",
     ) as HTMLButtonElement | null;
     assert.isOk(toggle, `the ${name} has a model button`);
-    if (isModelMenuOpen(body)) toggle!.click();
-    toggle!.click();
+    openModelPage(body, toggle!);
     let option: HTMLElement | null = null;
     await until(
       () => {
@@ -540,6 +547,9 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       () =>
         `the ${name}'s model button shows ${model}: ${JSON.stringify(readPanel(body))}`,
     );
+    // The pick turns the card back to its effort page and leaves it open;
+    // close it as a user would.
+    if (isModelMenuOpen(body)) toggle!.click();
   }
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
@@ -1956,8 +1966,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       "#llm-model-toggle",
     ) as HTMLButtonElement | null;
     assert.isOk(toggle, "the standalone window has a model button");
-    if (isModelMenuOpen(body)) toggle!.click();
-    toggle!.click();
+    openModelPage(body, toggle!);
     let webChatOption: HTMLElement | null = null;
     await until(
       () => {

@@ -3,9 +3,10 @@ import type { CodexAppServerModelCatalogEntry } from "../src/codexAppServer/mode
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
 /**
- * The composer row shows the model name and effort as text together, or
- * both as icons once the row runs short. Seen live on a Codex chat in a
- * narrow sidebar: the row kept both as text and clipped the model name
+ * The composer's one model button shows the model name and the effort word,
+ * then the name and an effort gauge, then the gauge alone as the row runs
+ * short; the name is never cut off. Seen live on a Codex chat in a narrow
+ * sidebar: the row kept both as text and clipped the model name
  * ("GPT-6.1-SoXHigh"). This sweeps the panel width and checks the rule at
  * every step.
  */
@@ -33,7 +34,7 @@ function entry(model: string): CodexAppServerModelCatalogEntry {
   };
 }
 
-describe("workflow: composer model and effort collapse together", function () {
+describe("workflow: composer model button collapses to its gauge", function () {
   this.timeout(120_000);
   let api: WorkflowTestApi;
   let win: any;
@@ -144,75 +145,93 @@ describe("workflow: composer model and effort collapse together", function () {
       true,
     );
     const panel = await openPanel();
-    const effort = panel.querySelector(
-      "#llm-reasoning-toggle",
-    ) as HTMLButtonElement;
-    // Load Codex's catalog the way the effort menu does, then close it.
-    effort.click();
+    const model = panel.querySelector("#llm-model-toggle") as HTMLElement;
+    const slot = panel.querySelector("#llm-model-dropdown") as HTMLElement;
+    // Load Codex's catalog the way the model card does, then close it.
+    model.click();
     await until(
       () => api.getCodexModelCatalogRequests().length > 0,
       "Codex's catalog",
     );
     await Zotero.Promise.delay(200);
-    effort.click();
-    const model = panel.querySelector("#llm-model-toggle") as HTMLElement;
+    model.click();
+    const view = panel.ownerDocument.defaultView!;
+    const fontScale =
+      parseFloat(
+        view.getComputedStyle(panel)!.getPropertyValue("--llm-font-scale"),
+      ) || 1;
+    const modes = ["full", "gauge", "icon"];
     const problems: string[] = [];
-    let sawFull = false;
-    let sawIcons = false;
+    const seen = new Set<string>();
+    let lastRank = 0;
     for (let width = 420; width >= 200; width -= 4) {
       panel.style.maxWidth = `${width}px`;
       await Zotero.Promise.delay(150);
-      const modelIcon = model.classList.contains("llm-model-btn-collapsed");
-      const effortIcon = effort.classList.contains(
-        "llm-reasoning-btn-collapsed",
-      );
-      if (modelIcon !== effortIcon) {
-        problems.push(
-          `${width}px: model icon ${modelIcon}, effort icon ${effortIcon}`,
-        );
+      const mode = model.dataset.labelMode || "";
+      const rank = modes.indexOf(mode);
+      seen.add(mode);
+      if (rank < 0) {
+        problems.push(`${width}px: label mode "${mode}"`);
+        continue;
       }
-      if (!modelIcon) {
-        sawFull = true;
+      // Narrowing only ever steps full → gauge → icon.
+      if (rank < lastRank) problems.push(`${width}px: back to ${mode}`);
+      lastRank = Math.max(lastRank, rank);
+      const collapsed = model.classList.contains("llm-model-btn-collapsed");
+      if (collapsed !== (mode === "icon")) {
+        problems.push(`${width}px: ${mode} with collapsed class ${collapsed}`);
+      }
+      const slotWidth = slot.getBoundingClientRect().width;
+      if (slotWidth > 380 * fontScale + 0.5) {
+        problems.push(`${width}px: slot ${slotWidth}px wide`);
+      }
+      if (mode !== "icon") {
         const clipped = model.scrollWidth - model.clientWidth;
         if (clipped > 1) {
           problems.push(
-            `${width}px: "${model.textContent}" clipped by ${clipped}px (effort "${effort.textContent}")`,
+            `${width}px: "${model.textContent}" clipped by ${clipped}px (${mode})`,
           );
         }
-      } else {
-        sawIcons = true;
-        // The collapsed effort is a gauge at the chat's level, with the
-        // speed badge while Fast is on.
-        const view = panel.ownerDocument.defaultView!;
-        const icon = view.getComputedStyle(effort, "::before")!;
-        const badge = view.getComputedStyle(effort, "::after")!;
-        if (effort.dataset.effortLevel !== "xhigh") {
-          problems.push(
-            `${width}px: gauge level ${effort.dataset.effortLevel}`,
-          );
-        }
-        if (!String(icon.maskImage).includes("action-effort-gauge-xhigh")) {
-          problems.push(`${width}px: collapsed icon ${icon.maskImage}`);
-        }
-        const badgeShown =
-          badge.content !== "none" && parseFloat(badge.width) > 0;
-        if (badgeShown !== fast) {
-          problems.push(`${width}px: Fast badge shown ${badgeShown}`);
+        const name = model.querySelector(".llm-model-btn-name");
+        if (name?.textContent !== model.dataset.modelLabel) {
+          problems.push(`${width}px: name shown "${name?.textContent}"`);
         }
       }
+      if (mode === "full") {
+        const effort = model.querySelector(".llm-model-btn-effort");
+        if (effort?.textContent !== model.dataset.effortLabel) {
+          problems.push(`${width}px: effort shown "${effort?.textContent}"`);
+        }
+      } else {
+        // The gauge's needle sits at the chat's level.
+        const gauge = model.querySelector<HTMLElement>(".llm-model-btn-gauge");
+        if (gauge?.dataset.effortLevel !== "xhigh") {
+          problems.push(
+            `${width}px: gauge level ${gauge?.dataset.effortLevel}`,
+          );
+        }
+        const mask = gauge
+          ? String(view.getComputedStyle(gauge)!.maskImage)
+          : "";
+        if (!mask.includes("action-effort-gauge-xhigh")) {
+          problems.push(`${width}px: gauge icon ${mask}`);
+        }
+      }
+      // The speed bolt shows beside the effort in every mode while Fast is on.
+      const bolt = model.querySelector<HTMLElement>(".llm-model-btn-bolt");
+      const boltShown = Boolean(bolt && bolt.getBoundingClientRect().width > 0);
+      if (boltShown !== fast) {
+        problems.push(`${width}px: ${mode} Fast bolt shown ${boltShown}`);
+      }
     }
-    assert.isTrue(sawFull, "a wide panel shows the labels as text");
-    assert.isTrue(sawIcons, "a narrow panel shows the labels as icons");
-    if (fast) {
-      assert.isTrue(
-        effort.classList.contains("llm-reasoning-btn-fast"),
-        "the bolt shows",
-      );
-    }
+    assert.isTrue(seen.has("full"), "a wide panel shows name and effort word");
+    assert.isTrue(seen.has("gauge"), "a narrower panel shows name and gauge");
+    assert.isTrue(seen.has("icon"), "a narrow panel shows the gauge alone");
+    assert.equal(model.dataset.fast, fast ? "true" : "");
     assert.deepEqual(problems, []);
   }
 
-  it("never clips the model name: both labels fit as text, or both are icons", async function () {
+  it("never clips the model name: name and effort, name and gauge, or the gauge alone", async function () {
     await sweep(false);
   });
 

@@ -15727,9 +15727,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   max-height: var(--llm-paper-picker-max-height, min(82vh, 720px));
   overflow: hidden;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
   scroll-padding-block: 6px;
 }
 
@@ -16621,9 +16621,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   max-height: min(40vh, 280px);
   overflow-y: auto;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
 .llm-action-picker-list {
@@ -17421,31 +17421,20 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   border-color: transparent;
 }
 
+/* One slot for the model and its effort: as wide as the model (220px) and
+ * effort (160px) slots it replaced, together. */
 .llm-action-slot.llm-model-dropdown {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: calc(220px * var(--llm-font-scale));
+  max-width: calc(380px * var(--llm-font-scale));
 }
 
-.llm-action-slot.llm-reasoning-dropdown {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: calc(160px * var(--llm-font-scale));
-}
-
-.llm-action-slot.llm-model-dropdown > button,
-.llm-action-slot.llm-reasoning-dropdown > button {
+.llm-action-slot.llm-model-dropdown > button {
   width: auto;
   max-width: 100%;
 }
 
 .llm-action-slot.llm-model-dropdown.llm-model-dropdown-collapsed {
-  flex: 0 0 auto;
-  min-width: var(--llm-action-dropdown-icon-width);
-  max-width: var(--llm-action-dropdown-icon-width);
-}
-
-.llm-action-slot.llm-reasoning-dropdown.llm-reasoning-dropdown-collapsed {
   flex: 0 0 auto;
   min-width: var(--llm-action-dropdown-icon-width);
   max-width: var(--llm-action-dropdown-icon-width);
@@ -17556,11 +17545,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 
 .llm-upload-file-btn::before,
 .llm-select-text-btn.llm-action-icon-only::before,
-.llm-screenshot-btn.llm-action-icon-only::before,
-.llm-action-slot.llm-model-dropdown
-  > .llm-model-btn.llm-model-btn-collapsed::before,
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed::before {
+.llm-screenshot-btn.llm-action-icon-only::before {
   content: "";
   display: block;
   width: var(--llm-action-icon-size);
@@ -17629,12 +17614,10 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 .llm-screenshot-btn:hover:not(:disabled),
 .llm-upload-file-btn:hover:not(:disabled),
 .llm-model-btn:hover:not(:disabled),
-.llm-reasoning-btn:hover:not(:disabled),
 .llm-select-text-btn:focus-visible,
 .llm-screenshot-btn:focus-visible,
 .llm-upload-file-btn:focus-visible,
-.llm-model-btn:focus-visible,
-.llm-reasoning-btn:focus-visible {
+.llm-model-btn:focus-visible {
   background: transparent;
   border-color: transparent;
 }
@@ -17890,9 +17873,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   padding-block: 6px;
   padding-inline: 6px;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
 .llm-permission-menu-open {
@@ -18402,173 +18385,57 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-tertiary);
 }
 
-/* Model / Reasoning toggles */
-.llm-model-btn,
-.llm-reasoning-btn {
+/* The model button: the model name in bold, then the effort in grey
+ * ("gpt-6.2-sol  Medium"). Narrower rows show the effort as a gauge, then
+ * the gauge alone (actionLayoutController.ts); the name is never cut. */
+.llm-model-btn {
   font-size: var(--llm-action-font-size);
   font-weight: 600;
-  min-height: var(--llm-action-height);
-  padding: 0 26px;
-}
-
-.llm-model-btn,
-.llm-reasoning-btn {
   width: auto;
   min-width: 0;
   max-width: 100%;
+  min-height: var(--llm-action-height);
   white-space: nowrap;
   line-height: 1;
   text-align: center;
-  justify-content: center;
+  /* "safe": content too wide spills to the right, where scrollWidth sees
+   * it, so the layout can tell a cut-off name (centered, half of it hid
+   * past the left edge and read as fitting). */
+  justify-content: safe center;
   align-items: center;
-  padding-top: 6px;
-  padding-bottom: 6px;
   overflow: hidden;
-  text-overflow: ellipsis;
   background: transparent;
   border-color: transparent;
   border-radius: 0;
   box-shadow: none;
 }
 
-.llm-actions .llm-model-btn,
-.llm-actions .llm-reasoning-btn {
-  padding-top: 6px;
-  padding-bottom: 6px;
-  padding-left: 12px;
-  padding-right: 12px;
-  gap: 6px;
-}
-
-/* Model name and effort read as one pair: "deepseek-flash  high". */
 .llm-actions .llm-model-btn {
-  padding-right: 6px;
-}
-
-.llm-actions .llm-reasoning-btn {
-  padding-left: 6px;
-}
-
-/* With the speed bolt, the effort reads as its own group: "model  ⚡ High",
- * not a bolt trailing the model name. */
-.llm-actions
-  .llm-reasoning-btn.llm-reasoning-btn-fast:not(.llm-reasoning-btn-collapsed) {
-  padding-left: 12px;
-  column-gap: 3px;
-}
-
-.llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
-  width: var(--llm-action-dropdown-icon-width);
-  min-width: var(--llm-action-dropdown-icon-width);
-  max-width: var(--llm-action-dropdown-icon-width);
-  padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
-    var(--llm-action-dropdown-icon-left-padding);
-  justify-content: flex-start;
-  align-items: center;
-  text-align: center;
-  white-space: nowrap;
-  line-height: 1;
-  max-height: none;
-  overflow: hidden;
-  text-overflow: clip;
-  font-size: 0;
-  line-height: 0;
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed {
-  width: var(--llm-action-dropdown-icon-width);
-  min-width: var(--llm-action-dropdown-icon-width);
-  max-width: var(--llm-action-dropdown-icon-width);
-  padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
-    var(--llm-action-dropdown-icon-left-padding);
-  justify-content: flex-start;
-  align-items: center;
-  text-align: center;
-  white-space: nowrap;
-  line-height: 1;
-  max-height: none;
-  overflow: hidden;
-  text-overflow: clip;
-  font-size: 0;
-  line-height: 0;
-}
-
-.llm-action-slot.llm-model-dropdown
-  > .llm-model-btn.llm-model-btn-collapsed::before {
-  mask-image: url("icons/action-model-chip.svg");
-  -webkit-mask-image: url("icons/action-model-chip.svg");
-}
-
-/* A collapsed effort shows a gauge whose needle marks the level
- * (effortGauge.ts); Auto and unknown levels point straight up. */
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed::before {
-  mask-image: url("icons/action-effort-gauge-auto.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-auto.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="low"]::before {
-  mask-image: url("icons/action-effort-gauge-low.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="medium"]::before {
-  mask-image: url("icons/action-effort-gauge-medium.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="high"]::before {
-  mask-image: url("icons/action-effort-gauge-high.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="xhigh"]::before {
-  mask-image: url("icons/action-effort-gauge-xhigh.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="max"]::before {
-  mask-image: url("icons/action-effort-gauge-max.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
-}
-
-/* While a faster speed serves the chat, the collapsed gauge carries a small
- * accent bolt at its corner, as the full label carries one before it. */
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed {
+  display: inline-flex;
   position: relative;
+  padding: 6px 12px;
+  column-gap: 7px;
 }
 
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed.llm-reasoning-btn-fast::after {
-  content: "";
-  position: absolute;
-  top: calc(50% - 11px);
-  left: calc(var(--llm-action-dropdown-icon-left-padding, 8px) + 11px);
-  width: 9px;
-  height: 9px;
-  background-color: var(--color-accent, #3584e4);
-  mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
+.llm-model-btn-name {
+  flex: none;
+  color: var(--fill-primary);
 }
 
-.llm-reasoning-btn.llm-reasoning-btn-unavailable {
-  color: var(--fill-tertiary);
+.llm-model-btn-effort {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  column-gap: 3px;
+  color: color-mix(in srgb, var(--fill-primary) 70%, transparent);
 }
 
 /* A faster speed (Codex Fast, Claude Code fast mode) is on: an accent bolt
- * in front of the effort label. The collapsed button keeps its own icon. */
-.llm-reasoning-btn.llm-reasoning-btn-fast:not(
-    .llm-reasoning-btn-collapsed
-  )::before {
-  content: "";
-  flex: 0 0 auto;
+ * before the effort. */
+.llm-model-btn-bolt,
+.llm-model-picker-speed-name::before {
+  flex: none;
+  display: inline-block;
   width: calc(12px * var(--llm-font-scale, 1));
   height: calc(12px * var(--llm-font-scale, 1));
   background-color: var(--color-accent, #3584e4);
@@ -18576,16 +18443,72 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
 }
 
-.llm-reasoning-btn,
-.llm-reasoning-btn-active {
-  border-color: transparent;
-  background: transparent;
-  color: color-mix(in srgb, var(--fill-primary) 70%, transparent);
+/* The effort gauge: its needle marks the level (effortGauge.ts); Auto and
+ * unknown levels point straight up. A model without levels shows the chip. */
+.llm-model-btn-gauge,
+.llm-model-btn-chip {
+  flex: none;
+  display: block;
+  width: var(--llm-action-icon-size);
+  height: var(--llm-action-icon-size);
+  background-color: currentColor;
+  mask: url("icons/action-effort-gauge-auto.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/action-effort-gauge-auto.svg") center / contain
+    no-repeat;
 }
 
-.llm-reasoning-btn-active:hover:not(:disabled) {
-  background: transparent;
-  border-color: transparent;
+.llm-model-btn-chip {
+  mask-image: url("icons/action-model-chip.svg");
+  -webkit-mask-image: url("icons/action-model-chip.svg");
+}
+
+.llm-model-btn-gauge[data-effort-level="low"] {
+  mask-image: url("icons/action-effort-gauge-low.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
+}
+
+.llm-model-btn-gauge[data-effort-level="medium"] {
+  mask-image: url("icons/action-effort-gauge-medium.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
+}
+
+.llm-model-btn-gauge[data-effort-level="high"] {
+  mask-image: url("icons/action-effort-gauge-high.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
+}
+
+.llm-model-btn-gauge[data-effort-level="xhigh"] {
+  mask-image: url("icons/action-effort-gauge-xhigh.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
+}
+
+.llm-model-btn-gauge[data-effort-level="max"] {
+  mask-image: url("icons/action-effort-gauge-max.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
+}
+
+/* The gauge alone: an icon button as wide as the other icon buttons. */
+.llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
+  width: var(--llm-action-dropdown-icon-width);
+  min-width: var(--llm-action-dropdown-icon-width);
+  max-width: var(--llm-action-dropdown-icon-width);
+  padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
+    var(--llm-action-dropdown-icon-left-padding);
+  justify-content: flex-start;
+}
+
+.llm-model-btn-collapsed .llm-model-btn-effort {
+  color: inherit;
+}
+
+/* While a faster speed serves the chat, the lone gauge carries a small
+ * accent bolt at its corner. */
+.llm-model-btn-collapsed .llm-model-btn-bolt {
+  position: absolute;
+  top: calc(50% - 11px);
+  left: calc(var(--llm-action-dropdown-icon-left-padding, 8px) + 11px);
+  width: 9px;
+  height: 9px;
 }
 
 .llm-action-slot {
@@ -18602,8 +18525,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   min-width: 0;
 }
 
-.llm-model-menu,
-.llm-reasoning-menu {
+.llm-model-menu {
   position: absolute;
   z-index: 12;
   display: none;
@@ -18618,18 +18540,16 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
-.llm-model-menu-open,
-.llm-reasoning-menu-open {
+.llm-model-menu-open {
   opacity: 1;
 }
 
-.llm-model-option,
-.llm-reasoning-option {
+.llm-model-option {
   min-height: 0;
   padding-block: 7px;
   padding-inline: 9px;
@@ -18648,8 +18568,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   text-overflow: ellipsis;
 }
 
-.llm-model-menu-section,
-.llm-reasoning-menu-section {
+.llm-model-menu-section {
   display: flex;
   align-items: center;
   min-height: calc(24px * var(--llm-font-scale, 1));
@@ -18661,37 +18580,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   user-select: none;
 }
 
-/* Codex's Speed section sits under the effort levels, set off by a line. */
-.llm-reasoning-menu-section-divided {
-  margin-top: 3px;
-  padding-top: 6px;
-  border-top: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-}
-
-/* One speed tier: its name and Codex's description, then an on/off switch. */
-.llm-reasoning-toggle {
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.llm-reasoning-toggle-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.llm-reasoning-toggle-description {
-  font-size: var(--llm-fs-10);
-  color: var(--fill-secondary);
-}
-
-/* The tier is on but did not serve the last turn: Claude Code's reason. */
-.llm-reasoning-toggle-description-notice {
-  color: var(--accent-orange, #b25000);
-}
-
-.llm-reasoning-toggle-switch,
+.llm-model-picker-switch,
 .llm-standalone-beta-switch {
   position: relative;
   flex: 0 0 auto;
@@ -18701,7 +18590,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-reasoning-toggle-switch::after,
+.llm-model-picker-switch::after,
 .llm-standalone-beta-switch::after {
   content: "";
   position: absolute;
@@ -18713,12 +18602,12 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: #fff;
 }
 
-.llm-reasoning-toggle-switch-on,
+.llm-model-picker-switch-on,
 .llm-standalone-beta-switch-on {
   background: var(--color-accent, #3584e4);
 }
 
-.llm-reasoning-toggle-switch-on::after,
+.llm-model-picker-switch-on::after,
 .llm-standalone-beta-switch-on::after {
   left: 13px;
 }
@@ -18730,54 +18619,84 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--fill-tertiary);
 }
 
-/* The composer's model menu is as wide as its longest name, and no wider.
- * Status lines and the explanation do not count toward that width (they
- * wrap): a passing "Loading ... models" line used to make the menu open wide
- * and then shrink. Very long names end in an ellipsis (the full name is in
- * the tooltip). The positioning code caps it with the space available.
- *
- * The menu element is only a frame. Inside it, a column of cards: a small
- * card for the subagent on top and, 6px below, the chat model list. The
- * subagent page is a single card. Each card has its own border, corners and
- * shadow, so the two settings read as two objects. */
+/* The composer's model menu (modelPickerCard.ts, readerMenuController.ts).
+ * The menu element is only a frame; the stack inside it is one panel, as
+ * wide on both pages. The main page: the thinking levels and speed rows, the
+ * model list, and the subagent row. The subagent page: a back row, the
+ * subagent's levels, and its model list. Its text and width follow the chat
+ * text size. Long names end in an ellipsis (the full name is in the
+ * tooltip). The positioning code caps it with the space available; the
+ * model list gives up its height first and scrolls, so the levels and the
+ * subagent row stay in view. */
 #llm-model-menu {
   width: max-content;
-  min-width: calc(120px * var(--llm-font-scale, 1));
+  min-width: 0;
+  /* The positioning code makes the menu a grid capped to the room beside
+     the button. An auto column would keep the card's full width and spill
+     past that cap; this one shrinks with it. */
+  grid-template-columns: minmax(0, 1fr);
   padding: 0;
   border: none;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  /* The positioning code sets overflow inline; the cards scroll instead, and
-     their shadows must not be cut off. */
+  /* The positioning code sets overflow inline; the card's shadow must not be
+     cut off, and its lists scroll instead. */
   overflow: visible !important;
 }
 
 .llm-model-menu-stack {
+  /* The menu floats over the composer, which has the same background: it
+     takes a raised surface of its own (lighter in dark themes, below), with
+     a border and a shadow. */
+  --llm-model-menu-surface: var(--material-background, #fff);
+  --llm-model-card-border: rgba(0, 0, 0, 0.12);
+  --llm-model-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
-  gap: 6px;
   box-sizing: border-box;
-  width: 100%;
+  width: calc(232px * var(--llm-font-scale, 1));
+  font-size: var(--llm-fs-11);
+  max-width: 100%;
   min-height: 0;
-  max-width: calc(240px * var(--llm-font-scale, 1));
   /* The menu's inline max-height (the space above the button). */
   max-height: inherit;
+  overflow: hidden;
+  border: 1px solid var(--llm-model-card-border);
+  border-radius: 10px;
+  background: var(--llm-model-menu-surface);
+  box-shadow: var(--llm-model-card-shadow);
 }
 
-.llm-model-menu-card {
-  box-sizing: border-box;
-  min-width: 0;
-  min-height: 0;
-  border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
-  background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+/* Dark themes: the card is lighter than the composer under it. Both hooks
+ * carry the same values, as for the diff tints. */
+.window-is-dark .llm-model-menu-stack,
+:root[lwtheme-brighttext] .llm-model-menu-stack {
+  --llm-model-menu-surface: color-mix(
+    in srgb,
+    var(--material-background, #1e1e1e) 92%,
+    white 8%
+  );
+  --llm-model-card-border: rgba(255, 255, 255, 0.12);
+  --llm-model-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 
-/* The chat model list (and the subagent page's list) scroll on their own. */
-.llm-model-menu-list,
-.llm-model-menu-card-list {
+@media (prefers-color-scheme: dark) {
+  .llm-model-menu-stack {
+    --llm-model-menu-surface: color-mix(
+      in srgb,
+      var(--material-background, #1e1e1e) 92%,
+      white 8%
+    );
+    --llm-model-card-border: rgba(255, 255, 255, 0.12);
+    --llm-model-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* The model list (and the subagent page's) scrolls on its own; it shrinks
+ * before anything else in the card does, down to about three rows (its
+ * inline min-height, set when the menu is built). */
+.llm-model-menu-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   /* Rows keep their full height when the card is shorter than its list (it
@@ -18785,30 +18704,12 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   grid-auto-rows: max-content;
   align-content: start;
   gap: 3px;
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   min-height: 0;
   padding: 6px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
-}
-
-/* A card's title ("Main Agent"), in the same small grey type as the
- * "Subagent" label, so the two cards read as a pair. It stays at the top
- * while the list scrolls. */
-.llm-model-menu-card-title {
-  position: sticky;
-  top: -6px;
-  z-index: 1;
-  margin: -6px -6px 0;
-  padding: 13px 16px 4px;
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--fill-secondary);
-  background: var(--material-background, #fff);
-  border-radius: 12px 12px 0 0;
-  user-select: none;
 }
 
 #llm-model-menu .llm-model-menu-empty,
@@ -18819,66 +18720,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   overflow-wrap: anywhere;
 }
 
-/* Card 2: the subagent. A small grey label over the current choice, with an
- * arrow on the right. */
-.llm-model-menu-subagent-card {
-  flex: none;
-  padding: 6px;
-}
-
-/* The id outranks `.llm-actions button` (width: auto; line-height: 1). */
-#llm-model-menu .llm-model-menu-subagent-cell {
-  appearance: none;
-  -moz-appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  /* Two lines; never squeezed to one row's height. */
-  min-height: calc(38px * var(--llm-font-scale, 1));
-  margin: 0;
-  padding: 7px 10px 8px;
-  border: none;
-  border-radius: 8px;
-  background: none;
-  color: var(--fill-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-#llm-model-menu .llm-model-menu-subagent-cell:hover {
-  background: var(--fill-quinary);
-}
-
-.llm-model-menu-subagent-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.llm-model-menu-subagent-label {
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--fill-secondary);
-}
-
-.llm-model-menu-subagent-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--llm-fs-11);
-  line-height: 1.2;
-  color: var(--fill-primary);
-}
-
-.llm-model-menu-subagent-chevron,
 .llm-model-menu-back::before {
   flex: none;
   background-color: currentColor;
@@ -18890,23 +18731,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask-size: contain;
 }
 
-.llm-model-menu-subagent-chevron {
-  width: calc(9px * var(--llm-font-scale, 1));
-  height: calc(9px * var(--llm-font-scale, 1));
-  color: var(--fill-tertiary);
-  mask-image: url("icons/model-menu-chevron-right.svg");
-  -webkit-mask-image: url("icons/model-menu-chevron-right.svg");
-}
-
-/* The subagent page: one card, a shaded header strip with the back row, then
- * the list. */
-.llm-model-menu-page {
-  display: flex;
-  flex-direction: column;
-  flex: 0 1 auto;
-  overflow: hidden;
-}
-
+/* The subagent page's header: a shaded strip with the back row. */
 .llm-model-menu-page-head {
   flex: none;
   padding: 6px;
@@ -18918,7 +18743,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
     );
   background: color-mix(
     in srgb,
-    var(--material-background, #fff) 97%,
+    var(--llm-model-menu-surface) 97%,
     var(--fill-primary, #000) 3%
   );
 }
@@ -18967,103 +18792,319 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   white-space: normal;
   user-select: none;
 }
-/* The subagent's thinking level on the first page, after its model. */
-.llm-model-menu-subagent-level {
-  color: var(--fill-secondary);
-}
-/* The subagent page's thinking level: a small grey label over a Low /
- * Medium / High switch, then a line before the models. */
-.llm-model-menu-level {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 2px 10px 8px;
-}
-.llm-model-menu-level-label {
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--fill-secondary);
-  user-select: none;
-}
-.llm-model-menu-level-switch {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 8px;
-  background: var(--fill-quinary);
-}
-/* The id outranks `.llm-actions button` (width: auto; line-height: 1). */
-#llm-model-menu .llm-model-menu-level-option {
-  appearance: none;
-  -moz-appearance: none;
-  min-width: 0;
-  margin: 0;
-  padding: 5px 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: none;
-  color: var(--fill-secondary);
-  font: inherit;
-  font-size: calc(10.5px * var(--llm-font-scale, 1));
-  line-height: 1.2;
-  text-align: center;
-  cursor: pointer;
-}
-#llm-model-menu .llm-model-menu-level-option:hover:not(:disabled) {
-  color: var(--fill-primary);
-}
-#llm-model-menu .llm-model-menu-level-option-on {
-  border-color: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  background: var(--material-background, #fff);
-  color: var(--fill-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-}
-#llm-model-menu .llm-model-menu-level-option:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-#llm-model-menu .llm-model-menu-level-note {
-  contain: inline-size;
-  white-space: normal;
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  line-height: 1.35;
-  color: var(--fill-tertiary);
-}
+
 .llm-model-menu-divider {
   height: 1px;
   margin: 2px 4px;
   background: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-model-option:hover:not(:disabled),
-.llm-reasoning-option:hover:not(:disabled) {
+/* The subagent page's explanation, above its list. The rows' own rules
+ * below need the id to outrank `.llm-actions button` (width: auto;
+ * min-height). */
+.llm-model-picker-subagent-top {
+  flex: none;
+}
+
+.llm-model-picker-footer {
+  flex: none;
+  padding: 6px;
+}
+
+.llm-model-menu-stack > .llm-model-menu-divider {
+  flex: none;
+}
+
+#llm-model-menu .llm-model-picker-level,
+#llm-model-menu .llm-model-picker-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border-color: transparent;
+  color: var(--fill-primary);
+}
+
+#llm-model-menu .llm-model-picker-level:hover,
+#llm-model-menu .llm-model-picker-model-row:hover,
+#llm-model-menu .llm-model-picker-speed:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
+}
+
+#llm-model-menu .llm-model-picker-level-on {
+  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
+  font-weight: 600;
+}
+
+.llm-model-picker-gauge {
+  flex: none;
+  width: calc(16px * var(--llm-font-scale, 1));
+  height: calc(16px * var(--llm-font-scale, 1));
+  background-color: var(--fill-secondary);
+  mask: url("icons/action-effort-gauge-auto-dashed.svg") center / contain
+    no-repeat;
+  -webkit-mask: url("icons/action-effort-gauge-auto-dashed.svg") center /
+    contain no-repeat;
+}
+
+.llm-model-picker-level-on .llm-model-picker-gauge {
+  background-color: var(--fill-primary);
+}
+
+.llm-model-picker-gauge[data-effort-level="low"] {
+  mask-image: url("icons/action-effort-gauge-low.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
+}
+
+.llm-model-picker-gauge[data-effort-level="medium"] {
+  mask-image: url("icons/action-effort-gauge-medium.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
+}
+
+.llm-model-picker-gauge[data-effort-level="high"] {
+  mask-image: url("icons/action-effort-gauge-high.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
+}
+
+.llm-model-picker-gauge[data-effort-level="xhigh"] {
+  mask-image: url("icons/action-effort-gauge-xhigh.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
+}
+
+.llm-model-picker-gauge[data-effort-level="max"] {
+  mask-image: url("icons/action-effort-gauge-max.svg");
+  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
+}
+
+.llm-model-picker-level-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-model-picker-check {
+  flex: none;
+  min-width: 1em;
+  text-align: center;
+}
+
+.llm-model-picker-level-on .llm-model-picker-check::before {
+  content: "✓";
+}
+
+.llm-model-picker-none {
+  padding: 7px 9px;
+  font-size: var(--llm-fs-11);
+  line-height: 1.3;
+  color: var(--fill-tertiary);
+}
+
+/* The subagent row: "Subagent" on the left; its model and level, grey,
+ * then an arrow on the right. The value gives way first, with an ellipsis. */
+.llm-model-picker-model-name {
+  flex: none;
+  font-weight: 500;
+}
+
+.llm-model-picker-model-runtime {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fill-tertiary);
+}
+
+#llm-model-menu .llm-model-picker-model-row::after {
+  content: "";
+  flex: none;
+  width: calc(10px * var(--llm-font-scale, 1));
+  height: calc(10px * var(--llm-font-scale, 1));
+  background-color: var(--fill-tertiary);
+  mask: url("icons/model-menu-chevron-right.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/model-menu-chevron-right.svg") center / contain
+    no-repeat;
+}
+
+/* A model of the main list: its name (semibold for the current model), its
+ * level in grey while it is closed, and a chevron if it has levels, which
+ * turns down while it is open. The current model has no outline: its
+ * weight and its open levels mark it. */
+#llm-model-menu .llm-model-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: calc(28px * var(--llm-font-scale, 1));
+  padding-block: 4px;
+  border-color: transparent;
+  border-radius: 6px;
+  color: var(--fill-primary);
+}
+
+#llm-model-menu .llm-model-picker-row:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
+}
+
+#llm-model-menu .llm-model-picker-row.llm-menu-option-selected:not(:disabled) {
+  border-color: transparent;
+}
+
+.llm-model-picker-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-menu-option-selected > .llm-model-picker-row-name {
+  font-weight: 600;
+}
+
+.llm-model-picker-row-value {
+  flex: none;
+  font-size: var(--llm-fs-10);
+  color: var(--fill-tertiary);
+}
+
+.llm-model-picker-chevron {
+  flex: none;
+  width: calc(10px * var(--llm-font-scale, 1));
+  height: calc(10px * var(--llm-font-scale, 1));
+  background-color: var(--fill-tertiary);
+  mask: url("icons/model-menu-chevron-right.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/model-menu-chevron-right.svg") center / contain
+    no-repeat;
+  transition: transform 150ms ease;
+}
+
+.llm-model-picker-row-open > .llm-model-picker-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-model-picker-chevron {
+    transition: none;
+  }
+}
+
+/* The open model's levels: set in under its name, a thin line down their
+ * left. The chosen level is in full text colour, the others secondary. */
+.llm-model-picker-levels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  margin: 0 0 4px 12px;
+  padding-left: 4px;
+  border-left: 1.5px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+}
+
+#llm-model-menu .llm-model-picker-levels .llm-model-picker-level {
+  min-height: calc(26px * var(--llm-font-scale, 1));
+  padding-block: 4px;
+  padding-inline: 6px 9px;
+  border-radius: 6px;
+  color: var(--fill-secondary);
+}
+
+#llm-model-menu .llm-model-picker-levels .llm-model-picker-level-on {
+  background: transparent;
+  color: var(--fill-primary);
+}
+
+#llm-model-menu .llm-model-picker-levels .llm-model-picker-level-on:hover {
+  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
+}
+
+.llm-model-picker-levels .llm-model-picker-gauge {
+  width: calc(14px * var(--llm-font-scale, 1));
+  height: calc(14px * var(--llm-font-scale, 1));
+  background-color: var(--fill-tertiary);
+}
+
+.llm-model-picker-levels .llm-model-picker-level-on .llm-model-picker-gauge {
+  background-color: var(--fill-primary);
+}
+
+.llm-model-picker-levels .llm-model-picker-check {
+  font-size: var(--llm-fs-10);
+}
+
+.llm-model-picker-levels .llm-model-picker-none {
+  padding: 5px 6px;
+}
+
+/* A subagent model: its name, and how many levels it has, grey, on the
+ * right. */
+#llm-model-menu .llm-model-picker-reader-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.llm-model-picker-reader-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-model-picker-reader-meta {
+  flex: none;
+  font-size: var(--llm-fs-10);
+  color: var(--fill-tertiary);
+}
+
+/* One speed tier: its name over its description, then an on/off switch. */
+#llm-model-menu .llm-model-picker-speed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border-color: transparent;
+  color: var(--fill-primary);
+  white-space: normal;
+}
+
+.llm-model-picker-speed-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.llm-model-picker-speed-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.llm-model-picker-speed-name::before {
+  content: "";
+}
+
+.llm-model-picker-speed-description {
+  font-size: var(--llm-fs-10);
+  color: var(--fill-secondary);
+}
+
+/* The tier is on but did not serve the last turn: Claude Code's reason. */
+.llm-model-picker-speed-description.llm-model-picker-speed-notice {
+  color: var(--accent-orange, #b25000);
+}
+
+.llm-model-option:hover:not(:disabled) {
   background: transparent;
   border-color: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-model-option.llm-menu-option-selected:not(:disabled),
-.llm-reasoning-option.llm-menu-option-selected:not(:disabled) {
+.llm-model-option.llm-menu-option-selected:not(:disabled) {
   border-color: var(--color-accent, #3584e4);
-}
-
-.llm-reasoning-option-disabled,
-.llm-reasoning-option:disabled {
-  color: var(--fill-tertiary) !important;
-  opacity: 0.45;
-  background: transparent !important;
-  text-decoration: none;
-  pointer-events: none;
-  cursor: not-allowed;
-}
-
-.llm-reasoning-option-disabled:hover,
-.llm-reasoning-option:disabled:hover,
-.llm-reasoning-option-disabled:focus,
-.llm-reasoning-option:disabled:focus {
-  background: transparent !important;
 }
 
 /* Image Preview */

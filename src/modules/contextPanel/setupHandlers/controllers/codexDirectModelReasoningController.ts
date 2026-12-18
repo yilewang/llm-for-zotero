@@ -38,13 +38,6 @@ type CatalogStatusRenderer = (params: {
   onRetry: (event: Event) => void;
 }) => boolean;
 
-type ReasoningChoiceRenderer = (params: {
-  menu: HTMLDivElement;
-  choices: CodexReasoningChoice[];
-  currentValue: string;
-  onSelect: (value: string) => void;
-}) => void;
-
 export type CodexDirectReasoningSelection = {
   mode: string;
   choices: CodexReasoningChoice[];
@@ -150,25 +143,10 @@ export function createCodexDirectModelReasoningController(params: {
     }
   };
 
-  const appendReasoningChoices = (args: {
-    menu: HTMLDivElement;
-    renderChoices: ReasoningChoiceRenderer;
-    closeMenu: () => void;
-  }): boolean => {
+  /** Stores the selected model's effort; the picker card shows it. */
+  const selectReasoning = (value: string): void => {
     const entry = getSelectedEntry();
-    if (!entry) return false;
-    const selection = resolveReasoningSelection();
-    args.renderChoices({
-      menu: args.menu,
-      choices: selection.choices,
-      currentValue: selection.mode,
-      onSelect: (value) => {
-        setReasoningSelection(entry.model, value);
-        args.closeMenu();
-        params.onStateChange();
-      },
-    });
-    return true;
+    if (entry) setReasoningSelection(entry.model, value);
   };
 
   /** The speeds beyond standard the selected model offers. */
@@ -224,7 +202,7 @@ export function createCodexDirectModelReasoningController(params: {
     resolveReasoningSelection,
     ensureCatalog,
     appendCatalogStatus,
-    appendReasoningChoices,
+    selectReasoning,
     getServiceTiers,
     getActiveServiceTier,
     setServiceTier,

@@ -24,7 +24,6 @@ import {
 import {
   isFloatingMenuOpen,
   MODEL_MENU_OPEN_CLASS,
-  REASONING_MENU_OPEN_CLASS,
   RETRY_MODEL_MENU_OPEN_CLASS,
   setFloatingMenuOpen,
 } from "./menuController";
@@ -59,7 +58,6 @@ type ComposeCaptureControllerDeps = {
   slashSideQuestionOption?: HTMLButtonElement | null;
   activateSideQuestion?: () => void;
   modelMenu: HTMLDivElement | null;
-  reasoningMenu: HTMLDivElement | null;
   retryModelMenu: HTMLDivElement | null;
   getItem: () => Zotero.Item | null;
   getConversationKey: (item: Zotero.Item) => number;
@@ -101,7 +99,6 @@ export function attachComposeCaptureController(
     slashSideChatOption,
     slashSideQuestionOption,
     modelMenu,
-    reasoningMenu,
     retryModelMenu,
   } = deps;
 
@@ -130,8 +127,6 @@ export function attachComposeCaptureController(
 
   const closeModelMenu = () =>
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
-  const closeReasoningMenu = () =>
-    setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
   const closeRetryModelMenu = () =>
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, false);
 
@@ -388,7 +383,6 @@ export function attachComposeCaptureController(
       }
       closeRetryModelMenu();
       closeModelMenu();
-      closeReasoningMenu();
       deps.closeHistoryNewMenu();
       deps.closeHistoryMenu();
       deps.closeResponseMenu();
