@@ -11,7 +11,6 @@ export const CONTEXT_ICON_NAMES = [
   "tag",
   "text",
   "model",
-  "model-chip",
   "papers",
 ] as const;
 

@@ -5,7 +5,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 /**
  * The composer's one model button shows the model name and the effort word,
  * then the name and an effort gauge, then the gauge alone as the row runs
- * short; the name is never cut off. Seen live on a Codex chat in a narrow
+ * short. The name is always shown in full or hidden. In a narrow
  * sidebar: the row kept both as text and clipped the model name
  * ("GPT-6.1-SoXHigh"). This sweeps the panel width and checks the rule at
  * every step.
@@ -182,17 +182,31 @@ describe("workflow: composer model button collapses to its gauge", function () {
         problems.push(`${width}px: ${mode} with collapsed class ${collapsed}`);
       }
       const slotWidth = slot.getBoundingClientRect().width;
-      if (slotWidth > 380 * fontScale + 0.5) {
+      if (slotWidth > 140 + 80 * fontScale + 0.5) {
         problems.push(`${width}px: slot ${slotWidth}px wide`);
       }
-      if (mode !== "icon") {
+      const name = model.querySelector<HTMLElement>(".llm-model-btn-name");
+      const label = model.dataset.modelLabel!;
+      if (
+        !model.title.includes(label) ||
+        !model.getAttribute("aria-label")?.includes(label)
+      ) {
+        problems.push(
+          `${width}px: missing model name in tooltip or accessible label`,
+        );
+      }
+      if (mode === "icon") {
+        if (name || model.textContent?.trim())
+          problems.push(`${width}px: text beside the lone gauge`);
+      } else {
         const clipped = model.scrollWidth - model.clientWidth;
-        if (clipped > 1) {
+        if (clipped > 0) {
           problems.push(
             `${width}px: "${model.textContent}" clipped by ${clipped}px (${mode})`,
           );
         }
-        const name = model.querySelector(".llm-model-btn-name");
+        if (name && name.scrollWidth > name.clientWidth)
+          problems.push(`${width}px: truncated name in ${mode} mode`);
         if (name?.textContent !== model.dataset.modelLabel) {
           problems.push(`${width}px: name shown "${name?.textContent}"`);
         }
@@ -224,6 +238,16 @@ describe("workflow: composer model button collapses to its gauge", function () {
         problems.push(`${width}px: ${mode} Fast bolt shown ${boltShown}`);
       }
     }
+    panel.style.maxWidth = "420px";
+    await until(
+      () => model.dataset.labelMode === "full",
+      "full label after widening",
+    );
+    assert.equal(
+      view.getComputedStyle(model, "::after")!.maskImage,
+      "none",
+      "no dropdown arrow next to the model",
+    );
     assert.isTrue(seen.has("full"), "a wide panel shows name and effort word");
     assert.isTrue(seen.has("gauge"), "a narrower panel shows name and gauge");
     assert.isTrue(seen.has("icon"), "a narrow panel shows the gauge alone");

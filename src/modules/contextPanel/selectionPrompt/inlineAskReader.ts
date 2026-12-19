@@ -43,6 +43,7 @@ import {
   setNumberPref,
   setStringPref,
 } from "../prefHelpers";
+import { effortGaugeLevel } from "../effortGauge";
 import { resolveSelectedTextAnchors } from "../selectedTextAnchors";
 import {
   getSelectedModelEntryForSurface,
@@ -240,6 +241,10 @@ export function resolveInlineAskModelChoice(
     getStringPref(INLINE_ASK_REASONING_PREF),
     ruleEffort(target, reasoningItemId),
   );
+  const effortLabel =
+    levels.length === 1 && levels[0].value === "auto"
+      ? undefined
+      : levels.find((level) => level.value === effort)?.label || effort;
   return {
     target,
     reasoning: reasoningFor(target, effort),
@@ -247,8 +252,16 @@ export function resolveInlineAskModelChoice(
     levels,
     line: {
       label: target.displayLabel,
-      effort: levels.find((level) => level.value === effort)?.label || effort,
-      title: `${target.providerLabel} · ${target.model}`,
+      effort: effortLabel,
+      effortLevel: effortGaugeLevel(effort, levels),
+      title: [
+        target.providerLabel,
+        target.displayLabel,
+        target.model !== target.displayLabel ? target.model : "",
+        effortLabel,
+      ]
+        .filter(Boolean)
+        .join(" · "),
     },
   };
 }
@@ -298,13 +311,11 @@ export function createInlineAskModelPicker(
       setStringPref(INLINE_ASK_MODEL_ENTRY_PREF, entryId);
       refresh();
     },
-    effortMenu: () => ({
-      title: t("Reasoning"),
-      levels: (state.choice?.levels || []).map((level) => ({
+    effortLevels: () =>
+      (state.choice?.levels || []).map((level) => ({
         ...level,
         selected: level.value === state.choice?.effort,
       })),
-    }),
     pickEffort: (value) => {
       setStringPref(INLINE_ASK_REASONING_PREF, value);
       refresh();
@@ -671,7 +682,6 @@ export function openInlineAskCardForReader(params: {
       close: t("Close"),
       continueInSidebar: t("Continue in sidebar"),
       saveAsAnnotation: t("Save as annotation"),
-      reasoningEffort: t("Reasoning effort"),
       more: t("More"),
       textSize: t("Text size"),
       resetTextSize: t("Reset to 100%"),

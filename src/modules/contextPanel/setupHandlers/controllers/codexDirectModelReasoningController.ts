@@ -35,7 +35,7 @@ type CatalogStatusRenderer = (params: {
   errorTitle?: string;
   emptyMessage: string;
   retryLabel: string;
-  onRetry: (event: Event) => void;
+  onRetry: () => void;
 }) => boolean;
 
 export type CodexDirectReasoningSelection = {
@@ -103,7 +103,6 @@ export function createCodexDirectModelReasoningController(params: {
     menu: HTMLDivElement;
     renderStatus: CatalogStatusRenderer;
     appendEmptyState: (menu: HTMLDivElement, message: string) => void;
-    isPrimaryPointerEvent: (event: Event) => boolean;
   }): void => {
     if (params.isRuntimeConversationSystem() || !hasConfiguredProvider())
       return;
@@ -123,10 +122,7 @@ export function createCodexDirectModelReasoningController(params: {
       errorTitle: snapshot.error,
       emptyMessage: t("Codex Direct did not return any available models."),
       retryLabel: t("Retry loading Codex Direct models"),
-      onRetry: (event) => {
-        if (!args.isPrimaryPointerEvent(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
+      onRetry: () => {
         ensureCatalog(true);
       },
     });
@@ -204,6 +200,9 @@ export function createCodexDirectModelReasoningController(params: {
     appendCatalogStatus,
     selectReasoning,
     getServiceTiers,
+    getCatalogSpeedName: () =>
+      getCodexDirectCatalogSnapshot().models.find((m) => m.serviceTiers?.length)
+        ?.serviceTiers?.[0]?.name,
     getActiveServiceTier,
     setServiceTier,
     getRetryReasoning,

@@ -1,3 +1,8 @@
+import {
+  effortSelected,
+  effortStops,
+  setEffortStop,
+} from "./workflowEffortSlider";
 import { getSelectedTextWithinBubble } from "./textUtils";
 import {
   clearStandaloneSelection,
@@ -2362,48 +2367,30 @@ async function exercisePanelDraftStateRefresh(
   };
 }
 
-/**
- * Opens the composer's model menu (if closed) on its main page, where the
- * current model is open with its thinking levels; from the subagent page it goes
- * back.
- */
+/** Opens the main model list with the effort controls pinned below it. */
 export function openComposerModelPage(root: ParentNode): HTMLElement {
   const toggle = root.querySelector<HTMLButtonElement>("#llm-model-toggle");
   const menu = root.querySelector<HTMLElement>("#llm-model-menu");
   if (!toggle || !menu) throw new Error("The composer has no model picker");
-  if (menu.style.display === "none") toggle.click();
+  if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   menu
     .querySelector<HTMLButtonElement>('[data-model-menu-back="subagent"]')
     ?.click();
   return menu;
 }
 
-/** The effort rows of the composer's open model menu, Auto first. */
-function composerEffortRows(root: ParentNode): HTMLButtonElement[] {
-  return Array.from(
-    root.querySelectorAll(
-      "#llm-model-menu .llm-model-picker-levels .llm-model-picker-level",
-    ),
-  ) as HTMLButtonElement[];
-}
-
-/**
- * Picks the effort named `label` in the composer's model menu the way a user
- * does: opens the menu and clicks that level's row, which closes it.
- */
 export function chooseComposerEffort(root: ParentNode, label: string): void {
   const toggle = root.querySelector<HTMLButtonElement>("#llm-model-toggle");
   const menu = root.querySelector<HTMLElement>("#llm-model-menu");
   if (!toggle || !menu) throw new Error("The composer has no model picker");
-  if (menu.style.display === "none") toggle.click();
+  if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   if (!menu.querySelector(".llm-model-picker-levels"))
-    throw new Error("The model menu is not on its effort page");
-  const row = composerEffortRows(root).find(
-    (button) =>
-      (button.textContent || "").trim().toLowerCase() === label.toLowerCase(),
+    throw new Error("The model picker has no effort controls");
+  const stop = effortStops(menu).find(
+    (node) => node.dataset.effortLabel?.toLowerCase() === label.toLowerCase(),
   );
-  if (!row) throw new Error(`The model menu has no effort ${label}`);
-  row.click();
+  if (!stop) throw new Error(`The model menu has no effort ${label}`);
+  setEffortStop(stop);
 }
 
 /**
@@ -8179,6 +8166,10 @@ function readWorkflowInlineAskCard(
     INLINE_ASK_CARD_SELECTOR,
   ) as HTMLElement | null;
   const win = popupDoc.defaultView;
+  const modelButton = card?.querySelector<HTMLElement>(
+    "[data-llm-inline-ask-model-toggle]",
+  );
+  const gauge = modelButton?.querySelector<HTMLElement>(".llm-model-btn-gauge");
   const shown = (selector: string) => {
     const node = card?.querySelector(selector) as HTMLElement | null;
     return Boolean(node) && win?.getComputedStyle(node!)?.display !== "none";
@@ -8244,7 +8235,7 @@ function readWorkflowInlineAskCard(
         if (!box) return false;
         return [
           '[data-llm-inline-ask-editor="true"]',
-          '[data-llm-inline-ask-model="true"]',
+          "[data-llm-inline-ask-model-toggle]",
           '[data-llm-inline-ask-send="true"]',
         ].every((selector) => Boolean(box.querySelector(selector)));
       })(),
@@ -8304,16 +8295,20 @@ function readWorkflowInlineAskCard(
       (node) =>
         (node as Element).getAttribute("data-llm-inline-ask-action") || "",
     ),
-    modelLabel: shown('[data-llm-inline-ask-model="true"]')
-      ? card
-          ?.querySelector('[data-llm-inline-ask-model="true"]')
-          ?.textContent?.trim() || ""
-      : "",
-    effortLabel: shown('[data-llm-inline-ask-effort="true"]')
-      ? card
-          ?.querySelector('[data-llm-inline-ask-effort="true"]')
-          ?.textContent?.trim() || ""
-      : "",
+    modelLabel:
+      modelButton?.querySelector(".llm-model-btn-name")?.textContent?.trim() ||
+      "",
+    effortLabel:
+      modelButton
+        ?.querySelector(".llm-model-btn-effort")
+        ?.textContent?.trim() || "",
+    modelHint: modelButton?.title || "",
+    modelGaugeLevel:
+      gauge &&
+      gauge.getBoundingClientRect().width > 0 &&
+      win?.getComputedStyle(gauge)?.maskImage !== "none"
+        ? gauge.dataset.effortLevel || ""
+        : "",
     rect: (() => {
       const box = card?.getBoundingClientRect();
       return {
@@ -8427,11 +8422,7 @@ function readWorkflowInlineAskCard(
     sendRect: rectOf(
       card?.querySelector('[data-llm-inline-ask-send="true"]') ?? null,
     ),
-    modelRect: rectOf(
-      shown('[data-llm-inline-ask-model="true"]')
-        ? card?.querySelector('[data-llm-inline-ask-model="true"]')
-        : null,
-    ),
+    modelRect: rectOf(modelButton ?? null),
     selectionBarShown: shown('[data-llm-inline-ask-selection-bar="true"]'),
     selectionBarActions: Array.from(
       card?.querySelectorAll("[data-llm-inline-ask-selection-action]") || [],
@@ -8806,9 +8797,7 @@ async function openReaderInlineAsk(
     quoteText:
       card.querySelector('[data-llm-inline-ask-quote="true"]')?.textContent ||
       "",
-    modelLabel:
-      card.querySelector('[data-llm-inline-ask-model="true"]')?.textContent ||
-      "",
+    modelLabel: card.querySelector(".llm-model-btn-name")?.textContent || "",
     pillLabels: Array.from(
       card.querySelectorAll("[data-llm-inline-ask-pill]"),
     ).map((node) => (node as Element).textContent?.trim() || ""),
@@ -9902,12 +9891,10 @@ function readWorkflowInlineAskModelMenu(
   card: HTMLElement,
 ): WorkflowTestReaderInlineAskModelMenu {
   const menu = card.querySelector(
-    "[data-llm-inline-ask-model-menu]",
+    "[data-llm-inline-ask-model-menu]:not([inert])",
   ) as HTMLElement | null;
   const options = Array.from(
-    menu?.querySelectorAll(
-      "[data-llm-inline-ask-model-option], [data-llm-inline-ask-effort-option]",
-    ) || [],
+    menu?.querySelectorAll("[data-llm-inline-ask-model-option]") || [],
   ) as HTMLElement[];
   return {
     kind: menu?.getAttribute("data-llm-inline-ask-model-menu") || "",
@@ -9916,29 +9903,30 @@ function readWorkflowInlineAskModelMenu(
         ?.querySelector('[data-llm-inline-ask-model-note="true"]')
         ?.textContent?.trim() || "",
     sections: Array.from(
-      menu?.querySelectorAll('[data-llm-inline-ask-menu-section="true"]') || [],
+      menu?.querySelectorAll(".llm-model-menu-section") || [],
     ).map((node) => (node as Element).textContent?.trim() || ""),
     options: options.map((node) => ({
-      value:
-        node.getAttribute("data-llm-inline-ask-model-option") ||
-        node.getAttribute("data-llm-inline-ask-effort-option") ||
-        "",
+      value: node.getAttribute("data-llm-inline-ask-model-option") || "",
       label: node.textContent?.trim() || "",
-      selected: node.getAttribute("aria-checked") === "true",
+      selected: node.getAttribute("aria-pressed") === "true",
     })),
+    efforts: menu
+      ? effortStops(menu).map((node) => ({
+          value: node.dataset.effortValue || "",
+          selected: effortSelected(node),
+        }))
+      : [],
   };
 }
 
-async function openReaderInlineAskModelMenu(
-  kind: "model" | "effort",
-): Promise<WorkflowTestReaderInlineAskModelMenu> {
+async function openReaderInlineAskModelMenu(): Promise<WorkflowTestReaderInlineAskModelMenu> {
   assertWorkflowTestEnabled();
   const { card } = requireWorkflowInlineAskCardElement();
-  const button = card.querySelector(
-    `[data-llm-inline-ask-${kind}="true"]`,
-  ) as HTMLButtonElement | null;
-  if (!button) throw new Error(`No Inline Ask ${kind} button`);
-  button.click();
+  const button = card.querySelector<HTMLButtonElement>(
+    "[data-llm-inline-ask-model-toggle]",
+  );
+  if (!button) throw new Error("No Inline Ask model button");
+  if (button.getAttribute("aria-expanded") !== "true") button.click();
   await Zotero.Promise.delay(25);
   return readWorkflowInlineAskModelMenu(card);
 }
@@ -9949,10 +9937,11 @@ async function pickReaderInlineAskMenuOption(
   assertWorkflowTestEnabled();
   const { state, card } = requireWorkflowInlineAskCardElement();
   const option = card.querySelector(
-    `[data-llm-inline-ask-model-option="${value}"], [data-llm-inline-ask-effort-option="${value}"]`,
-  ) as HTMLButtonElement | null;
+    `[data-llm-inline-ask-model-option="${value}"], [data-effort-value="${value}"]`,
+  ) as HTMLElement | null;
   if (!option) throw new Error(`No Inline Ask menu option "${value}"`);
-  option.click();
+  if (option.hasAttribute("data-effort-value")) setEffortStop(option);
+  else option.click();
   await Zotero.Promise.delay(50);
   return readWorkflowInlineAskCard(state.popupDoc);
 }

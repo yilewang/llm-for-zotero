@@ -1,0 +1,597 @@
+@import url("providerIcons.css");
+
+/* Loaded with the picker in Zotero's panel, PDF reader and note editor. */
+.llm-model-menu-stack,
+.llm-model-dropdown,
+[data-llm-inline-ask-model-toggle] {
+  --llm-picker-width: calc(168px + 80px * var(--llm-font-scale, 1));
+}
+/* Leave the curve room to meet the card even for a long model name. */
+.llm-action-slot.llm-model-dropdown,
+[data-llm-inline-ask-model-toggle] {
+  max-width: calc(var(--llm-picker-width) - 28px);
+}
+.llm-model-btn-name {
+  flex: none;
+}
+.llm-model-btn-effort {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  column-gap: 3px;
+  color: var(
+    --llm-effort-color,
+    color-mix(in srgb, currentColor 70%, transparent)
+  );
+}
+.llm-model-btn-collapsed .llm-model-btn-effort {
+  color: inherit;
+}
+.llm-model-btn-gauge {
+  display: block;
+  flex: none;
+  width: var(--llm-action-icon-size, 18px);
+  height: var(--llm-action-icon-size, 18px);
+  background-color: currentColor;
+  mask: url("icons/action-effort-gauge-auto.svg") center / contain no-repeat;
+}
+
+.llm-model-menu-stack,
+.llm-model-attached,
+.llm-model-outline {
+  --scale: var(--llm-font-scale, 1);
+  --ink: var(--fill-primary, #252525);
+  --quiet: var(--fill-secondary, #6c6c6e);
+  --tint: color-mix(in srgb, var(--ink) 8%, var(--surface));
+  --surface: var(--material-background, #fff);
+  --line: color-mix(in srgb, var(--ink) 12%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --shadow: #0003;
+}
+.llm-model-menu-stack {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: var(--llm-picker-width);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  max-height: inherit;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--surface);
+  color: var(--ink);
+  font:
+    calc(12px * var(--scale))/1.3 system-ui,
+    sans-serif;
+  text-align: start;
+  white-space: normal;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 6px 16px var(--shadow);
+}
+:is(.window-is-dark, :root[lwtheme-brighttext])
+  :is(.llm-model-menu-stack, .llm-model-outline, .llm-model-attached),
+:is(.llm-model-menu-stack, .llm-model-outline, .llm-model-attached)[data-dark] {
+  --surface: color-mix(in srgb, var(--material-background, #242424) 94%, white);
+  --shadow: #0006;
+}
+
+/* One surface behind the picker and button. Only the contents are clipped. */
+button.llm-model-attached {
+  position: relative;
+  z-index: 13;
+  background: transparent !important;
+  color: var(--ink) !important;
+}
+button.llm-model-attached .llm-model-btn-effort {
+  color: inherit;
+}
+.llm-model-attached .llm-model-btn-gauge {
+  transform: scale(var(--llm-gauge-scale, 1));
+}
+.llm-model-joined {
+  overflow: visible;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.llm-model-joined > .llm-model-outline {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.llm-model-outline path {
+  fill: var(--surface);
+  stroke: var(--line);
+  stroke-width: 1px;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 5px 8px var(--shadow));
+}
+.llm-model-joined[data-below] > .llm-model-outline {
+  transform: scaleY(-1);
+}
+.llm-model-joined > .llm-model-menu-stack {
+  position: relative;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.llm-model-menu-stack:has(.llm-model-grip) {
+  padding-top: 6px;
+}
+.llm-model-menu-stack[data-model-picker-page="subagent"]:has(.llm-model-grip) {
+  padding-top: 9px;
+}
+.llm-model-menu-stack button.llm-model-grip {
+  appearance: none;
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 12px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.llm-model-menu-stack .llm-model-grip::before {
+  content: "";
+  width: 30px;
+  height: 3px;
+  background: color-mix(in srgb, var(--quiet) 63%, transparent);
+  border-radius: 3px;
+}
+.llm-model-resizing .llm-model-grip::before,
+.llm-model-grip:is(:hover, :focus-visible)::before {
+  width: 40px;
+  background: var(--ink);
+}
+.llm-model-resizing {
+  user-select: none;
+  cursor: ns-resize;
+}
+.llm-model-resizing .llm-model-menu-list,
+.llm-model-menu-stack[data-revealing] {
+  pointer-events: none;
+}
+.llm-model-menu-stack[data-revealing] .llm-model-grip {
+  background: var(--surface);
+  border-radius: 0;
+}
+.llm-model-menu-stack[data-revealing] .llm-model-grip::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
+  background: linear-gradient(var(--surface), transparent);
+  opacity: var(--veil);
+}
+.llm-model-joined[data-below] .llm-model-menu-stack:has(.llm-model-grip) {
+  padding: 0 0 12px;
+}
+.llm-model-joined[data-below] .llm-model-grip {
+  inset: auto 0 0;
+}
+.llm-model-joined[data-below] .llm-model-grip::after {
+  inset: auto 0 100%;
+  transform: scaleY(-1);
+}
+.llm-model-menu-stack * {
+  box-sizing: border-box;
+}
+.llm-model-menu-stack [hidden] {
+  display: none !important;
+}
+.llm-model-menu-stack > * {
+  flex: none;
+  min-width: 0;
+}
+.llm-model-menu-stack .llm-model-menu-list {
+  flex: 0 1 auto;
+  min-height: 44px;
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 1px;
+  padding: 4px 5px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.llm-model-searchable .llm-model-menu-list {
+  flex-grow: 1;
+}
+.llm-model-menu-stack button:is(.llm-model-option, .llm-model-picker-clear) {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: calc(19px + 8px * var(--scale));
+  height: auto;
+  /* Zotero caps native buttons at 25px. The labels need their own line. */
+  max-height: none;
+  margin: 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  letter-spacing: normal;
+  text-align: start;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.llm-model-menu-stack button:enabled:hover:not(.llm-model-grip) {
+  background: var(--hover);
+}
+.llm-model-menu-stack button:focus-visible,
+.llm-model-picker-search:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.llm-model-menu-stack button:disabled {
+  color: var(--quiet);
+  cursor: not-allowed;
+}
+.llm-model-menu-section,
+.llm-model-picker-label {
+  font-size: calc(10px * var(--scale));
+  font-weight: 450;
+  color: var(--quiet);
+}
+.llm-model-menu-section {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 21px;
+  padding: 3px 8px;
+}
+.llm-model-menu-section:not(:first-child) {
+  margin-top: 3px;
+}
+.llm-model-provider-rows {
+  --provider-icon: calc(1.18 * 10px * var(--scale));
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  padding-inline-start: calc(var(--provider-icon) + 7px);
+}
+.llm-model-provider-rows::before {
+  content: "";
+  position: absolute;
+  inset-block: 1px 2px;
+  inset-inline-start: calc(7.5px + var(--provider-icon) / 2);
+  width: 1px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--ink) 24%, var(--surface));
+  pointer-events: none;
+}
+.llm-model-provider-icon {
+  flex: none;
+  height: 1.18em;
+  width: 1.18em;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
+.llm-model-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.llm-model-menu-stack button.llm-model-picker-row[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--tint);
+  font-weight: 450;
+}
+.llm-model-picker-row[aria-pressed="true"]::after {
+  content: "";
+  flex: none;
+  margin-inline: auto 4px;
+  width: 5px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 0 1.75px 1.75px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.llm-model-picker-unavailable {
+  margin-inline-start: auto;
+  color: var(--quiet);
+  font-size: calc(10px * var(--scale));
+}
+.llm-model-menu-empty,
+.llm-model-menu-explain {
+  font-size: calc(11px * var(--scale));
+  line-height: 1.42;
+  color: var(--quiet);
+  padding: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.llm-model-menu-empty[role="alert"] {
+  color: var(--accent-orange, #b25000);
+}
+.llm-model-menu-stack[data-dark] .llm-model-menu-empty[role="alert"] {
+  color: #ffc486;
+}
+.llm-model-menu-loading::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-inline-end: 6px;
+  border: 1.5px solid var(--line);
+  border-top-color: currentColor;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .llm-model-menu-loading::before {
+    animation: llm-model-loading 0.85s linear infinite;
+  }
+}
+@keyframes llm-model-loading {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.llm-model-menu-explain {
+  padding: 0 12px 6px;
+  line-height: 1.25;
+}
+.llm-model-menu-explain:first-child {
+  padding-top: 10px;
+}
+.llm-model-menu-stack button.llm-model-picker-clear {
+  display: inline;
+  margin-inline-start: 6px;
+  padding: 0;
+  width: auto;
+  min-height: 0;
+  color: var(--ink);
+}
+.llm-model-picker-search {
+  position: relative;
+  margin: 6px 6px 0;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(11px * var(--scale));
+  min-height: calc(18px + 9px * var(--scale));
+  color: var(--quiet);
+  border-radius: 6px;
+}
+.llm-model-picker-search::before {
+  content: "";
+  flex: none;
+  height: 0.75em;
+  width: 0.75em;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  margin-inline-end: 3px;
+}
+.llm-model-picker-search::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(7px + 0.75em);
+  top: calc(50% + 0.26em);
+  transform: rotate(45deg);
+  height: 1.5px;
+  width: 0.42em;
+  background: currentColor;
+}
+.llm-model-picker-search input[type="search"] {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 0;
+  color: var(--ink);
+  font: inherit;
+  border: 0;
+  box-shadow: none;
+  background: none;
+  outline: none;
+  user-select: text;
+}
+.llm-model-picker-search input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+.llm-model-menu-divider {
+  height: 1px;
+  margin-inline: 11px;
+  background: var(--line);
+}
+.llm-model-picker-levels {
+  display: grid;
+  /* Keep the slider endpoints fixed while dragging between short and long labels. */
+  grid-template-columns: auto minmax(0, 1fr) min(4em, 31%);
+  font-size: calc(10px * var(--scale));
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px 2px;
+}
+.llm-model-picker-readout {
+  color: var(--ink);
+  font-weight: 500;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.llm-model-picker-rail {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.llm-model-menu-stack button.llm-model-picker-auto {
+  appearance: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  min-width: 0;
+  height: 27px;
+  max-height: none;
+  margin: 0;
+  margin-inline-start: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent !important;
+  color: var(--quiet);
+  box-shadow: none;
+  cursor: pointer;
+}
+.llm-model-picker-auto::before,
+.llm-model-picker-auto::after {
+  content: "";
+  grid-area: 1/1;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+}
+.llm-model-picker-auto::after {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("icons/action-effort-wand.svg") center / contain no-repeat;
+}
+.llm-model-picker-auto:hover::before {
+  background: var(--hover);
+}
+.llm-model-picker-auto[aria-pressed="true"]::before {
+  background: var(--ink);
+}
+.llm-model-picker-auto[aria-pressed="true"]::after {
+  background: var(--surface);
+}
+.llm-model-menu-stack button.llm-model-picker-auto:focus-visible {
+  outline: none;
+}
+.llm-model-picker-auto:focus-visible::before {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.llm-model-picker-track {
+  position: relative;
+  flex: 1;
+  height: 27px;
+  display: flex;
+  align-items: center;
+  margin: 0 7px;
+  min-width: 0;
+  direction: ltr;
+}
+.llm-model-picker-stops {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 3px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    var(--ink) var(--progress),
+    color-mix(in srgb, var(--ink) 20%, var(--surface)) var(--progress)
+  );
+}
+.llm-model-picker-stop {
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  background: color-mix(in srgb, var(--ink) 42%, var(--surface));
+  margin-inline: -3px;
+}
+.llm-model-picker-stop[data-filled] {
+  background: var(--ink);
+}
+.llm-model-picker-track::after {
+  content: "";
+  position: absolute;
+  left: var(--progress);
+  transform: translateX(-50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 2px 5px #0003;
+  pointer-events: none;
+}
+.llm-model-picker-track:hover::after {
+  width: 16px;
+  height: 16px;
+}
+.llm-model-picker-track[data-auto] .llm-model-picker-stops {
+  background: var(--line);
+}
+.llm-model-picker-track[data-auto]::after {
+  background: transparent;
+  box-shadow: none;
+}
+.llm-model-picker-track:has(:focus-visible)::after {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.llm-model-picker-track input.llm-model-picker-slider {
+  position: absolute;
+  inset: 0 -7px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: calc(100% + 14px);
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+@media (pointer: coarse) {
+  .llm-model-menu-stack button.llm-model-picker-auto {
+    width: 44px;
+    height: 44px;
+  }
+  .llm-model-picker-track {
+    height: 44px;
+  }
+}
+.llm-model-btn-gauge[data-effort-level="low"] {
+  mask-image: url("icons/action-effort-gauge-low.svg");
+}
+.llm-model-btn-gauge[data-effort-level="medium"] {
+  mask-image: url("icons/action-effort-gauge-medium.svg");
+}
+.llm-model-btn-gauge[data-effort-level="high"] {
+  mask-image: url("icons/action-effort-gauge-high.svg");
+}
+.llm-model-btn-gauge[data-effort-level="xhigh"] {
+  mask-image: url("icons/action-effort-gauge-xhigh.svg");
+}
+.llm-model-btn-gauge[data-effort-level="max"] {
+  mask-image: url("icons/action-effort-gauge-max.svg");
+}

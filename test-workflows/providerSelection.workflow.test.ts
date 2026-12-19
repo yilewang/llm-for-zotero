@@ -116,6 +116,7 @@ describe("workflow: explicit provider selection", function () {
       for (const [preset, modifier, label, asset] of [
         ["openai", "preset-openai", "OpenAI · API", "providers/openai.svg"],
         ["gemini", "preset-gemini", "Gemini · API", "providers/gemini.svg"],
+        ["kimi", "preset-kimi", "Kimi · API", "providers/kimi.svg"],
         ["customized", "provider", "Customized · API", "custom-api.svg"],
       ]) {
         const select = win.document.querySelector(
@@ -138,6 +139,11 @@ describe("workflow: explicit provider selection", function () {
           label,
         );
         await assertIconLoads(win, icon, asset);
+        if (preset === "kimi") {
+          const style = win.getComputedStyle(icon)!;
+          assert.equal(style.backgroundColor, "rgb(34, 34, 34)");
+          assert.equal(style.backgroundSize, "85%");
+        }
         const toggle = row.querySelector(
           ".llm-pref-row-toggle",
         ) as HTMLButtonElement;

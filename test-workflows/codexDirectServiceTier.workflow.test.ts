@@ -302,7 +302,7 @@ describe("workflow: Codex Direct speed (service tier)", function () {
       assert.lengthOf(rows, 1);
       const fast = rows[0]!;
       assert.include(fast.textContent || "", "Fast");
-      assert.include(fast.textContent || "", "2x speed, increased usage");
+      assert.equal(fast.title, "2x speed, increased usage");
       assert.equal(fast.getAttribute("aria-checked"), "false");
       await assertShowsFast(root, false);
 
@@ -327,7 +327,7 @@ describe("workflow: Codex Direct speed (service tier)", function () {
       const root = await renderPanel();
       await openEffortMenu(root);
       const [fast] = speedRows(root);
-      assert.include(fast!.textContent || "", "1.5x speed");
+      assert.include(fast!.title, "1.5x speed");
       assert.equal(fast!.getAttribute("aria-checked"), "true");
       await assertShowsFast(root, true);
       assert.equal(

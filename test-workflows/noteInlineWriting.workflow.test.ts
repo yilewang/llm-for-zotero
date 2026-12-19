@@ -27,6 +27,8 @@ declare const Zotero: any;
 const PREF_PREFIX = "extensions.zotero.llmforzotero.";
 const API_BASE = "https://workflow-note-inline.invalid/v1";
 const ENTRY_ID = "workflow-note-inline-model";
+const LONG_ENTRY_ID = "workflow-note-inline-long";
+const LONG_MODEL = "gpt-5.5-note-inline-writing-with-extended-research-context";
 const SAVED_PREF_KEYS = [
   "modelProviderGroups",
   "modelProviderGroupsMigrationVersion",
@@ -309,11 +311,16 @@ describe("workflow: inline writing popup in the note editor", function () {
             temperature: 0.3,
             outputTokenLimit: { mode: "auto" },
           },
+          {
+            id: LONG_ENTRY_ID,
+            model: LONG_MODEL,
+            temperature: 0.3,
+            outputTokenLimit: { mode: "auto" },
+          },
         ],
       },
     ] as any);
     Zotero.Prefs.set(PREF_PREFIX + "lastUsedModelEntryId", ENTRY_ID, true);
-    Zotero.Prefs.set(PREF_PREFIX + "inlineAskModelEntryId", ENTRY_ID, true);
     assert.isOk(getModelEntryById(ENTRY_ID));
   });
 
@@ -328,6 +335,7 @@ describe("workflow: inline writing popup in the note editor", function () {
 
   beforeEach(async function () {
     await api().reset();
+    Zotero.Prefs.set(PREF_PREFIX + "inlineAskModelEntryId", ENTRY_ID, true);
     for (const key of PROMPT_PREF_KEYS)
       Zotero.Prefs.clear(PREF_PREFIX + key, true);
     fixture = await api().createItemNoteFixture({
@@ -360,17 +368,38 @@ describe("workflow: inline writing popup in the note editor", function () {
       ["rewrite", "expand", "proofread", "send"],
     );
     assert.ok(card.querySelector("[data-llm-note-inline-composer]"));
+    const trigger = card.querySelector<HTMLButtonElement>(
+      "[data-llm-inline-ask-model-toggle]",
+    )!;
     assert.equal(
-      (
-        card.querySelector("[data-llm-inline-ask-model]")?.textContent || ""
-      ).trim() !== "",
-      true,
-      "the field shows the model it answers with",
+      trigger.querySelector(".llm-model-btn-name")?.textContent,
+      "note-inline-model",
     );
-    (card.querySelector("[data-llm-inline-ask-model]") as HTMLElement).click();
+    assert.equal(trigger.getAttribute("aria-label"), trigger.title);
+    assert.isTrue(
+      Array.from(trigger.children).every((node) =>
+        node.matches(".llm-model-btn-name,.llm-model-btn-effort"),
+      ),
+      "no extra dropdown arrow",
+    );
+    trigger.click();
     assert.ok(
       card.querySelector("[data-llm-inline-ask-model-menu='model']"),
       "the model opens its menu",
+    );
+    assert.isOk(
+      card.querySelector(".llm-model-outline path"),
+      "the model line joins the picker",
+    );
+    assert.isOk(
+      card.querySelector(".llm-model-provider-rows .llm-model-picker-row"),
+    );
+    const icon = card.querySelector<HTMLElement>(".llm-model-provider-icon")!;
+    assert.isAbove(icon.getBoundingClientRect().width, 0);
+    assert.include(
+      icon.ownerDocument.defaultView!.getComputedStyle(icon)!.backgroundImage,
+      "data:image/svg+xml",
+      "the note frame has the bundled Settings icon for the custom provider",
     );
     assert.notInclude(
       card.textContent || "",
@@ -395,15 +424,12 @@ describe("workflow: inline writing popup in the note editor", function () {
     await until(() => !editor.card(), "the popup to close");
   });
 
-  it("keeps the empty field's placeholder clear of the model line in the narrow library-pane popup", async function () {
-    const editor = await openEditor(fixture.noteItemId);
-    editor.select(SOURCE);
-    const card = (await until(() => editor.card(), "the popup"))!;
+  function assertPlaceholderFits(card: HTMLElement) {
     const composer = card.querySelector(
       "[data-llm-note-inline-composer]",
     ) as HTMLTextAreaElement;
     const model = card.querySelector(
-      "[data-llm-inline-ask-model]",
+      "[data-llm-inline-ask-model-toggle]",
     ) as HTMLElement;
     assert.equal(composer.value, "");
     // The placeholder laid out as the field lays out its text: same width,
@@ -444,6 +470,37 @@ describe("workflow: inline writing popup in the note editor", function () {
       model.getBoundingClientRect().top + 1,
       report,
     );
+  }
+
+  it("keeps the empty field's placeholder clear of the model line in the narrow library-pane popup", async function () {
+    const editor = await openEditor(fixture.noteItemId);
+    editor.select(SOURCE);
+    const card = (await until(() => editor.card(), "the popup"))!;
+    assertPlaceholderFits(card);
+    editor.collapse();
+    await until(() => !editor.card(), "the popup to close");
+  });
+
+  it("keeps the placeholder clear when a long model name collapses to its gauge", async function () {
+    Zotero.Prefs.set(
+      PREF_PREFIX + "inlineAskModelEntryId",
+      LONG_ENTRY_ID,
+      true,
+    );
+    Zotero.Prefs.set(PREF_PREFIX + "inlineAskTextSize", 120, true);
+    const editor = await openEditor(fixture.noteItemId);
+    editor.select(SOURCE);
+    const card = (await until(() => editor.card(), "the popup"))!;
+    const trigger = card.querySelector<HTMLButtonElement>(
+      "[data-llm-inline-ask-model-toggle]",
+    )!;
+    await until(
+      () => trigger.querySelector(".llm-model-btn-gauge"),
+      "the note popup's gauge",
+    );
+    assert.equal(trigger.textContent, "");
+    assert.include(trigger.title, LONG_MODEL);
+    assertPlaceholderFits(card);
     editor.collapse();
     await until(() => !editor.card(), "the popup to close");
   });

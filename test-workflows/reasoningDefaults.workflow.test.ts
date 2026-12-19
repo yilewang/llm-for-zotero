@@ -1,3 +1,7 @@
+import {
+  effortStops,
+  setEffortStop,
+} from "../src/modules/contextPanel/workflowEffortSlider";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
@@ -62,25 +66,24 @@ describe("workflow: custom endpoint reasoning defaults", function () {
       const button =
         body.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
       assert.equal(button.dataset.effortLabel, "Auto");
-      // The model button opens its menu on the effort page: Auto first,
-      // checked, then the model's levels.
       button.click();
       const page = body.querySelector<HTMLElement>(
         "#llm-model-menu .llm-model-picker-levels",
       )!;
-      assert.isOk(page, "the menu opens on its effort page");
-      const rows = Array.from(
-        page.querySelectorAll(".llm-model-picker-level"),
-      ) as HTMLButtonElement[];
-      const names = rows.map((row) => (row.textContent || "").trim());
+      assert.isOk(page, "the menu shows the effort slider");
+      const rows = effortStops(page);
+      const names = rows.map((row) => row.dataset.effortLabel || "");
       assert.equal(names[0], "Auto");
-      assert.isTrue(rows[0].classList.contains("llm-model-picker-level-on"));
+      assert.equal(
+        page.querySelector("input[type=range]")?.getAttribute("aria-valuetext"),
+        "Auto",
+      );
       assert.isFalse(names.some((level) => /off/i.test(level)));
       const maxRow = rows.find((row) =>
-        /^max$/i.test((row.textContent || "").trim()),
+        /^max$/i.test(row.dataset.effortLabel || ""),
       );
       assert.isOk(maxRow, "Astra must offer Max");
-      maxRow!.click();
+      setEffortStop(maxRow!);
       assert.match(button.dataset.effortLabel || "", /^max$/i);
       const remounted = await api.remountPanel(panel.panelId);
       const restored = doc.querySelector(

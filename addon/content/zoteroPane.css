@@ -1,4 +1,5 @@
 /* LLM Panel Styles */
+@import url("modelPicker.css");
 
 /* These measurements change while typing and scrolling. Let only their
    consumers inherit them so a line wrap or an edge fade does not restyle
@@ -15466,11 +15467,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--llm-context-icon-model-color);
 }
 
-.llm-context-icon-model-chip {
-  mask-image: url("icons/action-model-chip.svg");
-  -webkit-mask-image: url("icons/action-model-chip.svg");
-}
-
 .llm-paper-context-chip.llm-paper-context-chip-full
   .llm-paper-context-chip-header {
   border: 1px solid var(--llm-pin-border-color);
@@ -17421,12 +17417,10 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   border-color: transparent;
 }
 
-/* One slot for the model and its effort: as wide as the model (220px) and
- * effort (160px) slots it replaced, together. */
+/* One slot for the model and its effort, bounded by the picker width. */
 .llm-action-slot.llm-model-dropdown {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: calc(380px * var(--llm-font-scale));
 }
 
 .llm-action-slot.llm-model-dropdown > button {
@@ -18389,6 +18383,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
  * ("gpt-6.2-sol  Medium"). Narrower rows show the effort as a gauge, then
  * the gauge alone (actionLayoutController.ts); the name is never cut. */
 .llm-model-btn {
+  color: var(--fill-primary);
   font-size: var(--llm-action-font-size);
   font-weight: 600;
   width: auto;
@@ -18413,21 +18408,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 .llm-actions .llm-model-btn {
   display: inline-flex;
   position: relative;
-  padding: 6px 12px;
-  column-gap: 7px;
-}
-
-.llm-model-btn-name {
-  flex: none;
-  color: var(--fill-primary);
-}
-
-.llm-model-btn-effort {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  column-gap: 3px;
-  color: color-mix(in srgb, var(--fill-primary) 70%, transparent);
+  padding: 4px 7px;
+  column-gap: 5px;
+  border-radius: 7px;
 }
 
 /* A faster speed (Codex Fast, Claude Code fast mode) is on: an accent bolt
@@ -18443,50 +18426,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
 }
 
-/* The effort gauge: its needle marks the level (effortGauge.ts); Auto and
- * unknown levels point straight up. A model without levels shows the chip. */
-.llm-model-btn-gauge,
-.llm-model-btn-chip {
-  flex: none;
-  display: block;
-  width: var(--llm-action-icon-size);
-  height: var(--llm-action-icon-size);
-  background-color: currentColor;
-  mask: url("icons/action-effort-gauge-auto.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/action-effort-gauge-auto.svg") center / contain
-    no-repeat;
-}
-
-.llm-model-btn-chip {
-  mask-image: url("icons/action-model-chip.svg");
-  -webkit-mask-image: url("icons/action-model-chip.svg");
-}
-
-.llm-model-btn-gauge[data-effort-level="low"] {
-  mask-image: url("icons/action-effort-gauge-low.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
-}
-
-.llm-model-btn-gauge[data-effort-level="medium"] {
-  mask-image: url("icons/action-effort-gauge-medium.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
-}
-
-.llm-model-btn-gauge[data-effort-level="high"] {
-  mask-image: url("icons/action-effort-gauge-high.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
-}
-
-.llm-model-btn-gauge[data-effort-level="xhigh"] {
-  mask-image: url("icons/action-effort-gauge-xhigh.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
-}
-
-.llm-model-btn-gauge[data-effort-level="max"] {
-  mask-image: url("icons/action-effort-gauge-max.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
-}
-
 /* The gauge alone: an icon button as wide as the other icon buttons. */
 .llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
   width: var(--llm-action-dropdown-icon-width);
@@ -18495,10 +18434,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
     var(--llm-action-dropdown-icon-left-padding);
   justify-content: flex-start;
-}
-
-.llm-model-btn-collapsed .llm-model-btn-effort {
-  color: inherit;
 }
 
 /* While a faster speed serves the chat, the lone gauge carries a small
@@ -18549,35 +18484,26 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   opacity: 1;
 }
 
-.llm-model-option {
-  min-height: 0;
-  padding-block: 7px;
-  padding-inline: 9px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  font-size: var(--llm-fs-11);
-  line-height: 1.2;
-  white-space: nowrap;
-  text-align: left;
+/* The composer's stacking context otherwise puts the mode switch over
+   the picker when a short pane brings the search field into the header. */
+#llm-main > .llm-input-section.llm-model-menu-active,
+#llm-retry-model-menu {
+  z-index: 22;
 }
 
-.llm-model-option {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.llm-model-menu-section {
-  display: flex;
-  align-items: center;
-  min-height: calc(24px * var(--llm-font-scale, 1));
-  padding: 4px 10px;
-  font-size: var(--llm-fs-10);
-  line-height: 1.2;
-  font-weight: 600;
-  color: var(--fill-tertiary);
-  user-select: none;
+/* Only the list scrolls. Let the shadow extend outside both frames. */
+#llm-model-menu,
+#llm-retry-model-menu {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+  gap: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible !important;
 }
 
 .llm-model-picker-switch,
@@ -18602,122 +18528,31 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: #fff;
 }
 
-.llm-model-picker-switch-on,
+.llm-model-picker-switch {
+  width: 24px;
+  height: 14px;
+}
+
+.llm-model-picker-switch::after {
+  width: 10px;
+  height: 10px;
+}
+
+.llm-model-picker-switch-on {
+  background: var(--ink);
+}
+
+.llm-model-picker-switch-on::after {
+  background: var(--surface);
+  left: 12px;
+}
+
 .llm-standalone-beta-switch-on {
   background: var(--color-accent, #3584e4);
 }
 
-.llm-model-picker-switch-on::after,
 .llm-standalone-beta-switch-on::after {
   left: 13px;
-}
-
-.llm-model-menu-empty {
-  padding: 4px 10px;
-  font-size: var(--llm-fs-11);
-  line-height: 1.3;
-  color: var(--fill-tertiary);
-}
-
-/* The composer's model menu (modelPickerCard.ts, readerMenuController.ts).
- * The menu element is only a frame; the stack inside it is one panel, as
- * wide on both pages. The main page: the thinking levels and speed rows, the
- * model list, and the subagent row. The subagent page: a back row, the
- * subagent's levels, and its model list. Its text and width follow the chat
- * text size. Long names end in an ellipsis (the full name is in the
- * tooltip). The positioning code caps it with the space available; the
- * model list gives up its height first and scrolls, so the levels and the
- * subagent row stay in view. */
-#llm-model-menu {
-  width: max-content;
-  min-width: 0;
-  /* The positioning code makes the menu a grid capped to the room beside
-     the button. An auto column would keep the card's full width and spill
-     past that cap; this one shrinks with it. */
-  grid-template-columns: minmax(0, 1fr);
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  /* The positioning code sets overflow inline; the card's shadow must not be
-     cut off, and its lists scroll instead. */
-  overflow: visible !important;
-}
-
-.llm-model-menu-stack {
-  /* The menu floats over the composer, which has the same background: it
-     takes a raised surface of its own (lighter in dark themes, below), with
-     a border and a shadow. */
-  --llm-model-menu-surface: var(--material-background, #fff);
-  --llm-model-card-border: rgba(0, 0, 0, 0.12);
-  --llm-model-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-  width: calc(232px * var(--llm-font-scale, 1));
-  font-size: var(--llm-fs-11);
-  max-width: 100%;
-  min-height: 0;
-  /* The menu's inline max-height (the space above the button). */
-  max-height: inherit;
-  overflow: hidden;
-  border: 1px solid var(--llm-model-card-border);
-  border-radius: 10px;
-  background: var(--llm-model-menu-surface);
-  box-shadow: var(--llm-model-card-shadow);
-}
-
-/* Dark themes: the card is lighter than the composer under it. Both hooks
- * carry the same values, as for the diff tints. */
-.window-is-dark .llm-model-menu-stack,
-:root[lwtheme-brighttext] .llm-model-menu-stack {
-  --llm-model-menu-surface: color-mix(
-    in srgb,
-    var(--material-background, #1e1e1e) 92%,
-    white 8%
-  );
-  --llm-model-card-border: rgba(255, 255, 255, 0.12);
-  --llm-model-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-}
-
-@media (prefers-color-scheme: dark) {
-  .llm-model-menu-stack {
-    --llm-model-menu-surface: color-mix(
-      in srgb,
-      var(--material-background, #1e1e1e) 92%,
-      white 8%
-    );
-    --llm-model-card-border: rgba(255, 255, 255, 0.12);
-    --llm-model-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-  }
-}
-
-/* The model list (and the subagent page's) scrolls on its own; it shrinks
- * before anything else in the card does, down to about three rows (its
- * inline min-height, set when the menu is built). */
-.llm-model-menu-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  /* Rows keep their full height when the card is shorter than its list (it
-     scrolls instead). Auto rows were squeezed, cutting off text. */
-  grid-auto-rows: max-content;
-  align-content: start;
-  gap: 3px;
-  flex: 0 1000 auto;
-  min-height: 0;
-  padding: 6px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-#llm-model-menu .llm-model-menu-empty,
-#llm-model-menu .llm-model-menu-explain {
-  /* Wrap to the width the names set; never widen the menu. */
-  contain: inline-size;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .llm-model-menu-back::before {
@@ -18731,21 +18566,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask-size: contain;
 }
 
-/* The subagent page's header: a shaded strip with the back row. */
-.llm-model-menu-page-head {
-  flex: none;
-  padding: 6px;
-  border-bottom: 1px solid
-    color-mix(
-      in srgb,
-      var(--stroke-secondary, rgba(120, 120, 120, 0.35)) 80%,
-      transparent
-    );
-  background: color-mix(
-    in srgb,
-    var(--llm-model-menu-surface) 97%,
-    var(--fill-primary, #000) 3%
-  );
+.llm-model-menu-page-head,
+.llm-model-picker-footer {
+  padding: 4px 5px;
 }
 
 #llm-model-menu .llm-model-menu-back {
@@ -18756,17 +18579,18 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   gap: 6px;
   box-sizing: border-box;
   width: 100%;
-  min-height: calc(27px * var(--llm-font-scale, 1));
+  min-height: calc(19px + 8px * var(--scale));
+  max-height: none;
   margin: 0;
-  padding: 8px;
+  padding: 4px 8px;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   background: none;
   color: var(--fill-primary);
   font: inherit;
   font-size: var(--llm-fs-11);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   text-align: left;
   cursor: pointer;
 }
@@ -18784,327 +18608,95 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask-image: url("icons/model-menu-chevron-left.svg");
 }
 
-.llm-model-menu-explain {
-  padding: 4px 10px 8px;
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  line-height: 1.45;
-  color: var(--fill-secondary);
-  white-space: normal;
-  user-select: none;
+#llm-model-menu .llm-model-picker-model-row,
+#llm-model-menu .llm-model-picker-speed {
+  font-size: calc(10px * var(--scale));
+  font-weight: 450;
+  color: var(--quiet);
 }
-
-.llm-model-menu-divider {
-  height: 1px;
-  margin: 2px 4px;
-  background: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+#llm-model-menu .llm-model-picker-model-row[data-wrap] {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
-
-/* The subagent page's explanation, above its list. The rows' own rules
- * below need the id to outrank `.llm-actions button` (width: auto;
- * min-height). */
-.llm-model-picker-subagent-top {
-  flex: none;
+.llm-model-picker-model-row[data-wrap] .llm-model-picker-model-runtime {
+  max-width: 100%;
+  margin: 0;
 }
-
-.llm-model-picker-footer {
-  flex: none;
-  padding: 6px;
-}
-
-.llm-model-menu-stack > .llm-model-menu-divider {
-  flex: none;
-}
-
-#llm-model-menu .llm-model-picker-level,
-#llm-model-menu .llm-model-picker-model-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  border-color: transparent;
-  color: var(--fill-primary);
-}
-
-#llm-model-menu .llm-model-picker-level:hover,
-#llm-model-menu .llm-model-picker-model-row:hover,
-#llm-model-menu .llm-model-picker-speed:hover {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
-}
-
-#llm-model-menu .llm-model-picker-level-on {
-  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
-  font-weight: 600;
-}
-
-.llm-model-picker-gauge {
-  flex: none;
-  width: calc(16px * var(--llm-font-scale, 1));
-  height: calc(16px * var(--llm-font-scale, 1));
-  background-color: var(--fill-secondary);
-  mask: url("icons/action-effort-gauge-auto-dashed.svg") center / contain
-    no-repeat;
-  -webkit-mask: url("icons/action-effort-gauge-auto-dashed.svg") center /
-    contain no-repeat;
-}
-
-.llm-model-picker-level-on .llm-model-picker-gauge {
-  background-color: var(--fill-primary);
-}
-
-.llm-model-picker-gauge[data-effort-level="low"] {
-  mask-image: url("icons/action-effort-gauge-low.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
-}
-
-.llm-model-picker-gauge[data-effort-level="medium"] {
-  mask-image: url("icons/action-effort-gauge-medium.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
-}
-
-.llm-model-picker-gauge[data-effort-level="high"] {
-  mask-image: url("icons/action-effort-gauge-high.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
-}
-
-.llm-model-picker-gauge[data-effort-level="xhigh"] {
-  mask-image: url("icons/action-effort-gauge-xhigh.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
-}
-
-.llm-model-picker-gauge[data-effort-level="max"] {
-  mask-image: url("icons/action-effort-gauge-max.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
-}
-
-.llm-model-picker-level-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.llm-model-picker-check {
-  flex: none;
-  min-width: 1em;
-  text-align: center;
-}
-
-.llm-model-picker-level-on .llm-model-picker-check::before {
-  content: "✓";
-}
-
-.llm-model-picker-none {
-  padding: 7px 9px;
-  font-size: var(--llm-fs-11);
-  line-height: 1.3;
-  color: var(--fill-tertiary);
-}
-
-/* The subagent row: "Subagent" on the left; its model and level, grey,
- * then an arrow on the right. The value gives way first, with an ellipsis. */
 .llm-model-picker-model-name {
   flex: none;
-  font-weight: 500;
 }
-
+.llm-model-picker-reader-level {
+  flex: none;
+  white-space: pre;
+}
 .llm-model-picker-model-runtime {
+  display: flex;
   flex: 0 1 auto;
   min-width: 0;
   margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--fill-tertiary);
+  color: var(--ink);
+  font-weight: 400;
 }
 
-#llm-model-menu .llm-model-picker-model-row::after {
-  content: "";
-  flex: none;
-  width: calc(10px * var(--llm-font-scale, 1));
-  height: calc(10px * var(--llm-font-scale, 1));
-  background-color: var(--fill-tertiary);
-  mask: url("icons/model-menu-chevron-right.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/model-menu-chevron-right.svg") center / contain
-    no-repeat;
-}
-
-/* A model of the main list: its name (semibold for the current model), its
- * level in grey while it is closed, and a chevron if it has levels, which
- * turns down while it is open. The current model has no outline: its
- * weight and its open levels mark it. */
-#llm-model-menu .llm-model-picker-row {
+.llm-model-picker-footer:has(.llm-model-picker-speed) {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: calc(28px * var(--llm-font-scale, 1));
-  padding-block: 4px;
-  border-color: transparent;
-  border-radius: 6px;
-  color: var(--fill-primary);
-}
-
-#llm-model-menu .llm-model-picker-row:hover:not(:disabled) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
-}
-
-#llm-model-menu .llm-model-picker-row.llm-menu-option-selected:not(:disabled) {
-  border-color: transparent;
-}
-
-.llm-model-picker-row-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.llm-menu-option-selected > .llm-model-picker-row-name {
-  font-weight: 600;
-}
-
-.llm-model-picker-row-value {
-  flex: none;
-  font-size: var(--llm-fs-10);
-  color: var(--fill-tertiary);
-}
-
-.llm-model-picker-chevron {
-  flex: none;
-  width: calc(10px * var(--llm-font-scale, 1));
-  height: calc(10px * var(--llm-font-scale, 1));
-  background-color: var(--fill-tertiary);
-  mask: url("icons/model-menu-chevron-right.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/model-menu-chevron-right.svg") center / contain
-    no-repeat;
-  transition: transform 150ms ease;
-}
-
-.llm-model-picker-row-open > .llm-model-picker-chevron {
-  transform: rotate(90deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .llm-model-picker-chevron {
-    transition: none;
-  }
-}
-
-/* The open model's levels: set in under its name, a thin line down their
- * left. The chosen level is in full text colour, the others secondary. */
-.llm-model-picker-levels {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1px;
-  margin: 0 0 4px 12px;
-  padding-left: 4px;
-  border-left: 1.5px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-}
-
-#llm-model-menu .llm-model-picker-levels .llm-model-picker-level {
-  min-height: calc(26px * var(--llm-font-scale, 1));
-  padding-block: 4px;
-  padding-inline: 6px 9px;
-  border-radius: 6px;
-  color: var(--fill-secondary);
-}
-
-#llm-model-menu .llm-model-picker-levels .llm-model-picker-level-on {
-  background: transparent;
-  color: var(--fill-primary);
-}
-
-#llm-model-menu .llm-model-picker-levels .llm-model-picker-level-on:hover {
-  background: color-mix(in srgb, var(--fill-primary, #000) 7%, transparent);
-}
-
-.llm-model-picker-levels .llm-model-picker-gauge {
-  width: calc(14px * var(--llm-font-scale, 1));
-  height: calc(14px * var(--llm-font-scale, 1));
-  background-color: var(--fill-tertiary);
-}
-
-.llm-model-picker-levels .llm-model-picker-level-on .llm-model-picker-gauge {
-  background-color: var(--fill-primary);
-}
-
-.llm-model-picker-levels .llm-model-picker-check {
-  font-size: var(--llm-fs-10);
-}
-
-.llm-model-picker-levels .llm-model-picker-none {
-  padding: 5px 6px;
-}
-
-/* A subagent model: its name, and how many levels it has, grey, on the
- * right. */
-#llm-model-menu .llm-model-picker-reader-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.llm-model-picker-reader-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.llm-model-picker-reader-meta {
-  flex: none;
-  font-size: var(--llm-fs-10);
-  color: var(--fill-tertiary);
-}
-
-/* One speed tier: its name over its description, then an on/off switch. */
-#llm-model-menu .llm-model-picker-speed {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  border-color: transparent;
-  color: var(--fill-primary);
+  gap: 2px;
+  padding: 1px 6px 5px;
+}
+
+#llm-model-menu .llm-model-picker-speed,
+#llm-model-menu .llm-model-picker-speed ~ .llm-model-picker-model-row {
+  width: auto;
+}
+
+#llm-model-menu .llm-model-picker-speed {
+  gap: 7px;
+  min-height: 30px;
   white-space: normal;
 }
 
-.llm-model-picker-speed-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
+#llm-model-menu .llm-model-picker-speed ~ .llm-model-picker-model-row {
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.llm-model-picker-speed ~ .llm-model-picker-model-row .llm-model-picker-name {
+  display: none;
+}
+
+.llm-model-picker-speed[aria-checked="false"]
+  .llm-model-picker-speed-name::before {
+  background-color: currentColor;
+}
+
+.llm-model-picker-speed:disabled .llm-model-picker-switch {
+  opacity: 0.55;
 }
 
 .llm-model-picker-speed-name {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
 }
 
 .llm-model-picker-speed-name::before {
   content: "";
 }
 
-.llm-model-picker-speed-description {
-  font-size: var(--llm-fs-10);
-  color: var(--fill-secondary);
-}
-
-/* The tier is on but did not serve the last turn: Claude Code's reason. */
-.llm-model-picker-speed-description.llm-model-picker-speed-notice {
+/* Claude Code can report that a requested fast turn ran at standard speed. */
+.llm-model-picker-speed-notice {
+  order: 1;
+  flex-basis: 100%;
+  padding-inline: 8px;
+  font-size: var(--llm-fs-11);
   color: var(--accent-orange, #b25000);
-}
-
-.llm-model-option:hover:not(:disabled) {
-  background: transparent;
-  border-color: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-}
-
-.llm-model-option.llm-menu-option-selected:not(:disabled) {
-  border-color: var(--color-accent, #3584e4);
 }
 
 /* Image Preview */

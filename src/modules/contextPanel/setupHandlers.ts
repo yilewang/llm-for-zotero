@@ -69,7 +69,10 @@ import {
   isRuntimeConversationSystemEnabled,
   isRuntimeListed,
 } from "../../shared/conversationSystemPrefs";
-import { getModelEntryById } from "../../utils/modelProviders";
+import {
+  getModelEntryById,
+  groupModelChoices,
+} from "../../utils/modelProviders";
 import {
   bindSurfaceChoices,
   demoteConversationSystemOnEverySurface,
@@ -424,20 +427,23 @@ import {
 } from "./setupHandlers/lifecycle";
 import { createWebChatFeature } from "./setupHandlers/features/webChat";
 import {
-  MENU_OPTION_SELECTED_CLASS,
   MODEL_MENU_OPEN_CLASS,
   RETRY_MODEL_MENU_OPEN_CLASS,
   SLASH_MENU_OPEN_CLASS,
   isFloatingMenuOpen,
-  positionComposerMenu,
   positionFloatingMenu,
   setFloatingMenuOpen,
 } from "./setupHandlers/controllers/menuController";
 import {
+  MODEL_PICKER_DEFAULT_HEIGHT,
+  positionModelPicker,
+} from "./setupHandlers/controllers/modelPickerSurface";
+import {
   appendSpeedToggles,
   appendModelLevels,
   effortLabel,
-  fillModelRow,
+  renderModelPicker,
+  appendModelRow,
   isEffortAuto,
   sameEffortValue,
   type EffortChoice,
@@ -1143,15 +1149,9 @@ export function setupHandlers(
       context?.scopeType || "",
       context?.scopeId || "",
     ].join("|");
-  const refreshOpenClaudeModelMenu = () => {
+  const refreshOpenRuntimeModelMenus = () => {
     updateModelButton();
-    if (!modelMenu || !modelBtn || !isFloatingMenuOpen(modelMenu)) return;
-    rebuildModelMenu();
-    if (!modelMenu.childElementCount) {
-      closeModelMenu();
-      return;
-    }
-    positionComposerMenu(body, modelMenu, modelBtn);
+    if (isFloatingMenuOpen(modelMenu)) refreshOpenModelMenu();
   };
   const ensureClaudeModelCatalogLoaded = (force = false): Promise<void> => {
     if (!isClaudeConversationSystem()) return Promise.resolve();
@@ -1186,7 +1186,7 @@ export function setupHandlers(
     claudeModelCatalogIdentity = identity;
     claudeModelCatalogInFlightForced = force;
     const requestId = ++claudeModelCatalogRequestId;
-    refreshOpenClaudeModelMenu();
+    refreshOpenRuntimeModelMenus();
     claudeModelCatalogInFlight = initAgentSubsystem()
       .then((coreRuntime) =>
         listClaudeModels(coreRuntime, force, context, {
@@ -1222,7 +1222,7 @@ export function setupHandlers(
         if (requestId !== claudeModelCatalogRequestId) return;
         claudeModelCatalogInFlight = null;
         claudeModelCatalogInFlightForced = false;
-        refreshOpenClaudeModelMenu();
+        refreshOpenRuntimeModelMenus();
       });
     return claudeModelCatalogInFlight;
   };
@@ -1341,16 +1341,6 @@ export function setupHandlers(
       panelChoices.setCodexReasoningMode(reconciledMode);
     }
     return reconciledMode;
-  };
-  const refreshOpenRuntimeModelMenus = () => {
-    updateModelButton();
-    if (!modelMenu || !modelBtn || !isFloatingMenuOpen(modelMenu)) return;
-    rebuildModelMenu();
-    if (!modelMenu.childElementCount) {
-      closeModelMenu();
-      return;
-    }
-    positionComposerMenu(body, modelMenu, modelBtn);
   };
   const ensureCodexModelCatalogLoaded = (force = false): Promise<void> => {
     if (!isCodexConversationSystem()) return Promise.resolve();
@@ -1705,10 +1695,7 @@ export function setupHandlers(
     selectedEntryId: string;
     selectedEntry: RuntimeModelEntry | null;
     choices: RuntimeModelEntry[];
-    groupedChoices: Array<{
-      providerLabel: string;
-      entries: RuntimeModelEntry[];
-    }>;
+    groupedChoices: ReturnType<typeof groupModelChoices>;
     currentModel: string;
     currentModelDisplay: string;
     currentModelHint: string;
@@ -2695,6 +2682,11 @@ export function setupHandlers(
       if (panelWidth <= 0) return;
       withScrollGuard(chatBox, conversationKey, () => {
         applyResponsiveActionButtonsLayout();
+        if (isFloatingMenuOpen(modelMenu) && modelBtn && modelMenu) {
+          if (panelWidth !== lastUserContextAlignmentPanelWidth)
+            refreshOpenModelMenu();
+          else positionModelPicker(modelMenu, modelBtn, { panel: body });
+        }
         // The runtime systems share the actions row (row 2) with the panel
         // actions. Independent compresses their gap; Stacked picks a fit
         // stage for the whole row, from arithmetic and not from a re-layout.
@@ -5753,27 +5745,7 @@ export function setupHandlers(
               // Neither a side chat nor a torn-off window runs on WebChat.
               (entry) => offersWebChatModels() || entry.authMode !== "webchat",
             );
-    const groupedChoices: Array<{
-      providerLabel: string;
-      entries: RuntimeModelEntry[];
-    }> = [];
-    const groupedByProvider = new Map<string, RuntimeModelEntry[]>();
-
-    for (const entry of choices) {
-      const existing = groupedByProvider.get(entry.providerLabel);
-      if (existing) {
-        existing.push(entry);
-        continue;
-      }
-      const entries = [entry];
-      groupedByProvider.set(entry.providerLabel, entries);
-      groupedChoices.push({
-        providerLabel: entry.providerLabel,
-        entries,
-      });
-    }
-
-    return { choices, groupedChoices };
+    return { choices, groupedChoices: groupModelChoices(choices) };
   };
 
   getSelectedModelInfo = () => {
@@ -5841,7 +5813,7 @@ export function setupHandlers(
     const effort = control ? effortLabel(control) : "";
     const effortLevel =
       control && effort && !isEffortAuto(control)
-        ? effortGaugeLevel(control.current)
+        ? effortGaugeLevel(control.current, control.levels)
         : "auto";
     // The speed beyond standard this chat runs at, shown as a bolt.
     const fastSpeedName = getActiveFastSpeedName();
@@ -5912,27 +5884,6 @@ export function setupHandlers(
     });
   };
 
-  const isPrimaryPointerEvent = (e: Event): boolean => {
-    const me = e as MouseEvent;
-    return typeof me.button !== "number" || me.button === 0;
-  };
-
-  const appendModelProviderSection = (
-    menu: HTMLDivElement,
-    providerLabel: string,
-  ) => {
-    const section = createElement(
-      body.ownerDocument as Document,
-      "div",
-      "llm-model-menu-section",
-      {
-        textContent: providerLabel,
-      },
-    );
-    section.setAttribute("aria-hidden", "true");
-    menu.appendChild(section);
-  };
-
   const appendModelMenuEmptyState = (
     menu: HTMLDivElement,
     text: string,
@@ -5945,29 +5896,9 @@ export function setupHandlers(
         textContent: text,
       },
     );
-    empty.setAttribute("aria-hidden", "true");
+    empty.setAttribute("role", "status");
     menu.appendChild(empty);
     return empty;
-  };
-
-  const appendModelMenuAction = (
-    menu: HTMLDivElement,
-    text: string,
-    onActivate: (event: Event) => void,
-  ) => {
-    const action = createElement(
-      body.ownerDocument as Document,
-      "button",
-      "llm-response-menu-item llm-model-option",
-      {
-        type: "button",
-        textContent: text,
-      },
-    );
-    action.addEventListener("pointerdown", onActivate);
-    action.addEventListener("click", onActivate);
-    menu.appendChild(action);
-    return action;
   };
 
   const appendModelCatalogStatus = (params: {
@@ -5979,14 +5910,17 @@ export function setupHandlers(
     errorTitle?: string;
     emptyMessage: string;
     retryLabel: string;
-    onRetry: (event: Event) => void;
+    onRetry: () => void;
   }): boolean => {
     if (params.status === "loading") {
       // A refresh of a list the menu already shows stays quiet: the menu
       // updates in place when the new list lands. A status row here made the
       // menu open with one size and jump to another a moment later.
       if (params.modelCount > 0) return false;
-      appendModelMenuEmptyState(params.menu, params.loadingMessage);
+      appendModelMenuEmptyState(
+        params.menu,
+        params.loadingMessage,
+      ).classList.add("llm-model-menu-loading");
       return true;
     }
     if (params.status === "error") {
@@ -5995,11 +5929,24 @@ export function setupHandlers(
         params.errorMessage,
       );
       if (params.errorTitle) message.title = params.errorTitle;
-      appendModelMenuAction(
-        params.menu,
-        params.retryLabel,
-        params.onRetry,
-      ).dataset.modelMenuAction = "retry";
+      message.setAttribute("role", "alert");
+      const action = createElement(
+        params.menu.ownerDocument,
+        "button",
+        "llm-model-picker-clear",
+        {
+          type: "button",
+          textContent: t("Retry"),
+          title: params.retryLabel,
+        },
+      );
+      action.dataset.modelMenuAction = "retry";
+      action.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        params.onRetry();
+      });
+      message.append(action);
       return true;
     }
     if (params.status === "ready" && params.modelCount === 0) {
@@ -6024,10 +5971,7 @@ export function setupHandlers(
       errorTitle: codexModelCatalogError,
       emptyMessage: t("Codex did not return any available models."),
       retryLabel: t("Retry loading Codex models"),
-      onRetry: (event) => {
-        if (!isPrimaryPointerEvent(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
+      onRetry: () => {
         void ensureCodexModelCatalogLoaded(true);
       },
     });
@@ -6051,10 +5995,7 @@ export function setupHandlers(
       errorTitle: antigravityModelCatalogError,
       emptyMessage: t("Antigravity did not return any available models."),
       retryLabel: t("Retry loading Antigravity models"),
-      onRetry: (event) => {
-        if (!isPrimaryPointerEvent(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
+      onRetry: () => {
         void ensureAntigravityModelCatalogLoaded(true);
       },
     });
@@ -6075,10 +6016,7 @@ export function setupHandlers(
       errorTitle: claudeModelCatalogError,
       emptyMessage: t("Claude Code did not return any available models."),
       retryLabel: t("Retry loading Claude models"),
-      onRetry: (event) => {
-        if (!isPrimaryPointerEvent(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
+      onRetry: () => {
         void ensureClaudeModelCatalogLoaded(true);
       },
     });
@@ -6204,442 +6142,292 @@ export function setupHandlers(
       appendClaudeModelCatalogStatus(menu);
       appendCodexModelCatalogStatus(menu);
     },
-    appendProviderSection: appendModelProviderSection,
     optionTitle: (entry, own) =>
       own
         ? getModelOptionTitle(entry)
         : `${entry.providerLabel} · ${entry.model}`,
-    isPrimaryPointerEvent,
-    onPageChange: () => refreshOpenModelMenu(),
-    onPick: () => {
-      updateModelButton();
-      refreshOpenModelMenu();
-    },
-    onLevelPick: () => {
-      updateModelButton();
-      closeModelMenu();
-    },
+    onChange: () => refreshOpenRuntimeModelMenus(),
     getLevel: (runtime) => panelChoices.getReaderLevel(runtime),
     setLevel: (runtime, level) => panelChoices.setReaderLevel(runtime, level),
     getLevelChoices: (runtime, selection) =>
       getReaderLevelChoices(runtime, selection),
-    getMainModelLabel: () =>
-      modelBtn?.dataset.modelLabel ||
-      getSelectedModelInfo().currentModel ||
-      "default",
   });
 
-  /** Rebuilds the open model menu in place, as wide as it was or wider. */
-  const refreshOpenModelMenu = () => {
-    if (!modelMenu || !modelBtn) return;
-    // The card has one width on every page; only its height changes.
-    rebuildModelMenu();
-    positionComposerMenu(body, modelMenu, modelBtn);
-  };
-
-  /** After a model pick: the button and the menu show the new model, whose
-   *  levels the Thinking section now lists. */
-  const showEffortPageAfterModelPick = () => {
-    updateModelButton();
-    refreshOpenModelMenu();
-  };
-
-  /** Whether the current model's levels are folded away in the open menu;
-   *  it opens unfolded, and a newly picked model opens too. */
-  let mainModelClosed = false;
-
-  /**
-   * Whether a model of the list has thinking levels, for its chevron: Claude
-   * Code's and agy's models all have them; a Codex model, if the Codex
-   * catalog lists levels for it; an API model, if the model registry does
-   * (Codex Direct models always, whose levels come from their own catalog).
-   */
-  const entryHasThinkingLevels = (entry: RuntimeModelEntry): boolean => {
-    if (isClaudeConversationSystem() || isAntigravityConversationSystem())
-      return true;
+  const selectMainModel = (entry: RuntimeModelEntry) => {
+    if (!item) return;
+    if (isClaudeConversationSystem()) {
+      clearClaudeReasoningDisplayOverride();
+      panelChoices.setClaudeRuntimeModel(entry.model);
+      refreshOpenRuntimeModelMenus();
+      return;
+    }
     if (isCodexConversationSystem()) {
-      const model = entry.model.toLowerCase();
-      return Boolean(
-        codexModelCatalogModels.find(
-          (catalogEntry) => catalogEntry.model.toLowerCase() === model,
-        )?.supportedReasoningEfforts?.length,
-      );
+      panelChoices.setCodexRuntimeModel(entry.model);
+      reconcileSelectedCodexReasoningMode();
+      refreshOpenRuntimeModelMenus();
+      return;
     }
-    if (entry.authMode === "webchat") return false;
-    if (entry.providerProtocol === "codex_responses") return true;
-    const choices = readerLevelChoices({
-      model: entry.model,
-      apiBase: entry.apiBase,
-      authMode: entry.authMode,
-      providerProtocol: entry.providerProtocol,
-      profileOverride: entry.advanced?.profileOverride,
-    });
-    return choices.levels.length > 0;
-  };
+    if (isAntigravityConversationSystem()) {
+      panelChoices.setAntigravityRuntimeModel(
+        entry.entryId === ANTIGRAVITY_DEFAULT_ENTRY_ID ? "" : entry.model,
+      );
+      reconcileSelectedAntigravityThoughtLevel();
+      refreshOpenRuntimeModelMenus();
+      return;
+    }
+    const wasWebChat = isWebChatMode();
+    // [webchat] Picking an API model from inside webchat is a mode exit:
+    // the shared owner restores the entry, drops the hidden session
+    // row, and returns to the paper's remembered conversation.
+    if (wasWebChat && entry.authMode !== "webchat") {
+      closeModelMenu();
+      void leaveWebChatMode({ targetEntryId: entry.entryId });
+      return;
+    }
+    // [webchat] Remember current model before switching to webchat
+    if (!wasWebChat && entry.authMode === "webchat") {
+      webChatModeController.rememberModelBeforeEnteringWebChat();
+    }
 
-  const rebuildModelMenu = () => {
-    if (!item || !modelMenu) return;
-    // No catalog refresh here: a refresh notifies capability listeners, which
-    // rebuild an open menu. openModelMenu starts the refresh once per open.
-    const { groupedChoices, selectedEntryId } = getSelectedModelInfo();
+    panelChoices.setSelectedModelEntry(entry.entryId);
 
-    // A rebuild (a pick, a catalog update) keeps the list where it was.
-    const listScroll =
-      modelMenu.querySelector<HTMLElement>(".llm-model-menu-list")?.scrollTop ||
-      0;
-    const previousPage = modelMenu.querySelector<HTMLElement>(
-      ".llm-model-menu-stack",
-    )?.dataset.modelPickerPage;
-    // The menu itself is only a frame; the panel inside it shows one page:
-    // the main agent's (the first) or the subagent's.
-    modelMenu.innerHTML = "";
-    const doc = body.ownerDocument as Document;
-    const stack = createElement(
-      doc,
-      "div",
-      "llm-model-menu-stack",
-    ) as HTMLDivElement;
-    modelMenu.appendChild(stack);
-    const page = readerMenu.getPage();
-    stack.dataset.modelPickerPage = page;
-    openCardSignature = currentCardSignature();
-    const settleList = (list: HTMLElement, openRow?: HTMLElement | null) => {
-      // In a short pane the list gives up its height first, but keeps about
-      // three rows (fewer if it has fewer).
-      const scale =
-        parseFloat(
-          list.ownerDocument.defaultView
-            ?.getComputedStyle(list)
-            ?.getPropertyValue("--llm-font-scale") || "",
-        ) || 1;
-      list.style.minHeight = `${Math.min(list.scrollHeight, 108 * scale)}px`;
-      if (previousPage === page && listScroll) {
-        list.scrollTop = listScroll;
-        return;
+    // Keep the relay target synchronized when switching between webchat
+    // providers as well as when entering webchat from a local/API model.
+    // Otherwise the model button can show DeepSeek while the extension
+    // continues sending to the previous ChatGPT tab.
+    if (entry.authMode === "webchat") {
+      try {
+        const { getWebChatTargetByModelName } =
+          require("../../webchat/types") as typeof import("../../webchat/types");
+        const { relaySetActiveTarget } =
+          require("../../webchat/relayServer") as typeof import("../../webchat/relayServer");
+        const selectedWebChatTarget = getWebChatTargetByModelName(
+          entry.model || "",
+        );
+        if (selectedWebChatTarget?.id) {
+          relaySetActiveTarget(selectedWebChatTarget.id);
+        }
+      } catch {
+        /* async preload path will retry when entering webchat */
       }
-      // Newly opened: the open model and its levels are in view.
-      const block = openRow?.nextElementSibling as HTMLElement | null;
-      if (!openRow) return;
-      const listBox = list.getBoundingClientRect();
-      const bottom = (block || openRow).getBoundingClientRect().bottom;
-      if (bottom > listBox.bottom)
-        list.scrollTop += bottom - listBox.bottom + 6;
-      const top = openRow.getBoundingClientRect().top;
-      if (top < listBox.top) list.scrollTop -= listBox.top - top + 6;
-    };
-    if (page === "subagent") {
-      readerMenu.appendSubagentPage(stack);
-      const readerList = stack.querySelector<HTMLElement>(
-        ".llm-model-menu-list",
-      );
-      if (readerList)
-        settleList(
-          readerList,
-          readerList.querySelector<HTMLElement>(".llm-model-picker-row-open"),
-        );
-      return;
-    }
-    // The main page: the model list, where the current model is open and
-    // shows its thinking levels under it; then the speed rows and the
-    // subagent row, which stay in view while the list scrolls.
-    const control = getEffortControl();
-    if (!control) return;
-    const onEffortChange = () => {
-      updateModelButton();
-      openCardSignature = currentCardSignature();
-      // A speed notice changes the menu's height; place it again so it
-      // stays clear of the button.
-      if (modelMenu && modelBtn)
-        positionComposerMenu(body, modelMenu, modelBtn);
-    };
-    const list = createElement(
-      doc,
-      "div",
-      "llm-model-menu-list",
-    ) as HTMLDivElement;
-    stack.appendChild(list);
-    if (control.speeds?.tiers.length) {
-      stack.appendChild(createElement(doc, "div", "llm-model-menu-divider"));
-      const speedRows = createElement(doc, "div", "llm-model-picker-footer");
-      stack.appendChild(speedRows);
-      appendSpeedToggles({
-        doc,
-        container: speedRows,
-        speeds: control.speeds,
-        isPrimaryPointerEvent,
-        onChange: onEffortChange,
-      });
-    }
-    stack.appendChild(createElement(doc, "div", "llm-model-menu-divider"));
-    readerMenu.appendSubagentRow(stack);
-    appendClaudeModelCatalogStatus(list);
-    appendCodexModelCatalogStatus(list);
-    appendAntigravityModelCatalogStatus(list);
-    codexDirectController?.appendCatalogStatus({
-      menu: list,
-      renderStatus: appendModelCatalogStatus,
-      appendEmptyState: appendModelMenuEmptyState,
-      isPrimaryPointerEvent,
-    });
-    if (!groupedChoices.length) {
-      appendModelMenuEmptyState(list, t("No models configured yet."));
-      return;
     }
 
-    let openModelRow: HTMLElement | null = null;
-    for (const group of groupedChoices) {
-      appendModelProviderSection(list, group.providerLabel);
-      for (const entry of group.entries) {
-        const isSelected = entry.entryId === selectedEntryId;
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-model-option",
-          {
-            type: "button",
-            title: getModelOptionTitle(entry),
-          },
-        );
-        const hasLevels = isSelected
-          ? control.levels.length > 0
-          : entryHasThinkingLevels(entry);
-        const open = isSelected && !mainModelClosed;
-        fillModelRow(doc, option, {
-          name: entry.displayModelLabel || "default",
-          value: isSelected && !open ? effortLabel(control) : "",
-          hasLevels,
-          open,
-        });
-        option.classList.toggle(MENU_OPTION_SELECTED_CLASS, isSelected);
-        option.dataset.entryId = entry.entryId;
-        if (entry.catalogAvailability === "saved-unavailable") {
-          option.disabled = true;
-          option.classList.add("llm-model-option-disabled");
-          option.title = t(
-            "This saved model is not present in the current Codex Direct catalog.",
+    // Auto-correct PDF mode for models that don't support native full-PDF
+    // input. Downgrade to text/mineru so the user doesn't end up with a
+    // broken send.
+    const shouldDowngrade = shouldDowngradePdfSourceForConversation({
+      basePdfSupport: getModelPdfSupport(
+        entry.model,
+        entry.providerProtocol,
+        entry.authMode,
+        entry.apiBase,
+        entry.advanced?.inputMode,
+      ),
+      runtimeSystem: getRuntimeConversationSystem(),
+    });
+    if (shouldDowngrade) {
+      const papers = getManualPaperContextsForItem(
+        item.id,
+        resolveAutoLoadedPaperContext(),
+      );
+      let didDowngrade = false;
+      for (const pc of papers) {
+        if (resolvePaperContentSourceMode(item.id, pc) === "pdf") {
+          const mineruAvailable = isPaperContextMineru(pc);
+          setPaperContentSourceOverride(
+            item.id,
+            pc,
+            mineruAvailable ? "mineru" : "text",
+          );
+          didDowngrade = true;
+        }
+      }
+      if (didDowngrade) {
+        updatePaperPreviewPreservingScroll();
+        if (status) {
+          setStatus(
+            status,
+            t("Your current model provider doesn't support direct PDF upload."),
+            "warning",
           );
         }
-        const applyModelSelection = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          if (entry.catalogAvailability === "saved-unavailable") return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          // The picked model opens, showing its levels.
-          mainModelClosed = false;
-          if (isClaudeConversationSystem()) {
-            clearClaudeReasoningDisplayOverride();
-            panelChoices.setClaudeRuntimeModel(entry.model);
-            showEffortPageAfterModelPick();
-            return;
-          }
-          if (isCodexConversationSystem()) {
-            panelChoices.setCodexRuntimeModel(entry.model);
-            reconcileSelectedCodexReasoningMode();
-            showEffortPageAfterModelPick();
-            return;
-          }
-          if (isAntigravityConversationSystem()) {
-            panelChoices.setAntigravityRuntimeModel(
-              entry.entryId === ANTIGRAVITY_DEFAULT_ENTRY_ID ? "" : entry.model,
-            );
-            reconcileSelectedAntigravityThoughtLevel();
-            showEffortPageAfterModelPick();
-            return;
-          }
-          const wasWebChat = isWebChatMode();
-          // [webchat] Picking an API model from inside webchat is a mode exit:
-          // the shared owner restores the entry, drops the hidden session
-          // row, and returns to the paper's remembered conversation.
-          if (wasWebChat && entry.authMode !== "webchat") {
-            closeModelMenu();
-            void leaveWebChatMode({ targetEntryId: entry.entryId });
-            return;
-          }
-          // [webchat] Remember current model before switching to webchat
-          if (!wasWebChat && entry.authMode === "webchat") {
-            webChatModeController.rememberModelBeforeEnteringWebChat();
-          }
-
-          panelChoices.setSelectedModelEntry(entry.entryId);
-
-          // Keep the relay target synchronized when switching between webchat
-          // providers as well as when entering webchat from a local/API model.
-          // Otherwise the model button can show DeepSeek while the extension
-          // continues sending to the previous ChatGPT tab.
-          if (entry.authMode === "webchat") {
-            try {
-              const { getWebChatTargetByModelName } =
-                require("../../webchat/types") as typeof import("../../webchat/types");
-              const { relaySetActiveTarget } =
-                require("../../webchat/relayServer") as typeof import("../../webchat/relayServer");
-              const selectedWebChatTarget = getWebChatTargetByModelName(
-                entry.model || "",
-              );
-              if (selectedWebChatTarget?.id) {
-                relaySetActiveTarget(selectedWebChatTarget.id);
-              }
-            } catch {
-              /* async preload path will retry when entering webchat */
-            }
-          }
-
-          // Auto-correct PDF mode for models that don't support native full-PDF
-          // input. Downgrade to text/mineru so the user doesn't end up with a
-          // broken send.
-          const shouldDowngrade = shouldDowngradePdfSourceForConversation({
-            basePdfSupport: getModelPdfSupport(
-              entry.model,
-              entry.providerProtocol,
-              entry.authMode,
-              entry.apiBase,
-              entry.advanced?.inputMode,
-            ),
-            runtimeSystem: getRuntimeConversationSystem(),
-          });
-          if (shouldDowngrade) {
-            const papers = getManualPaperContextsForItem(
-              item.id,
-              resolveAutoLoadedPaperContext(),
-            );
-            let didDowngrade = false;
-            for (const pc of papers) {
-              if (resolvePaperContentSourceMode(item.id, pc) === "pdf") {
-                const mineruAvailable = isPaperContextMineru(pc);
-                setPaperContentSourceOverride(
-                  item.id,
-                  pc,
-                  mineruAvailable ? "mineru" : "text",
-                );
-                didDowngrade = true;
-              }
-            }
-            if (didDowngrade) {
-              updatePaperPreviewPreservingScroll();
-              if (status) {
-                setStatus(
-                  status,
-                  t(
-                    "Your current model provider doesn't support direct PDF upload.",
-                  ),
-                  "warning",
-                );
-              }
-            }
-          }
-
-          // [webchat] Entering webchat mode → fresh session, then apply webchat UI AFTER re-render
-          if (entry.authMode === "webchat" && !wasWebChat) {
-            // Clear cached images so stale screenshots don't auto-attach to ChatGPT
-            if (item) {
-              selectedImageCache.delete(item.id);
-              updateImagePreviewPreservingScroll();
-            }
-            // Apply webchat UI immediately so model button is disabled during preload
-            applyWebChatModeUI();
-            void (async () => {
-              // Anchor on the paper's dedicated webchat session row (hidden
-              // from history, swept at startup) — never a normal draft.
-              const anchored = await ensureWebChatSessionPaperConversation();
-              if (!isWebChatMode()) return;
-              if (!anchored) {
-                // Fail closed: webchat must never bind to the paper's real
-                // conversation. Leave webchat (restores the remembered
-                // non-webchat entry) and keep the conversation on screen.
-                await leaveWebChatMode({ restoreConversation: false });
-                if (status) {
-                  setStatus(status, t("Failed to create paper chat"), "error");
-                }
-                return;
-              }
-              resetCurrentWebChatConversation();
-              refreshChatPreservingScroll();
-
-              // Show preloading screen to verify connectivity before enabling webchat
-              const chatShellEl = body.querySelector(
-                ".llm-chat-shell",
-              ) as HTMLElement | null;
-              if (chatShellEl) {
-                try {
-                  const token = webChatFeature.beginPreload();
-                  const { showWebChatPreloadScreen } =
-                    await import("../../webchat/preloadScreen");
-                  const { getWebChatTargetByModelName } =
-                    await import("../../webchat/types");
-                  const { relaySetActiveTarget } =
-                    await import("../../webchat/relayServer");
-                  const webchatProfile = getSelectedProfile();
-                  const webchatTargetEntry = getWebChatTargetByModelName(
-                    webchatProfile?.model || "",
-                  );
-                  // Tell the relay (and thereby the extension) which site to use
-                  if (webchatTargetEntry?.id)
-                    relaySetActiveTarget(webchatTargetEntry.id);
-                  await showWebChatPreloadScreen(
-                    chatShellEl,
-                    token,
-                    webchatTargetEntry?.label,
-                    webchatTargetEntry?.modelName,
-                  );
-                } catch {
-                  // Preload failed or was aborted — still apply UI (dot will show status)
-                } finally {
-                  webChatFeature.clearPreload();
-                }
-              }
-
-              // If user exited webchat during preload, don't re-apply webchat UI
-              if (!isWebChatMode()) return;
-              // Re-apply after conversation switch re-renders (refreshes connection dot etc.)
-              applyWebChatModeUI();
-            })();
-          } else {
-            applyWebChatModeUI();
-          }
-
-          // WebChat changes the whole panel; any other model goes back to
-          // the effort page, which now shows the new model's levels.
-          if (entry.authMode === "webchat") {
-            closeModelMenu();
-            updateModelButton();
-          } else {
-            showEffortPageAfterModelPick();
-          }
-        };
-        if (isSelected) {
-          // The current model opens or closes; click only, so a pointerdown
-          // and its click never toggle twice.
-          option.addEventListener("click", (event: Event) => {
-            if (!isPrimaryPointerEvent(event)) return;
-            event.preventDefault();
-            event.stopPropagation();
-            mainModelClosed = !mainModelClosed;
-            refreshOpenModelMenu();
-          });
-        } else {
-          option.addEventListener("pointerdown", applyModelSelection);
-          option.addEventListener("click", applyModelSelection);
-        }
-        list.appendChild(option);
-        if (open) {
-          openModelRow = option;
-          appendModelLevels({
-            doc,
-            container: list,
-            control,
-            isPrimaryPointerEvent,
-            onPick: () => {
-              onEffortChange();
-              closeModelMenu();
-            },
-          });
-        }
       }
     }
-    settleList(list, openModelRow);
+
+    // [webchat] Entering webchat mode → fresh session, then apply webchat UI AFTER re-render
+    if (entry.authMode === "webchat" && !wasWebChat) {
+      // Clear cached images so stale screenshots don't auto-attach to ChatGPT
+      if (item) {
+        selectedImageCache.delete(item.id);
+        updateImagePreviewPreservingScroll();
+      }
+      // Apply webchat UI immediately so model button is disabled during preload
+      applyWebChatModeUI();
+      void (async () => {
+        // Anchor on the paper's dedicated webchat session row (hidden
+        // from history, swept at startup) — never a normal draft.
+        const anchored = await ensureWebChatSessionPaperConversation();
+        if (!isWebChatMode()) return;
+        if (!anchored) {
+          // Fail closed: webchat must never bind to the paper's real
+          // conversation. Leave webchat (restores the remembered
+          // non-webchat entry) and keep the conversation on screen.
+          await leaveWebChatMode({ restoreConversation: false });
+          if (status) {
+            setStatus(status, t("Failed to create paper chat"), "error");
+          }
+          return;
+        }
+        resetCurrentWebChatConversation();
+        refreshChatPreservingScroll();
+
+        // Show preloading screen to verify connectivity before enabling webchat
+        const chatShellEl = body.querySelector(
+          ".llm-chat-shell",
+        ) as HTMLElement | null;
+        if (chatShellEl) {
+          try {
+            const token = webChatFeature.beginPreload();
+            const { showWebChatPreloadScreen } =
+              await import("../../webchat/preloadScreen");
+            const { getWebChatTargetByModelName } =
+              await import("../../webchat/types");
+            const { relaySetActiveTarget } =
+              await import("../../webchat/relayServer");
+            const webchatProfile = getSelectedProfile();
+            const webchatTargetEntry = getWebChatTargetByModelName(
+              webchatProfile?.model || "",
+            );
+            // Tell the relay (and thereby the extension) which site to use
+            if (webchatTargetEntry?.id)
+              relaySetActiveTarget(webchatTargetEntry.id);
+            await showWebChatPreloadScreen(
+              chatShellEl,
+              token,
+              webchatTargetEntry?.label,
+              webchatTargetEntry?.modelName,
+            );
+          } catch {
+            // Preload failed or was aborted — still apply UI (dot will show status)
+          } finally {
+            webChatFeature.clearPreload();
+          }
+        }
+
+        // If user exited webchat during preload, don't re-apply webchat UI
+        if (!isWebChatMode()) return;
+        // Re-apply after conversation switch re-renders (refreshes connection dot etc.)
+        applyWebChatModeUI();
+      })();
+    } else {
+      applyWebChatModeUI();
+    }
+
+    // WebChat changes the whole panel. Other picks keep the menu open.
+    if (entry.authMode === "webchat") {
+      closeModelMenu();
+      updateModelButton();
+    } else {
+      refreshOpenRuntimeModelMenus();
+    }
   };
 
-  const rebuildRetryModelMenu = () => {
+  /** Only the list scrolls. Catalog changes and selections update the same page. */
+  const refreshOpenModelMenu = () => {
+    if (!item || !modelMenu || !modelBtn) return;
+    const doc = modelMenu.ownerDocument;
+    const page = readerMenu.getPage();
+    openCardSignature = currentCardSignature();
+    const position = () =>
+      positionModelPicker(modelMenu, modelBtn, { panel: body });
+    const dismiss = () => {
+      closeModelMenu();
+      modelBtn.focus({ preventScroll: true });
+    };
+    renderModelPicker({
+      menu: modelMenu,
+      page,
+      position,
+      escape: () =>
+        page === "subagent" ? readerMenu.setPage("main") : dismiss(),
+      populate(stack, list, appendProvider) {
+        if (page === "subagent") {
+          readerMenu.appendSubagentPage(
+            stack,
+            list,
+            appendProvider,
+            modelBtn,
+            getSelectedModelInfo().selectedEntryId,
+          );
+          return;
+        }
+        // Catalog refreshes start on open, never from their own notifications.
+        const { groupedChoices, selectedEntryId } = getSelectedModelInfo();
+        appendClaudeModelCatalogStatus(list);
+        appendCodexModelCatalogStatus(list);
+        appendAntigravityModelCatalogStatus(list);
+        codexDirectController?.appendCatalogStatus({
+          menu: list,
+          renderStatus: appendModelCatalogStatus,
+          appendEmptyState: appendModelMenuEmptyState,
+        });
+        if (!groupedChoices.length) {
+          if (!list.childElementCount)
+            appendModelMenuEmptyState(list, t("No models configured yet."));
+          return;
+        }
+
+        const runtime = readerRuntimeKeyForSystem(getConversationSystem());
+        for (const group of groupedChoices) {
+          const models = appendProvider(group, runtime);
+          for (const entry of group.entries) {
+            const selected = entry.entryId === selectedEntryId;
+            const disabled = entry.catalogAvailability === "saved-unavailable";
+            appendModelRow(models, {
+              name: entry.displayModelLabel || entry.model || "default",
+              title: disabled
+                ? t(
+                    "This saved model is not present in the current Codex Direct catalog.",
+                  )
+                : getModelOptionTitle(entry),
+              selected,
+              disabled,
+              data: { entryId: entry.entryId },
+              pick: () => {
+                if (!selected) selectMainModel(entry);
+              },
+            });
+          }
+        }
+        const control = getEffortControl();
+        if (!control) return;
+        const onChange = () => {
+          updateModelButton();
+          openCardSignature = currentCardSignature();
+          position();
+        };
+        appendModelLevels(stack, control, {
+          trigger: modelBtn,
+          modelKey: runtime + ":" + selectedEntryId,
+          onEnter: dismiss,
+          onChange,
+        });
+        const footer = createElement(doc, "div", "llm-model-picker-footer");
+        if (control.speeds) {
+          appendSpeedToggles({
+            doc,
+            container: footer,
+            speeds: control.speeds,
+            onChange,
+          });
+        }
+        readerMenu.appendSubagentRow(footer);
+        stack.append(footer);
+      },
+    });
+  };
+
+  const rebuildRetryModelMenu = (anchor: HTMLButtonElement) => {
     if (!item || !retryModelMenu) return;
     const { groupedChoices } = getModelChoices();
     // Show checkmark on the model that generated the current response, not the currently selected model
@@ -6659,82 +6447,79 @@ export function setupHandlers(
           ),
         )
       : [];
-    retryModelMenu.innerHTML = "";
-    if (!groupedChoices.length) {
-      appendModelMenuEmptyState(retryModelMenu, t("No models configured yet."));
-      return;
-    }
-    for (const group of groupedChoices) {
-      // [webchat] Retries never route through the browser-relay pipeline, so
-      // webchat entries must not be offered as retry targets.
-      const retryEntries = group.entries.filter(
-        (entry) => entry.authMode !== "webchat",
-      );
-      if (!retryEntries.length) continue;
-      appendModelProviderSection(retryModelMenu, group.providerLabel);
-      for (const entry of retryEntries) {
-        const isSelected = latestAssistantModelEntryId
-          ? entry.entryId === latestAssistantModelEntryId
-          : latestAssistantModelName
-            ? entry.model === latestAssistantModelName &&
-              (latestAssistantProviderLabel
-                ? entry.providerLabel === latestAssistantProviderLabel
-                : matchingLegacyEntries.length === 1)
-            : false;
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-model-option",
-          {
-            type: "button",
-            textContent: entry.displayModelLabel || "default",
-            title: getModelOptionTitle(entry),
-          },
-        );
-        option.classList.toggle(MENU_OPTION_SELECTED_CLASS, isSelected);
-        if (entry.catalogAvailability === "saved-unavailable") {
-          option.disabled = true;
-          option.classList.add("llm-model-option-disabled");
-        }
-        const runRetry = async (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          if (entry.catalogAvailability === "saved-unavailable") return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          closeRetryModelMenu();
-          const retryReasoning =
-            entry.authMode === "codex_auth"
-              ? codexDirectController?.getRetryReasoning(entry)
-              : getSelectedReasoningForItem(
-                  item.id,
-                  entry.model,
-                  entry.apiBase,
-                  entry.providerProtocol,
-                  entry.advanced?.profileOverride,
-                  selectionSurface(),
-                );
-          const retryAdvanced = getAdvancedModelParams(entry.entryId);
-          await retryLatestAssistantResponse(
-            body,
-            item,
-            entry.model,
-            entry.apiBase,
-            entry.apiKey,
-            entry.authMode,
-            entry.providerProtocol,
-            entry.entryId,
-            entry.providerLabel,
-            retryReasoning,
-            retryAdvanced,
+    renderModelPicker({
+      menu: retryModelMenu,
+      page: "retry",
+      position: () =>
+        positionFloatingMenu(body, retryModelMenu, anchor, {
+          maxHeightPx: MODEL_PICKER_DEFAULT_HEIGHT,
+        }),
+      escape: () => {
+        closeRetryModelMenu();
+        anchor.focus({ preventScroll: true });
+      },
+      populate(_stack, list, appendProvider) {
+        const runtime = readerRuntimeKeyForSystem(getConversationSystem());
+        for (const group of groupedChoices) {
+          // [webchat] Retries never route through the browser-relay pipeline, so
+          // webchat entries must not be offered as retry targets.
+          const retryEntries = group.entries.filter(
+            (entry) => entry.authMode !== "webchat",
           );
-        };
-        option.addEventListener("click", (e: Event) => {
-          void runRetry(e);
-        });
-        retryModelMenu.appendChild(option);
-      }
-    }
+          if (!retryEntries.length) continue;
+          const models = appendProvider(group, runtime);
+          for (const entry of retryEntries) {
+            const isSelected = latestAssistantModelEntryId
+              ? entry.entryId === latestAssistantModelEntryId
+              : latestAssistantModelName
+                ? entry.model === latestAssistantModelName &&
+                  (latestAssistantProviderLabel
+                    ? entry.providerLabel === latestAssistantProviderLabel
+                    : matchingLegacyEntries.length === 1)
+                : false;
+            const runRetry = async () => {
+              if (!item) return;
+              closeRetryModelMenu();
+              const retryReasoning =
+                entry.authMode === "codex_auth"
+                  ? codexDirectController?.getRetryReasoning(entry)
+                  : getSelectedReasoningForItem(
+                      item.id,
+                      entry.model,
+                      entry.apiBase,
+                      entry.providerProtocol,
+                      entry.advanced?.profileOverride,
+                      selectionSurface(),
+                    );
+              const retryAdvanced = getAdvancedModelParams(entry.entryId);
+              await retryLatestAssistantResponse(
+                body,
+                item,
+                entry.model,
+                entry.apiBase,
+                entry.apiKey,
+                entry.authMode,
+                entry.providerProtocol,
+                entry.entryId,
+                entry.providerLabel,
+                retryReasoning,
+                retryAdvanced,
+              );
+            };
+            appendModelRow(models, {
+              name: entry.displayModelLabel || entry.model || "default",
+              title: getModelOptionTitle(entry),
+              data: { entryId: entry.entryId },
+              selected: isSelected,
+              disabled: entry.catalogAvailability === "saved-unavailable",
+              pick: () => void runRetry(),
+            });
+          }
+        }
+        if (!list.childElementCount)
+          appendModelMenuEmptyState(list, t("No models configured yet."));
+      },
+    });
   };
 
   type ClaudeReasoningDisplayMode =
@@ -7155,18 +6940,10 @@ export function setupHandlers(
    * The selected model's effort, described the same way for every runtime:
    * the button and the picker card read only this.
    */
-  getEffortControl = (): EffortControl => {
+  getEffortControl = (): EffortControl | null => {
+    // WebChat uses the website's own thinking settings.
+    if (!item || isWebChatMode()) return null;
     const autoHint = t("The model decides how hard to think");
-    const noThinking = t("This model has no thinking setting");
-    const without = (emptyNote: string): EffortControl => ({
-      auto: null,
-      autoHint,
-      levels: [],
-      current: "",
-      select: () => {},
-      speeds: null,
-      emptyNote,
-    });
     /** A runtime's list, whose Auto (or Default) choice is `autoValue`. */
     const fromChoices = (params: {
       choices: EffortChoice[];
@@ -7187,12 +6964,8 @@ export function setupHandlers(
         current: params.current,
         select: params.select,
         speeds: params.speeds || null,
-        emptyNote: noThinking,
       };
     };
-    if (!item) return without(noThinking);
-    // [webchat] The website's own picker sets thinking.
-    if (isWebChatMode()) return without(t("Thinking is set on the website"));
     if (isClaudeConversationSystem()) {
       return fromChoices({
         choices: CLAUDE_EFFORT_CHOICES,
@@ -7206,6 +6979,9 @@ export function setupHandlers(
         },
         speeds: {
           tiers: getClaudeFastModeTiers(),
+          unavailable: claudeModelCatalogModels.some((m) => m.supportsFastMode)
+            ? t(CLAUDE_FAST_MODE_TIER.name)
+            : undefined,
           getActive: () =>
             panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
           setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
@@ -7220,6 +6996,9 @@ export function setupHandlers(
         select: (value) => panelChoices.setCodexReasoningMode(value),
         speeds: {
           tiers: getCodexServiceTiers(),
+          unavailable: codexModelCatalogModels.find(
+            (m) => m.serviceTiers?.length,
+          )?.serviceTiers?.[0]?.name,
           getActive: getActiveCodexServiceTier,
           setActive: (id) =>
             panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
@@ -7245,6 +7024,7 @@ export function setupHandlers(
         select: direct.selectReasoning,
         speeds: {
           tiers: direct.getServiceTiers(),
+          unavailable: direct.getCatalogSpeedName(),
           getActive: direct.getActiveServiceTier,
           setActive: direct.setServiceTier,
         },
@@ -9517,15 +9297,8 @@ export function setupHandlers(
     updateModelButton();
     flushResponsiveLayoutSyncNow();
     flushPanelStateRefreshNow();
-    // The card always opens on the effort page.
     readerMenu.resetPage();
-    mainModelClosed = false;
-    rebuildModelMenu();
-    if (!modelMenu.childElementCount) {
-      closeModelMenu();
-      return;
-    }
-    positionComposerMenu(body, modelMenu, modelBtn);
+    refreshOpenModelMenu();
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, true);
   };
 
@@ -9537,12 +9310,7 @@ export function setupHandlers(
   const openRetryModelMenu = (anchor: HTMLButtonElement) => {
     if (!item || !retryModelMenu) return;
     menus.closeMany(MENUS_CLOSED_BY_RETRY_MODEL_MENU);
-    rebuildRetryModelMenu();
-    if (!retryModelMenu.childElementCount) {
-      closeRetryModelMenu();
-      return;
-    }
-    positionFloatingMenu(body, retryModelMenu, anchor);
+    rebuildRetryModelMenu(anchor);
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, true);
   };
 

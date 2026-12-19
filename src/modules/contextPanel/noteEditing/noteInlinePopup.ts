@@ -22,7 +22,10 @@ import {
   sendIcon,
   type InlineAskModelPicker,
 } from "../selectionPrompt/inlineAskOverlay";
-import { buildInlineAskModelMenu } from "../selectionPrompt/inlineAskModelMenu";
+import {
+  createInlineAskModelButton,
+  showInlineAskModelMenu,
+} from "../selectionPrompt/inlineAskModelMenu";
 import {
   applyQuickPromptMenuAction,
   buildQuickPromptMenu,
@@ -66,7 +69,6 @@ export type NoteInlinePopupInput = {
     askInSidebar: string;
     composerPlaceholder: string;
     send: string;
-    reasoningEffort: string;
     replace: string;
     insertBelow: string;
     discard: string;
@@ -330,45 +332,12 @@ export function openNoteInlinePopup(
     "min-width:0",
     "cursor:default",
   ]);
-  const modelPairCss = [
-    `color:${palette.fill2}`,
-    "font-weight:600",
-    "line-height:1",
-    "padding:5px 4px",
-    "border-radius:5px",
-    "white-space:nowrap",
-    "overflow:hidden",
-    "text-overflow:ellipsis",
-    "border:none",
-    "background:transparent",
-    "font-family:inherit",
-    "margin:0",
-    "cursor:pointer",
-  ];
-  const modelLabel = scaleText(
-    el("button", [...modelPairCss, "max-width:170px"]),
-    11,
+  // Collapsing the model can narrow the popup and wrap the placeholder.
+  const modelTrigger = createInlineAskModelButton(fieldBar, palette, true, () =>
+    reposition(),
   );
-  modelLabel.setAttribute("data-llm-inline-ask-model", "true");
-  const effortLabel = scaleText(
-    el("button", [...modelPairCss, "max-width:90px"]),
-    11,
-  );
-  effortLabel.setAttribute("data-llm-inline-ask-effort", "true");
-  effortLabel.setAttribute("title", input.labels.reasoningEffort);
-  for (const node of [modelLabel, effortLabel]) {
-    node.setAttribute("type", "button");
-    node.setAttribute("aria-haspopup", "menu");
-    node.setAttribute("aria-expanded", "false");
-    node.addEventListener("mousedown", (event) => event.preventDefault());
-    node.addEventListener("mouseenter", () => {
-      node.style.color = palette.fg;
-    });
-    node.addEventListener("mouseleave", () => {
-      if (node.getAttribute("aria-expanded") !== "true")
-        node.style.color = palette.fill2;
-    });
-  }
+  const modelButton = scaleText(modelTrigger.button, 11);
+  modelButton.addEventListener("mousedown", (event) => event.preventDefault());
   const syncModelLine = () => {
     let line: ReturnType<InlineAskModelPicker["line"]> = null;
     try {
@@ -376,84 +345,31 @@ export function openNoteInlinePopup(
     } catch {
       line = null;
     }
-    modelLabel.style.display = line ? "" : "none";
-    modelLabel.textContent = line?.label || "";
-    if (line?.title) modelLabel.setAttribute("title", line.title);
-    else modelLabel.removeAttribute("title");
-    effortLabel.style.display = line?.effort ? "" : "none";
-    effortLabel.textContent = line?.effort || "";
+    modelTrigger.sync(line);
   };
-  let openModelMenu: { kind: "model" | "effort"; node: HTMLElement } | null =
-    null;
+  let openModelMenu: HTMLElement | null = null;
   const closeModelMenu = () => {
-    if (!openModelMenu) return;
-    openModelMenu.node.remove();
+    if (openModelMenu) modelTrigger.close(openModelMenu);
     openModelMenu = null;
-    for (const node of [modelLabel, effortLabel]) {
-      node.setAttribute("aria-expanded", "false");
-      node.style.color = palette.fill2;
-    }
   };
-  const showModelMenu = (kind: "model" | "effort") => {
-    closeModelMenu();
-    closeTextSizeMenu();
-    let menuNode: HTMLElement;
-    try {
-      menuNode = buildInlineAskModelMenu({
-        doc,
-        palette,
-        picker: input.modelPicker,
-        kind,
-        onPick: () => {
-          closeModelMenu();
-          syncModelLine();
-        },
-      });
-    } catch {
-      return;
-    }
-    const button = kind === "model" ? modelLabel : effortLabel;
-    button.setAttribute("aria-expanded", "true");
-    button.style.color = palette.fg;
-    menuNode.addEventListener("mousedown", (event) => event.preventDefault());
-    root.append(menuNode);
-    const rootRect = root.getBoundingClientRect();
-    const rect = button.getBoundingClientRect();
-    menuNode.style.left = `${Math.round(rect.left - rootRect.left)}px`;
-    menuNode.style.top = `${Math.round(rect.bottom - rootRect.top + 4)}px`;
-    // Open upwards when the menu would leave the window at the bottom.
-    const viewHeight = doc.defaultView?.innerHeight ?? 600;
-    const menuRect = menuNode.getBoundingClientRect();
-    if (menuRect.bottom > viewHeight - 8 && menuRect.height)
-      menuNode.style.top = `${Math.round(
-        rect.top - rootRect.top - 4 - menuRect.height,
-      )}px`;
-    openModelMenu = { kind, node: menuNode };
-  };
-  const toggleModelMenu = (kind: "model" | "effort") => {
-    if (openModelMenu?.kind === kind) {
+  modelButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (openModelMenu) {
       closeModelMenu();
       return;
     }
-    try {
-      input.modelPicker.prepareMenu?.(() => {
-        syncModelLine();
-        if (openModelMenu) showModelMenu(openModelMenu.kind);
-      });
-    } catch {
-      // The menu shows what the picker has now.
-    }
-    showModelMenu(kind);
-  };
-  modelLabel.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    toggleModelMenu("model");
-  });
-  effortLabel.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    toggleModelMenu("effort");
+    closeTextSizeMenu();
+    closePromptMenu();
+    openModelMenu = showInlineAskModelMenu({
+      root,
+      trigger: modelTrigger,
+      picker: input.modelPicker,
+      palette,
+      onChange: syncModelLine,
+      onClose: closeModelMenu,
+      preserveEditorFocus: true,
+    });
   });
   syncModelLine();
   // More: opens the text-size menu, as on the Inline Ask card. The result
@@ -497,8 +413,7 @@ export function openNoteInlinePopup(
     return node;
   };
   fieldBar.append(
-    modelLabel,
-    effortLabel,
+    modelButton,
     el("span", ["flex:1 1 auto"]),
     moreButton("menu"),
     sendBtn,
@@ -701,6 +616,13 @@ export function openNoteInlinePopup(
     const target = event.target as Node | null;
     if (promptMenu && target && !promptMenu.contains(target)) closePromptMenu();
     if (
+      openModelMenu &&
+      target &&
+      !openModelMenu.contains(target) &&
+      !modelButton.contains(target)
+    )
+      closeModelMenu();
+    if (
       textSizeMenu &&
       target &&
       !textSizeMenu.node.contains(target) &&
@@ -806,6 +728,7 @@ export function openNoteInlinePopup(
     for (const [node, base] of scaled) node.style.fontSize = sizePx(base);
     root.style.setProperty("--llm-font-scale", String(textSize / 100));
     root.setAttribute("data-text-size", String(textSize));
+    modelTrigger.fit();
     textSizeMenu?.refresh();
     reposition();
   };
@@ -876,6 +799,7 @@ export function openNoteInlinePopup(
     promptPanel.detach();
     closeControl.detach();
     doc.removeEventListener("keydown", onKeyDown, true);
+    modelTrigger.disconnect();
     root.remove();
     input.onClose();
   };
@@ -1003,10 +927,12 @@ export function openNoteInlinePopup(
       return;
     }
     if (event.key === "Escape" && !closed) {
+      if (openModelMenu?.contains(event.target as Node)) return;
       event.preventDefault();
       event.stopPropagation();
       // Escape closes a menu or the shortcut editor first, then the popup.
-      if (textSizeMenu) closeTextSizeMenu();
+      if (openModelMenu) closeModelMenu();
+      else if (textSizeMenu) closeTextSizeMenu();
       else if (promptMenu) closePromptMenu();
       else if (editingPrompt) closePromptEditor();
       else close();

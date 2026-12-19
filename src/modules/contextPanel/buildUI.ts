@@ -1,3 +1,4 @@
+import { setupModelPickerTrigger } from "./setupHandlers/controllers/modelPickerCard";
 import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
@@ -1113,7 +1114,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
       disabled: !hasItem,
     },
   );
-  modelButton.setAttribute("aria-haspopup", "dialog");
+  setupModelPickerTrigger(modelButton);
 
   const sendBtn = createElement(
     doc,

@@ -1,3 +1,5 @@
+import { dismissModelPicker } from "./modelPickerSurface";
+
 export const MODEL_MENU_OPEN_CLASS = "llm-model-menu-open";
 export const RETRY_MODEL_MENU_OPEN_CLASS = "llm-model-menu-open";
 export const SLASH_MENU_OPEN_CLASS = "llm-slash-menu-open";
@@ -9,17 +11,29 @@ export function setFloatingMenuOpen(
   isOpen: boolean,
 ): void {
   if (!menu) return;
+  const button =
+    menu.id === "llm-model-menu"
+      ? menu.parentElement?.querySelector<HTMLElement>("#llm-model-toggle")
+      : null;
+  button?.setAttribute("aria-expanded", String(isOpen));
+  const section = button?.closest(".llm-input-section");
   if (isOpen) {
+    section?.classList.add("llm-model-menu-active");
     menu.style.display = "grid";
     menu.classList.add(openClass);
     return;
   }
   menu.classList.remove(openClass);
-  menu.style.display = "none";
+  if (button) {
+    dismissModelPicker(button, () => {
+      section?.classList.remove("llm-model-menu-active");
+      menu.style.display = "none";
+    });
+  } else menu.style.display = "none";
 }
 
 export function isFloatingMenuOpen(menu: HTMLDivElement | null): boolean {
-  return Boolean(menu && menu.style.display !== "none");
+  return Boolean(menu && !menu.inert && menu.style.display !== "none");
 }
 
 export function positionFloatingMenu(
@@ -31,20 +45,13 @@ export function positionFloatingMenu(
     verticalPlacement?: "adaptive" | "above";
     /** Caps the menu height; it scrolls past this. */
     maxHeightPx?: number;
-    /**
-     * The element an "above" menu sits over, when not the anchor itself
-     * (the composer box, which the menu must not cover).
-     */
-    aboveElement?: Element | null;
-    /** The space between the menu and what it sits over; 6px by default. */
-    gapPx?: number;
   } = {},
 ): void {
   const win = owner.ownerDocument?.defaultView;
   if (!win) return;
 
   const viewportMargin = 8;
-  const gap = options.gapPx ?? 6;
+  const gap = 6;
   const ownerRect = owner.getBoundingClientRect();
   const hasOwnerBounds = ownerRect.width > 0 && ownerRect.height > 0;
   const boundaryLeft = hasOwnerBounds
@@ -68,8 +75,7 @@ export function positionFloatingMenu(
   const availableWidth = Math.max(120, boundaryRight - boundaryLeft);
   const availableHeight = Math.max(120, boundaryBottom - boundaryTop);
   const anchorRect = anchor.getBoundingClientRect();
-  const aboveEdge = (options.aboveElement || anchor).getBoundingClientRect()
-    .top;
+  const aboveEdge = anchorRect.top;
   // An "above" menu fits in the space over its anchor, so it never covers it.
   const spaceAbove = aboveEdge - gap - boundaryTop;
   let maxHeight =
@@ -119,23 +125,4 @@ export function positionFloatingMenu(
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(Math.max(boundaryTop, top))}px`;
   menu.style.visibility = "visible";
-}
-
-/**
- * The composer's model picker card: centred on its button, it floats over
- * the composer box with a small gap, never over the box's edge.
- */
-export function positionComposerMenu(
-  owner: Element,
-  menu: HTMLDivElement,
-  anchor: HTMLButtonElement,
-): void {
-  positionFloatingMenu(owner, menu, anchor, {
-    horizontalAlignment: "center",
-    verticalPlacement: "above",
-    maxHeightPx: 480,
-    aboveElement: anchor.closest(".llm-input-section"),
-    gapPx: 8,
-  });
-  if (menu.scrollHeight <= menu.clientHeight) menu.style.overflowY = "hidden";
 }

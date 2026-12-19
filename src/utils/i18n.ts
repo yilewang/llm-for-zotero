@@ -15,9 +15,9 @@
 const zhCN: Record<string, string> = {
   // Note editor inline writing popup
   // Composer model menu
+  "Return to %s": "恢复为 %s",
   "The model decides how hard to think": "由模型决定思考强度",
-  "This model has no thinking setting": "此模型没有思考设置",
-  "Thinking is set on the website": "思考模式在网页上设置",
+  Effort: "强度",
   "Uses the model's own default": "使用模型自身的默认值",
   // Codex effort menu
   "Last round:": "上一轮：",
@@ -195,6 +195,7 @@ const zhCN: Record<string, string> = {
   Export: "导出",
   "Open in Window": "在窗口中打开",
   Clear: "清除",
+  Retry: "重试",
   "Clear all": "全部清除",
   "Context cleared": "上下文已清除",
   "Account balance": "账户余额",
@@ -1105,8 +1106,14 @@ const zhCN: Record<string, string> = {
   "Same as main": "同主代理",
   "Back to main agent": "返回主代理",
   Thinking: "思考",
-  "Reads many papers in parallel for the main agent, for library-wide questions and full-paper reads. Pick a fast, low-cost model.":
-    "为主代理并行阅读多篇论文，用于全库问题和整篇精读。建议选择快速、低成本的模型。",
+  "Reads papers for the main agent. Its effort is set separately.":
+    "为主代理阅读论文，思考强度可单独设置。",
+  "Thinking effort": "思考强度",
+  "Find a model or provider": "搜索模型或服务商",
+  "Model picker height": "模型选择器高度",
+  "Drag to resize · Double-click to reset": "拖动调整高度 · 双击重置",
+  "No matching models": "没有匹配的模型",
+  "Unavailable for this model": "此模型不支持此功能",
   "Codex did not return any available models.": "Codex 未返回任何可用模型。",
   "Fetch Models": "获取模型",
   WebChat: "WebChat",

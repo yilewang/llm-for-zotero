@@ -1,3 +1,7 @@
+import {
+  effortStops,
+  setEffortStop,
+} from "../src/modules/contextPanel/workflowEffortSlider";
 import { assert } from "chai";
 import type { CodexAppServerModelCatalogEntry } from "../src/codexAppServer/modelCatalog";
 import type {
@@ -94,15 +98,6 @@ describe("workflow: Codex model catalog refresh", function () {
     root.querySelector<HTMLButtonElement>("#llm-model-toggle")!.click();
   }
 
-  /** The effort rows on the menu's effort page, Auto first. */
-  function effortRows(root: ParentNode): HTMLButtonElement[] {
-    return Array.from(
-      root.querySelectorAll(
-        "#llm-model-menu .llm-model-picker-levels .llm-model-picker-level",
-      ),
-    ) as HTMLButtonElement[];
-  }
-
   for (const surface of ["panel", "standalone"] as const) {
     it(`discovers and selects gpt-6.1-sol after reopening the ${surface} picker`, async function () {
       api.configureCodexModelCatalogs([
@@ -144,22 +139,18 @@ describe("workflow: Codex model catalog refresh", function () {
         () => Boolean(modelOption(root, newerModel.model)),
         "reopening must discover the new model",
       );
-      // Picking the model turns the menu back to its effort page, which
-      // offers the new model's own efforts as rows.
       modelOption(root, newerModel.model)!.click();
       await waitFor(
         () =>
-          effortRows(root).some(
-            (row) => (row.textContent || "").trim() === "Max",
-          ),
+          effortStops(root).some((row) => row.dataset.effortLabel === "Max"),
         "new model must use its advertised reasoning efforts",
       );
-      effortRows(root)
-        .find((row) => (row.textContent || "").trim() === "Max")!
-        .click();
+      setEffortStop(
+        effortStops(root).find((row) => row.dataset.effortLabel === "Max")!,
+      );
       const button =
         root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
-      // The row redraws the button on its next layout frame.
+      // The slider redraws the button on its next layout frame.
       await waitFor(
         () => (button.textContent || "").includes(newerModel.model),
         "the button names the new model",
@@ -187,6 +178,36 @@ describe("workflow: Codex model catalog refresh", function () {
       }
     });
   }
+
+  it("keeps the checked row above the pinned controls when the catalog arrives", async function () {
+    const additions = Array.from({ length: 14 }, (_, i) =>
+      model(`new-model-${i}`, ["low", "high"]),
+    );
+    api.configureCodexModelCatalogs([
+      { models: [...additions, olderModel], delayed: true },
+    ]);
+    const root = await renderPanel();
+    openModels(root);
+    await waitFor(
+      () => api.getCodexModelCatalogRequests().length === 1,
+      "refresh starts",
+    );
+    await api.resolveDelayedCodexModelCatalog();
+    await waitFor(
+      () => !!modelOption(root, additions[0].model),
+      "new models appear before the selection",
+    );
+    const list = root.querySelector<HTMLElement>(
+      "#llm-model-menu .llm-model-menu-list",
+    )!;
+    const checked = modelOption(root, olderModel.model)!;
+    assert.equal(checked.getAttribute("aria-pressed"), "true");
+    assert.isAbove(list.scrollHeight, list.clientHeight);
+    const row = checked.getBoundingClientRect();
+    const area = list.getBoundingClientRect();
+    assert.isAtLeast(row.top, area.top);
+    assert.isAtMost(row.bottom, area.bottom);
+  });
 
   it("keeps the last catalog on refresh failure and retries from the menu", async function () {
     api.configureCodexModelCatalogs([

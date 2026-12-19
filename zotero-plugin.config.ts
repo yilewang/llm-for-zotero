@@ -1,3 +1,4 @@
+import { buildSync } from "esbuild";
 import { readFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
@@ -90,6 +91,17 @@ export default defineConfig({
           ? { minify: true, keepNames: true, lineLimit: 1000 }
           : {}),
         define: {
+          // Embed the picker and its icons for the reader and note frames,
+          // which do not load the panel stylesheet.
+          __modelPickerStyles__: JSON.stringify(
+            buildSync({
+              entryPoints: ["addon/content/modelPicker.css"],
+              bundle: true,
+              write: false,
+              minify: true,
+              loader: { ".svg": "dataurl" },
+            }).outputFiles[0].text,
+          ),
           __env__: `"${process.env.NODE_ENV}"`,
           __behaviorSuiteRequest__: JSON.stringify(
             process.env.LLM_FOR_ZOTERO_BEHAVIOR_REQUEST || "",

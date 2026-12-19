@@ -1,0 +1,71 @@
+/* One set of provider marks for Settings and all model menus. The host
+ * controls icon size. Inline Ask bundles these same SVGs in reader frames. */
+.llm-pref-row-icon--provider {
+  background-image: url("icons/custom-api.svg");
+}
+.llm-pref-row-icon--webchat {
+  background-image: url("icons/webchat-connection.svg");
+}
+.llm-pref-row-icon--antigravity {
+  background-image: url("icons/antigravity-color.svg");
+}
+.llm-pref-row-icon--codex {
+  background-color: currentColor;
+  mask: url("icons/codex-app-server.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--claude {
+  background-color: #d97757;
+  mask: url("icons/claude-code.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-openai {
+  background-color: currentColor;
+  mask: url("icons/providers/openai.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-glm {
+  background-color: currentColor;
+  mask: url("icons/providers/glm.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-grok {
+  background-color: currentColor;
+  mask: url("icons/providers/grok.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-mimo {
+  background-color: currentColor;
+  mask: url("icons/providers/mimo.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-opencode,
+.llm-pref-row-icon--preset-opencode_go {
+  background-color: currentColor;
+  mask: url("icons/providers/opencode.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-copilot {
+  background-color: currentColor;
+  mask: url("icons/providers/copilot.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-ollama {
+  background-color: currentColor;
+  mask: url("icons/providers/ollama.svg") center / contain no-repeat;
+}
+.llm-pref-row-icon--preset-gemini {
+  background-image: url("icons/providers/gemini.svg");
+}
+.llm-pref-row-icon--preset-anthropic {
+  background-image: url("icons/providers/anthropic.svg");
+}
+.llm-pref-row-icon--preset-minimax {
+  background-image: url("icons/providers/minimax.svg");
+}
+.llm-pref-row-icon--preset-deepseek {
+  background-image: url("icons/providers/deepseek.svg");
+}
+.llm-pref-row-icon--preset-qwen {
+  background-image: url("icons/providers/qwen.svg");
+}
+.llm-pref-row-icon--preset-siliconflow {
+  background-image: url("icons/providers/siliconflow.svg");
+}
+.llm-pref-panel .llm-pref-row-icon.llm-pref-row-icon--preset-kimi,
+.llm-model-provider-icon.llm-pref-row-icon--preset-kimi {
+  background: #222 url("icons/providers/kimi.svg") center / 85% no-repeat;
+  border-radius: 3px;
+}

@@ -1,4 +1,8 @@
-import { createElement } from "../../../../utils/domHelpers";
+import {
+  modelButtonLabelFits,
+  renderModelButtonLabel,
+  type ModelLabelMode,
+} from "./modelPickerCard";
 import {
   ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX,
   ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX,
@@ -9,11 +13,6 @@ import {
 } from "../../constants";
 
 type ActionLabelMode = "icon" | "full";
-/**
- * How the model button shows: the model name then the effort word, the name
- * then the effort gauge, or the gauge alone. The name is never cut short.
- */
-type ModelLabelMode = "full" | "gauge" | "icon";
 type ActionLayoutMode = "icon" | "half" | "full";
 /** Extra width a wider action-row state needs before it replaces a narrower one. */
 const ACTION_LAYOUT_GROW_MARGIN_PX = 4;
@@ -195,17 +194,6 @@ export function createActionLayoutController(
       return getComputedSizePx(style, "gap", 0);
     };
 
-    const getSlotMaxWidth = (slot: HTMLElement | null) => {
-      const view = body.ownerDocument?.defaultView;
-      const style = slot ? view?.getComputedStyle(slot) : null;
-      const maxRaw = getComputedSizePx(
-        style,
-        "max-width",
-        Number.POSITIVE_INFINITY,
-      );
-      return Number.isFinite(maxRaw) ? maxRaw : Number.POSITIVE_INFINITY;
-    };
-
     const getRenderedWidthPx = (
       element: HTMLElement | null,
       fallback: number,
@@ -232,64 +220,30 @@ export function createActionLayoutController(
 
     const uploadSlot = uploadBtn?.parentElement as HTMLElement | null;
 
-    // The button's content for one mode. Name, effort word, gauge and bolt
-    // are spans the stylesheet draws; the mode is a data attribute.
-    const doc = body.ownerDocument as Document;
+    const label = {
+      label: modelLabel,
+      title: modelHint,
+      effort: effortLabel,
+      effortLevel,
+      fast,
+    };
     const renderModelButton = (mode: ModelLabelMode) => {
-      const shown: ModelLabelMode =
-        hasEffort || mode !== "gauge" ? mode : "full";
-      modelBtn.dataset.labelMode = shown;
-      modelBtn.classList.toggle("llm-model-btn-collapsed", shown === "icon");
       modelSlot?.classList.toggle(
         "llm-model-dropdown-collapsed",
-        shown === "icon",
+        mode === "icon",
       );
-      modelBtn.dataset.hasEffort = hasEffort ? "true" : "false";
-      const parts: HTMLElement[] = [];
-      if (shown !== "icon") {
-        parts.push(
-          createElement(doc, "span", "llm-model-btn-name", {
-            textContent: modelLabel,
-          }),
-        );
-      }
-      if (hasEffort || fast || shown === "icon") {
-        const effort = createElement(doc, "span", "llm-model-btn-effort");
-        if (fast)
-          effort.appendChild(createElement(doc, "span", "llm-model-btn-bolt"));
-        if (shown === "full") {
-          if (effortLabel) effort.appendChild(doc.createTextNode(effortLabel));
-        } else {
-          // The gauge's needle marks the level (effortGauge.ts); a model
-          // without levels shows the model chip instead.
-          const icon = createElement(
-            doc,
-            "span",
-            hasEffort ? "llm-model-btn-gauge" : "llm-model-btn-chip",
-          );
-          if (hasEffort) icon.dataset.effortLevel = effortLevel;
-          effort.appendChild(icon);
-        }
-        parts.push(effort);
-      }
-      modelBtn.replaceChildren(...parts);
-      modelBtn.title = modelHint;
-      modelBtn.setAttribute("aria-label", modelHint.split("\n")[0]);
+      renderModelButtonLabel(modelBtn, mode, label);
     };
 
     // The width each mode needs, measured as drawn: render it, read its
     // content width. scrollWidth drops the fraction, so add a pixel.
-    const slotMaxWidth = getSlotMaxWidth(modelSlot);
     const measureModelMode = (mode: ModelLabelMode) => {
       renderModelButton(mode);
       const style = body.ownerDocument?.defaultView?.getComputedStyle(modelBtn);
       const border =
         getComputedSizePx(style, "border-left-width") +
         getComputedSizePx(style, "border-right-width");
-      return Math.min(
-        slotMaxWidth,
-        Math.ceil((modelBtn.scrollWidth || 0) + border) + 1,
-      );
+      return Math.ceil(modelBtn.scrollWidth + border) + 1;
     };
     const modelWidths: Record<ModelLabelMode, number> = {
       full: measureModelMode("full"),
@@ -435,15 +389,6 @@ export function createActionLayoutController(
       rememberLayout();
     };
 
-    /**
-     * Whether the applied button cuts off its content. The width estimate
-     * reads some controls as the squeezed row draws them (Send drew 24px of
-     * its 28px), so it can call a row that does not fit a fit; the button
-     * as drawn is the final word, and a name that does not fit shows as the
-     * gauge alone.
-     */
-    const labelCutOff = () => modelBtn.scrollWidth > modelBtn.clientWidth + 1;
-
     applyMeasurementBaseline();
     for (const [index, state] of candidateStates.entries()) {
       // A wider state than the applied one must fit with room to spare.
@@ -457,7 +402,7 @@ export function createActionLayoutController(
       if (getAvailableRowWidth() + 1 < getRequiredWidth(state) + margin)
         continue;
       applyChosenState(state);
-      if (state.model !== "icon" && labelCutOff()) continue;
+      if (state.model !== "icon" && !modelButtonLabelFits(modelBtn)) continue;
       return;
     }
 

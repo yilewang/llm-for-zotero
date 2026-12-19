@@ -137,6 +137,28 @@ describe("workflow: webchat mode switching", function () {
         apiConversationKey,
         "webchat must anchor on its own hidden session row",
       );
+      const root = Zotero.getMainWindow().document.querySelector<HTMLElement>(
+        `[data-workflow-panel-id="${panel.panelId}"]`,
+      )!;
+      const button = root.querySelector<HTMLElement>("#llm-model-toggle")!;
+      const width = root.style.width;
+      try {
+        root.style.width = "220px";
+        for (let i = 0; i < 100 && button.dataset.labelMode !== "icon"; i++)
+          await Zotero.Promise.delay(25);
+        assert.equal(button.dataset.labelMode, "icon");
+        const gauge = button.querySelector<HTMLElement>(
+          ".llm-model-btn-gauge",
+        )!;
+        assert.isOk(gauge, "WebChat keeps the model gauge");
+        assert.include(
+          root.ownerDocument.defaultView!.getComputedStyle(gauge)!.maskImage,
+          "action-effort-gauge-auto.svg",
+        );
+        assert.equal(button.dataset.effortLabel, "");
+      } finally {
+        root.style.width = width;
+      }
       const webChatSessionKey = entered.conversationKey;
 
       let left = await api.selectPanelModelEntry(

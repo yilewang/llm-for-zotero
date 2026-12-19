@@ -12,6 +12,7 @@
     <html:link rel="localization" href="__addonRef__-preferences.ftl" />
   </linkset>
   <html:style>
+    @import url("chrome://__addonRef__/content/providerIcons.css");
     .llm-mineru-page-limit { width: 88px; height: 26px; margin: 0; padding: 3px
     8px; font-family: inherit; font-size: 12px; text-align: left; border-radius:
     6px; box-sizing: border-box; flex: 0 0 88px; } /* The preferences window is
@@ -77,31 +78,19 @@
     background-repeat: no-repeat; background-position: center; background-size:
     contain; } .llm-pref-panel .llm-pref-row-icon--original { background-image:
     url("chrome://__addonRef__/content/icons/icon-sidebar-16.svg");
-    background-size: contain; } .llm-pref-panel .llm-pref-row-icon--codex {
-    background-color: FieldText; mask-image:
-    url("chrome://__addonRef__/content/icons/codex-app-server.svg");
-    mask-repeat: no-repeat; mask-position: center; mask-size: contain; }
-    .llm-pref-panel .llm-pref-row-icon--claude { background-color: #d97757;
-    mask-image: url("chrome://__addonRef__/content/icons/claude-code.svg");
-    mask-repeat: no-repeat; mask-position: center; mask-size: contain;
-    -webkit-mask-image:
-    url("chrome://__addonRef__/content/icons/claude-code.svg");
-    -webkit-mask-repeat: no-repeat; -webkit-mask-position: center;
-    -webkit-mask-size: contain; } .llm-pref-panel
-    .llm-pref-row-icon--antigravity { background-image:
-    url("chrome://__addonRef__/content/icons/antigravity-color.svg"); }
-    .llm-pref-panel .llm-pref-row-head--removable { grid-template-columns: 18px
-    minmax(0, 1fr) auto auto auto 12px; } .llm-pref-panel .llm-pref-row-remove {
-    appearance: none; -moz-appearance: none; border: none; background:
-    transparent; color: var(--fill-secondary, #888); font-size: 11px; padding:
-    2px 6px; border-radius: 6px; cursor: pointer; } .llm-pref-panel
-    .llm-pref-row-remove:hover { color: #d70022; background: var(--fill-quinary,
-    rgba(0, 0, 0, 0.06)); } .llm-pref-panel .llm-pref-add-runtime { position:
-    relative; } .llm-pref-panel .llm-pref-add-runtime-btn { appearance: none;
-    -moz-appearance: none; width: 100%; min-height: 40px; padding: 0 12px;
-    border: 1px dashed var(--llm-pref-stroke); border-radius: 10px; background:
-    transparent; color: inherit; font-weight: 600; text-align: start; cursor:
-    pointer; } .llm-pref-panel .llm-pref-add-runtime-btn:hover { background:
+    background-size: contain; } .llm-pref-panel .llm-pref-row-head--removable {
+    grid-template-columns: 18px minmax(0, 1fr) auto auto auto 12px; }
+    .llm-pref-panel .llm-pref-row-remove { appearance: none; -moz-appearance:
+    none; border: none; background: transparent; color: var(--fill-secondary,
+    #888); font-size: 11px; padding: 2px 6px; border-radius: 6px; cursor:
+    pointer; } .llm-pref-panel .llm-pref-row-remove:hover { color: #d70022;
+    background: var(--fill-quinary, rgba(0, 0, 0, 0.06)); } .llm-pref-panel
+    .llm-pref-add-runtime { position: relative; } .llm-pref-panel
+    .llm-pref-add-runtime-btn { appearance: none; -moz-appearance: none; width:
+    100%; min-height: 40px; padding: 0 12px; border: 1px dashed
+    var(--llm-pref-stroke); border-radius: 10px; background: transparent; color:
+    inherit; font-weight: 600; text-align: start; cursor: pointer; }
+    .llm-pref-panel .llm-pref-add-runtime-btn:hover { background:
     var(--llm-pref-surface); } .llm-pref-panel .llm-pref-add-runtime-menu {
     position: absolute; inset-inline: 0; top: calc(100% + 4px); z-index: 10;
     display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px
@@ -247,67 +236,6 @@
     section header that carries an action, the per-model control line, and the
     gear drawer. */ .llm-pref-panel .llm-pref-row-head--plain {
     grid-template-columns: 18px minmax(0, 1fr) auto 12px; } .llm-pref-panel
-    .llm-pref-row-icon--provider { background-image:
-    url("chrome://__addonRef__/content/icons/custom-api.svg"); } .llm-pref-panel
-    .llm-pref-row-icon--webchat { background-image:
-    url("chrome://__addonRef__/content/icons/webchat-connection.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-openai { background-color:
-    FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/openai.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/openai.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-glm {
-    background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/glm.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/glm.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-grok {
-    background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/grok.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/grok.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-mimo {
-    background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/mimo.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/mimo.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-opencode {
-    background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/opencode.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/opencode.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-opencode_go
-    { background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/opencode.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/opencode.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-copilot {
-    background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/copilot.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/copilot.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-ollama {
-    background-color: FieldText; mask:
-    url("chrome://__addonRef__/content/icons/providers/ollama.svg") center /
-    contain no-repeat; -webkit-mask:
-    url("chrome://__addonRef__/content/icons/providers/ollama.svg") center /
-    contain no-repeat; } .llm-pref-panel .llm-pref-row-icon--preset-gemini {
-    background-image:
-    url("chrome://__addonRef__/content/icons/providers/gemini.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-anthropic { background-image:
-    url("chrome://__addonRef__/content/icons/providers/anthropic.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-minimax { background-image:
-    url("chrome://__addonRef__/content/icons/providers/minimax.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-deepseek { background-image:
-    url("chrome://__addonRef__/content/icons/providers/deepseek.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-qwen { background-image:
-    url("chrome://__addonRef__/content/icons/providers/qwen.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-siliconflow { background-image:
-    url("chrome://__addonRef__/content/icons/providers/siliconflow.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-kimi { background-image:
-    url("chrome://__addonRef__/content/icons/providers/kimi.svg"); }
-    .llm-pref-panel .llm-pref-row-icon--preset-kimi { background-color: #222;
-    border-radius: 3px; background-size: 85%; } .llm-pref-panel
     .llm-pref-section-head { display: flex; align-items: center;
     justify-content: space-between; gap: 8px; } .llm-pref-panel
     .llm-pref-section--footer { align-items: flex-end; } .llm-pref-panel
