@@ -5058,15 +5058,17 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       : fullToken;
     const url = getZoteroMcpServerUrl();
     if (preset === "dsh") {
+      // dsh 0.3+ stores MCP servers as official connector rows
+      // (`@deepseek-ai/dsh-mcp-manager/server`). The YAML tab of
+      // dsh-skill-mcp-panel edits one row as a single `serverName`-first
+      // mapping; a cordis.patch.yml list entry (`- id: ...`) is rejected
+      // there with "原文必须是 YAML 映射对象".
       return [
-        "- id: panel-mcp-zotero",
-        '  name: "@deepseek-ai/dsh-mcp-client"',
-        "  config:",
-        "    serverName: zotero",
-        "    transport: streamable-http",
-        `    url: ${url}`,
-        "    headers:",
-        `      Authorization: Bearer ${token}`,
+        "serverName: llm-for-zotero",
+        "transport: streamable-http",
+        `url: ${url}`,
+        "headers:",
+        `  Authorization: Bearer ${token}`,
       ].join("\n");
     }
     return JSON.stringify(
