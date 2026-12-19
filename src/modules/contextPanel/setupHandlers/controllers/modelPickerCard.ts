@@ -516,16 +516,17 @@ export function renderModelPicker(params: {
   const rows = Array.from(
     list.querySelectorAll(".llm-model-picker-row"),
   ) as HTMLButtonElement[];
-  let search: HTMLInputElement | undefined;
-  if (rows.length >= 7 || priorSearch?.value) {
+  const search =
+    rows.length >= 7 || priorSearch?.value
+      ? createElement(doc, "input", "", {
+          type: "search",
+          value: priorSearch?.value || "",
+          spellcheck: false,
+        })
+      : undefined;
+  if (search) {
     const label = t("Find a model or provider");
     const box = createElement(doc, "div", "llm-model-picker-search");
-    search = createElement(doc, "input", "", {
-      type: "search",
-      placeholder: label,
-      value: priorSearch?.value || "",
-      spellcheck: false,
-    });
     search.setAttribute("aria-label", label);
     search.setAttribute("autocomplete", "off");
     box.append(search);
@@ -544,7 +545,8 @@ export function renderModelPicker(params: {
     });
     empty.append(clear);
     const filter = () => {
-      const term = search!.value.trim().toLowerCase();
+      const term = search.value.trim().toLowerCase();
+      box.toggleAttribute("data-empty", !search.value);
       let matches = 0;
       for (const row of rows) {
         const provider = headings.get(row.parentElement!)?.textContent || "";
@@ -565,11 +567,34 @@ export function renderModelPicker(params: {
     };
     list.append(empty);
     clear.addEventListener("click", () => {
-      search!.value = "";
+      search.value = "";
       filter();
-      search!.focus();
+      search.focus();
     });
     search.addEventListener("input", filter);
+    // Arrow navigation and the pinned controls can move focus off the input.
+    // Start filtering there too, without stealing Space or keyboard shortcuts.
+    stack.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          event.target === search ||
+          event.isComposing ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.key.length !== 1 ||
+          event.key === " "
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        search.focus({ preventScroll: true });
+        search.value += event.key;
+        filter();
+      },
+      true,
+    );
     filter();
   }
 
@@ -669,9 +694,8 @@ export function renderModelPicker(params: {
     (!previous || previous.contains(active))
   ) {
     (
-      (keyboardOpen && search) ||
-      (current && !current.disabled && current) ||
       search ||
+      (current && !current.disabled && current) ||
       stack.querySelector<HTMLButtonElement>(
         "button:enabled:not([role=slider])",
       )

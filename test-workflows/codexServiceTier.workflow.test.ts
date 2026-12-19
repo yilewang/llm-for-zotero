@@ -318,7 +318,7 @@ describe("workflow: Codex speed (service tier)", function () {
       !!popup.querySelector(
         ".llm-model-joined > .llm-model-menu-stack:not([data-revealing])",
       );
-    await waitFor(revealed, "the curtain fully reveals search");
+    await waitFor(revealed, "the curtain fully reveals the list");
     const assertVisibleSlider = () => {
       const labels = Array.from(
         popup.querySelectorAll(".llm-model-picker-readout"),
@@ -386,17 +386,16 @@ describe("workflow: Codex speed (service tier)", function () {
           `${label.textContent} must fit`,
         );
       }
-      const field =
-        popup.querySelector<HTMLInputElement>("input[type=search]")!;
-      const rect = field.getBoundingClientRect();
+      const visibleList = popup.querySelector(".llm-model-menu-list")!;
+      const rect = visibleList.getBoundingClientRect();
       assert.isTrue(
-        field.contains(
+        visibleList.contains(
           root.ownerDocument.elementFromPoint(
             rect.left + rect.width / 2,
-            rect.top + rect.height / 2,
+            rect.top + 8,
           ),
         ),
-        "the header does not cover search",
+        "the header does not cover the model list",
       );
     };
     assertVisibleSlider();
@@ -604,7 +603,26 @@ describe("workflow: Codex speed (service tier)", function () {
           cancelable: true,
         }),
       );
-    search().focus();
+    const unfilteredHeight = list.clientHeight;
+    const fieldHeight = () =>
+      search().parentElement!.getBoundingClientRect().height;
+    assert.equal(fieldHeight(), 0, "no permanent search row");
+    const selected = popup.querySelector<HTMLButtonElement>(
+      ".llm-model-picker-row[aria-pressed=true]",
+    )!;
+    selected.focus();
+    selected.dispatchEvent(
+      new view.KeyboardEvent("keydown", {
+        key: "C",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    assert.strictEqual(root.ownerDocument.activeElement, search());
+    assert.equal(search().value, "C");
+    assert.isAbove(fieldHeight(), 0);
+    assert.isBelow(list.clientHeight, unfilteredHeight);
+    assert.deepEqual(pinned(), positions);
     filter("CODEX");
     assert.lengthOf(
       popup.querySelectorAll("[data-entry-id]:not([hidden])"),
@@ -622,6 +640,8 @@ describe("workflow: Codex speed (service tier)", function () {
     );
     key("Escape");
     assert.equal(search().value, "");
+    assert.equal(fieldHeight(), 0);
+    assert.equal(list.clientHeight, unfilteredHeight);
     filter("model-17");
     const hit = popup
       .querySelector(".llm-model-picker-row:not([hidden])")!
@@ -684,12 +704,16 @@ describe("workflow: Codex speed (service tier)", function () {
     );
 
     // Sample the first frame synchronously so the check is independent of
-    // frame rate. Only the leading edge travels, never the search field.
+    // frame rate. Only the leading edge travels, never the checked model.
     modelButton(root).click();
     await waitFor(() => popup.style.display === "none", "the curtain closes");
     modelButton(root).click();
     const opening = popup.getBoundingClientRect();
-    const searchTop = search().getBoundingClientRect().top;
+    const checkedTop = () =>
+      popup
+        .querySelector('.llm-model-picker-row[aria-pressed="true"]')!
+        .getBoundingClientRect().top;
+    const initialTop = checkedTop();
     if (view.matchMedia("(prefers-reduced-motion: reduce)")?.matches) {
       assert.isTrue(revealed());
     } else {
@@ -697,7 +721,7 @@ describe("workflow: Codex speed (service tier)", function () {
     }
     await waitFor(revealed, "the curtain lifts from the button");
     assert.closeTo(handle().getBoundingClientRect().top, opening.top, 2);
-    assert.closeTo(search().getBoundingClientRect().top, searchTop, 1);
+    assert.closeTo(checkedTop(), initialTop, 1);
     // Match the dedicated chat pane's 80px shell minimum in the test host.
     root.querySelector<HTMLElement>(".llm-chat-shell")!.style.minHeight =
       "80px";

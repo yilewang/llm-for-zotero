@@ -384,6 +384,17 @@ button.llm-model-attached .llm-model-btn-effort {
   color: var(--quiet);
   border-radius: 6px;
 }
+/* Keep native typing, paste and IME available without reserving a row. */
+.llm-model-picker-search[data-empty] {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  width: 0;
+  height: 0;
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+}
 .llm-model-picker-search::before {
   content: "";
   flex: none;
@@ -416,10 +427,6 @@ button.llm-model-attached .llm-model-btn-effort {
   background: none;
   outline: none;
   user-select: text;
-}
-.llm-model-picker-search input::placeholder {
-  color: var(--quiet);
-  opacity: 1;
 }
 .llm-model-menu-divider {
   height: 1px;
