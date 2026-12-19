@@ -27,6 +27,7 @@ import {
 import { deleteUsageEventsForConversationInTransaction } from "../../utils/usageStore";
 import { clearOwnerAttachmentRefsInTransaction } from "../../utils/attachmentRefStore";
 import { normalizeConversationKey } from "./keyNormalization";
+import { deleteReaderRecordsInTransaction } from "./readerRecords";
 import {
   deleteMessageRemovalsInTransaction,
   recordUserDeletionOfRowsInTransaction,
@@ -243,6 +244,7 @@ export async function deleteConversationLocalRows(
     // A deleted conversation leaves no usage rows behind: the local usage
     // ledger is scoped to conversations the user can still see.
     await deleteUsageEventsForConversationInTransaction(normalizedKey);
+    await deleteReaderRecordsInTransaction(store.system, normalizedKey);
     await deleteMessageRemovalsInTransaction(normalizedKey);
     await Zotero.DB.queryAsync(
       `DELETE FROM ${catalogTable}
@@ -432,6 +434,11 @@ export async function deleteConversationTurnMessages(
         [...selector.params, normalizedAssistantTimestamp],
       );
     }
+    await deleteReaderRecordsInTransaction(
+      store.system,
+      normalizedKey,
+      normalizedAssistantTimestamp,
+    );
     await store.refreshCatalogSummary(normalizedKey);
     if (searchIndexReady) {
       await deleteConversationSearchIndexRowInTransaction({

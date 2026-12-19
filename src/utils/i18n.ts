@@ -363,6 +363,13 @@ const zhCN: Record<string, string> = {
   // ── Status messages ─────────────────────────────────────────────────────
   "No assistant text selected": "没有选中助手文本",
   "Copied response": "已复制回复",
+  Highlight: "标记重点",
+  "Remove highlight": "取消标记",
+  "Select the highlighted text to remove the highlight":
+    "重新选中高亮文字即可取消标记",
+  "Highlight removed": "已取消标记",
+  "Highlight saved": "已标记重点",
+  "Unable to save highlight": "未能保存标记",
   "Created a new note": "已创建新笔记",
   "Created a new note with warnings": "已创建新笔记，但有警告",
   "Failed to create note": "创建笔记失败",

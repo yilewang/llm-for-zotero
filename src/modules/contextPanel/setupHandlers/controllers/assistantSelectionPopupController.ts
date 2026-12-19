@@ -13,6 +13,7 @@ import {
 } from "../../textUtils";
 import { sanitizeText } from "../../../../utils/textSanitization";
 import { readSelectedAnswerWords } from "../../answerQuoteHighlight";
+import { applyAnswerMark, captureAnswerMark } from "../../answerMarks";
 import {
   classifySelectionPromptKey,
   selectionPromptAttachHint,
@@ -101,6 +102,14 @@ export function attachAssistantSelectionPopup(
     "llm-assistant-selection-actions",
   );
   actionRow.append(quoteButton, sideChatQuoteButton);
+  const highlight = createElement(
+    panelDoc,
+    "button",
+    "llm-shortcut-btn llm-assistant-selection-action llm-selection-highlight",
+    { type: "button" },
+  );
+  let pendingHighlight: ReturnType<typeof captureAnswerMark> = null;
+  actionRow.append(highlight);
   const promptWrap = createElement(
     panelDoc,
     "div",
@@ -196,6 +205,7 @@ export function attachAssistantSelectionPopup(
     promptInput.style.overflowY = "";
   };
   const hideSelectionPopup = () => {
+    pendingHighlight = null;
     // Every chat scroll calls this; a hidden, collapsed popup has nothing
     // to reset, and rewriting it is a mutation other observers react to.
     if (
@@ -312,6 +322,15 @@ export function attachAssistantSelectionPopup(
       return;
     }
     selectionPopupQuote = selected;
+    pendingHighlight = captureAnswerMark(
+      panelRoot,
+      targetBubble,
+      selected.text,
+    );
+    highlight.style.display = pendingHighlight ? "" : "none";
+    highlight.textContent = t(
+      pendingHighlight?.removeId ? "Remove highlight" : "Highlight",
+    );
     // Before the popup is measured, so its width counts the second button.
     syncSideChatQuoteButton();
     const selection = panelWin.getSelection?.();
@@ -654,6 +673,24 @@ export function attachAssistantSelectionPopup(
   };
   bindSelectionPopupAction(quoteButton, quoteSelectedAssistantText);
   bindSelectionPopupAction(sideChatQuoteButton, quoteSelectedTextInSideChat);
+  bindSelectionPopupAction(highlight, () => {
+    const choice = pendingHighlight;
+    hideSelectionPopup();
+    if (!choice) return;
+    void applyAnswerMark(panelRoot, choice).then(
+      () => {
+        if (status && Number(panelRoot.dataset.itemId) === choice.scope.key)
+          setStatus(
+            status,
+            t(choice.removeId ? "Highlight removed" : "Highlight saved"),
+            "ready",
+          );
+      },
+      () => {
+        if (status) setStatus(status, t("Unable to save highlight"), "error");
+      },
+    );
+  });
 
   panelDoc.addEventListener("mouseup", onPanelMouseUp, true);
   panelDoc.addEventListener("keyup", onDocKeyUp, true);

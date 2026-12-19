@@ -239,6 +239,7 @@ import {
   keepGeneratedImageFiles,
 } from "../../services/images/generatedImageAssets";
 import { copyTextToClipboard } from "./clipboard";
+import { restoreAnswerMarks } from "./answerMarks";
 import {
   capturePanelOperationLease,
   evaluatePanelOwnership,
@@ -13569,6 +13570,17 @@ function renderChatForPanel(
       content: snapshotDrawnInput(msg),
       context: messageRenderContext(index, msg),
     });
+    if (
+      !isUser &&
+      panelRoot &&
+      Number(panelRoot.dataset.itemId) === conversationKey
+    ) {
+      void restoreAnswerMarks(
+        panelRoot,
+        bubble,
+        Number(wrapper.dataset.messageTimestamp),
+      );
+    }
     if (
       !useTargetedRerender &&
       forkLink &&
