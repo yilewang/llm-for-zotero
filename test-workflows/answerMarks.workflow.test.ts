@@ -160,12 +160,17 @@ describe("workflow: answer highlights", function () {
         cardRect.bottom <= markRect.top || cardRect.top >= markRect.bottom,
         "pop-up clear of the highlight",
       );
-      // Close it, so the next step waits for its own pop-up.
+      // Escape closes it and keeps the selection.
+      for (const type of ["keydown", "keyup"]) {
+        bubble().dispatchEvent(
+          new win.KeyboardEvent(type, { key: "Escape", bubbles: true }),
+        );
+      }
+      await wait(() => !q(opened), "Escape closes the pop-up");
+      await Zotero.Promise.delay(60);
+      assert.isNull(q(opened), "the key's release does not reopen it");
+      assert.equal(win.getSelection().toString(), "Repeated phrase");
       win.getSelection().removeAllRanges();
-      bubble().dispatchEvent(
-        new win.MouseEvent("mouseup", { bubbles: true, button: 0 }),
-      );
-      await wait(() => !q(opened), "pop-up closed");
       // The same response can have several colours. A formula is a single
       // object, never a set of wrappers inside KaTeX's layout.
       const math = () => bubble().querySelector<HTMLElement>(".katex")!;

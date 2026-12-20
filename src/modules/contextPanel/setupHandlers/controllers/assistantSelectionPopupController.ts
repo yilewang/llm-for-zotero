@@ -718,6 +718,19 @@ export function attachAssistantSelectionPopup(
       updateSelectionPopup(fallbackBubble, clicked ? point : null);
     }, 0);
   };
+  // Escape closes the open popup and nothing else: the selection stays, and
+  // the key does not reach the panel's own Escape handlers. The expanded
+  // question box handles its own keys.
+  const onDocKeyDown = (e: Event) => {
+    if ((e as KeyboardEvent).key !== "Escape") return;
+    if (promptExpanded || !selectionPopup.classList.contains("is-visible"))
+      return;
+    e.preventDefault();
+    e.stopPropagation();
+    // The keyup of this key must not reopen it over the kept selection.
+    ignoreNextKeyUp = true;
+    hideSelectionPopup();
+  };
   const onDocKeyUp = () => {
     if (!panelRoot.isConnected) {
       disposeSelectionPopup();
@@ -816,6 +829,7 @@ export function attachAssistantSelectionPopup(
   bindSelectionPopupAction(remove, () => saveHighlight());
 
   panelDoc.addEventListener("mouseup", onPanelMouseUp, true);
+  panelDoc.addEventListener("keydown", onDocKeyDown, true);
   panelDoc.addEventListener("keyup", onDocKeyUp, true);
   panelRoot.addEventListener("pointerdown", onPanelPointerDown, true);
   chatBox?.addEventListener("scroll", onChatScrollHide, { passive: true });
@@ -824,6 +838,7 @@ export function attachAssistantSelectionPopup(
 
   disposeSelectionPopup = () => {
     panelDoc.removeEventListener("mouseup", onPanelMouseUp, true);
+    panelDoc.removeEventListener("keydown", onDocKeyDown, true);
     panelDoc.removeEventListener("keyup", onDocKeyUp, true);
     panelRoot.removeEventListener("pointerdown", onPanelPointerDown, true);
     chatBox?.removeEventListener("scroll", onChatScrollHide);
