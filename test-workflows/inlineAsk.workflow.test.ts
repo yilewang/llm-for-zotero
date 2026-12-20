@@ -45,6 +45,7 @@ const SAVED_PREF_KEYS = [
   "showPopupInlineAsk",
   "inlineAskTextSize",
   "outputTokenAutoMigrationNoticePending",
+  "sendKey",
 ];
 
 const SELECTED_TEXT = "INLINE_ASK_SELECTED_PASSAGE";
@@ -451,6 +452,63 @@ describe("workflow: Inline Ask in the reader", function () {
       "the answer completes",
     );
   }
+
+  it("follows the send key: Cmd/Ctrl+Enter sends, Enter adds a line, and the hint says so", async function () {
+    Zotero.Prefs.set(PREF_PREFIX + "sendKey", "accelEnter", true);
+    try {
+      const fixture = await createFixture("Inline Ask send key");
+      const opened = await api.openReaderInlineAsk({
+        attachmentItemId: fixture.pdfAttachmentId,
+        pageIndex: 0,
+        selectedText: SELECTED_TEXT,
+      });
+      assert.isTrue(opened.mounted, JSON.stringify(opened));
+      const sendLabel = Zotero.isMac ? "⌘Enter" : "Ctrl+Enter";
+      assert.equal(
+        opened.hint,
+        `${sendLabel} to send · Enter for a new line · Esc to close`,
+      );
+      const mod = Zotero.isMac ? { metaKey: true } : { ctrlKey: true };
+      const question = `inline-ask-send-key-${Date.now()}`;
+      const enter = await api.typeAndPressReaderInlineAskKey({
+        text: question,
+        init: { key: "Enter", code: "Enter" },
+      });
+      assert.deepEqual(
+        enter,
+        { defaultPrevented: false, textAfter: question },
+        "Enter leaves the question in the field to add a line",
+      );
+      assert.equal(api.readReaderInlineAsk().phase, "compose");
+      const send = await api.typeAndPressReaderInlineAskKey({
+        text: question,
+        init: { key: "Enter", code: "Enter", ...mod },
+      });
+      assert.isTrue(send.defaultPrevented, JSON.stringify(send));
+      const stream = await provider.waitForStream(question);
+      stream.push("Answer.");
+      stream.finish();
+      await waitForCard(
+        (card) => card.phase === "answered",
+        "the answer completes",
+      );
+      // On an answer, Cmd/Ctrl+Enter with a typed follow-up sends it.
+      const followUp = `inline-ask-send-key-follow-up-${Date.now()}`;
+      await api.typeAndPressReaderInlineAskKey({
+        text: followUp,
+        init: { key: "Enter", code: "Enter", ...mod },
+      });
+      const second = await provider.waitForStream(followUp);
+      second.push("Second answer.");
+      second.finish();
+      await waitForCard(
+        (card) => card.phase === "answered" && card.answers.length === 2,
+        "the follow-up's answer completes",
+      );
+    } finally {
+      Zotero.Prefs.set(PREF_PREFIX + "sendKey", "enter", true);
+    }
+  });
 
   const ANSWER_TEXT =
     "Drift means the cortex changes slowly across weeks of recording.\n\nA second paragraph follows here.";

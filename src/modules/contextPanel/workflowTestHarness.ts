@@ -7580,6 +7580,75 @@ async function exerciseReaderPopupModEnterSend(
 }
 
 /**
+ * Types into the panel's real composer and presses each key in turn,
+ * reporting whether the composer kept the key (defaultPrevented) and whether
+ * a send reached the provider boundary. Sends are recorded, not dispatched.
+ */
+async function pressComposerKeys(
+  input: Parameters<WorkflowTestApi["pressComposerKeys"]>[0],
+): ReturnType<WorkflowTestApi["pressComposerKeys"]> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(input.panelId);
+  const composer = panel.body.querySelector(
+    "#llm-input",
+  ) as HTMLTextAreaElement | null;
+  const win = panel.body.ownerDocument.defaultView;
+  if (!composer || !win) throw new Error("The panel has no composer");
+  const previousInterceptor = getWorkflowTestSendInterceptor();
+  const results: Awaited<ReturnType<WorkflowTestApi["pressComposerKeys"]>> = [];
+  try {
+    for (const press of input.presses) {
+      installRecordingSendInterceptor();
+      composer.value = press.text;
+      composer.dispatchEvent(new win.Event("input", { bubbles: true }));
+      const event = new win.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...press.init,
+      });
+      composer.dispatchEvent(event);
+      const sent = await sentWithin(press.waitMs ?? 400);
+      results.push({
+        label: press.label,
+        defaultPrevented: event.defaultPrevented,
+        sent,
+        sentQuestion: (lastSend as SendQuestionOptions | null)?.question ?? "",
+      });
+      composer.value = "";
+      composer.dispatchEvent(new win.Event("input", { bubbles: true }));
+    }
+  } finally {
+    setWorkflowTestSendInterceptor(previousInterceptor);
+  }
+  return results;
+}
+
+/**
+ * Presses one key in the open Inline Ask card's question field with `text`
+ * typed, and reports whether the card kept the key and the text after it.
+ */
+async function typeAndPressReaderInlineAskKey(
+  input: Parameters<WorkflowTestApi["typeAndPressReaderInlineAskKey"]>[0],
+): ReturnType<WorkflowTestApi["typeAndPressReaderInlineAskKey"]> {
+  assertWorkflowTestEnabled();
+  const { popupDoc } = requireWorkflowInlineAsk();
+  const editor = popupDoc.querySelector(
+    `${INLINE_ASK_CARD_SELECTOR} [data-llm-inline-ask-editor="true"]`,
+  ) as HTMLElement | null;
+  if (!editor) throw new Error("The Inline Ask card is not open");
+  editor.textContent = input.text;
+  const popupWindow = popupDoc.defaultView;
+  editor.dispatchEvent(new (popupWindow!.Event as typeof Event)("input"));
+  const event = makeReaderPromptKey(popupDoc, input.init);
+  editor.dispatchEvent(event);
+  await Zotero.Promise.delay(50);
+  return {
+    defaultPrevented: event.defaultPrevented,
+    textAfter: editor.textContent || "",
+  };
+}
+
+/**
  * Add Text on a selection that already is a chip opens the box against that
  * chip; Enter replaces its question and never adds a second chip.
  */
@@ -13964,6 +14033,7 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseSteeringReplay: (input) =>
       exerciseSteeringReplay(getPanel(input.panelId), {
         steerDuringOnlyCall: input.steerDuringOnlyCall,
+        byKeys: input.byKeys,
       }),
     exerciseClaudeBridgeTurn: (input) =>
       exerciseClaudeBridgeTurn(getPanel(input.panelId), input.scenario),
@@ -14504,6 +14574,8 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseReaderPopupStandaloneRouting,
     exerciseReaderPopupInlinePrompt,
     exerciseReaderPopupModEnterSend,
+    pressComposerKeys,
+    typeAndPressReaderInlineAskKey,
     exerciseReaderPopupDuplicateAttach,
     exerciseReaderPopupPromptDismissal,
     readReaderPopupActionRow,

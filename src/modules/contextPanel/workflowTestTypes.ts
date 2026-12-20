@@ -1663,6 +1663,11 @@ export type WorkflowTestApi = {
      * steered: it cannot reach the turn and must go back to the queue.
      */
     steerDuringOnlyCall?: boolean;
+    /**
+     * Queue the message with the send key and steer it with the steer key
+     * in the composer, instead of the Steer button.
+     */
+    byKeys?: boolean;
   }) => ReturnType<typeof import("./steeringReplay").exerciseSteeringReplay>;
   /** A long job over a folder's papers; only the model is scripted. */
   exerciseLongJobReplay: (input: {
@@ -2554,6 +2559,30 @@ export type WorkflowTestApi = {
     sentDisplayQuestion: string;
     sentSelectedTexts: string[];
   }>;
+  /** Presses keys in the panel's composer with text typed (send keys). */
+  pressComposerKeys: (input: {
+    panelId: string;
+    presses: Array<{
+      label: string;
+      text: string;
+      init: KeyboardEventInit;
+      /** How long to wait for a send; default 400 ms. */
+      waitMs?: number;
+    }>;
+  }) => Promise<
+    Array<{
+      label: string;
+      /** Whether the composer kept the key (no new line typed). */
+      defaultPrevented: boolean;
+      sent: boolean;
+      sentQuestion: string;
+    }>
+  >;
+  /** Presses one key in the open Inline Ask card's field with text typed. */
+  typeAndPressReaderInlineAskKey: (input: {
+    text: string;
+    init: KeyboardEventInit;
+  }) => Promise<{ defaultPrevented: boolean; textAfter: string }>;
   exerciseReaderPopupDuplicateAttach: (input: {
     panelId: string;
     attachmentItemId: number;
