@@ -1,4 +1,5 @@
 /* LLM Panel Styles */
+@import url("modelPicker.css");
 
 /* These measurements change while typing and scrolling. Let only their
    consumers inherit them so a line wrap or an edge fade does not restyle
@@ -1802,10 +1803,11 @@
    *       action sits (title row, answer text, message actions, Task
    *       progress row, status line). The composer keeps the side panel's
    *       inner padding instead.
-   * The strip between B and L (--llm-standalone-text-inset) is the gutter
-   * the turn navigator lives in. The floating boxes (Task progress, chips,
-   * composer) stand --llm-standalone-box-inset in from B, clear of the
-   * navigator's strip, and still reach past L so they read as panels.
+   * The strip between B and L (--llm-standalone-text-inset) keeps the text
+   * clear of the turn navigator, which stands 12px in from the container's
+   * left edge (on B when the chat is not centred). The floating boxes
+   * (Task progress, chips, composer) stand --llm-standalone-box-inset in
+   * from B, clear of the navigator's strip, and still reach past L so they read as panels.
    * Indents inside an answer (quotes, lists) all use one step,
    * --llm-standalone-content-indent. cqw and em resolve where a descendant
    * reads the value, so each chat measures from its own container and font
@@ -1845,6 +1847,25 @@
   --llm-standalone-title-row-height: max(
     38px,
     calc(6px + var(--llm-standalone-ui-line-height))
+  );
+  /* The main window's chat title: its button's height, and the room left
+     under it before the chat's top. */
+  --llm-standalone-title-trigger-height: calc(
+    var(--llm-standalone-ui-line-height) + 4px
+  );
+  /* Header geometry: the History pane's rows rise by the nav lift and the
+     chat's title by the title lift, so the title's middle meets New chat's
+     and the chat starts on the Search history row. */
+  --llm-standalone-nav-lift: 8px;
+  /* The chat starts this much lower, on the Search history row, so the
+     Task progress card needs no offset of its own. */
+  --llm-standalone-task-progress-drop: 6px;
+  --llm-standalone-title-lift: 4px;
+  --llm-standalone-title-chat-gap: calc(
+    var(--llm-standalone-title-row-height) - 5px -
+      var(--llm-standalone-title-trigger-height) +
+      var(--llm-standalone-title-lift) - var(--llm-standalone-nav-lift) +
+      var(--llm-standalone-task-progress-drop)
   );
   --llm-message-line-height: 1.5;
   --llm-message-paragraph-spacing: 12px;
@@ -2048,6 +2069,16 @@
 .llm-standalone-more-item[data-action="pin"]::before {
   mask-image: url("icons/action-pin.svg");
   -webkit-mask-image: url("icons/action-pin.svg");
+}
+
+.llm-standalone-more-item[data-action="rename"]::before {
+  mask-image: url("icons/action-edit.svg");
+  -webkit-mask-image: url("icons/action-edit.svg");
+}
+
+.llm-standalone-more-item[data-action="show-in-library"]::before {
+  mask-image: url("icons/action-library.svg");
+  -webkit-mask-image: url("icons/action-library.svg");
 }
 
 .llm-standalone-icon-pin[aria-pressed="true"]::before {
@@ -2361,6 +2392,53 @@
 
 .llm-standalone-conv-item > .llm-history-runtime-label {
   margin-inline-start: 6px;
+}
+
+/* A chat last continued on another computer: a small grey computer after
+ * its title; pointing at it opens a card with the computer's name. */
+.llm-history-origin {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  background-color: var(--fill-secondary);
+  mask: url("icons/pref-display.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/pref-display.svg") center / contain no-repeat;
+}
+
+.llm-standalone-conv-item > .llm-history-origin {
+  margin-inline-start: 6px;
+}
+
+.llm-hover-card.llm-history-origin-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 6px 10px;
+  color: var(--fill-primary);
+  white-space: nowrap;
+}
+
+.llm-hover-card.llm-history-origin-card[hidden] {
+  display: none;
+}
+
+.llm-history-origin-card-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-history-origin-card-lead {
+  color: var(--fill-secondary);
+}
+
+.llm-history-origin-card-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  background-color: var(--color-accent);
+  mask: url("icons/pref-display.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/pref-display.svg") center / contain no-repeat;
 }
 
 .llm-standalone-search-title {
@@ -2946,6 +3024,7 @@
 
 .llm-standalone-primary-nav {
   position: relative;
+  margin-top: calc(-1 * var(--llm-standalone-nav-lift, 0px));
   display: flex;
   flex-direction: column;
   flex: 0 0 auto;
@@ -3200,6 +3279,18 @@
   color: #fff;
 }
 
+/* An optional beta: a soft chip, so it does not read as an update due. */
+.llm-standalone-update-btn[data-state="beta"] {
+  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+.llm-standalone-update-btn[data-state="beta"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 24%, transparent);
+  color: var(--color-accent);
+}
+
 .llm-standalone-update-btn[data-state="updating"] {
   width: 24px;
   padding: 0;
@@ -3419,6 +3510,57 @@
   padding: 18px 0 22px;
 }
 
+/* "Get beta versions" under the release list. */
+.llm-standalone-release-notes-footer {
+  flex: none;
+  padding: 10px 16px;
+  border-top: 1px solid var(--stroke-secondary);
+  background: color-mix(in srgb, var(--fill-primary) 3%, transparent);
+}
+
+.llm-standalone-beta-row {
+  appearance: none;
+  -moz-appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fill-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.llm-standalone-beta-row:hover {
+  background: var(--fill-quinary);
+}
+
+.llm-standalone-beta-row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.llm-standalone-beta-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.llm-standalone-beta-name {
+  font-size: var(--llm-fs-13, 13px);
+  font-weight: 600;
+}
+
+.llm-standalone-beta-description {
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-12, 12px);
+}
+
 .llm-standalone-release-notes-release + .llm-standalone-release-notes-release {
   border-top: 1px solid var(--stroke-secondary);
 }
@@ -3596,6 +3738,12 @@
 
 .llm-standalone-update-link:hover {
   text-decoration: underline;
+}
+
+.llm-standalone-update-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
 }
 
 .llm-standalone-update-actions {
@@ -4503,6 +4651,16 @@
   box-shadow: none;
   gap: 8px;
 }
+/* In the main window the side panel's title keeps its full row, but its
+   content sits as high as the chat's title so the two read as one line. */
+#llmforzotero-standalone-chat-root[data-window-role="leader"]
+  .llm-standalone-content-title.llm-standalone-side-panel-title {
+  padding-bottom: calc(
+    var(--llm-standalone-title-row-height) -
+      var(--llm-standalone-title-trigger-height) + 2 *
+      var(--llm-standalone-title-lift)
+  );
+}
 
 .llm-standalone-side-panel-title .llm-standalone-content-title-text {
   flex: 0 1 auto;
@@ -4895,14 +5053,20 @@
   padding-inline-end: var(--llm-standalone-chrome-gap);
 }
 
-/* The main window's second row: the chat's title. The chat runs up under
-   the lower part of the row, with no rule between them. The row paints above
-   the chat and the task-progress card (z-index 8); only the title takes
-   clicks, and the strip beside it belongs to the chat. */
+/* The main window's second row: the chat's title, level with the History
+   pane's New chat row. The chat starts on the Search history row, which
+   keeps the Task progress row level with Search history. The row paints
+   above the chat and the task-progress card (z-index 8); only the title
+   takes clicks, and the strip beside it belongs to the chat. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
+  /* The row is as tall as the title button; the margins lift it toward
+     the switch and put the chat's top on the Search history row. */
   position: relative;
   z-index: 9;
-  margin-bottom: -5px;
+  height: var(--llm-standalone-title-trigger-height);
+  min-height: var(--llm-standalone-title-trigger-height);
+  margin-top: calc(-1 * var(--llm-standalone-title-lift));
+  margin-bottom: var(--llm-standalone-title-chat-gap);
   box-shadow: none;
   pointer-events: none;
 }
@@ -4912,17 +5076,40 @@
 .llm-standalone-content-wrapper > .llm-standalone-content-title [hidden] {
   display: none;
 }
-.llm-standalone-content-title > .llm-standalone-title-icon:not([hidden]) {
+/* The kind icon and the title open the chat's menu. The padding gives the
+   hover fill room; the negative margin keeps the icon on the text edge. */
+.llm-standalone-title-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: calc(100% + 12px);
+  margin-inline: -6px;
+  padding: 2px 6px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  font-size: var(--llm-fs-13);
+  font-weight: 600;
+  color: var(--fill-primary);
+  cursor: default;
+}
+.llm-standalone-title-trigger:hover,
+.llm-standalone-title-trigger[aria-expanded="true"] {
+  background: var(--fill-quinary);
+}
+.llm-standalone-title-trigger:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.llm-standalone-title-trigger > .llm-standalone-title-icon {
   display: block;
   flex: none;
-  margin-inline-end: -6px;
   color: var(--fill-secondary);
 }
-.llm-standalone-more-title {
-  max-width: 24em;
-  padding: 4px 8px;
-  color: var(--fill-secondary);
-  overflow-wrap: anywhere;
+.llm-standalone-title-trigger > .llm-standalone-content-title-text {
+  cursor: inherit;
+  -moz-user-select: none;
+  user-select: none;
 }
 @container (max-width: 620px) {
   .llm-standalone-content-title-actions .llm-standalone-icon-export {
@@ -5103,8 +5290,9 @@
   color: var(--fill-primary);
 }
 
-/* The unlinked icon's hover card: one per follower window, under the icon. */
-.llm-unlinked-card {
+/* A small card that explains an icon on hover (hoverCard.ts): the follower
+ * window's unlinked icon, the history rows' computer icon. */
+.llm-hover-card {
   position: fixed;
   z-index: 2147483600;
   box-sizing: border-box;
@@ -5123,11 +5311,11 @@
   user-select: none;
 }
 
-.llm-unlinked-card[hidden] {
+.llm-hover-card[hidden] {
   display: none;
 }
 
-.llm-unlinked-card-title {
+.llm-hover-card-title {
   margin-bottom: 2px;
   font-weight: 600;
   color: var(--fill-primary);
@@ -5353,6 +5541,110 @@
   overflow: visible;
 }
 
+/* Stretch handles (standaloneChatWidthHandles.ts): one along each edge of
+   the chat column. The whole edge reacts to the pointer, but the thin line
+   it shows is only the middle section of the edge, to stay unobtrusive. While one is held, both lines darken and a
+   frame outlines the column with a light grey tint and the width in its
+   middle. All neutral greys, no accent colour.
+   They sit on the column's outer edge, kept clear of the window edge and of
+   the transcript's scrollbar when the column fills the window. */
+.llm-standalone-content-wrapper {
+  position: relative;
+}
+
+.llm-standalone-width-handle,
+.llm-standalone-width-frame {
+  --llm-standalone-width-handle-offset: max(
+    16px,
+    calc((100cqw - min(100cqw, var(--llm-standalone-chat-max-width))) / 2 - 8px)
+  );
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+/* Below the turn navigator (z-index 6), which a wide column brings under
+   the left handle: its marks stay clickable, and the edge around them
+   still stretches. */
+.llm-standalone-width-handle {
+  z-index: 5;
+  width: 16px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.llm-standalone-width-handle-left {
+  left: var(--llm-standalone-width-handle-offset);
+}
+
+.llm-standalone-width-handle-right {
+  right: var(--llm-standalone-width-handle-offset);
+}
+
+.llm-standalone-width-handle::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  height: min(120px, 40%);
+  transform: translateY(-50%);
+  left: 7px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--fill-secondary);
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease;
+}
+
+.llm-standalone-width-handle:hover::before,
+.llm-standalone-width-dragging > .llm-standalone-width-handle::before {
+  opacity: 1;
+}
+
+.llm-standalone-width-dragging > .llm-standalone-width-handle::before {
+  background: var(--fill-primary);
+}
+
+.llm-standalone-width-frame {
+  left: calc(var(--llm-standalone-width-handle-offset) + 8px);
+  right: calc(var(--llm-standalone-width-handle-offset) + 8px);
+  z-index: 7;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fill-primary) 5%, transparent);
+  pointer-events: none;
+}
+
+.llm-standalone-width-dragging > .llm-standalone-width-frame {
+  display: flex;
+}
+
+.llm-standalone-width-label {
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--fill-primary);
+  color: var(--material-background);
+  font-size: var(--llm-fs-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.llm-standalone-content-wrapper.llm-standalone-width-dragging {
+  cursor: ew-resize;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-standalone-width-handle::before {
+    transition: none;
+  }
+}
+
 /* Title row: the chat's title starts on L and may run to R. */
 .llm-standalone-content-wrapper > .llm-standalone-content-title {
   padding-inline: var(--llm-standalone-text-edge);
@@ -5389,9 +5681,27 @@
   padding-inline: var(--llm-standalone-text-inset);
 }
 
-/* The navigator sits at the start of the B–L gutter and draws a track
-   behind its marks, so the marks read as one control rather than loose
-   dashes. */
+/* The navigator keeps to the chat's left edge: 12px in from its container
+   (the divider), not on B. In a narrow chat B is 12px in anyway; in a wide
+   one the centred column leaves the navigator at the divider rather than
+   beside the text. The shell clips with a margin wide enough to show it
+   there, and its preview opens beside it. */
+[data-standalone="true"] .llm-chat-shell {
+  --llm-turn-navigator-shift: calc(var(--llm-standalone-box-edge) - 12px);
+  overflow: clip;
+  overflow-clip-margin: var(--llm-turn-navigator-shift);
+}
+
+[data-standalone="true"] .llm-turn-navigator {
+  left: calc(-1 * var(--llm-turn-navigator-shift));
+}
+
+[data-standalone="true"] .llm-turn-navigator-preview {
+  left: calc(24px - var(--llm-turn-navigator-shift));
+}
+
+/* The navigator draws a track behind its marks, so the marks read as one
+   control rather than loose dashes. */
 [data-standalone="true"] .llm-turn-navigator-list {
   position: relative;
 }
@@ -15179,11 +15489,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: var(--llm-context-icon-model-color);
 }
 
-.llm-context-icon-model-chip {
-  mask-image: url("icons/action-model-chip.svg");
-  -webkit-mask-image: url("icons/action-model-chip.svg");
-}
-
 .llm-paper-context-chip.llm-paper-context-chip-full
   .llm-paper-context-chip-header {
   border: 1px solid var(--llm-pin-border-color);
@@ -15440,9 +15745,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   max-height: var(--llm-paper-picker-max-height, min(82vh, 720px));
   overflow: hidden;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
   scroll-padding-block: 6px;
 }
 
@@ -16334,9 +16639,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   max-height: min(40vh, 280px);
   overflow-y: auto;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
 .llm-action-picker-list {
@@ -17134,31 +17439,18 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   border-color: transparent;
 }
 
+/* One slot for the model and its effort, bounded by the picker width. */
 .llm-action-slot.llm-model-dropdown {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: calc(220px * var(--llm-font-scale));
 }
 
-.llm-action-slot.llm-reasoning-dropdown {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: calc(160px * var(--llm-font-scale));
-}
-
-.llm-action-slot.llm-model-dropdown > button,
-.llm-action-slot.llm-reasoning-dropdown > button {
+.llm-action-slot.llm-model-dropdown > button {
   width: auto;
   max-width: 100%;
 }
 
 .llm-action-slot.llm-model-dropdown.llm-model-dropdown-collapsed {
-  flex: 0 0 auto;
-  min-width: var(--llm-action-dropdown-icon-width);
-  max-width: var(--llm-action-dropdown-icon-width);
-}
-
-.llm-action-slot.llm-reasoning-dropdown.llm-reasoning-dropdown-collapsed {
   flex: 0 0 auto;
   min-width: var(--llm-action-dropdown-icon-width);
   max-width: var(--llm-action-dropdown-icon-width);
@@ -17269,11 +17561,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 
 .llm-upload-file-btn::before,
 .llm-select-text-btn.llm-action-icon-only::before,
-.llm-screenshot-btn.llm-action-icon-only::before,
-.llm-action-slot.llm-model-dropdown
-  > .llm-model-btn.llm-model-btn-collapsed::before,
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed::before {
+.llm-screenshot-btn.llm-action-icon-only::before {
   content: "";
   display: block;
   width: var(--llm-action-icon-size);
@@ -17342,12 +17630,10 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 .llm-screenshot-btn:hover:not(:disabled),
 .llm-upload-file-btn:hover:not(:disabled),
 .llm-model-btn:hover:not(:disabled),
-.llm-reasoning-btn:hover:not(:disabled),
 .llm-select-text-btn:focus-visible,
 .llm-screenshot-btn:focus-visible,
 .llm-upload-file-btn:focus-visible,
-.llm-model-btn:focus-visible,
-.llm-reasoning-btn:focus-visible {
+.llm-model-btn:focus-visible {
   background: transparent;
   border-color: transparent;
 }
@@ -17603,9 +17889,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   padding-block: 6px;
   padding-inline: 6px;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
 .llm-permission-menu-open {
@@ -18115,173 +18401,46 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-tertiary);
 }
 
-/* Model / Reasoning toggles */
-.llm-model-btn,
-.llm-reasoning-btn {
+/* The model button: the model name in bold, then the effort in grey
+ * ("gpt-6.2-sol  Medium"). Narrower rows show the effort as a gauge, then
+ * the gauge alone (actionLayoutController.ts); the name is never cut. */
+.llm-model-btn {
+  color: var(--fill-primary);
   font-size: var(--llm-action-font-size);
   font-weight: 600;
-  min-height: var(--llm-action-height);
-  padding: 0 26px;
-}
-
-.llm-model-btn,
-.llm-reasoning-btn {
   width: auto;
   min-width: 0;
   max-width: 100%;
+  min-height: var(--llm-action-height);
   white-space: nowrap;
   line-height: 1;
   text-align: center;
-  justify-content: center;
+  /* "safe": content too wide spills to the right, where scrollWidth sees
+   * it, so the layout can tell a cut-off name (centered, half of it hid
+   * past the left edge and read as fitting). */
+  justify-content: safe center;
   align-items: center;
-  padding-top: 6px;
-  padding-bottom: 6px;
   overflow: hidden;
-  text-overflow: ellipsis;
   background: transparent;
   border-color: transparent;
   border-radius: 0;
   box-shadow: none;
 }
 
-.llm-actions .llm-model-btn,
-.llm-actions .llm-reasoning-btn {
-  padding-top: 6px;
-  padding-bottom: 6px;
-  padding-left: 12px;
-  padding-right: 12px;
-  gap: 6px;
-}
-
-/* Model name and effort read as one pair: "deepseek-flash  high". */
 .llm-actions .llm-model-btn {
-  padding-right: 6px;
-}
-
-.llm-actions .llm-reasoning-btn {
-  padding-left: 6px;
-}
-
-/* With the speed bolt, the effort reads as its own group: "model  ⚡ High",
- * not a bolt trailing the model name. */
-.llm-actions
-  .llm-reasoning-btn.llm-reasoning-btn-fast:not(.llm-reasoning-btn-collapsed) {
-  padding-left: 12px;
-  column-gap: 3px;
-}
-
-.llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
-  width: var(--llm-action-dropdown-icon-width);
-  min-width: var(--llm-action-dropdown-icon-width);
-  max-width: var(--llm-action-dropdown-icon-width);
-  padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
-    var(--llm-action-dropdown-icon-left-padding);
-  justify-content: flex-start;
-  align-items: center;
-  text-align: center;
-  white-space: nowrap;
-  line-height: 1;
-  max-height: none;
-  overflow: hidden;
-  text-overflow: clip;
-  font-size: 0;
-  line-height: 0;
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed {
-  width: var(--llm-action-dropdown-icon-width);
-  min-width: var(--llm-action-dropdown-icon-width);
-  max-width: var(--llm-action-dropdown-icon-width);
-  padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
-    var(--llm-action-dropdown-icon-left-padding);
-  justify-content: flex-start;
-  align-items: center;
-  text-align: center;
-  white-space: nowrap;
-  line-height: 1;
-  max-height: none;
-  overflow: hidden;
-  text-overflow: clip;
-  font-size: 0;
-  line-height: 0;
-}
-
-.llm-action-slot.llm-model-dropdown
-  > .llm-model-btn.llm-model-btn-collapsed::before {
-  mask-image: url("icons/action-model-chip.svg");
-  -webkit-mask-image: url("icons/action-model-chip.svg");
-}
-
-/* A collapsed effort shows a gauge whose needle marks the level
- * (effortGauge.ts); Auto and unknown levels point straight up. */
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed::before {
-  mask-image: url("icons/action-effort-gauge-auto.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-auto.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="low"]::before {
-  mask-image: url("icons/action-effort-gauge-low.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-low.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="medium"]::before {
-  mask-image: url("icons/action-effort-gauge-medium.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-medium.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="high"]::before {
-  mask-image: url("icons/action-effort-gauge-high.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-high.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="xhigh"]::before {
-  mask-image: url("icons/action-effort-gauge-xhigh.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-xhigh.svg");
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed[data-effort-level="max"]::before {
-  mask-image: url("icons/action-effort-gauge-max.svg");
-  -webkit-mask-image: url("icons/action-effort-gauge-max.svg");
-}
-
-/* While a faster speed serves the chat, the collapsed gauge carries a small
- * accent bolt at its corner, as the full label carries one before it. */
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed {
+  display: inline-flex;
   position: relative;
-}
-
-.llm-action-slot.llm-reasoning-dropdown
-  > .llm-reasoning-btn.llm-reasoning-btn-collapsed.llm-reasoning-btn-fast::after {
-  content: "";
-  position: absolute;
-  top: calc(50% - 11px);
-  left: calc(var(--llm-action-dropdown-icon-left-padding, 8px) + 11px);
-  width: 9px;
-  height: 9px;
-  background-color: var(--color-accent, #3584e4);
-  mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
-}
-
-.llm-reasoning-btn.llm-reasoning-btn-unavailable {
-  color: var(--fill-tertiary);
+  padding: 4px 7px;
+  column-gap: 5px;
+  border-radius: 7px;
 }
 
 /* A faster speed (Codex Fast, Claude Code fast mode) is on: an accent bolt
- * in front of the effort label. The collapsed button keeps its own icon. */
-.llm-reasoning-btn.llm-reasoning-btn-fast:not(
-    .llm-reasoning-btn-collapsed
-  )::before {
-  content: "";
-  flex: 0 0 auto;
+ * before the effort. */
+.llm-model-btn-bolt,
+.llm-model-picker-speed-name::before {
+  flex: none;
+  display: inline-block;
   width: calc(12px * var(--llm-font-scale, 1));
   height: calc(12px * var(--llm-font-scale, 1));
   background-color: var(--color-accent, #3584e4);
@@ -18289,16 +18448,24 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
 }
 
-.llm-reasoning-btn,
-.llm-reasoning-btn-active {
-  border-color: transparent;
-  background: transparent;
-  color: color-mix(in srgb, var(--fill-primary) 70%, transparent);
+/* The gauge alone: an icon button as wide as the other icon buttons. */
+.llm-action-slot.llm-model-dropdown > .llm-model-btn.llm-model-btn-collapsed {
+  width: var(--llm-action-dropdown-icon-width);
+  min-width: var(--llm-action-dropdown-icon-width);
+  max-width: var(--llm-action-dropdown-icon-width);
+  padding: 0 var(--llm-action-dropdown-icon-right-padding) 0
+    var(--llm-action-dropdown-icon-left-padding);
+  justify-content: flex-start;
 }
 
-.llm-reasoning-btn-active:hover:not(:disabled) {
-  background: transparent;
-  border-color: transparent;
+/* While a faster speed serves the chat, the lone gauge carries a small
+ * accent bolt at its corner. */
+.llm-model-btn-collapsed .llm-model-btn-bolt {
+  position: absolute;
+  top: calc(50% - 11px);
+  left: calc(var(--llm-action-dropdown-icon-left-padding, 8px) + 11px);
+  width: 9px;
+  height: 9px;
 }
 
 .llm-action-slot {
@@ -18315,8 +18482,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   min-width: 0;
 }
 
-.llm-model-menu,
-.llm-reasoning-menu {
+.llm-model-menu {
   position: absolute;
   z-index: 12;
   display: none;
@@ -18331,80 +18497,39 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
-.llm-model-menu-open,
-.llm-reasoning-menu-open {
+.llm-model-menu-open {
   opacity: 1;
 }
 
-.llm-model-option,
-.llm-reasoning-option {
-  min-height: 0;
-  padding-block: 7px;
-  padding-inline: 9px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  font-size: var(--llm-fs-11);
-  line-height: 1.2;
-  white-space: nowrap;
-  text-align: left;
+/* The composer's stacking context otherwise puts the mode switch over
+   the picker when a short pane brings the search field into the header. */
+#llm-main > .llm-input-section.llm-model-menu-active,
+#llm-retry-model-menu {
+  z-index: 22;
 }
 
-.llm-model-option {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.llm-model-menu-section,
-.llm-reasoning-menu-section {
-  display: flex;
-  align-items: center;
-  min-height: calc(24px * var(--llm-font-scale, 1));
-  padding: 4px 10px;
-  font-size: var(--llm-fs-10);
-  line-height: 1.2;
-  font-weight: 600;
-  color: var(--fill-tertiary);
-  user-select: none;
-}
-
-/* Codex's Speed section sits under the effort levels, set off by a line. */
-.llm-reasoning-menu-section-divided {
-  margin-top: 3px;
-  padding-top: 6px;
-  border-top: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-}
-
-/* One speed tier: its name and Codex's description, then an on/off switch. */
-.llm-reasoning-toggle {
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.llm-reasoning-toggle-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+/* Only the list scrolls. Let the shadow extend outside both frames. */
+#llm-model-menu,
+#llm-retry-model-menu {
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+  gap: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible !important;
 }
 
-.llm-reasoning-toggle-description {
-  font-size: var(--llm-fs-10);
-  color: var(--fill-secondary);
-}
-
-/* The tier is on but did not serve the last turn: Claude Code's reason. */
-.llm-reasoning-toggle-description-notice {
-  color: var(--accent-orange, #b25000);
-}
-
-.llm-reasoning-toggle-switch {
+.llm-model-picker-switch,
+.llm-standalone-beta-switch {
   position: relative;
   flex: 0 0 auto;
   width: 26px;
@@ -18413,7 +18538,8 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-reasoning-toggle-switch::after {
+.llm-model-picker-switch::after,
+.llm-standalone-beta-switch::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -18424,170 +18550,33 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: #fff;
 }
 
-.llm-reasoning-toggle-switch-on {
+.llm-model-picker-switch {
+  width: 24px;
+  height: 14px;
+}
+
+.llm-model-picker-switch::after {
+  width: 10px;
+  height: 10px;
+}
+
+.llm-model-picker-switch-on {
+  background: var(--ink);
+}
+
+.llm-model-picker-switch-on::after {
+  background: var(--surface);
+  left: 12px;
+}
+
+.llm-standalone-beta-switch-on {
   background: var(--color-accent, #3584e4);
 }
 
-.llm-reasoning-toggle-switch-on::after {
+.llm-standalone-beta-switch-on::after {
   left: 13px;
 }
 
-.llm-model-menu-empty {
-  padding: 4px 10px;
-  font-size: var(--llm-fs-11);
-  line-height: 1.3;
-  color: var(--fill-tertiary);
-}
-
-/* The composer's model menu is as wide as its longest name, and no wider.
- * Status lines and the explanation do not count toward that width (they
- * wrap): a passing "Loading ... models" line used to make the menu open wide
- * and then shrink. Very long names end in an ellipsis (the full name is in
- * the tooltip). The positioning code caps it with the space available.
- *
- * The menu element is only a frame. Inside it, a column of cards: a small
- * card for the subagent on top and, 6px below, the chat model list. The
- * subagent page is a single card. Each card has its own border, corners and
- * shadow, so the two settings read as two objects. */
-#llm-model-menu {
-  width: max-content;
-  min-width: calc(120px * var(--llm-font-scale, 1));
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  /* The positioning code sets overflow inline; the cards scroll instead, and
-     their shadows must not be cut off. */
-  overflow: visible !important;
-}
-
-.llm-model-menu-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 0;
-  max-width: calc(240px * var(--llm-font-scale, 1));
-  /* The menu's inline max-height (the space above the button). */
-  max-height: inherit;
-}
-
-.llm-model-menu-card {
-  box-sizing: border-box;
-  min-width: 0;
-  min-height: 0;
-  border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 12px;
-  background: var(--material-background, #fff);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
-}
-
-/* The chat model list (and the subagent page's list) scroll on their own. */
-.llm-model-menu-list,
-.llm-model-menu-card-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  /* Rows keep their full height when the card is shorter than its list (it
-     scrolls instead). Auto rows were squeezed, cutting off text. */
-  grid-auto-rows: max-content;
-  align-content: start;
-  gap: 3px;
-  flex: 0 1 auto;
-  min-height: 0;
-  padding: 6px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-/* A card's title ("Main Agent"), in the same small grey type as the
- * "Subagent" label, so the two cards read as a pair. It stays at the top
- * while the list scrolls. */
-.llm-model-menu-card-title {
-  position: sticky;
-  top: -6px;
-  z-index: 1;
-  margin: -6px -6px 0;
-  padding: 13px 16px 4px;
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--fill-secondary);
-  background: var(--material-background, #fff);
-  border-radius: 12px 12px 0 0;
-  user-select: none;
-}
-
-#llm-model-menu .llm-model-menu-empty,
-#llm-model-menu .llm-model-menu-explain {
-  /* Wrap to the width the names set; never widen the menu. */
-  contain: inline-size;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-/* Card 2: the subagent. A small grey label over the current choice, with an
- * arrow on the right. */
-.llm-model-menu-subagent-card {
-  flex: none;
-  padding: 6px;
-}
-
-/* The id outranks `.llm-actions button` (width: auto; line-height: 1). */
-#llm-model-menu .llm-model-menu-subagent-cell {
-  appearance: none;
-  -moz-appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  /* Two lines; never squeezed to one row's height. */
-  min-height: calc(38px * var(--llm-font-scale, 1));
-  margin: 0;
-  padding: 7px 10px 8px;
-  border: none;
-  border-radius: 8px;
-  background: none;
-  color: var(--fill-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-#llm-model-menu .llm-model-menu-subagent-cell:hover {
-  background: var(--fill-quinary);
-}
-
-.llm-model-menu-subagent-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.llm-model-menu-subagent-label {
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--fill-secondary);
-}
-
-.llm-model-menu-subagent-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--llm-fs-11);
-  line-height: 1.2;
-  color: var(--fill-primary);
-}
-
-.llm-model-menu-subagent-chevron,
 .llm-model-menu-back::before {
   flex: none;
   background-color: currentColor;
@@ -18599,37 +18588,9 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask-size: contain;
 }
 
-.llm-model-menu-subagent-chevron {
-  width: calc(9px * var(--llm-font-scale, 1));
-  height: calc(9px * var(--llm-font-scale, 1));
-  color: var(--fill-tertiary);
-  mask-image: url("icons/model-menu-chevron-right.svg");
-  -webkit-mask-image: url("icons/model-menu-chevron-right.svg");
-}
-
-/* The subagent page: one card, a shaded header strip with the back row, then
- * the list. */
-.llm-model-menu-page {
-  display: flex;
-  flex-direction: column;
-  flex: 0 1 auto;
-  overflow: hidden;
-}
-
-.llm-model-menu-page-head {
-  flex: none;
-  padding: 6px;
-  border-bottom: 1px solid
-    color-mix(
-      in srgb,
-      var(--stroke-secondary, rgba(120, 120, 120, 0.35)) 80%,
-      transparent
-    );
-  background: color-mix(
-    in srgb,
-    var(--material-background, #fff) 97%,
-    var(--fill-primary, #000) 3%
-  );
+.llm-model-menu-page-head,
+.llm-model-picker-footer {
+  padding: 4px 5px;
 }
 
 #llm-model-menu .llm-model-menu-back {
@@ -18640,17 +18601,18 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   gap: 6px;
   box-sizing: border-box;
   width: 100%;
-  min-height: calc(27px * var(--llm-font-scale, 1));
+  min-height: calc(19px + 8px * var(--scale));
+  max-height: none;
   margin: 0;
-  padding: 8px;
+  padding: 4px 8px;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   background: none;
   color: var(--fill-primary);
   font: inherit;
   font-size: var(--llm-fs-11);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   text-align: left;
   cursor: pointer;
 }
@@ -18668,111 +18630,95 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   -webkit-mask-image: url("icons/model-menu-chevron-left.svg");
 }
 
-.llm-model-menu-explain {
-  padding: 4px 10px 8px;
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  line-height: 1.45;
-  color: var(--fill-secondary);
-  white-space: normal;
-  user-select: none;
+#llm-model-menu .llm-model-picker-model-row,
+#llm-model-menu .llm-model-picker-speed {
+  font-size: calc(10px * var(--scale));
+  font-weight: 450;
+  color: var(--quiet);
 }
-/* The subagent's thinking level on the first page, after its model. */
-.llm-model-menu-subagent-level {
-  color: var(--fill-secondary);
-}
-/* The subagent page's thinking level: a small grey label over a Low /
- * Medium / High switch, then a line before the models. */
-.llm-model-menu-level {
-  display: flex;
+#llm-model-menu .llm-model-picker-model-row[data-wrap] {
   flex-direction: column;
-  gap: 5px;
-  padding: 2px 10px 8px;
-}
-.llm-model-menu-level-label {
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--fill-secondary);
-  user-select: none;
-}
-.llm-model-menu-level-switch {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: flex-start;
   gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  border-radius: 8px;
-  background: var(--fill-quinary);
 }
-/* The id outranks `.llm-actions button` (width: auto; line-height: 1). */
-#llm-model-menu .llm-model-menu-level-option {
-  appearance: none;
-  -moz-appearance: none;
-  min-width: 0;
+.llm-model-picker-model-row[data-wrap] .llm-model-picker-model-runtime {
+  max-width: 100%;
   margin: 0;
-  padding: 5px 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: none;
-  color: var(--fill-secondary);
-  font: inherit;
-  font-size: calc(10.5px * var(--llm-font-scale, 1));
-  line-height: 1.2;
-  text-align: center;
-  cursor: pointer;
 }
-#llm-model-menu .llm-model-menu-level-option:hover:not(:disabled) {
-  color: var(--fill-primary);
+.llm-model-picker-model-name {
+  flex: none;
 }
-#llm-model-menu .llm-model-menu-level-option-on {
-  border-color: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
-  background: var(--material-background, #fff);
-  color: var(--fill-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+.llm-model-picker-reader-level {
+  flex: none;
+  white-space: pre;
 }
-#llm-model-menu .llm-model-menu-level-option:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.llm-model-picker-model-runtime {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 400;
 }
-#llm-model-menu .llm-model-menu-level-note {
-  contain: inline-size;
+
+.llm-model-picker-footer:has(.llm-model-picker-speed) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 1px 6px 5px;
+}
+
+#llm-model-menu .llm-model-picker-speed,
+#llm-model-menu .llm-model-picker-speed ~ .llm-model-picker-model-row {
+  width: auto;
+}
+
+#llm-model-menu .llm-model-picker-speed {
+  gap: 7px;
+  min-height: 30px;
   white-space: normal;
-  font-size: calc(9.5px * var(--llm-font-scale, 1));
-  line-height: 1.35;
-  color: var(--fill-tertiary);
-}
-.llm-model-menu-divider {
-  height: 1px;
-  margin: 2px 4px;
-  background: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-model-option:hover:not(:disabled),
-.llm-reasoning-option:hover:not(:disabled) {
-  background: transparent;
-  border-color: var(--stroke-secondary, rgba(120, 120, 120, 0.35));
+#llm-model-menu .llm-model-picker-speed ~ .llm-model-picker-model-row {
+  gap: 4px;
+  margin-inline-start: auto;
 }
 
-.llm-model-option.llm-menu-option-selected:not(:disabled),
-.llm-reasoning-option.llm-menu-option-selected:not(:disabled) {
-  border-color: var(--color-accent, #3584e4);
+.llm-model-picker-speed ~ .llm-model-picker-model-row .llm-model-picker-name {
+  display: none;
 }
 
-.llm-reasoning-option-disabled,
-.llm-reasoning-option:disabled {
-  color: var(--fill-tertiary) !important;
-  opacity: 0.45;
-  background: transparent !important;
-  text-decoration: none;
-  pointer-events: none;
-  cursor: not-allowed;
+.llm-model-picker-speed[aria-checked="false"]
+  .llm-model-picker-speed-name::before {
+  background-color: currentColor;
 }
 
-.llm-reasoning-option-disabled:hover,
-.llm-reasoning-option:disabled:hover,
-.llm-reasoning-option-disabled:focus,
-.llm-reasoning-option:disabled:focus {
-  background: transparent !important;
+.llm-model-picker-speed:disabled .llm-model-picker-switch {
+  opacity: 0.55;
+}
+
+.llm-model-picker-speed-name {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.llm-model-picker-speed-name::before {
+  content: "";
+}
+
+/* Claude Code can report that a requested fast turn ran at standard speed. */
+.llm-model-picker-speed-notice {
+  order: 1;
+  flex-basis: 100%;
+  padding-inline: 8px;
+  font-size: var(--llm-fs-11);
+  color: var(--accent-orange, #b25000);
 }
 
 /* Image Preview */
@@ -19297,6 +19243,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 
 /* The chat title and chat rows tear a chat off into its own window when
  * dragged; macOS must never take them as a window-move region. */
+:root[customtitlebar] .llm-standalone-title-trigger,
 :root[customtitlebar] .llm-standalone-content-title-text[draggable="true"],
 :root[customtitlebar] .llm-standalone-conv-item[draggable="true"] {
   -moz-window-dragging: no-drag;
@@ -19835,14 +19782,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 [data-standalone="true"]
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 1px;
+  margin-top: calc(1px - var(--llm-standalone-task-progress-drop, 0px));
 }
 
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
 .llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
   .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: 6px;
+  margin-top: calc(6px - var(--llm-standalone-task-progress-drop, 0px));
 }
 
 :root:not([data-llm-pane-view="stacked"])
@@ -19861,10 +19808,14 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
    it paint past the shell's edges instead of being cut off. */
 :root:not([data-llm-pane-view="stacked"])
   .llm-dedicated-chat-pane
-  .llm-chat-shell.llm-task-progress-present,
-[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
+  .llm-chat-shell.llm-task-progress-present {
   overflow: clip;
   overflow-clip-margin: 24px;
+}
+
+/* In the chat window the margin also keeps the turn navigator showing. */
+[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
+  overflow-clip-margin: max(24px, var(--llm-turn-navigator-shift));
 }
 
 .llm-chat-shell.llm-task-progress-present > .llm-messages {
@@ -21586,6 +21537,32 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 .llm-task-progress-docked > .llm-task-progress {
   padding-left: 12px;
   cursor: default;
+}
+/* In the main window its title sits as high as the chat's title, which is
+ * close under the switch; the row keeps its height. */
+#llmforzotero-standalone-chat-root[data-window-role="leader"]
+  .llm-task-progress-docked
+  > .llm-task-progress {
+  /* The row is shorter by as much as the chat rose, so the questions
+     still start 5px under the chat's top. */
+  --llm-docked-row-height: calc(
+    38px - var(--llm-standalone-nav-lift) +
+      var(--llm-standalone-task-progress-drop)
+  );
+  height: var(--llm-docked-row-height);
+  min-height: var(--llm-docked-row-height);
+  padding-bottom: calc(
+    var(--llm-docked-row-height) - var(--llm-standalone-title-trigger-height) +
+      2 * var(--llm-standalone-title-lift)
+  );
+}
+#llmforzotero-standalone-chat-root[data-window-role="leader"]
+  .llm-task-progress-docked
+  > .llm-task-progress-back {
+  top: calc(
+    (var(--llm-standalone-title-trigger-height) - 24px) / 2 -
+      var(--llm-standalone-title-lift)
+  );
 }
 
 .llm-task-progress-docked > .llm-task-progress:hover,

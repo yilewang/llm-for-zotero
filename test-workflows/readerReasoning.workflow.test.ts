@@ -1,13 +1,16 @@
 /**
  * paper_read mode:'full' reads a paper through the one host reader
  * (`resolveReader.ts`) on every runtime, at the subagent's thinking level
- * (`readerLevel`, picked next to the subagent model, Low by default), never
- * at the chat's.
+ * (`readerLevel`, picked above the subagent's model list, Low by default),
+ * never at the chat's.
  *
- * - Low: the lowest level each route accepts: the provider-safe level the
- *   model registry names (none for a model it does not know), Claude Code's
- *   lowest effort, agy's lowest thinking level.
- * - Medium and High: that level, or the nearest lower one the model has.
+ * - Each route reads at the stored level, or the nearest lower level its
+ *   model has, else its lowest: the levels the model registry names for an
+ *   API model (the provider-safe level for one it does not know), the levels
+ *   the loaded Codex catalog lists for a Codex model (none for one it does
+ *   not list), Claude Code's efforts, agy's thinking levels.
+ * - Auto sends no level on Codex. Codex gets the level as its effort, and
+ *   the request to Codex names it (the Codex Direct catalog loaded first).
  * - Claude Code's bridge receives the level as `effort`; agy as the model id
  *   with its level (`gemini-4-neon-low`).
  *
@@ -22,6 +25,12 @@ import { PdfService } from "../src/agent/services/pdfService";
 import { createPaperReadTool } from "../src/agent/tools/read/paperRead";
 import { createClaudeBridgeCompletion } from "../src/claudeCode/structuredCompletion";
 import type { ReaderAdapterFactories } from "../src/agent/reader/resolveReader";
+import { recordLoadedCodexModelEfforts } from "../src/codexAppServer/loadedCatalog";
+import { resolveReaderCompletion } from "../src/agent/reader/resolveReader";
+import {
+  resetCodexDirectCatalogForTests,
+  setCodexDirectCatalogDependenciesForTests,
+} from "../src/codexAuth/modelCatalog";
 import { antigravityReaderModelId } from "../src/antigravity/readerCompletion";
 import type { AntigravityModelCatalog } from "../src/antigravity/modelCatalog";
 import type {
@@ -159,18 +168,33 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
     }
   });
 
-  it("Codex reads at the registry's level for the Codex login, not the chat's xhigh", async function () {
+  /** The Codex catalog a Codex chat loaded: gpt-6-astra has four levels. */
+  const recordCodexCatalog = () =>
+    recordLoadedCodexModelEfforts([
+      {
+        model: "gpt-6-astra",
+        supportedReasoningEfforts: ["xhigh", "high", "medium", "low"],
+      },
+    ]);
+
+  it("Codex reads at Low from the Codex catalog's levels, not the chat's xhigh", async function () {
+    recordCodexCatalog();
     const { calls, factories } = recordingFactories();
     const result = await fullRead(factories, codexRequest("gpt-6-astra"));
     assert.equal(result.status, "complete", JSON.stringify(result.warnings));
     assert.isNotEmpty(calls, "the full read went through the host reader");
     for (const call of calls) {
       assert.equal(call.model, "gpt-6-astra");
-      assert.deepEqual(call.reasoning, { provider: "openai", level: "low" });
+      assert.deepEqual(call.reasoning, {
+        provider: "openai",
+        level: "default",
+        effort: "low",
+      });
     }
   });
 
-  it("Codex sends no level for a model the registry does not know", async function () {
+  it("Codex sends no level for a model the Codex catalog does not list", async function () {
+    recordCodexCatalog();
     const { calls, factories } = recordingFactories();
     const result = await fullRead(factories, codexRequest("gpt-workflow"));
     assert.equal(result.status, "complete", JSON.stringify(result.warnings));
@@ -196,14 +220,21 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
   });
 
   it("Codex and Claude Code read at the subagent level the user picked", async function () {
-    const codex = recordingFactories();
-    await fullRead(codex.factories, {
-      ...codexRequest("gpt-6-astra"),
-      readerLevel: "high",
-    });
-    assert.isNotEmpty(codex.calls);
-    for (const call of codex.calls)
-      assert.deepEqual(call.reasoning, { provider: "openai", level: "high" });
+    recordCodexCatalog();
+    for (const [level, expected] of [
+      ["high", { provider: "openai", level: "default", effort: "high" }],
+      ["max", { provider: "openai", level: "default", effort: "xhigh" }],
+      ["auto", undefined],
+    ] as const) {
+      const codex = recordingFactories();
+      await fullRead(codex.factories, {
+        ...codexRequest("gpt-6-astra"),
+        readerLevel: level,
+      });
+      assert.isNotEmpty(codex.calls);
+      for (const call of codex.calls)
+        assert.deepEqual(call.reasoning, expected, level);
+    }
 
     const claude = recordingFactories();
     await fullRead(claude.factories, {
@@ -244,7 +275,7 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
     }
   });
 
-  it("the plugin Agent's reader reads at the picked level, and Low leaves it to the provider-safe level", async function () {
+  it("the plugin Agent's reader reads at the picked level, Low by default", async function () {
     const request = {
       model: "gpt-5",
       apiBase: "https://api.openai.com/v1",
@@ -261,7 +292,8 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
     const low = recordingFactories();
     await fullRead(low.factories, request);
     assert.isNotEmpty(low.calls);
-    for (const call of low.calls) assert.isUndefined(call.reasoning);
+    for (const call of low.calls)
+      assert.deepEqual(call.reasoning, { provider: "openai", level: "low" });
   });
 
   it("agy reads at its lowest level for Low, and at the nearest lower level it has", function () {
@@ -351,5 +383,120 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
       bodies.map((body) => body.effort),
       ["low", undefined, undefined],
     );
+  });
+
+  it("the Codex reader's request to Codex names the subagent level as its effort", async function () {
+    // A Codex chat never loads the Codex Direct catalog itself; the reader
+    // loads it, and the request keeps an effort the catalog lists.
+    const CODEX = "https://chatgpt.com/backend-api/codex";
+    resetCodexDirectCatalogForTests();
+    setCodexDirectCatalogDependenciesForTests({
+      authPath: "/workflow/codex/auth.json",
+      readText: async () =>
+        JSON.stringify({
+          tokens: { access_token: "workflow-token", account_id: "workflow" },
+        }),
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            models: [
+              {
+                slug: "gpt-6-astra",
+                display_name: "GPT-6-Astra",
+                visibility: "list",
+                priority: 1,
+                supported_reasoning_levels: [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                ].map((effort) => ({ effort })),
+              },
+            ],
+          }),
+        )) as unknown as typeof fetch,
+    });
+    const codexHome = PathUtils.join(
+      PathUtils.tempDir,
+      `llm-reader-codex-effort-${Date.now()}`,
+    );
+    await IOUtils.makeDirectory(codexHome, { ignoreExisting: true });
+    await IOUtils.writeUTF8(
+      PathUtils.join(codexHome, "auth.json"),
+      JSON.stringify({
+        tokens: {
+          access_token: "workflow-token",
+          refresh_token: "workflow-refresh",
+          account_id: "workflow-account",
+        },
+      }),
+    );
+    const homeKey = "extensions.zotero.llmforzotero.codexHome";
+    const previousHome = Zotero.Prefs.get(homeKey, true);
+    Zotero.Prefs.set(homeKey, codexHome, true);
+    const bodies: any[] = [];
+    const stream = [
+      { type: "response.output_text.delta", delta: "OK" },
+      {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "OK" }],
+            },
+          ],
+        },
+      },
+    ]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join("");
+    const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+    const previousToolkit = (globalThis as any).ztoolkit;
+    (globalThis as any).ztoolkit = {
+      log: () => undefined,
+      getGlobal: (name: string) =>
+        name !== "fetch"
+          ? toolkit.getGlobal(name)
+          : async (url: string, init?: RequestInit) => {
+              if (!String(url).startsWith(`${CODEX}/responses`))
+                throw new Error(`Unexpected network destination: ${url}`);
+              bodies.push(JSON.parse(String(init?.body || "{}")));
+              return new Response(stream, {
+                status: 200,
+                headers: { "Content-Type": "text/event-stream" },
+              });
+            },
+    };
+    try {
+      recordCodexCatalog();
+      const sentEfforts: unknown[] = [];
+      for (const level of ["low", "high", "max", "auto"]) {
+        const resolution = resolveReaderCompletion({
+          request: {
+            ...codexRequest("gpt-6-astra"),
+            readerLevel: level,
+          } as never,
+        });
+        assert.isTrue(resolution.ok);
+        if (!resolution.ok) return;
+        const result = await resolution.reader.complete("Read", {
+          model: resolution.reader.model,
+        });
+        assert.equal(result.text, "OK");
+        sentEfforts.push(bodies.at(-1)?.reasoning?.effort ?? "(none)");
+      }
+      assert.lengthOf(bodies, 4, "one request to Codex per read");
+      assert.deepEqual(sentEfforts, ["low", "high", "xhigh", "(none)"]);
+    } finally {
+      (globalThis as any).ztoolkit = previousToolkit;
+      setCodexDirectCatalogDependenciesForTests(undefined);
+      resetCodexDirectCatalogForTests();
+      if (previousHome === undefined) Zotero.Prefs.clear(homeKey, true);
+      else Zotero.Prefs.set(homeKey, previousHome, true);
+      await IOUtils.remove(codexHome, { recursive: true });
+    }
   });
 });

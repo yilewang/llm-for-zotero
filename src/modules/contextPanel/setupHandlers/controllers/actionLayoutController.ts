@@ -1,7 +1,11 @@
 import {
+  modelButtonLabelFits,
+  renderModelButtonLabel,
+  type ModelLabelMode,
+} from "./modelPickerCard";
+import {
   ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX,
   ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX,
-  REASONING_COMPACT_LABEL,
   SCREENSHOT_COMPACT_LABEL,
   SELECT_TEXT_COMPACT_LABEL,
   UPLOAD_FILE_COMPACT_LABEL,
@@ -9,14 +13,12 @@ import {
 } from "../../constants";
 
 type ActionLabelMode = "icon" | "full";
-type ModelLabelMode = "icon" | "full-single";
 type ActionLayoutMode = "icon" | "half" | "full";
 /** Extra width a wider action-row state needs before it replaces a narrower one. */
 const ACTION_LAYOUT_GROW_MARGIN_PX = 4;
 
 type ActionRevealState = {
   send: ActionLabelMode;
-  reasoning: ActionLabelMode;
   model: ModelLabelMode;
   /** The More (text size) button; it only shows beside full labels. */
   more: boolean;
@@ -32,8 +34,6 @@ type ActionLayoutControllerDeps = {
   actionsLeft: HTMLDivElement | null;
   modelBtn: HTMLButtonElement | null;
   modelSlot: HTMLDivElement | null;
-  reasoningBtn: HTMLButtonElement | null;
-  reasoningSlot: HTMLDivElement | null;
   uploadBtn: HTMLButtonElement | null;
   selectTextBtn: HTMLButtonElement | null;
   screenshotBtn: HTMLButtonElement | null;
@@ -61,8 +61,6 @@ export function createActionLayoutController(
     actionsLeft,
     modelBtn,
     modelSlot,
-    reasoningBtn,
-    reasoningSlot,
     uploadBtn,
     selectTextBtn,
     screenshotBtn,
@@ -105,25 +103,15 @@ export function createActionLayoutController(
     }
   };
 
-  const textMeasureContext = (() => {
-    const canvas = body.ownerDocument?.createElement(
-      "canvas",
-    ) as HTMLCanvasElement | null;
-    return (
-      (canvas?.getContext("2d") as CanvasRenderingContext2D | null) || null
-    );
-  })();
-
   // The last applied layout: what it was computed from and what it wrote.
   // updateImagePreview and every layout flush call this; most calls change
-  // nothing, and the full pass writes then measures up to five states.
+  // nothing, and the full pass writes then measures up to four states.
   let lastLayout: {
     inputs: string;
-    modelText: string | null;
-    reasoningText: string | null;
+    modelMode: string | undefined;
     mode: string | undefined;
   } | null = null;
-  // The state the last pass applied, as "send/reasoning/model/more".
+  // The state the last pass applied, as "send/model/more".
   let appliedStateKey: string | null = null;
 
   const applyResponsiveActionButtonsLayout = () => {
@@ -135,12 +123,11 @@ export function createActionLayoutController(
     )
       return;
     const modelLabel = modelBtn.dataset.modelLabel || "default";
-    const modelHint = modelBtn.dataset.modelHint || "";
-    const reasoningLabel =
-      reasoningBtn?.dataset.reasoningLabel ||
-      reasoningBtn?.textContent ||
-      "off";
-    const reasoningHint = reasoningBtn?.dataset.reasoningHint || "";
+    const modelHint = modelBtn.dataset.modelHint || modelLabel;
+    const effortLabel = modelBtn.dataset.effortLabel || "";
+    const effortLevel = modelBtn.dataset.effortLevel || "auto";
+    const fast = modelBtn.dataset.fast === "true";
+    const hasEffort = Boolean(effortLabel);
 
     const immediateAvailableWidth = (() => {
       const rowWidth = actionsRow?.clientWidth || 0;
@@ -156,8 +143,9 @@ export function createActionLayoutController(
     const layoutInputs = [
       modelLabel,
       modelHint,
-      reasoningLabel,
-      reasoningHint,
+      effortLabel,
+      effortLevel,
+      fast,
       immediateAvailableWidth,
       panelRoot.clientWidth || 0,
       Math.ceil(
@@ -174,8 +162,7 @@ export function createActionLayoutController(
     if (
       lastLayout &&
       lastLayout.inputs === layoutInputs &&
-      lastLayout.modelText === modelBtn.textContent &&
-      lastLayout.reasoningText === (reasoningBtn?.textContent ?? null) &&
+      lastLayout.modelMode === modelBtn.dataset.labelMode &&
       lastLayout.mode === panelRoot.dataset.llmActionLayoutMode
     ) {
       return;
@@ -183,8 +170,7 @@ export function createActionLayoutController(
     const rememberLayout = () => {
       lastLayout = {
         inputs: layoutInputs,
-        modelText: modelBtn.textContent,
-        reasoningText: reasoningBtn?.textContent ?? null,
+        modelMode: modelBtn.dataset.labelMode,
         mode: panelRoot.dataset.llmActionLayoutMode,
       };
     };
@@ -199,24 +185,6 @@ export function createActionLayoutController(
       return Number.isFinite(value) ? value : fallback;
     };
 
-    const measureLabelTextWidth = (
-      button: HTMLButtonElement | null,
-      label: string,
-    ) => {
-      if (!button || !label) return 0;
-      const view = body.ownerDocument?.defaultView;
-      const style = view?.getComputedStyle(button);
-      if (textMeasureContext && style) {
-        const font =
-          style.font && style.font !== ""
-            ? style.font
-            : `${style.fontWeight || "400"} ${style.fontSize || "12px"} ${style.fontFamily || "sans-serif"}`;
-        textMeasureContext.font = font;
-        return textMeasureContext.measureText(label).width;
-      }
-      return label.length * 8;
-    };
-
     const getElementGapPx = (element: HTMLElement | null) => {
       if (!element) return 0;
       const view = body.ownerDocument?.defaultView;
@@ -224,67 +192,6 @@ export function createActionLayoutController(
       const columnGap = getComputedSizePx(style, "column-gap", NaN);
       if (Number.isFinite(columnGap)) return columnGap;
       return getComputedSizePx(style, "gap", 0);
-    };
-
-    const getButtonNaturalWidth = (
-      button: HTMLButtonElement | null,
-      label: string,
-    ) => {
-      if (!button) return 0;
-      const view = body.ownerDocument?.defaultView;
-      const style = view?.getComputedStyle(button);
-      const borderWidth =
-        getComputedSizePx(style, "border-left-width") +
-        getComputedSizePx(style, "border-right-width");
-      // The measurement baseline shows the full label, so its laid-out width
-      // is exact; canvas text runs about 10% wide for the system-ui font.
-      // scrollWidth drops the fraction, so add a pixel.
-      if (button.textContent === label && button.scrollWidth > 0) {
-        return Math.ceil(button.scrollWidth + borderWidth) + 1;
-      }
-      const textWidth = measureLabelTextWidth(button, label);
-      const paddingWidth =
-        getComputedSizePx(style, "padding-left") +
-        getComputedSizePx(style, "padding-right");
-      // An icon drawn before the label (the effort button's speed bolt).
-      // Measured on the full-label baseline; a collapsed button's own icon
-      // is not part of the label.
-      const before = button.classList.contains("llm-reasoning-btn-collapsed")
-        ? null
-        : view?.getComputedStyle(button, "::before");
-      const beforeWidth =
-        before && before.content !== "none" && before.display !== "none"
-          ? getComputedSizePx(before, "width") +
-            getComputedSizePx(before, "margin-right")
-          : 0;
-      return Math.ceil(textWidth + paddingWidth + borderWidth + beforeWidth);
-    };
-
-    const getSlotWidthBounds = (slot: HTMLElement | null) => {
-      const view = body.ownerDocument?.defaultView;
-      const style = slot ? view?.getComputedStyle(slot) : null;
-      const minWidth = getComputedSizePx(style, "min-width", 0);
-      const maxRaw = getComputedSizePx(
-        style,
-        "max-width",
-        Number.POSITIVE_INFINITY,
-      );
-      const maxWidth = Number.isFinite(maxRaw)
-        ? maxRaw
-        : Number.POSITIVE_INFINITY;
-      return { minWidth, maxWidth };
-    };
-
-    const getFullSlotRequiredWidth = (
-      slot: HTMLElement | null,
-      button: HTMLButtonElement | null,
-      label: string,
-    ) => {
-      if (!button) return 0;
-      const naturalWidth = getButtonNaturalWidth(button, label);
-      if (!slot) return naturalWidth;
-      const { minWidth, maxWidth } = getSlotWidthBounds(slot);
-      return Math.min(maxWidth, Math.max(minWidth, naturalWidth));
     };
 
     const getRenderedWidthPx = (
@@ -313,18 +220,44 @@ export function createActionLayoutController(
 
     const uploadSlot = uploadBtn?.parentElement as HTMLElement | null;
 
-    const getModelWidth = (mode: ModelLabelMode) => {
-      if (!modelBtn) return 0;
-      if (mode === "icon") return ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX;
-      return getFullSlotRequiredWidth(modelSlot, modelBtn, modelLabel);
+    const label = {
+      label: modelLabel,
+      title: modelHint,
+      effort: effortLabel,
+      effortLevel,
+      fast,
+    };
+    const renderModelButton = (mode: ModelLabelMode) => {
+      modelSlot?.classList.toggle(
+        "llm-model-dropdown-collapsed",
+        mode === "icon",
+      );
+      renderModelButtonLabel(modelBtn, mode, label);
     };
 
-    const getReasoningWidth = (mode: ActionLabelMode) => {
-      if (!reasoningBtn) return 0;
-      return mode === "full"
-        ? getFullSlotRequiredWidth(reasoningSlot, reasoningBtn, reasoningLabel)
-        : ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX;
+    // The width each mode needs, measured as drawn: render it, read its
+    // content width. scrollWidth drops the fraction, so add a pixel.
+    const measureModelMode = (mode: ModelLabelMode) => {
+      renderModelButton(mode);
+      const style = body.ownerDocument?.defaultView?.getComputedStyle(modelBtn);
+      const border =
+        getComputedSizePx(style, "border-left-width") +
+        getComputedSizePx(style, "border-right-width");
+      return Math.ceil(modelBtn.scrollWidth + border) + 1;
     };
+    const modelWidths: Record<ModelLabelMode, number> = {
+      full: measureModelMode("full"),
+      gauge: hasEffort ? measureModelMode("gauge") : 0,
+      icon: ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX,
+    };
+    if (!hasEffort) modelWidths.gauge = modelWidths.full;
+    // The effort word's own width: the context cards go to two columns
+    // when the row fits the gauge plus this word, as they did when the
+    // effort was a button of its own.
+    const effortWordWidth = hasEffort
+      ? Math.max(0, modelWidths.full - modelWidths.gauge) +
+        ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX
+      : 0;
 
     const getSendWidth = (_mode: ActionLabelMode) =>
       sendBtn
@@ -348,7 +281,7 @@ export function createActionLayoutController(
       );
     };
 
-    const getRequiredWidth = (state: ActionRevealState) => {
+    const getRequiredWidth = (state: ActionRevealState, extra = 0) => {
       const leftSlotWidths = [
         uploadBtn
           ? getRenderedWidthPx(
@@ -361,8 +294,7 @@ export function createActionLayoutController(
           : 0,
         selectTextBtn ? ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX : 0,
         screenshotBtn ? ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX : 0,
-        getModelWidth(state.model),
-        getReasoningWidth(state.reasoning),
+        modelWidths[state.model] + extra,
       ].filter((width) => width > 0);
       const leftGap = getElementGapPx(actionsLeft);
       const leftRequiredWidth =
@@ -374,24 +306,7 @@ export function createActionLayoutController(
       return leftRequiredWidth + rightRequiredWidth + rowGap;
     };
 
-    const getPanelLayoutMode = (state: ActionRevealState): ActionLayoutMode => {
-      if (
-        state.send === "full" &&
-        state.model !== "icon" &&
-        state.reasoning === "full"
-      ) {
-        return "full";
-      }
-      if (
-        state.send === "full" &&
-        (state.model !== "icon" || state.reasoning === "full")
-      ) {
-        return "half";
-      }
-      return "icon";
-    };
-
-    const applyMeasurementBaseline = () => {
+    const applyContextButtons = () => {
       setActionButtonLabel(
         uploadBtn,
         UPLOAD_FILE_EXPANDED_LABEL,
@@ -410,158 +325,69 @@ export function createActionLayoutController(
         SCREENSHOT_COMPACT_LABEL,
         "icon",
       );
+    };
+
+    const applyMeasurementBaseline = () => {
+      applyContextButtons();
       setSendButtonLabel("full");
       if (textSizeSlot) textSizeSlot.style.display = "";
-
-      modelBtn.classList.toggle("llm-model-btn-collapsed", false);
-      modelSlot?.classList.toggle("llm-model-dropdown-collapsed", false);
-      modelBtn.textContent = modelLabel;
-      modelBtn.title = modelHint;
-
-      if (reasoningBtn) {
-        reasoningBtn.classList.toggle("llm-reasoning-btn-collapsed", false);
-        reasoningSlot?.classList.toggle(
-          "llm-reasoning-dropdown-collapsed",
-          false,
-        );
-        reasoningBtn.textContent = reasoningLabel;
-        reasoningBtn.title = reasoningHint;
-      }
     };
 
     const applyState = (
       state: ActionRevealState,
       layoutMode: ActionLayoutMode,
     ) => {
-      setActionButtonLabel(
-        uploadBtn,
-        UPLOAD_FILE_EXPANDED_LABEL,
-        UPLOAD_FILE_COMPACT_LABEL,
-        "icon",
-      );
-      setActionButtonLabel(
-        selectTextBtn,
-        SELECT_TEXT_COMPACT_LABEL,
-        SELECT_TEXT_COMPACT_LABEL,
-        "icon",
-      );
-      setActionButtonLabel(
-        screenshotBtn,
-        SCREENSHOT_COMPACT_LABEL,
-        SCREENSHOT_COMPACT_LABEL,
-        "icon",
-      );
+      applyContextButtons();
       setSendButtonLabel(state.send);
       if (textSizeSlot) textSizeSlot.style.display = state.more ? "" : "none";
-
-      const modelCollapsed = state.model === "icon";
-      modelBtn.classList.toggle("llm-model-btn-collapsed", modelCollapsed);
-      modelSlot?.classList.toggle(
-        "llm-model-dropdown-collapsed",
-        modelCollapsed,
-      );
-      if (modelCollapsed) {
-        modelBtn.textContent = "";
-        modelBtn.title = modelHint ? `${modelLabel}\n${modelHint}` : modelLabel;
-      } else {
-        modelBtn.textContent = modelLabel;
-        modelBtn.title = modelHint;
-      }
-
-      if (reasoningBtn) {
-        const reasoningCollapsed = state.reasoning === "icon";
-        reasoningBtn.classList.toggle(
-          "llm-reasoning-btn-collapsed",
-          reasoningCollapsed,
-        );
-        reasoningSlot?.classList.toggle(
-          "llm-reasoning-dropdown-collapsed",
-          reasoningCollapsed,
-        );
-        if (!reasoningCollapsed) {
-          reasoningBtn.textContent = reasoningLabel;
-          reasoningBtn.title = reasoningHint;
-        } else {
-          reasoningBtn.textContent = REASONING_COMPACT_LABEL;
-          reasoningBtn.title = reasoningHint
-            ? `${reasoningLabel}\n${reasoningHint}`
-            : reasoningLabel;
-        }
-      }
-
+      renderModelButton(state.model);
       setPanelActionLayoutMode(layoutMode);
     };
 
     const fullWithMoreState: ActionRevealState = {
       send: "full",
-      reasoning: "full",
-      model: "full-single",
+      model: "full",
       more: true,
     };
     const fullState: ActionRevealState = {
       send: "full",
-      reasoning: "full",
-      model: "full-single",
+      model: "full",
       more: false,
     };
-    // Only sizes the context cards ("half" mode); the buttons never show
-    // effort text beside a model icon.
-    const reasoningState: ActionRevealState = {
+    const gaugeState: ActionRevealState = {
       send: "full",
-      reasoning: "full",
-      model: "icon",
-      more: false,
-    };
-    const sendState: ActionRevealState = {
-      send: "full",
-      reasoning: "icon",
-      model: "icon",
+      model: "gauge",
       more: false,
     };
     const iconOnlyState: ActionRevealState = {
       send: "icon",
-      reasoning: "icon",
       model: "icon",
       more: false,
     };
 
-    // Model name and effort show as text together on one line, or both
-    // show as icons. The More button goes first when the row runs short.
-    const candidateStates: ActionRevealState[] = [
-      fullWithMoreState,
-      fullState,
-      sendState,
-      iconOnlyState,
-    ];
+    // Name and effort word, then name and gauge, then the gauge alone. The
+    // More button goes first when the row runs short.
+    const candidateStates: ActionRevealState[] = hasEffort
+      ? [fullWithMoreState, fullState, gaugeState, iconOnlyState]
+      : [fullWithMoreState, fullState, iconOnlyState];
 
     const stateKey = (state: ActionRevealState) =>
-      `${state.send}/${state.reasoning}/${state.model}/${state.more}`;
+      `${state.send}/${state.model}/${state.more}`;
     const appliedIndex = candidateStates.findIndex(
       (state) => stateKey(state) === appliedStateKey,
     );
     const applyChosenState = (state: ActionRevealState) => {
-      const layoutMode =
-        state.model === "icon" &&
-        getAvailableRowWidth() + 1 >= getRequiredWidth(reasoningState)
-          ? "half"
-          : getPanelLayoutMode(state);
+      const layoutMode: ActionLayoutMode =
+        state.model === "full"
+          ? "full"
+          : getAvailableRowWidth() + 1 >=
+              getRequiredWidth(iconOnlyState, effortWordWidth)
+            ? "half"
+            : "icon";
       applyState(state, layoutMode);
       appliedStateKey = stateKey(state);
       rememberLayout();
     };
-
-    /**
-     * Whether the applied row cuts off the model name or the effort label.
-     * The width estimate reads some controls as the squeezed row draws them
-     * (Send drew 24px of its 28px), so it can call a row that does not fit a
-     * fit; the labels as drawn are the final word, and labels that do not
-     * fit show as icons.
-     */
-    const labelsCutOff = () =>
-      [modelBtn, reasoningBtn].some(
-        (button) =>
-          Boolean(button) && button!.scrollWidth > button!.clientWidth + 1,
-      );
 
     applyMeasurementBaseline();
     for (const [index, state] of candidateStates.entries()) {
@@ -576,9 +402,7 @@ export function createActionLayoutController(
       if (getAvailableRowWidth() + 1 < getRequiredWidth(state) + margin)
         continue;
       applyChosenState(state);
-      // Text labels never show cut off: when they do not fit, try the next
-      // state, which shows the model and effort as icons.
-      if (state.model !== "icon" && labelsCutOff()) continue;
+      if (state.model !== "icon" && !modelButtonLabelFits(modelBtn)) continue;
       return;
     }
 

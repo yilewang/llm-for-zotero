@@ -62,6 +62,31 @@ export function chatPicturesParentTitle(computerName: string): string {
   return `${CHAT_PICTURES_PARENT_TITLE_PREFIX}${computerName}`;
 }
 
+/**
+ * Whether an item is one of the plugin's own sync items in My Library, any
+ * computer's: a data file, a first-format pictures file, a pictures parent,
+ * or a picture under one. They are storage, never a paper to chat about.
+ */
+export function isPluginSyncItem(
+  item: Zotero.Item | null | undefined,
+): boolean {
+  if (!item || item.libraryID !== Zotero.Libraries.userLibraryID) return false;
+  const titleOf = (target: Zotero.Item | null | undefined) =>
+    String(target?.getField?.("title") || "");
+  if (item.isAttachment?.()) {
+    if (!item.parentID) {
+      const title = titleOf(item);
+      return isSyncAttachmentTitle(title) || isLegacyFilesTitle(title);
+    }
+    const parent = Zotero.Items.get(item.parentID) || null;
+    return titleOf(parent).startsWith(CHAT_PICTURES_PARENT_TITLE_PREFIX);
+  }
+  return (
+    Boolean(item.isRegularItem?.()) &&
+    titleOf(item).startsWith(CHAT_PICTURES_PARENT_TITLE_PREFIX)
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Is Zotero's own sync ready?
 // ---------------------------------------------------------------------------

@@ -1,3 +1,7 @@
+import {
+  effortStops,
+  setEffortStop,
+} from "../src/modules/contextPanel/workflowEffortSlider";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
@@ -59,30 +63,33 @@ describe("workflow: custom endpoint reasoning defaults", function () {
       const body = doc.querySelector(
         `[data-workflow-panel-id="${panel.panelId}"]`,
       )!;
-      const button = body.querySelector<HTMLButtonElement>(
-        "#llm-reasoning-toggle",
-      )!;
-      assert.equal(button.dataset.reasoningLabel, "Auto");
+      const button =
+        body.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
+      assert.equal(button.dataset.effortLabel, "Auto");
       button.click();
-      const rows = Array.from(
-        body.querySelectorAll<HTMLButtonElement>(
-          "#llm-reasoning-menu .llm-reasoning-option",
-        ),
-      ) as HTMLButtonElement[];
-      // Each row is the level name alone, with no description beside it.
-      assert.equal(rows[0]?.textContent, "Auto");
-      assert.isTrue(rows[0]?.classList.contains("llm-menu-option-selected"));
-      assert.isFalse(rows.some((row) => /off/i.test(row.textContent || "")));
-      const max = rows.find((row) =>
-        /^max$/i.test((row.textContent || "").trim()),
+      const page = body.querySelector<HTMLElement>(
+        "#llm-model-menu .llm-model-picker-levels",
+      )!;
+      assert.isOk(page, "the menu shows the effort slider");
+      const rows = effortStops(page);
+      const names = rows.map((row) => row.dataset.effortLabel || "");
+      assert.equal(names[0], "Auto");
+      assert.equal(
+        page.querySelector("input[type=range]")?.getAttribute("aria-valuetext"),
+        "Auto",
       );
-      assert.isOk(max, "Astra must offer Max");
-      max!.click();
+      assert.isFalse(names.some((level) => /off/i.test(level)));
+      const maxRow = rows.find((row) =>
+        /^max$/i.test(row.dataset.effortLabel || ""),
+      );
+      assert.isOk(maxRow, "Astra must offer Max");
+      setEffortStop(maxRow!);
+      assert.match(button.dataset.effortLabel || "", /^max$/i);
       const remounted = await api.remountPanel(panel.panelId);
       const restored = doc.querySelector(
-        `[data-workflow-panel-id="${remounted.panelId}"] #llm-reasoning-toggle`,
+        `[data-workflow-panel-id="${remounted.panelId}"] #llm-model-toggle`,
       ) as HTMLButtonElement;
-      assert.match(restored.dataset.reasoningLabel || "", /^max$/i);
+      assert.match(restored.dataset.effortLabel || "", /^max$/i);
     } finally {
       if (fixture) await api.cleanupFixture(fixture);
       await api.reset();

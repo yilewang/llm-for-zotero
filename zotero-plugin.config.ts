@@ -1,3 +1,4 @@
+import { buildSync } from "esbuild";
 import { readFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
@@ -37,9 +38,12 @@ export default defineConfig({
   name: pkg.config.addonName,
   id: pkg.config.addonID,
   namespace: pkg.config.addonRef,
-  updateURL: `https://github.com/{{owner}}/{{repo}}/releases/download/release/${
-    pkg.version.includes("-") ? "update-beta.json" : "update.json"
-  }`,
+  // Every build, betas included, lets Zotero update it from the stable
+  // list only. Betas are offered by the plugin itself, from update-beta.json,
+  // while the user has "Get beta versions" on; turning that off then really
+  // stops betas, and the next stable still reaches people on a beta.
+  updateURL:
+    "https://github.com/{{owner}}/{{repo}}/releases/download/release/update.json",
   xpiDownloadLink:
     "https://github.com/{{owner}}/{{repo}}/releases/download/v{{version}}/{{xpiName}}.xpi",
 
@@ -87,6 +91,17 @@ export default defineConfig({
           ? { minify: true, keepNames: true, lineLimit: 1000 }
           : {}),
         define: {
+          // Embed the picker and its icons for the reader and note frames,
+          // which do not load the panel stylesheet.
+          __modelPickerStyles__: JSON.stringify(
+            buildSync({
+              entryPoints: ["addon/content/modelPicker.css"],
+              bundle: true,
+              write: false,
+              minify: true,
+              loader: { ".svg": "dataurl" },
+            }).outputFiles[0].text,
+          ),
           __env__: `"${process.env.NODE_ENV}"`,
           __behaviorSuiteRequest__: JSON.stringify(
             process.env.LLM_FOR_ZOTERO_BEHAVIOR_REQUEST || "",

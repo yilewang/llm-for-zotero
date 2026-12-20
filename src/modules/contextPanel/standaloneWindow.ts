@@ -1,4 +1,6 @@
 import { didConversationTitleJustArrive } from "./conversationAutoTitle";
+import { applyStandaloneChatWidth } from "./standaloneChatWidth";
+import { attachChatWidthHandles } from "./standaloneChatWidthHandles";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   config,
@@ -91,8 +93,11 @@ import {
 import { mountPanelShell } from "./panelMount";
 import {
   createHistoryActivityIndicator,
+  bindHistoryOriginCard,
+  createHistoryOriginIcon,
   observeHistoryActivity,
 } from "./historyActivity";
+import { bindHoverCard, createHoverCard } from "./hoverCard";
 import {
   disposeSetupHandlers,
   type ContextPreviewRenderMetrics,
@@ -485,91 +490,21 @@ export async function getFollowerTitle(
 }
 
 const UNLINKED_CARD_ID = "llmforzotero-unlinked-card";
-const UNLINKED_CARD_SHOW_DELAY_MS = 250;
-const UNLINKED_CARD_HIDE_GRACE_MS = 150;
-
-/**
- * A follower's unlinked icon explains itself in a small hover card: it opens
- * after a short hover or on keyboard focus, sits under the icon inside the
- * window, and closes on leave (with a grace so the pointer can reach the
- * card), blur, Escape or when the window loses focus. One card per window.
- */
-function bindUnlinkedHoverCard(
-  doc: Document,
-  root: HTMLElement,
-  icon: HTMLElement,
-): void {
-  const win = doc.defaultView;
-  if (!win) return;
-  const card = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-  card.id = UNLINKED_CARD_ID;
-  card.className = "llm-unlinked-card";
-  card.setAttribute("role", "tooltip");
-  card.hidden = true;
+/** A follower's unlinked icon explains itself in a small hover card. */
+function bindUnlinkedHoverCard(doc: Document, root: HTMLElement): void {
+  const card = createHoverCard(doc, UNLINKED_CARD_ID);
   const heading = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-  heading.className = "llm-unlinked-card-title";
+  heading.className = "llm-hover-card-title";
   heading.textContent = t("Not linked to the PDF reader");
   const body = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
-  body.className = "llm-unlinked-card-body";
   body.textContent = t(
     "This chat keeps its own context. Switching PDF tabs in Zotero does not change it.",
   );
   card.append(heading, body);
-  root.append(card);
-
-  let showTimer: number | undefined;
-  let hideTimer: number | undefined;
-  const clearTimers = () => {
-    if (showTimer !== undefined) win.clearTimeout(showTimer);
-    if (hideTimer !== undefined) win.clearTimeout(hideTimer);
-    showTimer = hideTimer = undefined;
-  };
-  const hide = () => {
-    clearTimers();
-    card.hidden = true;
-  };
-  const show = () => {
-    clearTimers();
-    card.hidden = false;
-    const margin = 8;
-    const iconRect = icon.getBoundingClientRect();
-    const width = card.offsetWidth;
-    const left = Math.max(
-      margin,
-      Math.min(iconRect.left, win.innerWidth - width - margin),
-    );
-    card.style.left = `${Math.round(left)}px`;
-    card.style.top = `${Math.round(iconRect.bottom + 6)}px`;
-  };
-  const scheduleShow = (delay: number) => {
-    if (hideTimer !== undefined) win.clearTimeout(hideTimer);
-    hideTimer = undefined;
-    if (!card.hidden || showTimer !== undefined) return;
-    showTimer = win.setTimeout(show, delay);
-  };
-  const scheduleHide = () => {
-    if (showTimer !== undefined) win.clearTimeout(showTimer);
-    showTimer = undefined;
-    if (card.hidden || hideTimer !== undefined) return;
-    hideTimer = win.setTimeout(hide, UNLINKED_CARD_HIDE_GRACE_MS);
-  };
-  const keepOpen = () => {
-    if (hideTimer !== undefined) win.clearTimeout(hideTimer);
-    hideTimer = undefined;
-  };
-
-  icon.addEventListener("mouseenter", () =>
-    scheduleShow(UNLINKED_CARD_SHOW_DELAY_MS),
-  );
-  icon.addEventListener("mouseleave", scheduleHide);
-  card.addEventListener("mouseenter", keepOpen);
-  card.addEventListener("mouseleave", scheduleHide);
-  icon.addEventListener("focus", show);
-  icon.addEventListener("blur", hide);
-  doc.addEventListener("keydown", (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !card.hidden) hide();
+  bindHoverCard(doc, root, {
+    card,
+    anchorSelector: ".llm-standalone-unlinked-icon",
   });
-  win.addEventListener("blur", hide);
 }
 
 /**
@@ -1521,6 +1456,7 @@ function openChatWindowInstance(
       if (!root) return;
 
       root.dataset.standalone = "true";
+      applyStandaloneChatWidth(root);
       // The leader has the chat list and follows the PDF reader; a follower
       // holds one chat in two compact header rows.
       root.dataset.windowRole = linkedToReader ? "leader" : "follower";
@@ -1603,11 +1539,21 @@ function openChatWindowInstance(
       // The main chat each paper last showed in this window.
       const shownPaperConversationKeys = new Map<number, number>();
       let renderPinnedPapers: () => void = () => {};
-      disposeHistoryActivity = observeHistoryActivity(sidebarView.list);
+      const disposeActivity = observeHistoryActivity(sidebarView.list);
+      const disposeOriginCard = bindHistoryOriginCard(
+        doc,
+        sidebarView.list,
+        root,
+      );
+      disposeHistoryActivity = () => {
+        disposeActivity();
+        disposeOriginCard();
+      };
       // The plugin-update control lives in the standalone window only; torn
       // windows close on an update.
       if (linkedToReader) {
         const lastSeenKey = `${config.prefsPrefix}.lastSeenVersion`;
+        const betaUpdatesKey = `${config.prefsPrefix}.betaUpdates`;
         const updateController = createPluginUpdateController({
           getDeps: getPluginUpdateDeps,
           readLastSeen: () => {
@@ -1615,6 +1561,12 @@ function openChatWindowInstance(
             return typeof value === "string" ? value : "";
           },
           writeLastSeen: (value) => Zotero.Prefs.set(lastSeenKey, value, true),
+          readBetaEnabled: () => {
+            const value = Zotero.Prefs.get(betaUpdatesKey, true);
+            return value === "on" ? true : value === "off" ? false : null;
+          },
+          writeBetaEnabled: (enabled) =>
+            Zotero.Prefs.set(betaUpdatesKey, enabled ? "on" : "off", true),
           isReplyInFlight: isAnyRequestPending,
           setInterval: (fn, ms) => newWin.setInterval(fn, ms),
           clearInterval: (handle) => newWin.clearInterval(handle as number),
@@ -1743,7 +1695,7 @@ function openChatWindowInstance(
         root.dataset.readerLink = "unlinked";
       }
 
-      if (unlinkedIcon) bindUnlinkedHoverCard(doc, root, unlinkedIcon);
+      if (unlinkedIcon) bindUnlinkedHoverCard(doc, root);
 
       const contentTitleBarSpacer = doc.createElementNS(
         HTML_NS,
@@ -1797,18 +1749,24 @@ function openChatWindowInstance(
       // actions at the right.
       let followerKindRow: HTMLDivElement | null = null;
       let followerActions: HTMLDivElement | null = null;
-      // The main window's second row: the chat's title.
+      // The main window's second row: the chat's title, a button that opens
+      // the chat's menu (the follower's More menu, plus Rename).
       let contentTitleBar: HTMLDivElement | null = null;
+      let titleTrigger: HTMLSpanElement | null = null;
       if (linkedToReader) {
-        contentTitleBarSpacer.append(
-          iconPin,
-          iconTaskProgress,
-          iconExport,
-          moreButton,
-        );
+        contentTitleBarSpacer.append(iconPin, iconTaskProgress, iconExport);
         contentTitleBar = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
         contentTitleBar.className = "llm-standalone-content-title";
-        contentTitleBar.append(titleIcon, contentTitleText);
+        // A span, not a button: the title inside it is also the drag source
+        // that tears the chat off, and a button never starts a drag.
+        titleTrigger = doc.createElementNS(HTML_NS, "span") as HTMLSpanElement;
+        titleTrigger.className = "llm-standalone-title-trigger";
+        titleTrigger.tabIndex = 0;
+        titleTrigger.setAttribute("role", "button");
+        titleTrigger.setAttribute("aria-haspopup", "menu");
+        titleTrigger.setAttribute("aria-expanded", "false");
+        titleTrigger.append(titleIcon, contentTitleText);
+        contentTitleBar.append(titleTrigger);
         // The chat's actions share the top row's right end with the side
         // panel toggle (added below, once the side panel exists).
         tabRowTrailing.append(contentTitleBarSpacer);
@@ -1860,6 +1818,10 @@ function openChatWindowInstance(
         tabRowLeading.append(titleLine);
       }
 
+      // The chat's menu opens from the title in the main window and from
+      // More in a follower.
+      const headerMenuAnchor: HTMLElement = titleTrigger || moreButton;
+
       const contentArea = doc.createElementNS(HTML_NS, "div") as HTMLDivElement;
       contentArea.className = "llm-standalone-content";
       contentArea.dataset.standalone = "true";
@@ -1875,6 +1837,7 @@ function openChatWindowInstance(
       if (contentTitleBar) contentWrapper.append(contentTitleBar);
       if (followerKindRow) contentWrapper.append(followerKindRow);
       contentWrapper.append(contentArea);
+      attachChatWidthHandles(contentWrapper);
       // A follower has no chat list: its sidebar is never shown.
       if (linkedToReader) lowerArea.append(sidebar);
       lowerArea.append(contentWrapper);
@@ -2829,10 +2792,9 @@ function openChatWindowInstance(
       // meanwhile), and its kind line names the paper or the library.
       let followerTitleSeq = 0;
       let followerKindPaperID = 0;
-      // Shows the chat's own paper in the main window's library tab, not the
-      // paper the reader has open.
-      const showFollowerPaperInLibrary = async () => {
-        const itemID = followerKindPaperID;
+      // Shows a chat's own paper (a follower's, or the paper chat on screen)
+      // in the main window's library tab.
+      const showPaperInLibrary = async (itemID: number) => {
         if (itemID <= 0 || cancelled || newWin.closed) return;
         try {
           const mainTabs = (Zotero.getMainWindow() as any)?.Zotero_Tabs;
@@ -2847,13 +2809,13 @@ function openChatWindowInstance(
             mainTabs.select("zotero-pane");
           }
         } catch (err) {
-          appLogger.warn("LLM: follower show in library failed", err);
+          appLogger.warn("LLM: show paper in library failed", err);
         }
       };
       followerKindLine?.addEventListener("click", (event: Event) => {
         const target = event.target as Element | null;
         if (!target?.closest?.(".llm-follower-kind-link")) return;
-        void showFollowerPaperInLibrary();
+        void showPaperInLibrary(followerKindPaperID);
       });
       const followerChatTitles = new Map<number, string>();
       const syncFollowerTitle = () => {
@@ -2950,10 +2912,9 @@ function openChatWindowInstance(
           }
           titleIcon.dataset.kind =
             standaloneMode === "paper" ? "paper" : "library";
-          titleIcon.hidden = !title;
           contentTitleText.textContent = title;
           contentTitleText.title = title;
-          contentTitleText.hidden = !title;
+          if (titleTrigger) titleTrigger.hidden = !title;
         }
         syncTitleTearOff();
         syncPinButton();
@@ -3800,6 +3761,16 @@ function openChatWindowInstance(
               ),
               titleSpan,
             );
+            const originIcon = createHistoryOriginIcon(
+              doc,
+              {
+                system: conv.conversationSystem || currentConversationSystem,
+                conversationKey: conv.conversationKey,
+                lastActivityAt: conv.lastActivityAt,
+              },
+              t,
+            );
+            if (originIcon) btn.appendChild(originIcon);
             // The section label names the runtime, so rows carry no tag.
             if (sectionOptions.showDates) {
               const time = getStandaloneSidebarEntryTime(
@@ -5042,7 +5013,7 @@ function openChatWindowInstance(
           if (
             !exportPopup.contains(target) &&
             !iconExport.contains(target) &&
-            !moreButton.contains(target)
+            !headerMenuAnchor.contains(target)
           ) {
             exportPopup.style.display = "none";
           }
@@ -5903,15 +5874,21 @@ function openChatWindowInstance(
         ) as HTMLElement | null;
         if (btn) btn.click();
       });
-      // The export popup opens under `anchor`, flush with its right edge.
+      // The export popup opens under `anchor`, flush with its right edge, or
+      // with its left edge under the title.
       const openExportPopup = (anchor: HTMLElement) => {
         const iconRect = anchor.getBoundingClientRect();
         exportPopup.style.position = "fixed";
-        exportPopup.style.left = "auto";
-        exportPopup.style.right = `${Math.max(
-          8,
-          Math.round(newWin.innerWidth - iconRect.right),
-        )}px`;
+        if (anchor === titleTrigger) {
+          exportPopup.style.left = `${Math.round(iconRect.left)}px`;
+          exportPopup.style.right = "auto";
+        } else {
+          exportPopup.style.left = "auto";
+          exportPopup.style.right = `${Math.max(
+            8,
+            Math.round(newWin.innerWidth - iconRect.right),
+          )}px`;
+        }
         exportPopup.style.top = `${Math.round(iconRect.bottom + 4)}px`;
         exportPopup.style.display = "flex";
       };
@@ -5939,12 +5916,30 @@ function openChatWindowInstance(
       });
       bindStandaloneHeaderMenu({
         root,
-        button: moreButton,
+        button: headerMenuAnchor,
         leader: linkedToReader,
         pin: iconPin,
         progress: iconTaskProgress,
         exportButton: iconExport,
-        chatTitle: contentTitleText,
+        // The main window's title names the chat on screen: a library chat
+        // renames, a paper chat shows its paper in the library. A follower
+        // keeps its own kind line for that.
+        rename: () => {
+          if (!linkedToReader) return null;
+          const entry =
+            standaloneMode === "open"
+              ? standaloneSidebarEntriesByKey.get(activeConversationKey)
+              : undefined;
+          return entry ? () => void renameStandaloneHistoryEntry(entry) : null;
+        },
+        showInLibrary: () => {
+          if (!linkedToReader) return null;
+          const paperID =
+            standaloneMode === "paper"
+              ? Number(currentBasePaperItem?.id || 0)
+              : 0;
+          return paperID > 0 ? () => void showPaperInLibrary(paperID) : null;
+        },
         canOpenWindow: () => Boolean(tearOffIdentityForTitle()),
         openWindow: () => {
           const identity = tearOffIdentityForTitle();
@@ -5953,7 +5948,7 @@ function openChatWindowInstance(
         closeExport: () => {
           exportPopup.style.display = "none";
         },
-        exportChat: () => openExportPopup(moreButton),
+        exportChat: () => openExportPopup(headerMenuAnchor),
         deleteLabel: () =>
           isInWebChatMode
             ? t("Exit webchat and return to previous model")

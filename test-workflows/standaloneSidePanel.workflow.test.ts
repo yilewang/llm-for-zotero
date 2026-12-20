@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { assertStandaloneTitles } from "./helpers/standaloneTitles";
 import {
   getModelEntryById,
   setModelProviderGroups,
@@ -152,13 +153,21 @@ describe("workflow: standalone side panel", function () {
     const { design } = state;
     assert.closeTo(design.barHeightPx, design.tabRowHeightPx, 0.5);
     if (design.sideTitle && design.mainTitle) {
-      assert.equal(design.sideTitle.fontSize, design.mainTitle.fontSize);
-      assert.equal(design.sideTitle.fontWeight, design.mainTitle.fontWeight);
-      assert.isAtLeast(
-        design.sideTitle.topPx,
-        design.browserTabs!.stripBottomPx,
-        "the panel title sits below its own tab strip",
+      assertStandaloneTitles(
+        design.mainTitle,
+        design.sideTitle,
+        design.mainFontScale,
       );
+      // Both titles rise into the strip's padding, clear of the tabs.
+      assert.closeTo(
+        design.sideTitle.topPx + design.sideTitle.heightPx / 2,
+        design.mainTitle.topPx + design.mainTitle.heightPx / 2,
+        0.5,
+        "the side and main titles share a centreline",
+      );
+      for (const tab of design.browserTabs!.tabs) {
+        assert.isAtLeast(design.sideTitle.topPx, tab.bottomPx);
+      }
     }
     if (design.launchRow && design.navRow) {
       assert.equal(design.launchRow.fontSize, design.navRow.fontSize);

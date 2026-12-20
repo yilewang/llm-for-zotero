@@ -102,14 +102,14 @@ describe("workflow: composer text size menu", function () {
     await Zotero.Promise.delay(400);
     const row = panel.querySelector(".llm-actions") as HTMLElement;
     const model = panel.querySelector("#llm-model-toggle") as HTMLElement;
-    const slotWidth = (selector: string) =>
-      (panel.querySelector(selector) as HTMLElement).getBoundingClientRect()
-        .width;
     return {
       more: shown(moreButton(panel)),
-      modelFull: !model.classList.contains("llm-model-btn-collapsed"),
-      modelWidth: slotWidth("#llm-model-dropdown"),
-      effortWidth: slotWidth("#llm-reasoning-dropdown"),
+      // "full" (name + effort word), "gauge" (name + gauge) or "icon".
+      modelMode: model.dataset.labelMode || "",
+      modelWidth: (
+        panel.querySelector("#llm-model-dropdown") as HTMLElement
+      ).getBoundingClientRect().width,
+      nameCutOffPx: model.scrollWidth - model.clientWidth,
       overflowPx: row.scrollWidth - row.clientWidth,
     };
   }
@@ -265,7 +265,7 @@ describe("workflow: composer text size menu", function () {
       wide.more,
       `More shows in a wide row: ${JSON.stringify(wide)}`,
     );
-    assert.isTrue(wide.modelFull);
+    assert.equal(wide.modelMode, "full");
 
     // The row's own overflow (a pixel or two of button borders), with More
     // hidden; More must add none.
@@ -275,16 +275,23 @@ describe("workflow: composer text size menu", function () {
       const state = await rowAt(panel, `${width}px`);
       const label = `${width}px: ${JSON.stringify(state)}`;
       assert.isAtMost(state.overflowPx, reference.overflowPx, `${label} fits`);
+      // The model name is never cut off: it gives way to the gauge first.
+      if (state.modelMode !== "icon")
+        assert.isAtMost(state.nameCutOffPx, 1, `${label} shows the full name`);
       if (state.more) {
-        // Only beside the model and effort at their full width.
+        // Only beside the model button showing its name and effort word.
+        assert.equal(state.modelMode, "full", label);
         assert.closeTo(state.modelWidth, wide.modelWidth, 0.5, label);
-        assert.closeTo(state.effortWidth, wide.effortWidth, 0.5, label);
       } else sawHidden = true;
     }
     assert.isTrue(sawHidden, "a narrow row hides More");
     const narrow = await rowAt(panel, "220px");
     assert.isFalse(narrow.more);
-    assert.isFalse(narrow.modelFull, "the narrowest row shows icons only");
+    assert.equal(
+      narrow.modelMode,
+      "icon",
+      "the narrowest row shows the gauge only",
+    );
 
     const back = await rowAt(panel, "");
     assert.isTrue(back.more, "More comes back when the room does");

@@ -1,4 +1,10 @@
+import {
+  effortSelected,
+  effortStops,
+  setEffortStop,
+} from "../src/modules/contextPanel/workflowEffortSlider";
 import { assert } from "chai";
+import { PROVIDER_PRESETS } from "../src/utils/providerPresets";
 import type { CodexAppServerModelCatalogEntry } from "../src/codexAppServer/modelCatalog";
 import type {
   WorkflowTestApi,
@@ -6,20 +12,9 @@ import type {
 } from "../src/modules/contextPanel/workflowTestTypes";
 
 /**
- * The composer's model menu opens on the chat page: a Subagent card on top,
- * then the "Main Agent" model list as it always was. Clicking the card opens
- * the subagent page, which picks the model that reads papers for the host:
- * "Same as main agent", the runtime's own models, then the configured API
- * models. A back row returns to the chat page. Picking a subagent keeps the
- * menu open and returns to the chat page. One subagent is kept per runtime.
- * The button keeps showing the main model only; its tooltip names the
- * subagent. The subagent page also sets the subagent's thinking level (Low,
- * Medium, High; Low by default), kept per runtime and shown beside the
- * subagent on the first page; it is greyed out for a model without levels.
- *
- * Runs in the real sidebar panel and the real standalone window. Claude Code
- * has no catalog hook in the workflow API, so its list is covered by unit
- * tests only.
+ * Exercise the pinned model picker in sidebar and standalone chat.
+ * Subagent model and effort are independent per runtime. Selecting a model
+ * keeps the page open, and pressing Enter on subagent effort returns to the main list.
  */
 
 const PREFIX = "extensions.zotero.llmforzotero.";
@@ -91,6 +86,11 @@ const settings: Record<string, string | boolean | number> = {
   conversationSystem: "upstream",
   enableCodexAppServerMode: true,
   enableClaudeCodeMode: false,
+  // A deliberately unavailable local bridge exercises the saved-model path.
+  claudeCodeBridgeMode: "custom",
+  agentBackendBridgeUrl: "http://127.0.0.1:9/workflow-picker",
+  claudeCodeModel: "sonnet",
+  claudeCodeReasoning: "auto",
   codexAppServerModel: CODEX_MAIN.model,
   codexAppServerReasoning: "auto",
   codexAppServerPath: "/workflow/codex",
@@ -172,15 +172,21 @@ describe("workflow: subagent model picker in the model menu", function () {
     root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
   const menu = (root: ParentNode) =>
     root.querySelector<HTMLElement>("#llm-model-menu")!;
-  const isOpen = (root: ParentNode) => menu(root).style.display !== "none";
-  const openMenu = (root: ParentNode) => modelButton(root).click();
+  const isOpen = (root: ParentNode) =>
+    modelButton(root).getAttribute("aria-expanded") === "true" &&
+    !menu(root).inert &&
+    menu(root).style.display !== "none";
+  /** Opens the menu on its main page. */
+  const openMenu = (root: ParentNode) => {
+    modelButton(root).click();
+  };
   const subagentCard = (root: ParentNode) =>
     menu(root).querySelector<HTMLButtonElement>(
       '[data-model-menu-subagent="open"]',
     )!;
   const backRow = (root: ParentNode) =>
     menu(root).querySelector<HTMLButtonElement>(
-      '[data-model-menu-subagent="back"]',
+      '[data-model-menu-back="subagent"]',
     )!;
   const readerOptions = (root: ParentNode) =>
     all<HTMLButtonElement>(
@@ -196,22 +202,22 @@ describe("workflow: subagent model picker in the model menu", function () {
       .title.split("\n")
       .find((line) => line.startsWith("Subagent:")) || "";
 
-  /** Opens the menu, waits for the main list, and checks the chat page. */
-  async function openChatPage(root: ParentNode, ready: string) {
+  /** Opens the menu, waits for the main list, and checks the main page. */
+  async function openMainPage(root: ParentNode, ready: string) {
     openMenu(root);
     await waitFor(
       () => Boolean(menu(root).querySelector(ready)),
       "the main list must render",
     );
-    assertChatPage(root);
+    assertMainPage(root);
   }
 
-  function assertChatPage(root: ParentNode) {
-    assert.isOk(subagentCard(root), "the chat page shows the subagent card");
+  function assertMainPage(root: ParentNode) {
+    assert.isOk(subagentCard(root), "the main page shows the subagent row");
     assert.lengthOf(
       readerOptions(root),
       0,
-      "no subagent options on the chat page",
+      "no subagent options on the main page",
     );
     assert.isNotOk(backRow(root));
   }
@@ -226,7 +232,7 @@ describe("workflow: subagent model picker in the model menu", function () {
     assert.isOk(backRow(root), "the subagent page has a back row");
   }
 
-  /** Clicks the subagent card to show the subagent page. */
+  /** Clicks the subagent row to show the subagent page. */
   function showSubagentPage(root: ParentNode) {
     subagentCard(root).click();
     assertSubagentPage(root);
@@ -234,9 +240,133 @@ describe("workflow: subagent model picker in the model menu", function () {
 
   /** Opens the menu, waits for the main list, and shows the subagent page. */
   async function openSubagentPage(root: ParentNode, ready: string) {
-    await openChatPage(root, ready);
+    await openMainPage(root, ready);
     showSubagentPage(root);
   }
+
+  it("keeps both model pages compact with the Settings artwork for every provider", async function () {
+    const groups = PROVIDER_PRESETS.map(({ id, defaultProtocol }) => ({
+      id: `picker-${id}`,
+      authMode: "api_key",
+      apiBase: `https://${id}.invalid/v1`,
+      apiKey: "workflow-placeholder",
+      providerProtocol: defaultProtocol,
+      presetIdOverride: id,
+      models: [
+        {
+          id: `entry-${id}`,
+          model: id === "kimi" ? "kimi-k2.5" : `${id}-model`,
+        },
+      ],
+    }));
+    Zotero.Prefs.set(
+      PREFIX + "modelProviderGroups",
+      JSON.stringify(groups),
+      true,
+    );
+    Zotero.Prefs.set(PREFIX + "lastUsedModelEntryId", "entry-kimi", true);
+    const root = await openStandalone("upstream");
+    menu(root).style.setProperty("--llm-font-scale", "1.3");
+    await openMainPage(root, '[data-entry-id="entry-kimi"]');
+    const check = (width: number) => {
+      const popup = menu(root).getBoundingClientRect();
+      assert.closeTo(popup.width, width, 1, "compact width at this text size");
+      assert.isAtMost(popup.height, 440, "long lists stay compact");
+      const trigger = modelButton(root).getBoundingClientRect();
+      assert.closeTo(
+        popup.bottom,
+        trigger.top - 6,
+        1,
+        "the card meets its button",
+      );
+      const outline = menu(root).querySelector<SVGPathElement>(
+        ".llm-model-outline path",
+      )!;
+      assert.isAbove(
+        outline.getBoundingClientRect().bottom,
+        trigger.top + trigger.height / 2,
+        "the outline wraps around the gauge",
+      );
+      const headings = all<HTMLElement>(menu(root), ".llm-model-menu-section");
+      assert.deepEqual(
+        headings.map((h) => h.textContent),
+        PROVIDER_PRESETS.map((p) => p.label),
+      );
+      for (const [i, heading] of headings.entries()) {
+        const id = PROVIDER_PRESETS[i].id;
+        const asset =
+          id === "local_openai"
+            ? "custom-api.svg"
+            : `providers/${id === "opencode_go" ? "opencode" : id}.svg`;
+        const icon = heading.querySelector<HTMLElement>(
+          ".llm-model-provider-icon",
+        );
+        assert.isOk(icon, id);
+        const models = heading.nextElementSibling!;
+        assert.equal(models.getAttribute("aria-label"), heading.textContent);
+        const label = models
+          .querySelector(".llm-model-picker-name")!
+          .getBoundingClientRect();
+        const header = heading
+          .querySelector(".llm-model-picker-name")!
+          .getBoundingClientRect();
+        assert.closeTo(
+          label.left,
+          header.left,
+          1,
+          "the names align with their provider",
+        );
+        const guide = heading.ownerDocument.defaultView!.getComputedStyle(
+          models,
+          "::before",
+        )!;
+        assert.notEqual(guide.content, "none", id);
+        assert.equal(guide.width, "1px", id);
+        assert.equal(guide.pointerEvents, "none", id);
+        const mark = icon!.getBoundingClientRect();
+        assert.closeTo(
+          models.getBoundingClientRect().left + parseFloat(guide.left) + 0.5,
+          mark.left + mark.width / 2,
+          1,
+          "the group guide runs below the provider icon",
+        );
+        const style = heading.ownerDocument.defaultView!.getComputedStyle(
+          icon!,
+        )!;
+        assert.isAbove(icon!.getBoundingClientRect().width, 0, id);
+        assert.include(
+          style.backgroundImage + " " + style.maskImage,
+          asset,
+          `${id} icon`,
+        );
+        if (id === "kimi") {
+          assert.equal(
+            style.backgroundColor,
+            "rgb(34, 34, 34)",
+            "white Kimi logo keeps the Settings backing",
+          );
+          assert.equal(style.backgroundSize, "85%");
+        }
+      }
+    };
+    check(272);
+    const popup = menu(root);
+    const readout = popup.querySelector(".llm-model-picker-readout")!;
+    assert.equal(readout.childElementCount, 0, "the level uses just text");
+    assert.isNotEmpty(readout.textContent);
+    const subagent = subagentCard(root);
+    for (const pseudo of ["::before", "::after"]) {
+      assert.equal(
+        subagent.ownerDocument.defaultView!.getComputedStyle(subagent, pseudo)!
+          .content,
+        "none",
+        "the subagent row has no extra icons",
+      );
+    }
+    menu(root).style.setProperty("--llm-font-scale", "1");
+    showSubagentPage(root);
+    check(248);
+  });
 
   for (const surface of ["panel", "standalone"] as const) {
     it(`opens the subagent page in the ${surface} menu, picks an API subagent, and keeps it`, async function () {
@@ -253,8 +383,8 @@ describe("workflow: subagent model picker in the model menu", function () {
           Boolean(menu(root).querySelector(`[data-entry-id="${ALPHA.id}"]`)),
         "the main list must render",
       );
-      assertChatPage(root);
-      // The chat page keeps today's list: the main model's options.
+      assertMainPage(root);
+      // The main page lists the main agent's models.
       assert.isOk(menu(root).querySelector(`[data-entry-id="${BETA.id}"]`));
 
       // Subagent page: Same as main agent, then the API models; the Agent has
@@ -273,16 +403,22 @@ describe("workflow: subagent model picker in the model menu", function () {
         ["same"],
       );
 
-      // Picking keeps the menu open on the chat page, leaves the button
-      // text, shows the pick on the card, and names the subagent in the
-      // tooltip only.
+      // Picking keeps the menu open on the subagent page, leaves the button
+      // text, shows the pick on the main page's subagent row, and names the
+      // subagent in the tooltip only.
       menu(root)
         .querySelector<HTMLButtonElement>(
           `[data-reader-entry-id="${BETA.id}"]`,
         )!
         .click();
       assert.isTrue(isOpen(root), "picking keeps the menu open");
-      assertChatPage(root);
+      assertSubagentPage(root);
+      assert.deepEqual(
+        selectedReader(root).map((option) => option.dataset.readerEntryId),
+        [BETA.id],
+      );
+      backRow(root).click();
+      assertMainPage(root);
       assert.include(subagentCard(root).textContent, BETA.model);
       assert.equal(modelButton(root).textContent, labelBefore);
       assert.notInclude(modelButton(root).textContent, BETA.model);
@@ -299,14 +435,14 @@ describe("workflow: subagent model picker in the model menu", function () {
       );
 
       // The pick is still there on the subagent page. The back row returns
-      // to the chat page with the main list.
+      // to the main page with the main list.
       showSubagentPage(root);
       assert.deepEqual(
         selectedReader(root).map((option) => option.dataset.readerEntryId),
         [BETA.id],
       );
       backRow(root).click();
-      assertChatPage(root);
+      assertMainPage(root);
       assert.isOk(menu(root).querySelector(`[data-entry-id="${ALPHA.id}"]`));
       // Same as main agent clears it.
       showSubagentPage(root);
@@ -314,7 +450,7 @@ describe("workflow: subagent model picker in the model menu", function () {
         .querySelector<HTMLButtonElement>('[data-reader-option="same"]')!
         .click();
       assert.isTrue(isOpen(root));
-      assertChatPage(root);
+      assertSubagentPage(root);
       await waitFor(
         () => tooltipReaderLine(root) === "",
         "the tooltip must drop the subagent line",
@@ -412,7 +548,7 @@ describe("workflow: subagent model picker in the model menu", function () {
         )!
         .click();
       assert.isTrue(isOpen(root));
-      assertChatPage(root);
+      assertSubagentPage(root);
       assert.equal(modelButton(root).textContent, labelBefore);
       await waitFor(
         () => tooltipReaderLine(root).includes(`Codex · ${CODEX_READER.model}`),
@@ -459,56 +595,104 @@ describe("workflow: subagent model picker in the model menu", function () {
     });
   }
 
-  it("sets the subagent's thinking level on the subagent page: Low by default, kept per runtime, greyed out for a model without levels", async function () {
+  it("keeps Claude Code's saved model and independent effort controls available when its catalog fails", async function () {
+    Zotero.Prefs.set(PREFIX + "enableClaudeCodeMode", true, true);
+    Zotero.Prefs.set(PREFIX + "conversationSystem", "claude_code", true);
+    const root = await renderPanel();
+    await openMainPage(root, '[data-entry-id="claude_runtime::sonnet"]');
+    await waitFor(
+      () => !!menu(root).querySelector('[data-model-menu-action="retry"]'),
+      "an unavailable bridge offers a retry",
+    );
+    const levels = () => effortStops(menu(root));
+    assert.deepEqual(
+      levels().map((row) => row.dataset.effortValue),
+      ["auto", "low", "medium", "high", "xhigh", "max"],
+    );
+    assert.isNull(
+      menu(root).querySelector(".llm-model-picker-speed"),
+      "a failed catalog does not advertise Fast",
+    );
+    showSubagentPage(root);
+    setEffortStop(
+      levels().find((row) => row.dataset.effortValue === "medium")!,
+    );
+    assertMainPage(root);
+    assert.equal(pref("readerLevelClaude"), "medium");
+    assert.equal(pref("claudeCodeReasoning"), "auto");
+    setEffortStop(levels().find((row) => row.dataset.effortValue === "high")!);
+    assert.isFalse(isOpen(root));
+    await waitFor(
+      () => menu(root).style.display === "none",
+      "the closed card leaves the screen",
+    );
+    assert.isNull(menu(root).querySelector(".llm-model-outline"));
+    assert.equal(pref("claudeCodeReasoning"), "high");
+    assert.equal(pref("claudeCodeModel"), "sonnet");
+  });
+
+  it("sets the subagent's thinking level from its model's own levels: Low by default, kept per runtime, the nearest lower level for a model without it", async function () {
     Zotero.Prefs.set(PREFIX + "conversationSystem", "codex", true);
     const root = await renderPanel();
     const ready = `[data-entry-id="codex_app_server::${CODEX_READER.model}"]`;
-    await openChatPage(root, ready);
+    await openMainPage(root, ready);
     assert.include(subagentCard(root).textContent, "· Low", "Low by default");
 
+    // Same as main agent uses the main model’s levels with its own selection.
     showSubagentPage(root);
-    const levels = () =>
-      all<HTMLButtonElement>(menu(root), "[data-reader-level]");
-    const pressed = () =>
-      levels().map((button) => button.getAttribute("aria-pressed"));
+    const levels = () => effortStops(menu(root));
+    const checked = () =>
+      levels()
+        .filter(effortSelected)
+        .map((row) => row.dataset.effortValue);
     assert.deepEqual(
-      levels().map((button) => button.dataset.readerLevel),
-      ["low", "medium", "high"],
+      levels().map((row) => row.dataset.effortValue),
+      ["auto", ...CODEX_MAIN.supportedReasoningEfforts],
     );
-    assert.deepEqual(pressed(), ["true", "false", "false"]);
-    assert.isTrue(levels().every((button) => !button.disabled));
+    assert.deepEqual(checked(), ["low"]);
+    const same = menu(root).querySelector<HTMLElement>(
+      '[data-reader-option="same"]',
+    )!;
+    assert.equal(same.getAttribute("aria-pressed"), "true");
+    assert.isNull(
+      levels()[0].closest(".llm-model-menu-list"),
+      "the levels stay outside the scrolling list",
+    );
+    same.click();
+    assert.deepEqual(
+      checked(),
+      ["low"],
+      "clicking the selected row leaves the controls visible",
+    );
 
-    // Picking a level stays on the subagent page and keeps it for Codex only.
-    levels()[2].click();
-    assert.isTrue(isOpen(root), "picking a level keeps the menu open");
-    assertSubagentPage(root);
-    assert.deepEqual(pressed(), ["false", "false", "true"]);
+    // Enter on the slider returns to the main page with the new summary.
+    setEffortStop(levels().find((row) => row.dataset.effortValue === "high")!);
+    assert.isTrue(isOpen(root));
+    assertMainPage(root);
     assert.equal(pref("readerLevelCodex"), "high");
     assert.equal(
       pref("readerLevelAgent"),
       "low",
       "the Agent's level is its own",
     );
-    backRow(root).click();
-    assertChatPage(root);
     assert.include(subagentCard(root).textContent, "· High");
 
-    // The Agent's main model here has no known levels: the switch is greyed
-    // out with a note, and the card shows a dash.
-    Zotero.Prefs.set(PREFIX + "conversationSystem", "upstream", true);
-    const agentRoot = await renderPanel();
-    await openChatPage(agentRoot, `[data-entry-id="${ALPHA.id}"]`);
-    assert.include(subagentCard(agentRoot).textContent, "· —");
-    showSubagentPage(agentRoot);
-    const agentLevels = all<HTMLButtonElement>(
-      menu(agentRoot),
-      "[data-reader-level]",
-    );
-    assert.lengthOf(agentLevels, 3);
-    assert.isTrue(agentLevels.every((button) => button.disabled));
-    assert.include(
-      menu(agentRoot).textContent,
-      "This model has no thinking levels.",
-    );
+    // A stored level the model lacks shows as the nearest lower one it has,
+    // and stays stored.
+    Zotero.Prefs.set(PREFIX + "readerLevelCodex", "xhigh", true);
+    const reopened = await renderPanel();
+    await openMainPage(reopened, ready);
+    assert.include(subagentCard(reopened).textContent, "· High");
+    assert.equal(pref("readerLevelCodex"), "xhigh");
+
+    // No effort strip or summary level for a model with unknown levels.
+    showSubagentPage(reopened);
+    menu(reopened)
+      .querySelector<HTMLButtonElement>(`[data-reader-entry-id="${BETA.id}"]`)!
+      .click();
+    assert.lengthOf(effortStops(menu(reopened)), 0);
+    assert.isNull(menu(reopened).querySelector(".llm-model-picker-levels"));
+    backRow(reopened).click();
+    assert.notInclude(subagentCard(reopened).textContent, "· High");
   });
 });

@@ -302,6 +302,15 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
     );
   }
 
+  /** Opens the panel's model menu; its model list is on its first page. */
+  function openModelPage(body: HTMLElement): void {
+    const menu =
+      body.querySelector<HTMLElement>("#llm-model-menu") ||
+      body.ownerDocument.querySelector<HTMLElement>("#llm-model-menu");
+    if (!menu?.classList.contains("llm-model-menu-open"))
+      (body.querySelector("#llm-model-toggle") as HTMLButtonElement).click();
+  }
+
   async function selectPanelModel(
     body: HTMLElement,
     entryId: string,
@@ -312,7 +321,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
       "#llm-model-toggle",
     ) as HTMLButtonElement | null;
     assert.isOk(toggle, `the ${name} has a model button`);
-    toggle!.click();
+    openModelPage(body);
     let option: HTMLElement | null = null;
     const selector = `#llm-model-menu .llm-model-option[data-entry-id="${entryId}"]`;
     await until(
@@ -336,6 +345,12 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
           readPanelState(null, body.querySelector("#llm-main")),
         )}`,
     );
+    // The pick turns the card back to its effort page and leaves it open;
+    // close it as a user would.
+    const menu =
+      body.querySelector<HTMLElement>("#llm-model-menu") ||
+      body.ownerDocument.querySelector<HTMLElement>("#llm-model-menu");
+    if (menu?.classList.contains("llm-model-menu-open")) toggle!.click();
   }
 
   const selectWindowModel = (entryId: string, model: string) =>
@@ -2066,7 +2081,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
 
   async function pickSidebarWebChat(): Promise<void> {
     const body = sidebarBody()!;
-    (body.querySelector("#llm-model-toggle") as HTMLButtonElement).click();
+    openModelPage(body);
     const selector = `#llm-model-menu .llm-model-option[data-entry-id="${WEBCHAT_ENTRY}"]`;
     let option: HTMLElement | null = null;
     await until(

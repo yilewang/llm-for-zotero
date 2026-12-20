@@ -7,7 +7,6 @@ import {
 } from "../../state";
 import {
   MODEL_MENU_OPEN_CLASS,
-  REASONING_MENU_OPEN_CLASS,
   RETRY_MODEL_MENU_OPEN_CLASS,
   isFloatingMenuOpen,
   setFloatingMenuOpen,
@@ -19,9 +18,7 @@ type FloatingMenuInteractionControllerDeps = {
   panelDoc: Document;
   chatBox: HTMLDivElement | null;
   modelBtn: HTMLButtonElement | null;
-  reasoningBtn: HTMLButtonElement | null;
   modelMenu: HTMLDivElement | null;
-  reasoningMenu: HTMLDivElement | null;
   retryModelMenu: HTMLDivElement | null;
   slashMenu: HTMLDivElement | null;
   historyMenu: HTMLDivElement | null;
@@ -48,8 +45,6 @@ type FloatingMenuInteractionControllerDeps = {
   openRetryModelMenu: (anchor: HTMLButtonElement) => void;
   openModelMenu: () => void;
   closeModelMenu: () => void;
-  openReasoningMenu: () => void;
-  closeReasoningMenu: () => void;
   isElementNode: (value: unknown) => value is Element;
 };
 
@@ -65,9 +60,7 @@ export function attachFloatingMenuInteractionController(
     panelDoc,
     chatBox,
     modelBtn,
-    reasoningBtn,
     modelMenu,
-    reasoningMenu,
     retryModelMenu,
     slashMenu,
     historyMenu,
@@ -80,7 +73,6 @@ export function attachFloatingMenuInteractionController(
 
   for (const menu of [
     modelMenu,
-    reasoningMenu,
     retryModelMenu,
     slashMenu,
     historyMenu,
@@ -349,27 +341,11 @@ export function attachFloatingMenuInteractionController(
     });
   }
 
-  if (reasoningBtn) {
-    reasoningBtn.addEventListener("click", (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!deps.getItem() || !reasoningMenu || reasoningBtn.disabled) return;
-      if (!isFloatingMenuOpen(reasoningMenu)) {
-        deps.openReasoningMenu();
-      } else {
-        deps.closeReasoningMenu();
-      }
-    });
-  }
-
   return holdDocumentHandlers(panelDoc, "floatingMenuDismiss", () => {
     const onMouseDown = (event: Event) => {
       const mouseEvent = event as MouseEvent;
       const modelMenus = Array.from(
         panelDoc.querySelectorAll("#llm-model-menu"),
-      ) as HTMLDivElement[];
-      const reasoningMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-reasoning-menu"),
       ) as HTMLDivElement[];
       const target = event.target as Node | null;
       const retryButtonTarget = deps.isElementNode(target)
@@ -414,24 +390,6 @@ export function attachFloatingMenuInteractionController(
           (!modelMenuEl.contains(target) && !modelButtonEl?.contains(target))
         ) {
           setFloatingMenuOpen(modelMenuEl, MODEL_MENU_OPEN_CLASS, false);
-        }
-      }
-      for (const reasoningMenuEl of reasoningMenus) {
-        if (!isFloatingMenuOpen(reasoningMenuEl)) continue;
-        const panelRoot = reasoningMenuEl.closest("#llm-main");
-        const reasoningButtonEl = panelRoot?.querySelector(
-          "#llm-reasoning-toggle",
-        ) as HTMLButtonElement | null;
-        if (
-          !target ||
-          (!reasoningMenuEl.contains(target) &&
-            !reasoningButtonEl?.contains(target))
-        ) {
-          setFloatingMenuOpen(
-            reasoningMenuEl,
-            REASONING_MENU_OPEN_CLASS,
-            false,
-          );
         }
       }
       for (const retryModelMenuEl of retryModelMenus) {

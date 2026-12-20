@@ -7,7 +7,7 @@
  * text is dimmer until the pointer is over it; three lines, a click shows
  * all of it; it stays put while the thread scrolls), the quick prompts as plain grey words, and one
  * filled composer box. The box holds the question field on its top line and,
- * on its bottom line, the model and effort buttons (left), the More button
+ * on its bottom line, the model button (left), the More button
  * and the send arrow (right). The More menu sets the text size of the whole
  * card (90 to 135 percent; Cmd/Ctrl with + - 0 does the same). The key hints are the field's tooltip. After a question the header
  * shrinks to two lines and the thread follows: the question in a bubble on
@@ -41,7 +41,7 @@
  *
  * Model line: clicking the model opens the API models grouped by provider
  * (with a short note first when the sidebar's runtime cannot run here);
- * clicking the effort opens the levels the model offers. A pick is Inline
+ * the effort choices stay below the list. A pick is Inline
  * Ask's own choice; the next question uses it. Escape closes an open menu
  * first; text typed in the field stays.
  *
@@ -115,7 +115,8 @@ export type {
   InlineAskModelPicker,
 } from "./inlineAskModelMenu";
 import {
-  buildInlineAskModelMenu,
+  createInlineAskModelButton,
+  showInlineAskModelMenu,
   createInlineAskMenuOption,
   inlineAskMenuPanelCss,
   inlineAskMenuSectionCss,
@@ -136,7 +137,6 @@ export type InlineAskOverlayLabels = {
   close: string;
   continueInSidebar: string;
   saveAsAnnotation: string;
-  reasoningEffort: string;
   /** The More button's tooltip, and the text-size menu's strings. */
   more: string;
   textSize: string;
@@ -710,47 +710,10 @@ export function openInlineAskOverlay(
     "min-width:0",
     "cursor:default",
   ]);
-  const modelPairCss = [
-    `color:${palette.fill2}`,
-    "font-weight:600",
-    "font-size:11px",
-    "line-height:1",
-    "padding:5px 4px",
-    "border-radius:5px",
-    "white-space:nowrap",
-    "overflow:hidden",
-    "text-overflow:ellipsis",
-  ];
-  // With a picker the pair are buttons that open the model and effort
-  // menus (like the composer's model and reasoning buttons).
   const picker = input.modelPicker;
-  const pairTag = picker ? "button" : "span";
-  const pairButtonCss = picker
-    ? [
-        "border:none",
-        "background:transparent",
-        "font-family:inherit",
-        "margin:0",
-        "cursor:pointer",
-      ]
-    : ["cursor:default"];
-  const modelLabel = scaleText(
-    el(pairTag, [...modelPairCss, ...pairButtonCss, "max-width:170px"]),
-    11,
-  );
-  modelLabel.setAttribute("data-llm-inline-ask-model", "true");
-  const effortLabel = scaleText(
-    el(pairTag, [...modelPairCss, ...pairButtonCss, "max-width:90px"]),
-    11,
-  );
-  effortLabel.setAttribute("data-llm-inline-ask-effort", "true");
-  effortLabel.setAttribute("title", labels.reasoningEffort);
-  for (const button of picker ? [modelLabel, effortLabel] : []) {
-    button.setAttribute("type", "button");
-    button.setAttribute("aria-haspopup", "menu");
-    button.setAttribute("aria-expanded", "false");
-  }
-  if (input.model || picker) fieldBar.append(modelLabel, effortLabel);
+  const modelTrigger = createInlineAskModelButton(fieldBar, palette, !!picker);
+  const modelButton = scaleText(modelTrigger.button, 11);
+  if (input.model || picker) fieldBar.append(modelButton);
   const spacer = el("span", ["flex:1 1 auto"]);
   // A filled circle, so the way to send reads at a glance.
   const sendBtn = el("button", [
@@ -814,16 +777,6 @@ export function openInlineAskOverlay(
       node.style.color = rest();
     });
   };
-  if (picker) {
-    for (const button of [modelLabel, effortLabel]) {
-      hoverTint(
-        button,
-        () =>
-          button.getAttribute("aria-expanded") === "true" ? fg : palette.fill2,
-        fg,
-      );
-    }
-  }
   hoverTint(
     moreBtn,
     () =>
@@ -846,12 +799,7 @@ export function openInlineAskOverlay(
 
   const syncModelLine = () => {
     const line = currentLine();
-    show(modelLabel, Boolean(line));
-    modelLabel.textContent = line?.label || "";
-    if (line?.title) modelLabel.setAttribute("title", line.title);
-    else modelLabel.removeAttribute("title");
-    show(effortLabel, Boolean(line?.effort));
-    effortLabel.textContent = line?.effort || "";
+    modelTrigger.sync(line);
     show(notice, !line);
   };
   syncModelLine();
@@ -1057,9 +1005,9 @@ export function openInlineAskOverlay(
   const promptEditor = promptPanel.node;
   const { labelInput, promptBox } = promptPanel;
 
-  // ── Menus: the pill menu, and the model and effort menus ───────────────
+  // ── Menus: pills, model and text size ───────────────
   type OpenMenu = {
-    kind: "prompt" | "model" | "effort" | "more";
+    kind: "prompt" | "model" | "more";
     node: HTMLElement;
   };
   let openMenu: OpenMenu | null = null;
@@ -1082,14 +1030,10 @@ export function openInlineAskOverlay(
     if (!menu) return;
     openMenu = null;
     moreMenu = null;
-    menu.node.remove();
+    if (menu.kind === "model") modelTrigger.close(menu.node);
+    else menu.node.remove();
     moreBtn.setAttribute("aria-expanded", "false");
     moreBtn.style.color = palette.fill2;
-    for (const button of [modelLabel, effortLabel]) {
-      if (!picker) break;
-      button.setAttribute("aria-expanded", "false");
-      button.style.color = palette.fill2;
-    }
   };
 
   /** Mounts `node` in the card at a point relative to the card's corner. */
@@ -1145,67 +1089,27 @@ export function openInlineAskOverlay(
       pick,
       title,
     });
-  const afterPick = () => {
-    closeMenus();
-    syncModelLine();
-    syncSend();
-    renderPills();
-    schedule(() => {
-      if (closed || editingPrompt) return;
-      editor.focus({ preventScroll: true });
-    }, 0);
-  };
-
-  // The picker's model data changed: redraw the line and any open menu.
-  const onModelDataChange = () => {
-    if (closed) return;
-    syncModelLine();
-    syncSend();
-    const kind = openMenu?.kind;
-    if (kind !== "model" && kind !== "effort") return;
-    closeMenus();
-    showModelMenu(kind);
-  };
-  const toggleModelMenu = (kind: "model" | "effort") => {
+  const toggleModelMenu = () => {
     if (!picker) return;
-    if (openMenu?.kind === kind) {
-      closeMenus();
-      return;
-    }
+    const wasOpen = openMenu?.kind === "model";
     closeMenus();
-    try {
-      picker.prepareMenu?.(onModelDataChange);
-    } catch {
-      // The menu shows what the picker has now.
-    }
-    showModelMenu(kind);
-  };
-  const showModelMenu = (kind: "model" | "effort") => {
-    if (!picker) return;
-    const button = kind === "model" ? modelLabel : effortLabel;
-    let menu: HTMLElement;
-    try {
-      menu = buildInlineAskModelMenu({
-        doc,
-        palette,
-        picker,
-        kind,
-        onPick: afterPick,
-      });
-    } catch {
-      return;
-    }
-    button.setAttribute("aria-expanded", "true");
-    button.style.color = fg;
-    const rootRect = root.getBoundingClientRect();
-    const rect = button.getBoundingClientRect();
-    mountMenu(
-      kind,
-      menu,
-      rect.left - rootRect.left,
-      rect.bottom - rootRect.top + 4,
-      rect.top - rootRect.top - 4,
-    );
+    if (wasOpen) return;
+    const node = showInlineAskModelMenu({
+      root,
+      trigger: modelTrigger,
+      picker,
+      palette,
+      onChange: () => {
+        syncModelLine();
+        syncSend();
+        renderPills();
+      },
+      onClose: () => {
+        closeMenus();
+        if (!closed && !editingPrompt) editor.focus({ preventScroll: true });
+      },
+    });
+    if (node) openMenu = { kind: "model", node };
   };
 
   const refreshPrompts = () => {
@@ -1974,7 +1878,9 @@ export function openInlineAskOverlay(
     for (const entry of turnNodes) {
       if (entry) entry.node.style.fontSize = sizePx(entry.base);
     }
+    root.style.setProperty("--llm-font-scale", String(textSize / 100));
     root.setAttribute("data-text-size", String(textSize));
+    modelTrigger.fit();
     hideSelectionBar();
     syncQuote();
     if (atBottom) thread.scrollTop = thread.scrollHeight;
@@ -2003,6 +1909,7 @@ export function openInlineAskOverlay(
     );
     if (next !== null) setTextSize(next);
   };
+  root.style.setProperty("--llm-font-scale", String(textSize / 100));
   root.setAttribute("data-text-size", String(textSize));
 
   const toggleMoreMenu = () => {
@@ -2405,6 +2312,13 @@ export function openInlineAskOverlay(
   };
   const onKeyDown = (e: Event) => {
     const keyEvent = e as KeyboardEvent;
+    if (
+      openMenu?.kind === "model" &&
+      openMenu.node.contains(e.target as Node)
+    ) {
+      e.stopPropagation();
+      return;
+    }
     const action = classifySelectionPromptKey(keyEvent);
     const modEnter = action === "send";
     // Keeps bubble-phase listeners above the card out. The reader's window
@@ -2523,13 +2437,11 @@ export function openInlineAskOverlay(
     if (!menu) return;
     const target = e.target as Node | null;
     if (target && menu.node.contains(target)) return;
-    // The model and effort buttons toggle their own menu on click.
+    // The model and More buttons toggle their own menus on click.
     if (
       menu.kind !== "prompt" &&
       target &&
-      (modelLabel.contains(target) ||
-        effortLabel.contains(target) ||
-        moreBtn.contains(target))
+      (modelButton.contains(target) || moreBtn.contains(target))
     )
       return;
     closeMenus();
@@ -2594,12 +2506,7 @@ export function openInlineAskOverlay(
   const onModelClick = (e: Event) => {
     e.preventDefault();
     e.stopPropagation();
-    toggleModelMenu("model");
-  };
-  const onEffortClick = (e: Event) => {
-    e.preventDefault();
-    e.stopPropagation();
-    toggleModelMenu("effort");
+    toggleModelMenu();
   };
   const onMoreClick = (e: Event) => {
     e.preventDefault();
@@ -2610,7 +2517,7 @@ export function openInlineAskOverlay(
   const onFieldMouseDown = (e: Event) => {
     const target = e.target as Node | null;
     if (!target || editor.contains(target)) return;
-    for (const control of [modelLabel, effortLabel, moreBtn, sendBtn]) {
+    for (const control of [modelButton, moreBtn, sendBtn]) {
       if (control.contains(target)) return;
     }
     e.preventDefault();
@@ -2827,6 +2734,7 @@ export function openInlineAskOverlay(
     // make the listener removals below throw.
     root.remove();
     releaseReaderOverlay(doc, handle);
+    modelTrigger.disconnect();
     session.dispose();
     for (const pointerDoc of pointerDocs) {
       try {
@@ -2881,8 +2789,7 @@ export function openInlineAskOverlay(
     pills.removeEventListener("click", onPillsClick);
     pills.removeEventListener("contextmenu", onPillsContextMenu);
     if (picker) {
-      modelLabel.removeEventListener("click", onModelClick);
-      effortLabel.removeEventListener("click", onEffortClick);
+      modelButton.removeEventListener("click", onModelClick);
     }
     promptPanel.detach();
     input.onClose?.();
@@ -2941,8 +2848,7 @@ export function openInlineAskOverlay(
   pills.addEventListener("click", onPillsClick);
   pills.addEventListener("contextmenu", onPillsContextMenu);
   if (picker) {
-    modelLabel.addEventListener("click", onModelClick);
-    effortLabel.addEventListener("click", onEffortClick);
+    modelButton.addEventListener("click", onModelClick);
   }
   promptPanel.attach();
   // Deferred so focus lands after the popup's pointerdown handler finishes.

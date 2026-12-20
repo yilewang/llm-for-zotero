@@ -21,13 +21,19 @@ describe("workflow: plugin update indicator", function () {
   let fixture: WorkflowTestFixture | null = null;
   let installCalls = 0;
   let available: { version: string } | null = null;
+  let beta: { version: string } | null = null;
+  let installedBeta: string | null = null;
   let originalLastSeen: unknown;
+  const BETA_PREF = `${config.prefsPrefix}.betaUpdates`;
 
   const deps: PluginUpdateDeps = {
     checkForUpdate: async () =>
       available ? { version: available.version, handle: {} } : null,
-    installUpdate: () => {
+    checkForBeta: async () =>
+      beta ? { version: beta.version, handle: {} } : null,
+    installUpdate: (update) => {
       installCalls++;
+      if (update.beta) installedBeta = update.version;
     },
     fetchReleases: async (page) =>
       page > 1
@@ -100,6 +106,9 @@ describe("workflow: plugin update indicator", function () {
     await api.reset();
     installCalls = 0;
     available = null;
+    beta = null;
+    installedBeta = null;
+    Zotero.Prefs.clear(BETA_PREF, true);
     api.setPluginUpdateDeps(deps);
     Zotero.Prefs.set(LAST_SEEN_PREF, version, true);
     fixture = await api.createPaperWithPdfFixture({
@@ -117,6 +126,7 @@ describe("workflow: plugin update indicator", function () {
   });
 
   after(function () {
+    Zotero.Prefs.clear(BETA_PREF, true);
     Zotero.Prefs.set(
       LAST_SEEN_PREF,
       typeof originalLastSeen === "string" ? originalLastSeen : "",
@@ -254,5 +264,118 @@ describe("workflow: plugin update indicator", function () {
     assert.equal(button()!.dataset.state, "current");
     assert.equal(button()!.textContent!.trim(), `v${version}`);
     assert.equal(Zotero.Prefs.get(LAST_SEEN_PREF, true), version);
+  });
+
+  it("offers betas only while Get beta versions is on", async function () {
+    beta = { version: "99.1.0-beta.1" };
+
+    // Never chosen: betas are on only for someone already running a beta.
+    await openStandalone();
+    await until(
+      () =>
+        button()!.dataset.state ===
+        (version.includes("-") ? "beta" : "current"),
+      "the default follows the running version",
+    );
+    await api.closeStandalone();
+
+    // Off: the beta list is never offered.
+    Zotero.Prefs.set(BETA_PREF, "off", true);
+    await openStandalone();
+    const doc = standaloneDoc();
+    const win = doc.defaultView as any;
+    const betaRow = () =>
+      notes()?.querySelector(
+        '[data-release-notes-action="beta"]',
+      ) as HTMLElement | null;
+    await Zotero.Promise.delay(300);
+    assert.equal(button()!.dataset.state, "current");
+
+    // The switch sits at the bottom of What's new.
+    button()!.click();
+    await until(() => Boolean(betaRow()), "beta switch shows in What's new");
+    assert.equal(betaRow()!.getAttribute("role"), "switch");
+    assert.equal(betaRow()!.getAttribute("aria-checked"), "false");
+    assert.include(betaRow()!.textContent!, "Get beta versions");
+    const footerRect = betaRow()!.getBoundingClientRect();
+    const panelRect = notes()!
+      .querySelector(".llm-standalone-release-notes-panel")!
+      .getBoundingClientRect();
+    assert.isAtMost(
+      panelRect.bottom - footerRect.bottom,
+      24,
+      "the switch is at the bottom of the window",
+    );
+
+    // Turning it on looks for a beta at once.
+    betaRow()!.click();
+    assert.equal(betaRow()!.getAttribute("aria-checked"), "true");
+    assert.equal(Zotero.Prefs.get(BETA_PREF, true), "on");
+    doc.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await until(() => !notes(), "What's new closes");
+    await until(
+      () => button()!.dataset.state === "beta",
+      "the pill offers the beta",
+    );
+    assert.equal(button()!.textContent!.trim(), "Beta");
+    assert.equal(button()!.title, "Try beta v99.1.0-beta.1");
+
+    // Same one-step confirm as an update, worded for a beta.
+    button()!.click();
+    await until(() => Boolean(popover()), "beta confirm opens");
+    assert.include(popover()!.textContent!, "Try beta v99.1.0-beta.1?");
+    assert.isOk(popover()!.querySelector('[data-update-action="beta-notes"]'));
+    (
+      popover()!.querySelector('[data-update-action="confirm"]') as HTMLElement
+    ).click();
+    await until(
+      () => button()!.dataset.state === "updating",
+      "spinner state shows for the beta",
+    );
+    assert.equal(installCalls, 1);
+    assert.equal(installedBeta, "99.1.0-beta.1");
+
+    // A stable update wins over a beta.
+    await api.closeStandalone();
+    available = { version: "99.0.0" };
+    await openStandalone();
+    await until(
+      () => button()!.dataset.state === "available",
+      "a stable update shows the usual button",
+    );
+
+    // Turning betas off drops the offer; nothing is downgraded.
+    available = null;
+    await api.closeStandalone();
+    await openStandalone();
+    await until(
+      () => button()!.dataset.state === "beta",
+      "the beta is offered again",
+    );
+    button()!.click();
+    await until(() => Boolean(popover()), "beta confirm opens again");
+    (
+      popover()!.querySelector('[data-update-action="cancel"]') as HTMLElement
+    ).click();
+    await until(() => !popover(), "Not now closes");
+    // The pill opens the confirm while a beta is offered, so the card can
+    // turn betas off too.
+    button()!.click();
+    await until(() => Boolean(popover()), "beta confirm opens a third time");
+    (
+      popover()!.querySelector('[data-update-action="beta-off"]') as HTMLElement
+    ).click();
+    await until(() => !popover(), "Turn off betas closes the card");
+    assert.equal(Zotero.Prefs.get(BETA_PREF, true), "off");
+    await until(
+      () => button()!.dataset.state === "current",
+      "the pill goes back to the version",
+    );
+    assert.equal(installCalls, 1, "turning off installs nothing");
+    button()!.click();
+    await until(() => Boolean(betaRow()), "What's new shows the switch off");
+    assert.equal(betaRow()!.getAttribute("aria-checked"), "false");
   });
 });

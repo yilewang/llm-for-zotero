@@ -14,7 +14,13 @@
 
 const zhCN: Record<string, string> = {
   // Note editor inline writing popup
+  // Composer model menu
+  "Return to %s": "恢复为 %s",
+  "The model decides how hard to think": "由模型决定思考强度",
+  Effort: "强度",
+  "Uses the model's own default": "使用模型自身的默认值",
   // Codex effort menu
+  "Last round:": "上一轮：",
   Speed: "速度",
   Fast: "快速",
   "Faster output, billed as extra usage": "输出更快，按额外用量计费",
@@ -189,6 +195,7 @@ const zhCN: Record<string, string> = {
   Export: "导出",
   "Open in Window": "在窗口中打开",
   Clear: "清除",
+  Retry: "重试",
   "Clear all": "全部清除",
   "Context cleared": "上下文已清除",
   "Account balance": "账户余额",
@@ -338,6 +345,8 @@ const zhCN: Record<string, string> = {
   "tokens used": "个 token 已使用",
   Send: "发送",
   Cancel: "取消",
+  "Could not resume the Codex thread. The original thread was kept. Send again to retry. If this keeps happening, start a new chat.":
+    "Codex 暂时无法恢复会话，原线程已保留。再次发送即可重试。若仍无法恢复，请新建对话。",
   Save: "保存",
   "Add Shortcut": "添加快捷操作",
   "Edit Shortcut": "编辑快捷操作",
@@ -1020,6 +1029,12 @@ const zhCN: Record<string, string> = {
   "Invalid JSON: ": "JSON 无效：",
   "Reset to detected": "恢复为检测值",
   "Text size": "文字大小",
+  "Chat width": "对话宽度",
+  Narrower: "更窄",
+  Wider: "更宽",
+  "Full width": "全宽",
+  "Drag to change the chat width. Double-click to reset.":
+    "拖动以调整对话宽度。双击恢复默认。",
   "Reset to 100%": "恢复为 100%",
   "Reset to 130%": "恢复为 130%",
   // Composer More menu: message typography
@@ -1094,14 +1109,18 @@ const zhCN: Record<string, string> = {
     "无法加载 Codex 模型。仅显示当前模型。",
   "Retry loading Codex models": "重试加载 Codex 模型",
   Subagent: "子代理",
-  "Main Agent": "主代理",
   "Same as main agent": "与主代理相同",
+  "Same as main": "同主代理",
   "Back to main agent": "返回主代理",
   Thinking: "思考",
-  "Subagent thinking level": "子代理思考级别",
-  "This model has no thinking levels.": "此模型没有思考级别。",
-  "Reads many papers in parallel for the main agent, for library-wide questions and full-paper reads. Pick a fast, low-cost model.":
-    "为主代理并行阅读多篇论文，用于全库问题和整篇精读。建议选择快速、低成本的模型。",
+  "Reads papers for the main agent. Its effort is set separately.":
+    "为主代理阅读论文，思考强度可单独设置。",
+  "Thinking effort": "思考强度",
+  "Find a model or provider": "搜索模型或服务商",
+  "Model picker height": "模型选择器高度",
+  "Drag to resize · Double-click to reset": "拖动调整高度 · 双击重置",
+  "No matching models": "没有匹配的模型",
+  "Unavailable for this model": "此模型不支持此功能",
   "Codex did not return any available models.": "Codex 未返回任何可用模型。",
   "Fetch Models": "获取模型",
   WebChat: "WebChat",
@@ -1635,6 +1654,19 @@ const zhCN: Record<string, string> = {
   "Could not load the release notes. Check your connection, or open them on GitHub.":
     "无法加载更新说明。请检查网络连接，或在 GitHub 上打开。",
   "Update to v{version}?": "更新到 v{version}？",
+  Beta: "测试版",
+  "Try beta v{version}": "试用测试版 v{version}",
+  "Try beta v{version}?": "试用测试版 v{version}？",
+  "Betas get new features first and may have bugs. The plugin reloads and this window opens again on the same chat.":
+    "测试版会先获得新功能，但可能有问题。插件会重新加载，此窗口将在同一对话上重新打开。",
+  "You stay on betas until you turn them off. Then you go back to stable when the next stable version comes out.":
+    "在关闭测试版之前，你会一直收到测试版。关闭后，下一个正式版发布时会回到正式版。",
+  "What's in this beta": "此测试版的内容",
+  "Install beta": "安装测试版",
+  "Turn off betas": "关闭测试版",
+  "Get beta versions": "获取测试版",
+  "Try new features early. Betas may have bugs.":
+    "抢先试用新功能。测试版可能有问题。",
   "The plugin reloads. This window closes and opens again on the same chat.":
     "插件会重新加载。此窗口将关闭，并在同一对话上重新打开。",
   "The reply being written now will stop.": "正在生成的回复将会中止。",
@@ -2013,6 +2045,7 @@ const zhCN: Record<string, string> = {
   "Cannot preview {files}": "无法预览 {files}",
   "Show in folder": "在文件夹中显示",
   "More actions": "更多操作",
+  "Chat options": "对话选项",
   "Web page": "网页",
   "Markdown note": "Markdown 笔记",
   Picture: "图片",

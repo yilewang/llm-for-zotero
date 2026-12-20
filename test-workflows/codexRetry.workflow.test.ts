@@ -490,6 +490,80 @@ describe("workflow: Codex retry", function () {
       "once the turn settled the reset runs",
     );
   });
+  for (const failure of [
+    "timeout",
+    "disconnect",
+    "empty",
+    "wrongThread",
+    "heldMissing",
+  ] as const) {
+    it(`keeps the original thread after ${failure} and retries only on the next send`, async function () {
+      const server = createFakeCodexAppServer({
+        answers: ["FIRST", "SECOND"],
+        resume: [failure, "ok"],
+      });
+      const panelId = await openCodexPanel(server, ["A page for the panel."]);
+      await sendTurn(panelId, "First.", TIMEOUT_MS);
+      const threadId = server.turnStarts()[0].params.threadId;
+      const body = () => panelBody(panelId);
+      const sending = sendTurn(panelId, "Follow up.", 5500).catch(
+        (e: unknown) => String(e),
+      );
+      if (failure === "heldMissing") {
+        const resumed = () =>
+          server.requests().some((r) => r.method === "thread/resume");
+        for (let n = 0; n < 100 && !resumed(); n++)
+          await Zotero.Promise.delay(35);
+        assert.isTrue(resumed(), "waiting for resume");
+        body().querySelector<HTMLButtonElement>("#llm-cancel")!.click();
+        server.releaseResumes();
+      }
+      const result = await sending;
+      if (failure !== "heldMissing") {
+        const reason = typeof result === "string" ? result : result.text;
+        assert.match(
+          reason + " " + (body().textContent || ""),
+          /start a new chat|请新建对话/i,
+          "a short actionable error",
+        );
+      }
+      assert.isNull(
+        body().querySelector('button[data-action-id="replace"]'),
+        "no decision card",
+      );
+      assert.lengthOf(server.turnStarts(), 1);
+      assert.lengthOf(
+        server.requests().filter((r) => r.method === "thread/start"),
+        1,
+      );
+      // Run the worker so a queued archive cannot escape this check.
+      await api.runCleanupJobsNowForTests(
+        Number((await api.getDiagnostics(panelId)).conversationKey),
+      );
+      assert.isFalse(
+        server.requests().some((r) => r.method === "thread/archive"),
+        "neither the send nor the cleanup worker should archive the thread",
+      );
+      const next = await sendTurn(panelId, "Try again.", TIMEOUT_MS);
+      assert.include(next.text, "SECOND");
+      assert.deepEqual(
+        server
+          .requests()
+          .filter((r) => r.method === "thread/resume")
+          .map((r) => r.params.threadId),
+        [threadId, threadId],
+      );
+      assert.deepEqual(
+        server.turnStarts().map((r) => r.params.threadId),
+        [threadId, threadId],
+      );
+      assert.isFalse(
+        server.requests().some((r) => r.method === "thread/archive"),
+      );
+      if (failure === "disconnect") assert.isAtLeast(server.launches(), 2);
+    });
+  }
+
   it("forgets a thread that could not be resumed when no replacement could start", async function () {
     const server = createFakeCodexAppServer({ answers: ["FIRST", "THIRD"] });
     const panelId = await openCodexPanel(server, ["A page for the panel."]);

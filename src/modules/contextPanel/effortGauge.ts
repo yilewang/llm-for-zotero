@@ -11,15 +11,24 @@ export type EffortGaugeLevel =
   | "xhigh"
   | "max";
 
-/**
- * The gauge position for a runtime's effort value. Levels above XHigh
- * (Max, Ultra) share the last position; Auto and anything unknown point
- * straight up.
- */
+const GAUGE_STEPS: EffortGaugeLevel[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+/** Map custom levels such as Off and On to positions on the trigger dial. */
 export function effortGaugeLevel(
-  value: string | null | undefined,
+  value: string,
+  levels: readonly { value: string }[],
 ): EffortGaugeLevel {
-  switch ((value || "").trim().toLowerCase()) {
+  const key = value.trim().toLowerCase();
+  switch (key) {
+    case "":
+    case "auto":
+      return "auto";
     case "minimal":
     case "low":
       return "low";
@@ -32,7 +41,13 @@ export function effortGaugeLevel(
     case "max":
     case "ultra":
       return "max";
-    default:
-      return "auto";
   }
+  // Spread unfamiliar labels over the dial in the order the model offers them.
+  const choices = levels.filter((level) => level.value !== "auto");
+  const index = choices.findIndex(
+    (level) => level.value.trim().toLowerCase() === key,
+  );
+  if (index < 0) return "auto";
+  const fraction = choices.length > 1 ? index / (choices.length - 1) : 0.5;
+  return GAUGE_STEPS[Math.round(fraction * (GAUGE_STEPS.length - 1))];
 }

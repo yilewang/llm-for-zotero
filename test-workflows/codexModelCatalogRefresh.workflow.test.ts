@@ -1,3 +1,7 @@
+import {
+  effortStops,
+  setEffortStop,
+} from "../src/modules/contextPanel/workflowEffortSlider";
 import { assert } from "chai";
 import type { CodexAppServerModelCatalogEntry } from "../src/codexAppServer/modelCatalog";
 import type {
@@ -89,6 +93,7 @@ describe("workflow: Codex model catalog refresh", function () {
     )!;
   }
 
+  /** Clicks the model button, which opens or closes the model menu. */
   function openModels(root: ParentNode): void {
     root.querySelector<HTMLButtonElement>("#llm-model-toggle")!.click();
   }
@@ -135,24 +140,22 @@ describe("workflow: Codex model catalog refresh", function () {
         "reopening must discover the new model",
       );
       modelOption(root, newerModel.model)!.click();
-      root.querySelector<HTMLButtonElement>("#llm-reasoning-toggle")!.click();
-      const reasoning = Array.from(
-        root.querySelectorAll<HTMLButtonElement>(
-          "#llm-reasoning-menu .llm-reasoning-option",
-        ),
-      ) as HTMLButtonElement[];
-      const max = reasoning.find((row) => row.textContent?.trim() === "Max");
-      assert.isOk(max, "new model must use its advertised reasoning efforts");
-      max!.click();
-      assert.include(
-        root.querySelector("#llm-model-toggle")!.textContent,
-        newerModel.model,
+      await waitFor(
+        () =>
+          effortStops(root).some((row) => row.dataset.effortLabel === "Max"),
+        "new model must use its advertised reasoning efforts",
       );
-      assert.equal(
-        root.querySelector<HTMLButtonElement>("#llm-reasoning-toggle")!.dataset
-          .reasoningLabel,
-        "Max",
+      setEffortStop(
+        effortStops(root).find((row) => row.dataset.effortLabel === "Max")!,
       );
+      const button =
+        root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
+      // The slider redraws the button on its next layout frame.
+      await waitFor(
+        () => (button.textContent || "").includes(newerModel.model),
+        "the button names the new model",
+      );
+      assert.equal(button.dataset.effortLabel, "Max");
       assert.equal(
         Zotero.Prefs.get(PREFIX + "codexAppServerModel", true),
         surface === "panel" ? newerModel.model : olderModel.model,
@@ -175,6 +178,36 @@ describe("workflow: Codex model catalog refresh", function () {
       }
     });
   }
+
+  it("keeps the checked row above the pinned controls when the catalog arrives", async function () {
+    const additions = Array.from({ length: 14 }, (_, i) =>
+      model(`new-model-${i}`, ["low", "high"]),
+    );
+    api.configureCodexModelCatalogs([
+      { models: [...additions, olderModel], delayed: true },
+    ]);
+    const root = await renderPanel();
+    openModels(root);
+    await waitFor(
+      () => api.getCodexModelCatalogRequests().length === 1,
+      "refresh starts",
+    );
+    await api.resolveDelayedCodexModelCatalog();
+    await waitFor(
+      () => !!modelOption(root, additions[0].model),
+      "new models appear before the selection",
+    );
+    const list = root.querySelector<HTMLElement>(
+      "#llm-model-menu .llm-model-menu-list",
+    )!;
+    const checked = modelOption(root, olderModel.model)!;
+    assert.equal(checked.getAttribute("aria-pressed"), "true");
+    assert.isAbove(list.scrollHeight, list.clientHeight);
+    const row = checked.getBoundingClientRect();
+    const area = list.getBoundingClientRect();
+    assert.isAtLeast(row.top, area.top);
+    assert.isAtMost(row.bottom, area.bottom);
+  });
 
   it("keeps the last catalog on refresh failure and retries from the menu", async function () {
     api.configureCodexModelCatalogs([

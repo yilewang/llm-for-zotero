@@ -90,27 +90,92 @@ export function sameReaderSelection(
 }
 
 /**
- * How hard the reader thinks, picked on the subagent page next to its model:
- * one level per runtime, kept across chats. Low is each reader model's
- * lowest level it is safe to send (none for a model whose levels are not
- * known), so a reader is fast unless the user asks for more; Medium and High
- * are that level, or the nearest lower one the model has.
+ * How hard the reader thinks, picked on the subagent page above its model
+ * list: one level per runtime, kept across chats. It is one of the levels
+ * the subagent's model lists ("low", "xhigh", "max", "minimal", ...), or
+ * "auto", which sends no level so the route decides. Low by default, so a
+ * reader is fast unless the user asks for more.
+ *
+ * The level is stored as picked. A model that lacks it reads at the nearest
+ * lower level it has, else its lowest (`pickReaderLevel`); the subagent page
+ * shows that level checked, and switching back to a model that has the
+ * stored level uses it again.
  */
-export type ReaderLevel = "low" | "medium" | "high";
+export type ReaderLevel = string;
 
-export const READER_LEVELS: readonly ReaderLevel[] = ["low", "medium", "high"];
+export const AUTO_READER_LEVEL = "auto";
 
 export const DEFAULT_READER_LEVEL: ReaderLevel = "low";
 
-export function isReaderLevel(value: unknown): value is ReaderLevel {
-  return (
-    typeof value === "string" &&
-    (READER_LEVELS as readonly string[]).includes(value)
-  );
+/** The known levels, least thinking first. */
+const READER_LEVEL_LADDER = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+/** A level's place on the known ladder, least first; -1 for another. */
+export function readerLevelRank(level: string): number {
+  return (READER_LEVEL_LADDER as readonly string[]).indexOf(level);
 }
 
-/** A stored level in its canonical form; Low for anything unknown. */
+/**
+ * A model's levels least first, when they are all known ones; else as the
+ * model lists them (Gemini lists High first).
+ */
+export function sortReaderLevels<T>(
+  levels: readonly T[],
+  idOf: (level: T) => string,
+): T[] {
+  return levels.every((level) => readerLevelRank(idOf(level)) >= 0)
+    ? [...levels].sort(
+        (a, b) => readerLevelRank(idOf(a)) - readerLevelRank(idOf(b)),
+      )
+    : [...levels];
+}
+
+/** A stored level in its canonical form; Low for anything unusable. */
 export function normalizeReaderLevel(raw: unknown): ReaderLevel {
   const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  return isReaderLevel(value) ? value : DEFAULT_READER_LEVEL;
+  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value)
+    ? value
+    : DEFAULT_READER_LEVEL;
+}
+
+/**
+ * The levels to try for a stored level, in order: the level itself, then
+ * each lower known level, nearest first. Auto and a level outside the known
+ * ladder have only themselves.
+ */
+export function readerLevelPreference(level: ReaderLevel): string[] {
+  const value = normalizeReaderLevel(level);
+  const index = (READER_LEVEL_LADDER as readonly string[]).indexOf(value);
+  return index < 0
+    ? [value]
+    : READER_LEVEL_LADDER.slice(0, index + 1).reverse();
+}
+
+/**
+ * The level a reader on a model uses for the stored `level`: Auto when
+ * stored and the model has it, else the first of `readerLevelPreference`
+ * the model has, else the model's lowest. `levels` are the model's own,
+ * least first; empty when it has none, and then so is the result.
+ */
+export function pickReaderLevel(
+  level: ReaderLevel,
+  levels: readonly string[],
+  hasAuto: boolean,
+): ReaderLevel | "" {
+  const value = normalizeReaderLevel(level);
+  if (value === AUTO_READER_LEVEL && hasAuto) return AUTO_READER_LEVEL;
+  return (
+    readerLevelPreference(value).find((candidate) =>
+      levels.includes(candidate),
+    ) ||
+    levels[0] ||
+    (hasAuto ? AUTO_READER_LEVEL : "")
+  );
 }

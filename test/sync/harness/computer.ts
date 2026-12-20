@@ -146,6 +146,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   trimLikeOlderVersion: (args) => actions.trimLikeOlderVersion(args),
   readByPages: (args) => actions.readByPages(args),
   readWhole: (args) => actions.readWhole(args),
+  storedMessages: ({ key }) => actions.storedMessages(key),
   timedPageReads: (args) => actions.timedPageReads(args),
   renameChat: (args) => actions.renameChat(args),
   renameBeforeSyncTitle: (args) => actions.renameBeforeSyncTitle(args),
@@ -188,6 +189,12 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     // thread, so a long stall shows whether it was the sync code or GC.
     const { PerformanceObserver } = await import("node:perf_hooks");
     let largestGcMs = 0;
+    // How long the sync code held the thread: the most CPU time the thread
+    // spent between two turns, or a garbage-collection pause if longer (GC
+    // helper threads can do the work while this one waits). Unlike the
+    // longest stall, a busy machine that stops scheduling the thread does
+    // not count, so this is what the speed budget judges.
+    let longestHeld = 0;
     let largestGcKind = "";
     // node:perf_hooks constants.NODE_PERFORMANCE_GC_*
     const gcKinds: Record<number, string> = {
@@ -197,12 +204,14 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       16: "weak callbacks",
     };
     const gcWatch = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries())
+      for (const entry of list.getEntries()) {
+        if (entry.duration > longestHeld) longestHeld = entry.duration;
         if (entry.duration > largestGcMs) {
           largestGcMs = entry.duration;
           const kind = (entry as { detail?: { kind?: number } }).detail?.kind;
           largestGcKind = gcKinds[kind ?? 0] || `kind ${kind}`;
         }
+      }
     });
     gcWatch.observe({ entryTypes: ["gc"] });
     let last = performance.now();
@@ -223,10 +232,12 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       const worker = workerMs();
       const cpu = cpuMs();
       const stall = at - last - (worker - lastWorker);
+      const held = Math.max(0, cpu - lastCpu);
       if (stall > longest) {
         longest = stall;
-        longestCpu = Math.max(0, cpu - lastCpu);
+        longestCpu = held;
       }
+      if (held > longestHeld) longestHeld = held;
       last = at;
       lastWorker = worker;
       lastCpu = cpu;
@@ -257,6 +268,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       ms,
       longestStallMs: longest,
       longestStallCpuMs: longestCpu,
+      longestHeldMs: longestHeld,
       largestGcMs,
       largestGcKind,
       status: engine.getSyncStatus(),

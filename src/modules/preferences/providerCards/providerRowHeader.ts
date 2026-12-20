@@ -44,7 +44,7 @@ function namedModels(group: ModelProviderGroup): string[] {
     .filter((model) => model.length > 0);
 }
 
-function describeAuthFamily(group: ModelProviderGroup): AuthFamily {
+export function describeAuthFamily(group: ModelProviderGroup): AuthFamily {
   switch (group.authMode) {
     case "codex_auth":
       return {

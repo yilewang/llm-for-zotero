@@ -33,8 +33,8 @@ const API_BASE_B = "https://workflow-inline-ask-b.invalid/v1";
 const ENTRY_A = "workflow-inline-ask-model-a";
 const ENTRY_B = "workflow-inline-ask-model-b";
 const MODEL_A = "inline-ask-model";
-/** An OpenAI-style name, so the effort menu offers real levels. */
-const MODEL_B = "gpt-5.5-inline-ask";
+/** Fits the 220px trigger with an effort label, but not a 240px card's row. */
+const MODEL_B = "gpt-5.5-inline-ask-extended";
 
 const SAVED_PREF_KEYS = [
   "modelProviderGroups",
@@ -378,7 +378,7 @@ describe("workflow: Inline Ask prompts and model choice", function () {
     const first = await answer(providerA, Q1);
     assert.equal(first.model, MODEL_A);
 
-    const menu = await api.openReaderInlineAskModelMenu("model");
+    const menu = await api.openReaderInlineAskModelMenu();
     assert.equal(menu.kind, "model", JSON.stringify(menu));
     assert.equal(menu.note, "", "an API sidebar needs no note");
     assert.lengthOf(menu.sections, 2, "one section per provider");
@@ -398,22 +398,57 @@ describe("workflow: Inline Ask prompts and model choice", function () {
       "the sidebar's model is untouched",
     );
 
+    // The pinned effort is ready immediately, without reopening the menu.
+    const low = await api.pickReaderInlineAskMenuOption("low");
+    assert.equal(low.effortLabel, "low");
+    await api.dragReaderInlineAsk({
+      part: "resize",
+      corner: "bottom-right",
+      dx: -400,
+      dy: 0,
+    });
+    const compact = await waitForCard(
+      (card) => card.modelGaugeLevel === "low",
+      "the selected effort gauge in the narrow card",
+    );
+    assert.equal(compact.modelLabel, "");
+    assert.equal(compact.effortLabel, "");
+    assert.include(compact.modelHint, MODEL_B);
+    assert.include(compact.modelHint, "low");
+    const reopenedMenu = await api.openReaderInlineAskModelMenu();
+    assert.isTrue(
+      reopenedMenu.options.some((o) => o.value === ENTRY_B && o.selected),
+    );
+    await api.pickReaderInlineAskMenuOption("low");
+    await api.dragReaderInlineAsk({
+      part: "resize",
+      corner: "bottom-right",
+      dx: 220,
+      dy: 0,
+    });
+    await waitForCard(
+      (card) => card.modelLabel === MODEL_B && card.effortLabel === "low",
+      "the full model name and effort after widening",
+    );
     // The follow-up goes to the newly chosen model.
     const Q2 = "inline-ask-model-follow-up";
     await api.sendReaderInlineAsk({ text: Q2 });
     const second = await answer(providerB, Q2);
     assert.equal(second.model, MODEL_B);
+    assert.equal(JSON.parse(second.requestBody).reasoning_effort, "low");
     assert.include(second.requestBody, Q1, "the follow-up keeps the history");
 
     // A new card starts with the choice; the effort menu lists its levels.
     await api.endReaderInlineAsk({ via: "discard" });
     const reopened = await openCard();
     assert.equal(reopened.modelLabel, MODEL_B);
-    const effortMenu = await api.openReaderInlineAskModelMenu("effort");
-    assert.equal(effortMenu.kind, "effort");
-    assert.deepEqual(effortMenu.sections, ["Reasoning"]);
+    const effortMenu = await api.openReaderInlineAskModelMenu();
+    assert.equal(effortMenu.kind, "model");
+    assert.isTrue(
+      effortMenu.options.some((o) => o.value === ENTRY_B && o.selected),
+    );
     assert.includeMembers(
-      effortMenu.options.map((option) => option.value),
+      effortMenu.efforts.map((option) => option.value),
       ["auto", "low", "high"],
     );
     const withEffort = await api.pickReaderInlineAskMenuOption("high");
@@ -450,7 +485,7 @@ describe("workflow: Inline Ask prompts and model choice", function () {
     Zotero.Prefs.set(PREF_PREFIX + "conversationSystem", "claude_code", true);
     const opened = await openCard();
     assert.equal(opened.modelLabel, MODEL_A, "the first API model");
-    const menu = await api.openReaderInlineAskModelMenu("model");
+    const menu = await api.openReaderInlineAskModelMenu();
     assert.equal(menu.note, CLAUDE_CODE_NOTE, JSON.stringify(menu));
     assert.lengthOf(menu.options, 2);
   });

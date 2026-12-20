@@ -11,6 +11,7 @@ declare namespace _ZoteroTypes {
       "logLevel": string;
       "sidebarLayout": string;
       "standaloneSidebarWidth": number;
+      "standaloneChatWidth": string;
       "standalonePinnedPapers": string;
       "standaloneSidebarSectionOptions": string;
       "standaloneSidebarPinnedCollapsed": boolean;
@@ -146,6 +147,7 @@ declare namespace _ZoteroTypes {
       "libraryTextIndexEnabled": boolean;
       "libraryTextIndexBudgetMB": number;
       "lastSeenVersion": string;
+      "betaUpdates": string;
       "codexZoteroMcpBearerToken": string;
       "mcpToolGroups": string;
       "syncEnabled": boolean;

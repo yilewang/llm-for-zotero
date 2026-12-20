@@ -22,9 +22,10 @@ import {
   assertNeverConversationSystem,
   isRuntimeConversationSystem,
 } from "../../../core/conversations/conversationSystems";
-import type {
-  ModelProviderAuthMode,
-  RuntimeModelEntry,
+import {
+  groupModelChoices,
+  type ModelProviderAuthMode,
+  type RuntimeModelEntry,
 } from "../../../utils/modelProviders";
 import type { ProviderProtocol } from "../../../utils/providerProtocol";
 
@@ -175,7 +176,8 @@ export type InlineAskModelMenuOption = {
 };
 
 export type InlineAskModelMenuGroup = {
-  label: string;
+  groupId: string;
+  providerLabel: string;
   options: InlineAskModelMenuOption[];
 };
 
@@ -187,24 +189,18 @@ export function buildInlineAskModelMenu(
   entries: readonly RuntimeModelEntry[],
   selectedEntryId: string | undefined,
 ): InlineAskModelMenuGroup[] {
-  const groups: InlineAskModelMenuGroup[] = [];
-  const byGroupId = new Map<string, InlineAskModelMenuGroup>();
-  for (const entry of entries) {
-    if (!isInlineAskApiEntry(entry)) continue;
-    let group = byGroupId.get(entry.groupId);
-    if (!group) {
-      group = { label: entry.providerLabel, options: [] };
-      byGroupId.set(entry.groupId, group);
-      groups.push(group);
-    }
-    group.options.push({
-      entryId: entry.entryId,
-      label: entry.displayModelLabel || entry.model,
-      title: `${entry.providerLabel} · ${entry.model}`,
-      selected: Boolean(selectedEntryId) && entry.entryId === selectedEntryId,
-    });
-  }
-  return groups;
+  return groupModelChoices(entries.filter(isInlineAskApiEntry)).map(
+    ({ groupId, providerLabel, entries }) => ({
+      groupId,
+      providerLabel,
+      options: entries.map((entry) => ({
+        entryId: entry.entryId,
+        label: entry.displayModelLabel || entry.model,
+        title: `${entry.providerLabel} · ${entry.model}`,
+        selected: Boolean(selectedEntryId) && entry.entryId === selectedEntryId,
+      })),
+    }),
+  );
 }
 
 /**

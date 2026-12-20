@@ -1,3 +1,7 @@
+import {
+  effortStops,
+  setEffortStop,
+} from "../src/modules/contextPanel/workflowEffortSlider";
 import { assert } from "chai";
 import type { AntigravityModelCatalog } from "../src/antigravity/modelCatalog";
 import type {
@@ -13,6 +17,7 @@ const catalog: AntigravityModelCatalog = {
       id: "gemini-4-argon",
       name: "Gemini 4 Argon",
       thoughtLevels: [
+        { value: "off", name: "Off" },
         { value: "low", name: "Low" },
         { value: "medium", name: "Medium" },
         { value: "high", name: "High" },
@@ -21,6 +26,7 @@ const catalog: AntigravityModelCatalog = {
     { id: "gemini-4-flint", name: "Gemini 4 Flint", thoughtLevels: [] },
   ],
   modelIds: [
+    "gemini-4-argon-off",
     "gemini-4-argon-low",
     "gemini-4-argon-medium",
     "gemini-4-argon-high",
@@ -41,10 +47,11 @@ function modelOptions(root: ParentNode): HTMLButtonElement[] {
   ) as HTMLButtonElement[];
 }
 
-function reasoningOptions(root: ParentNode): HTMLButtonElement[] {
-  return Array.from(
-    root.querySelectorAll("#llm-reasoning-menu .llm-reasoning-option"),
-  ) as HTMLButtonElement[];
+/** Opens the model menu if it is closed; the model list is on its first page. */
+function openModelPage(root: ParentNode): void {
+  const menu = root.querySelector<HTMLElement>("#llm-model-menu")!;
+  if (!menu.classList.contains("llm-model-menu-open"))
+    root.querySelector<HTMLButtonElement>("#llm-model-toggle")!.click();
 }
 
 function label(button: HTMLElement): string {
@@ -109,11 +116,8 @@ describe("workflow: Antigravity model picker", function () {
     )!;
     const modelButton =
       root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
-    const reasoningButton = root.querySelector<HTMLButtonElement>(
-      "#llm-reasoning-toggle",
-    )!;
 
-    modelButton.click();
+    openModelPage(root);
     await waitFor(
       () => modelOptions(root).length === 3,
       "the model menu must list Default and both catalog models",
@@ -123,6 +127,14 @@ describe("workflow: Antigravity model picker", function () {
       "Gemini 4 Argon",
       "Gemini 4 Flint",
     ]);
+    const icon = root.querySelector<HTMLElement>(
+      "#llm-model-menu .llm-model-provider-icon",
+    )!;
+    assert.include(
+      icon.ownerDocument.defaultView!.getComputedStyle(icon)!.backgroundImage,
+      "antigravity-color.svg",
+      "the runtime uses the same artwork as Settings",
+    );
     assert.isTrue(
       modelOptions(root)[0]!.classList.contains("llm-menu-option-selected"),
       "Default must be selected while the pref is empty",
@@ -136,32 +148,51 @@ describe("workflow: Antigravity model picker", function () {
       "gemini-4-argon",
     );
     assert.include(modelButton.dataset.modelLabel || "", "Gemini 4 Argon");
-    assert.isFalse(
-      reasoningButton.classList.contains("llm-reasoning-btn-unavailable"),
-      "a model with thinking levels must offer the reasoning control",
-    );
 
-    reasoningButton.click();
     await waitFor(
-      () => reasoningOptions(root).length > 0,
-      "the reasoning menu must open",
+      () => effortStops(root).length > 0,
+      "a model with thinking levels must offer the thinking control",
     );
-    assert.deepEqual(reasoningOptions(root).map(label), [
-      "Default",
-      "Low",
-      "Medium",
-      "High",
-    ]);
-    reasoningOptions(root)
-      .find((option) => label(option) === "High")!
-      .click();
+    assert.deepEqual(
+      effortStops(root).map((stop) => stop.dataset.effortLabel),
+      ["Default", "Off", "Low", "Medium", "High"],
+    );
+    setEffortStop(
+      effortStops(root).find((stop) => stop.dataset.effortLabel === "High")!,
+    );
     assert.equal(
       Zotero.Prefs.get(PREFIX + "antigravityThoughtLevel", true),
       "high",
     );
-    assert.equal(reasoningButton.dataset.reasoningLabel, "High");
+    assert.equal(modelButton.dataset.effortLabel, "High");
 
-    modelButton.click();
+    // A custom level sets the needle even when the name goes away.
+    root.style.width = "244px";
+    await waitFor(
+      () => modelButton.dataset.labelMode === "icon",
+      "the compact model button",
+    );
+    openModelPage(root);
+    setEffortStop(
+      effortStops(root).find((stop) => stop.dataset.effortLabel === "Off")!,
+      false,
+    );
+    assert.equal(
+      root.querySelector("#llm-model-menu .llm-model-picker-readout")
+        ?.textContent,
+      "Off",
+    );
+    await waitFor(
+      () =>
+        modelButton.querySelector<HTMLElement>(".llm-model-btn-gauge")?.dataset
+          .effortLevel === "low",
+      "Off uses the lowest gauge position",
+    );
+    assert.include(modelButton.title, "Gemini 4 Argon");
+    assert.include(modelButton.title, "Off");
+    assert.equal(modelButton.textContent, "");
+
+    openModelPage(root);
     await waitFor(
       () => modelOptions(root).length === 3,
       "the model menu must reopen",
@@ -178,13 +209,19 @@ describe("workflow: Antigravity model picker", function () {
       "",
       "a level the new model lacks must fall back to Default",
     );
-    assert.isTrue(
-      reasoningButton.classList.contains("llm-reasoning-btn-unavailable"),
-      "a model without thinking levels must not offer the reasoning control",
+    await waitFor(
+      () =>
+        modelButton.querySelector<HTMLElement>(".llm-model-btn-gauge")?.dataset
+          .effortLevel === "auto" && modelButton.dataset.effortLabel === "",
+      "a model without levels uses the neutral gauge without an effort label",
     );
-    assert.equal(reasoningButton.dataset.reasoningLabel, "Default");
+    assert.lengthOf(effortStops(root), 0);
+    assert.isNull(
+      root.querySelector("#llm-model-menu .llm-model-picker-levels"),
+    );
+    assert.include(modelButton.title, "Gemini 4 Flint");
 
-    modelButton.click();
+    openModelPage(root);
     await waitFor(
       () => modelOptions(root).length === 3,
       "the model menu must reopen",

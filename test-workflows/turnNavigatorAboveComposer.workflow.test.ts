@@ -147,6 +147,58 @@ describe("workflow: turn navigator above the composer", function () {
       "the standalone navigator lists the questions",
     );
     await bothThemes("standalone", main);
+
+    // The column's stretch handles run along its edges, where a wide
+    // column brings the navigator; the navigator's marks stay clickable.
+    try {
+      for (const width of ["", "full"]) {
+        const root = win.document.getElementById(
+          "llmforzotero-standalone-chat-root",
+        ) as HTMLElement;
+        if (width)
+          root.style.setProperty("--llm-standalone-chat-max-width", "100cqw");
+        else root.style.removeProperty("--llm-standalone-chat-max-width");
+        await Zotero.Promise.delay(100);
+        const nav = main().querySelector(".llm-turn-navigator") as HTMLElement;
+        const handle = win.document.querySelector(
+          ".llm-standalone-width-handle-left",
+        ) as HTMLElement;
+        const viewport = nav
+          .querySelector(".llm-turn-navigator-viewport")!
+          .getBoundingClientRect();
+        const shown = (
+          Array.from(
+            nav.querySelectorAll(".llm-turn-navigator-marker"),
+          ) as HTMLElement[]
+        )
+          .map((marker) => marker.getBoundingClientRect())
+          .filter(
+            (rect) =>
+              rect.height > 0 &&
+              rect.top >= viewport.top &&
+              rect.bottom <= viewport.bottom,
+          );
+        assert.isAbove(shown.length, 0, `${width || "default"}: marks show`);
+        const h = handle.getBoundingClientRect();
+        const overlapping = shown.filter(
+          (rect) => rect.right > h.left && rect.left < h.right,
+        );
+        for (const rect of shown) {
+          const hit = win.document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          assert.isTrue(
+            nav.contains(hit),
+            `${width || "default"}: a mark is not covered by the stretch handle (${overlapping.length} overlap it)`,
+          );
+        }
+      }
+    } finally {
+      win.document
+        .getElementById("llmforzotero-standalone-chat-root")
+        ?.style.removeProperty("--llm-standalone-chat-max-width");
+    }
   });
 
   it("ends above the chips and composer with Task progress shown", async function () {

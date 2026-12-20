@@ -2,6 +2,7 @@ pref("enable", true);
 pref("logLevel", "warn");
 pref("sidebarLayout", "stacked");
 pref("standaloneSidebarWidth", 266);
+pref("standaloneChatWidth", "");
 pref("standalonePinnedPapers", "");
 pref("standaloneSidebarSectionOptions", "");
 pref("standaloneSidebarPinnedCollapsed", false);
@@ -143,6 +144,10 @@ pref("mineruExcludePatterns", "");
 pref("libraryTextIndexEnabled", true);
 pref("libraryTextIndexBudgetMB", 500);
 pref("lastSeenVersion", "");
+// Offer beta versions in the chat window's version pill: "on", "off", or
+// "" when never chosen (then on only while running a beta). Not a boolean:
+// Gecko drops a value equal to the default, which would lose "off".
+pref("betaUpdates", "");
 pref("codexZoteroMcpBearerToken", "");
 // Which MCP tool groups this server lists: core always, plus any of
 // literature, write, agent, or "all". Kept narrow because a catalog is paid

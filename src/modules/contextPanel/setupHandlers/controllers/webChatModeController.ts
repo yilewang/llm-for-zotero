@@ -33,7 +33,6 @@ export type WebChatModeControllerDeps = {
   clearNewChatIntent: () => void;
   applyWebChatModeUI: () => void;
   updateModelButton: () => void;
-  updateReasoningButton: () => void;
   readComposerText: () => string;
   writeComposerText: (text: string) => void;
   switchPaperConversation: () => Promise<boolean>;
@@ -104,7 +103,6 @@ export function createWebChatModeController(deps: WebChatModeControllerDeps): {
     }
 
     deps.updateModelButton();
-    deps.updateReasoningButton();
     deps.applyWebChatModeUI();
 
     if (options.restoreConversation === false) return true;

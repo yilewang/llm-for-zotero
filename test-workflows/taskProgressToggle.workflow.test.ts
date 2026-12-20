@@ -438,7 +438,7 @@ describe("workflow: task progress button", function () {
     );
     assert.deepEqual(
       view.actions.map((node) => node.getAttribute("aria-label")),
-      ["Show task progress", "Export", "More actions"],
+      ["Show task progress", "Export"],
     );
     assert.notEqual(view.win.getComputedStyle(view.button).display, "none");
     assert.isAbove(view.button.getBoundingClientRect().width, 0);

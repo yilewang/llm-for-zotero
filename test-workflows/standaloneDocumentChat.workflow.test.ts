@@ -174,7 +174,7 @@ describe("workflow: standalone document chat", function () {
     );
     assert.deepEqual(
       expanded.titleActionLabels,
-      ["Pin this paper", "Show task progress", "Export", "More actions"],
+      ["Pin this paper", "Show task progress", "Export"],
       diagnosticsMessage(expanded),
     );
     assert.isDefined(expanded.alignment, diagnosticsMessage(expanded));

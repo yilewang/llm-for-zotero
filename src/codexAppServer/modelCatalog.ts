@@ -12,6 +12,7 @@ import {
   type CodexServiceTier,
 } from "../codex/catalogSelection";
 import { CODEX_REASONING_OPTIONS } from "./constants";
+import { recordLoadedCodexModelEfforts } from "./loadedCatalog";
 import {
   listCodexAppServerModels,
   readCodexAppServerConfigServiceTier,
@@ -154,6 +155,7 @@ const RETIRED_PLUGIN_DEFAULT_CODEX_MODEL = "gpt-5.4";
 function recordLoadedCodexCatalog(
   models: CodexAppServerModelCatalogEntry[],
 ): void {
+  recordLoadedCodexModelEfforts(models);
   const defaultModel = getCodexCatalogDefaultModel(models);
   if (!defaultModel) return;
   setCodexCatalogDefaultModelPref(defaultModel);

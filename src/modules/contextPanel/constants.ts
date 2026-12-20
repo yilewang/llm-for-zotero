@@ -76,7 +76,6 @@ export function getScreenshotExpandedLabel() {
 export const SCREENSHOT_COMPACT_LABEL = "";
 export const UPLOAD_FILE_EXPANDED_LABEL = "";
 export const UPLOAD_FILE_COMPACT_LABEL = "";
-export const REASONING_COMPACT_LABEL = "";
 export const ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX = 36;
 export const ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX = 36;
 export const CUSTOM_SHORTCUT_ID_PREFIX = "custom-shortcut";

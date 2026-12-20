@@ -129,6 +129,7 @@ const LAST_GLOBAL_CONVERSATION_MAP_PREF_KEY = "lastUsedGlobalConversationMap";
 const PANEL_FONT_SCALE_PREF_KEY = "panelFontScale";
 const SIDE_READER_TEXT_SIZE_PREF_KEY = "sideReaderTextSize";
 const STANDALONE_SIDEBAR_WIDTH_PREF_KEY = "standaloneSidebarWidth";
+const STANDALONE_CHAT_WIDTH_PREF_KEY = "standaloneChatWidth";
 const STANDALONE_PINNED_PAPERS_PREF_KEY = "standalonePinnedPapers";
 const STANDALONE_SIDEBAR_GROUP_ORDER_PREF_KEY = "standaloneSidebarGroupOrder";
 const STANDALONE_SIDEBAR_SECTION_OPTIONS_PREF_KEY =
@@ -648,6 +649,27 @@ export function setStandaloneSidebarWidthPref(value: number): void {
   getZoteroPrefs()?.set?.(
     `${config.prefsPrefix}.${STANDALONE_SIDEBAR_WIDTH_PREF_KEY}`,
     clampStandaloneSidebarPreferredWidth(value),
+    true,
+  );
+}
+
+/**
+ * The widest the standalone window's chat column gets: "" for the default
+ * reading width, a width in px, or "full" for the whole window. Validation
+ * against the offered steps belongs to standaloneChatWidth.ts.
+ */
+export function getStandaloneChatWidthPref(): string {
+  const raw = getZoteroPrefs()?.get?.(
+    `${config.prefsPrefix}.${STANDALONE_CHAT_WIDTH_PREF_KEY}`,
+    true,
+  );
+  return typeof raw === "string" ? raw : "";
+}
+
+export function setStandaloneChatWidthPref(value: string): void {
+  getZoteroPrefs()?.set?.(
+    `${config.prefsPrefix}.${STANDALONE_CHAT_WIDTH_PREF_KEY}`,
+    value,
     true,
   );
 }

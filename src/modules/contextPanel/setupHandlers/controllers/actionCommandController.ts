@@ -116,7 +116,6 @@ type ActionCommandControllerDeps = {
   getDoSend: () => (() => Promise<void>) | null;
   closeRetryModelMenu: () => void;
   closeModelMenu: () => void;
-  closeReasoningMenu: () => void;
   closeHistoryNewMenu: () => void;
   closeHistoryMenu: () => void;
   closeResponseMenu: () => void;
@@ -409,7 +408,6 @@ export function createActionCommandController(
     if (!isFloatingMenuOpen(slashMenu)) {
       deps.closeRetryModelMenu();
       deps.closeModelMenu();
-      deps.closeReasoningMenu();
       deps.closeHistoryNewMenu();
       deps.closeHistoryMenu();
       deps.closeResponseMenu();

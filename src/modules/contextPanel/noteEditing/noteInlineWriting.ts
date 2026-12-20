@@ -468,7 +468,6 @@ function openPopup(params: {
       askInSidebar: t("Ask in sidebar"),
       composerPlaceholder: t("Tell AI what to do with this text…"),
       send: t("Send"),
-      reasoningEffort: t("Reasoning effort"),
       replace: t("Replace"),
       insertBelow: t("Insert below"),
       discard: t("Discard"),

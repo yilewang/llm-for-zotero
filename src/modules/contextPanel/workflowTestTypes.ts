@@ -519,6 +519,8 @@ export type WorkflowTestReaderInlineAskCard = {
   messageActions: string[];
   modelLabel: string;
   effortLabel: string;
+  modelHint: string;
+  modelGaugeLevel: string;
   /** The card's box in the reader window, in whole pixels. */
   rect: { left: number; top: number; width: number; height: number };
   /** The answer area's max height in pixels (0 when it has none). */
@@ -640,6 +642,7 @@ export type WorkflowTestReaderInlineAskModelMenu = {
   note: string;
   sections: string[];
   options: Array<{ value: string; label: string; selected: boolean }>;
+  efforts: Array<{ value: string; selected: boolean }>;
 };
 
 /** Zotero's annotation draft for a real selection, and where it came from. */
@@ -2779,9 +2782,7 @@ export type WorkflowTestApi = {
     via: "enter-in-label" | "mod-enter-in-prompt" | "save-button";
   }) => Promise<WorkflowTestReaderInlineAskPromptEdit>;
   /** Clicks the model or effort button and reads the menu it opened. */
-  openReaderInlineAskModelMenu: (
-    kind: "model" | "effort",
-  ) => Promise<WorkflowTestReaderInlineAskModelMenu>;
+  openReaderInlineAskModelMenu: () => Promise<WorkflowTestReaderInlineAskModelMenu>;
   /** Clicks an option (entry id or effort level) of the open model menu. */
   pickReaderInlineAskMenuOption: (
     value: string,

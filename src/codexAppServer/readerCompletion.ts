@@ -8,6 +8,7 @@ import {
 import { callLLMWithTimeout } from "../utils/llmCallTimeout";
 import type { ModelProfileOverride } from "../modelCapabilities";
 import type { ModelTurnOutcome } from "../shared/llm";
+import { loadCodexDirectCatalog } from "../codexAuth/modelCatalog";
 
 /** The placeholder model name of a Codex chat with no model picked. */
 const CODEX_APP_SERVER_PLACEHOLDER_MODEL = "codex-app-server";
@@ -27,6 +28,9 @@ function throwIfAborted(signal?: AbortSignal): void {
  * Responses endpoint with no tools instead of a deny-list of app-server
  * features.
  *
+ * The subagent's level arrives as a Codex effort (`reasoning.effort`) and is
+ * sent when the Codex Direct catalog lists it for the model.
+ *
  * `maxTokens` is not sent (the route sizes its own output). A `timeoutMs`
  * bounds the call; without one the call runs until it ends or is stopped,
  * as the full reader has always run.
@@ -45,6 +49,13 @@ export function createCodexResponsesCompletion(
         "A concrete Codex model is required for tool-free reader completions",
       );
     }
+    throwIfAborted(options.signal);
+    // The request keeps an effort only when the Codex Direct catalog lists
+    // it for the model, so the catalog must be loaded first; a Codex chat
+    // never loads it on its own. If it cannot load, the read still runs,
+    // at the model's own default.
+    if (options.reasoning?.effort)
+      await loadCodexDirectCatalog().catch(() => undefined);
     throwIfAborted(options.signal);
     const chat = {
       prompt,

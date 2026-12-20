@@ -149,6 +149,21 @@ export type RuntimeModelEntry = RuntimeModelEntryBase &
       }
   );
 
+/** Display labels can coincide even when the Settings presets differ. */
+export function groupModelChoices(entries: readonly RuntimeModelEntry[]) {
+  const groups = new Map<string, RuntimeModelEntry[]>();
+  for (const entry of entries) {
+    const group = groups.get(entry.groupId);
+    if (group) group.push(entry);
+    else groups.set(entry.groupId, [entry]);
+  }
+  return Array.from(groups, ([groupId, entries]) => ({
+    groupId,
+    providerLabel: entries[0].providerLabel,
+    entries,
+  }));
+}
+
 export type LegacyModelSlot = AdvancedModelConfig & {
   key: LegacyModelSlotKey;
   apiBase: string;

@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { assertStandaloneTitles } from "./helpers/standaloneTitles";
 import {
   finalizeDocument,
   persistFinalizedDocument,
@@ -422,11 +423,10 @@ describe("workflow: a document read in the side panel", function () {
     if (label && mainTitle) {
       const style = win.getComputedStyle(label)!;
       const main = win.getComputedStyle(mainTitle)!;
-      assert.equal(style.fontSize, main.fontSize, "Task progress title size");
-      assert.equal(
-        style.fontWeight,
-        main.fontWeight,
-        "Task progress title weight",
+      assertStandaloneTitles(
+        main,
+        style,
+        main.getPropertyValue("--llm-font-scale"),
       );
     }
   });

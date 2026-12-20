@@ -1,34 +1,36 @@
-/**
- * The model and effort menus behind an Inline Ask model line, built from an
- * InlineAskModelPicker. Shared by the reader's Inline Ask card and the note
- * editor's inline popup, so both offer the same menus with the same look.
- */
+/** One model button and picker for the PDF reader and note editor. */
+import { t } from "../../../utils/i18n";
+import {
+  dismissModelPicker,
+  positionModelPicker,
+} from "../setupHandlers/controllers/modelPickerSurface";
+import {
+  appendModelLevels,
+  appendModelRow,
+  modelButtonLabelFits,
+  renderModelButtonLabel,
+  renderModelPicker,
+  setupModelPickerTrigger,
+  type ModelButtonLabel,
+} from "../setupHandlers/controllers/modelPickerCard";
 import type { InlineAskModelMenuGroup } from "./inlineAskModel";
 import type { InlineAskPalette } from "./inlineAskPalette";
 import { createReaderOverlayElementFactory } from "./readerOverlayShared";
 
 /** The model line: the model and effort the next question uses. */
-export type InlineAskModelLine = {
-  label: string;
-  effort?: string;
-  title?: string;
-};
+export type InlineAskModelLine = Omit<ModelButtonLabel, "fast">;
 
-/** The model and effort menus behind the model line. */
+/** The model and effort choices behind the model line. */
 export type InlineAskModelPicker = {
   /** The line now; read again after each pick. */
   line(): InlineAskModelLine | null;
   /** A short note shown first (or null), then the models by provider. */
   modelMenu(): { note: string | null; groups: InlineAskModelMenuGroup[] };
   pickModel(entryId: string): void;
-  /** The section title and the levels the model in use offers. */
-  effortMenu(): {
-    title: string;
-    levels: Array<{ value: string; label: string; selected: boolean }>;
-  };
+  effortLevels(): Array<{ value: string; label: string; selected: boolean }>;
   pickEffort(value: string): void;
   /**
-   * Called when the model or effort menu opens: may start loading model
+   * Called when the model menu opens: may start loading model
    * data (the Codex Direct catalog) and calls `onChange` when it arrives,
    * so the card redraws its line and the open menu.
    */
@@ -65,7 +67,7 @@ export function inlineAskMenuSectionCss(palette: InlineAskPalette): string[] {
   ];
 }
 
-/** One radio option of a menu (a model, or an effort level). */
+/** One radio option of the Inline Ask preferences menu. */
 export function createInlineAskMenuOption(
   doc: Document,
   palette: InlineAskPalette,
@@ -116,76 +118,184 @@ export function createInlineAskMenuOption(
   return node;
 }
 
-/**
- * The model menu (a note, then the models by provider) or the effort menu
- * (its title, then the levels the model offers). `onPick` runs after the
- * picker took a choice. Throws when the picker cannot list its choices.
- */
-export function buildInlineAskModelMenu(params: {
-  doc: Document;
+export function createInlineAskModelButton(
+  fieldBar: HTMLElement,
+  palette: InlineAskPalette,
+  interactive: boolean,
+  onResize?: () => void,
+) {
+  const doc = fieldBar.ownerDocument;
+  const el = createReaderOverlayElementFactory(doc);
+  // Reader frames lack zoteroPane.css. The trigger needs its icons even
+  // before the first opening and after the menu has been removed.
+  const style = el("style", []);
+  style.textContent = __modelPickerStyles__;
+  fieldBar.append(style);
+  const button = el(interactive ? "button" : "span", [
+    "display:inline-flex",
+    "align-items:center",
+    "justify-content:safe center",
+    "overflow:hidden",
+    "gap:5px",
+    "min-width:0",
+    "border:none",
+    "background:transparent",
+    "font:inherit",
+    "font-weight:600",
+    "line-height:1.2",
+    "margin:0",
+    "padding:5px 7px",
+    "border-radius:7px",
+    "white-space:nowrap",
+    `--llm-effort-color:${palette.fill2}`,
+    `color:${palette.fg}`,
+    interactive ? "cursor:pointer" : "cursor:default",
+  ]);
+  if (interactive) {
+    button.setAttribute("data-llm-inline-ask-model-toggle", "true");
+    button.setAttribute("type", "button");
+    setupModelPickerTrigger(button);
+    button.addEventListener(
+      "mouseenter",
+      () => (button.style.background = palette.hover),
+    );
+    button.addEventListener("mouseleave", () => {
+      if (button.getAttribute("aria-expanded") !== "true")
+        button.style.background = "transparent";
+    });
+  }
+  let line: InlineAskModelLine | null = null;
+  const fit = () => {
+    if (!line) return;
+    renderModelButtonLabel(button, "full", line);
+    if (button.clientWidth && !modelButtonLabelFits(button)) {
+      if (line.effort) renderModelButtonLabel(button, "gauge", line);
+      if (!modelButtonLabelFits(button))
+        renderModelButtonLabel(button, "icon", line);
+    }
+  };
+  // Watch the available row, not the button whose width changes as it fits.
+  const observer = new doc.defaultView!.ResizeObserver(() => {
+    fit();
+    onResize?.();
+  });
+  observer.observe(fieldBar);
+  return {
+    button,
+    fit,
+    disconnect() {
+      observer.disconnect();
+      dismissModelPicker(button);
+    },
+    sync(next: InlineAskModelLine | null) {
+      line = next;
+      button.style.display = line ? "inline-flex" : "none";
+      if (line) fit();
+      else button.replaceChildren();
+    },
+    close(menu: HTMLElement) {
+      button.setAttribute("aria-expanded", "false");
+      button.style.background = "transparent";
+      dismissModelPicker(button, () => menu.remove());
+    },
+  };
+}
+
+export function showInlineAskModelMenu(params: {
+  root: HTMLElement;
+  trigger: ReturnType<typeof createInlineAskModelButton>;
   palette: InlineAskPalette;
   picker: InlineAskModelPicker;
-  kind: "model" | "effort";
-  onPick: () => void;
-}): HTMLElement {
-  const { doc, palette, picker, kind, onPick } = params;
+  onChange: () => void;
+  onClose: () => void;
+  preserveEditorFocus?: boolean;
+}): HTMLElement | null {
+  const {
+    root,
+    trigger,
+    palette,
+    picker,
+    onChange,
+    onClose,
+    preserveEditorFocus,
+  } = params;
+  const doc = root.ownerDocument;
   const el = createReaderOverlayElementFactory(doc);
-  const menu = el("div", inlineAskMenuPanelCss(palette));
-  menu.setAttribute("data-llm-inline-ask-model-menu", kind);
-  menu.setAttribute("role", "menu");
-  const section = (text: string) => {
-    const node = el("div", inlineAskMenuSectionCss(palette));
-    node.setAttribute("data-llm-inline-ask-menu-section", "true");
-    node.textContent = text;
-    return node;
-  };
-  if (kind === "model") {
-    const { note, groups } = picker.modelMenu();
-    if (note) {
-      const explain = el("div", [
-        "padding:4px 10px 8px",
-        "font-size:9.5px",
-        "line-height:1.45",
-        `color:${palette.labelFg}`,
-        "white-space:normal",
-      ]);
-      explain.setAttribute("data-llm-inline-ask-model-note", "true");
-      explain.textContent = note;
-      menu.append(explain);
-    }
-    for (const group of groups) {
-      menu.append(section(group.label));
-      for (const option of group.options)
-        menu.append(
-          createInlineAskMenuOption(doc, palette, {
-            attribute: "data-llm-inline-ask-model-option",
-            value: option.entryId,
-            text: option.label,
-            selected: option.selected,
-            title: option.title,
-            pick: () => {
-              picker.pickModel(option.entryId);
-              onPick();
-            },
-          }),
+  const menu = el("div", [
+    "position:absolute",
+    "z-index:4",
+    "width:max-content",
+    "max-width:calc(100vw - 16px)",
+    `--material-background:${palette.bg}`,
+    `--fill-primary:${palette.fg}`,
+    `--fill-secondary:${palette.fill2}`,
+    `--color-accent:${palette.accent}`,
+  ]);
+  menu.setAttribute("data-llm-inline-ask-model-menu", "model");
+  const draw = () =>
+    renderModelPicker({
+      menu,
+      page: "inline",
+      position: () =>
+        positionModelPicker(menu, trigger.button, { overlay: root }),
+      escape: onClose,
+      preserveEditorFocus,
+      populate(stack, list, appendProvider) {
+        const { note, groups } = picker.modelMenu();
+        if (note) {
+          const explain = el("div", []);
+          explain.className = "llm-model-menu-explain";
+          explain.setAttribute("data-llm-inline-ask-model-note", "true");
+          explain.textContent = note;
+          list.before(explain);
+        }
+        let modelKey = "";
+        for (const group of groups) {
+          const models = appendProvider(group);
+          for (const option of group.options) {
+            if (option.selected) modelKey = option.entryId;
+            appendModelRow(models, {
+              name: option.label,
+              title: option.title,
+              selected: option.selected,
+              data: { llmInlineAskModelOption: option.entryId },
+              pick: () => {
+                if (option.selected) return;
+                picker.pickModel(option.entryId);
+                onChange();
+                draw();
+              },
+            });
+          }
+        }
+        const levels = picker.effortLevels();
+        const auto = levels.find((level) => level.value === "auto") || null;
+        appendModelLevels(
+          stack,
+          {
+            auto,
+            autoHint: t("The model decides how hard to think"),
+            levels: levels.filter((level) => level !== auto),
+            current: levels.find((level) => level.selected)?.value || "",
+            speeds: null,
+            select: (value) => picker.pickEffort(value),
+          },
+          { trigger: trigger.button, modelKey, onEnter: onClose, onChange },
         );
-    }
-    return menu;
+      },
+    });
+  root.append(menu);
+  try {
+    draw();
+  } catch {
+    trigger.close(menu);
+    return null;
   }
-  const { title, levels } = picker.effortMenu();
-  menu.append(section(title));
-  for (const level of levels)
-    menu.append(
-      createInlineAskMenuOption(doc, palette, {
-        attribute: "data-llm-inline-ask-effort-option",
-        value: level.value,
-        text: level.label,
-        selected: level.selected,
-        pick: () => {
-          picker.pickEffort(level.value);
-          onPick();
-        },
-      }),
-    );
+  trigger.button.setAttribute("aria-expanded", "true");
+  picker.prepareMenu?.(() => {
+    if (!root.isConnected) return;
+    onChange();
+    if (menu.isConnected && !menu.inert) draw();
+  });
   return menu;
 }
