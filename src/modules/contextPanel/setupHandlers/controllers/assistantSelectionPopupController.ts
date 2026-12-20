@@ -12,7 +12,12 @@ import {
   setStatus,
 } from "../../textUtils";
 import { sanitizeText } from "../../../../utils/textSanitization";
-import { readSelectedAnswerWords } from "../../answerQuoteHighlight";
+import { readAnswerSelection } from "../../answerQuoteHighlight";
+import {
+  HIGHLIGHT_COLORS,
+  type HighlightColor,
+} from "../../../../shared/conversationStore/answerHighlights";
+import { ZOTERO_HIGHLIGHT_COLORS } from "../../../../shared/zoteroHighlightColors";
 import { applyAnswerMark, captureAnswerMark } from "../../answerMarks";
 import {
   classifySelectionPromptKey,
@@ -102,14 +107,34 @@ export function attachAssistantSelectionPopup(
     "llm-assistant-selection-actions",
   );
   actionRow.append(quoteButton, sideChatQuoteButton);
-  const highlight = createElement(
+  const palette = createElement(panelDoc, "div", "llm-highlight-palette");
+  palette.setAttribute("role", "group");
+  palette.setAttribute("aria-label", t("Highlight"));
+  const swatches = HIGHLIGHT_COLORS.map((color) => {
+    const name = t(color[0].toUpperCase() + color.slice(1));
+    const button = createElement(panelDoc, "button", "llm-highlight-swatch", {
+      type: "button",
+      title: name,
+    });
+    button.dataset.color = color;
+    button.setAttribute("aria-label", name);
+    button.style.setProperty(
+      "--llm-mark-color",
+      ZOTERO_HIGHLIGHT_COLORS[color],
+    );
+    palette.append(button);
+    return { button, color };
+  });
+  const remove = createElement(
     panelDoc,
     "button",
-    "llm-shortcut-btn llm-assistant-selection-action llm-selection-highlight",
-    { type: "button" },
+    "llm-shortcut-btn llm-assistant-selection-action llm-highlight-remove",
+    { type: "button", textContent: t("Remove"), title: t("Remove highlight") },
   );
+  remove.style.setProperty("--llm-mark-color", ZOTERO_HIGHLIGHT_COLORS.red);
   let pendingHighlight: ReturnType<typeof captureAnswerMark> = null;
-  actionRow.append(highlight);
+  actionRow.prepend(palette);
+  actionRow.append(remove);
   const promptWrap = createElement(
     panelDoc,
     "div",
@@ -152,7 +177,9 @@ export function attachAssistantSelectionPopup(
    * The selection the popup was opened for: its Markdown, and its words as
    * the chat draws them, read while it is still selected.
    */
-  type AssistantSelection = { text: string; answerWords: string };
+  type AssistantSelection = { text: string } & ReturnType<
+    typeof readAnswerSelection
+  >;
   let selectionPopupQuote: AssistantSelection | null = null;
   const readBubbleSelection = (
     bubble: HTMLElement,
@@ -160,9 +187,7 @@ export function attachAssistantSelectionPopup(
     const text = sanitizeText(
       getSelectedTextWithinBubble(panelDoc, bubble),
     ).trim();
-    return text
-      ? { text, answerWords: readSelectedAnswerWords(panelDoc, bubble) }
-      : null;
+    return text ? { text, ...readAnswerSelection(panelDoc, bubble) } : null;
   };
   let selectionDragStartBubble: HTMLElement | null = null;
   let disposeSelectionPopup: () => void = () => {};
@@ -322,15 +347,18 @@ export function attachAssistantSelectionPopup(
       return;
     }
     selectionPopupQuote = selected;
-    pendingHighlight = captureAnswerMark(
-      panelRoot,
-      targetBubble,
-      selected.text,
-    );
-    highlight.style.display = pendingHighlight ? "" : "none";
-    highlight.textContent = t(
-      pendingHighlight?.removeId ? "Remove highlight" : "Highlight",
-    );
+    pendingHighlight = getChatPanelExtensions(body)?.readOnly
+      ? null
+      : captureAnswerMark(panelRoot, targetBubble, selected.passage);
+    palette.style.display = pendingHighlight ? "" : "none";
+    actionRow.classList.toggle("has-palette", Boolean(pendingHighlight));
+    remove.style.display = pendingHighlight?.existing ? "" : "none";
+    for (const { button, color } of swatches) {
+      button.setAttribute(
+        "aria-pressed",
+        String(pendingHighlight?.existing?.color === color),
+      );
+    }
     // Before the popup is measured, so its width counts the second button.
     syncSideChatQuoteButton();
     const selection = panelWin.getSelection?.();
@@ -384,11 +412,13 @@ export function attachAssistantSelectionPopup(
     const focusX = positionRect.right - panelRect.left;
     const focusTop = positionRect.top - panelRect.top;
     const focusBottom = positionRect.bottom - panelRect.top;
-    let left = focusX + 8;
+    let left = pendingHighlight
+      ? positionRect.left - panelRect.left - popupRect.width / 2
+      : focusX + 8;
     let top = focusTop - popupRect.height - 10;
     if (top < hostTop + margin) top = rect.bottom - panelRect.top + 10;
     if (top < hostTop + margin) top = focusBottom + 10;
-    if (left > hostRight - popupRect.width - margin) {
+    if (!pendingHighlight && left > hostRight - popupRect.width - margin) {
       left = focusX - popupRect.width - 8;
     }
     left = clampNumber(
@@ -673,24 +703,29 @@ export function attachAssistantSelectionPopup(
   };
   bindSelectionPopupAction(quoteButton, quoteSelectedAssistantText);
   bindSelectionPopupAction(sideChatQuoteButton, quoteSelectedTextInSideChat);
-  bindSelectionPopupAction(highlight, () => {
+  const saveHighlight = (color?: HighlightColor) => {
     const choice = pendingHighlight;
     hideSelectionPopup();
-    if (!choice) return;
-    void applyAnswerMark(panelRoot, choice).then(
+    if (!choice || getChatPanelExtensions(body)?.readOnly) return;
+    void applyAnswerMark(panelRoot, choice, color).then(
       () => {
         if (status && Number(panelRoot.dataset.itemId) === choice.scope.key)
           setStatus(
             status,
-            t(choice.removeId ? "Highlight removed" : "Highlight saved"),
+            t(color ? "Highlight saved" : "Highlight removed"),
             "ready",
           );
       },
       () => {
-        if (status) setStatus(status, t("Unable to save highlight"), "error");
+        if (status && Number(panelRoot.dataset.itemId) === choice.scope.key)
+          setStatus(status, t("Unable to save highlight"), "error");
       },
     );
-  });
+  };
+  for (const { button, color } of swatches) {
+    bindSelectionPopupAction(button, () => saveHighlight(color));
+  }
+  bindSelectionPopupAction(remove, () => saveHighlight());
 
   panelDoc.addEventListener("mouseup", onPanelMouseUp, true);
   panelDoc.addEventListener("keyup", onDocKeyUp, true);

@@ -239,7 +239,7 @@ import {
   keepGeneratedImageFiles,
 } from "../../services/images/generatedImageAssets";
 import { copyTextToClipboard } from "./clipboard";
-import { restoreAnswerMarks } from "./answerMarks";
+import { paintAnswerMarks } from "./answerMarks";
 import {
   capturePanelOperationLease,
   evaluatePanelOwnership,
@@ -362,7 +362,7 @@ import { agentRunTraceCache, agentRunTraceLoadingTasks } from "./agentState";
 import {
   matchesDrawnInput,
   snapshotDrawnInput,
-  type DrawnInputSnapshot,
+  drawnMessageRecords,
 } from "./drawnMessageInputs";
 import {
   formatTime,
@@ -3336,6 +3336,9 @@ function toPanelMessage(message: StoredChatMessage): Message {
     id: message.id,
     // Its place in the chat's stored order: an older page is read from it.
     ...(message.syncId ? { syncId: message.syncId } : {}),
+    ...(message.answerHighlights?.length
+      ? { answerHighlights: message.answerHighlights }
+      : {}),
     ...(Number.isFinite(message.orderAt) ? { orderAt: message.orderAt } : {}),
     role: message.role,
     text: message.text,
@@ -11348,16 +11351,6 @@ export type RefreshChatOptions = {
 };
 
 /**
- * What each drawn message wrapper was drawn from: the message, a snapshot of
- * its data, and the rest of what its drawing read (see messageRenderContext
- * in renderChatForPanel).
- */
-const drawnMessageRecords = new WeakMap<
-  HTMLElement,
-  { message: Message; content: DrawnInputSnapshot; context: string }
->();
-
-/**
  * Keeps the leading drawn messages whose drawing would not change, removes
  * everything after them, and returns where the kept run starts and its
  * wrappers (none: the caller draws the whole chat). The drawn messages of a
@@ -13570,16 +13563,8 @@ function renderChatForPanel(
       content: snapshotDrawnInput(msg),
       context: messageRenderContext(index, msg),
     });
-    if (
-      !isUser &&
-      panelRoot &&
-      Number(panelRoot.dataset.itemId) === conversationKey
-    ) {
-      void restoreAnswerMarks(
-        panelRoot,
-        bubble,
-        Number(wrapper.dataset.messageTimestamp),
-      );
+    if (!isUser && !msg.streaming && msg.answerHighlights?.length) {
+      paintAnswerMarks(bubble, msg.answerHighlights);
     }
     if (
       !useTargetedRerender &&

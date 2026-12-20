@@ -15,7 +15,7 @@
  * fails until it is raised).
  */
 
-export const SYNC_DATA_VERSION = 1;
+export const SYNC_DATA_VERSION = 2;
 
 /**
  * The version this plugin runs as. Always SYNC_DATA_VERSION, except in the

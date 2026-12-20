@@ -2231,6 +2231,7 @@ export const conversationRepository = {
       await params.beforeWrite?.();
       await store.writeSyncedMessages(conversationKey, {
         removeSyncIds: params.removeSyncIds,
+        highlightUpdates: params.highlightUpdates,
         messages: params.messages,
         deletions: params.deletions,
         instanceID: params.instanceID,

@@ -81,12 +81,53 @@ describe("workflow: a send keeps the earlier turns it drew", function () {
       ["0", "1", "2", "3"],
     );
 
+    // Mark the first answer after it has stopped being the latest one.
+    // A later send must keep the mark itself as well as its wrapper.
+    const doc = chatBox.ownerDocument;
+    const win = doc.defaultView! as any;
+    const bubble = drawn[1].querySelector(".llm-bubble.assistant")!;
+    const walker = doc.createTreeWalker(bubble, 4);
+    while (
+      walker.nextNode() &&
+      !walker.currentNode.textContent?.includes("cohort")
+    ) {
+      /* skip other text */
+    }
+    const text = walker.currentNode;
+    const at = text.textContent!.indexOf("cohort");
+    assert.isAtLeast(at, 0);
+    const range = doc.createRange();
+    range.setStart(text, at);
+    range.setEnd(text, at + "cohort".length);
+    win.getSelection().removeAllRanges();
+    win.getSelection().addRange(range);
+    bubble.dispatchEvent(
+      new win.MouseEvent("mouseup", { bubbles: true, button: 0 }),
+    );
+    const deadline = Date.now() + 5000;
+    const blue = () =>
+      chatBox
+        .closest("#llm-main")!
+        .querySelector<HTMLButtonElement>(
+          '.llm-assistant-selection-popup.is-visible [data-color="blue"]',
+        );
+    while (!blue() && Date.now() < deadline) await Zotero.Promise.delay(30);
+    blue()!.click();
+    while (!bubble.querySelector(".llm-answer-mark") && Date.now() < deadline)
+      await Zotero.Promise.delay(30);
+    const highlight = bubble.querySelector(".llm-answer-mark");
+    assert.equal(highlight?.textContent, "cohort");
     await sendTurn(panel.panelId, "Question 3", 60_000);
     const after = wrappers();
     assert.deepEqual(
       after.map((wrapper) => wrapper.dataset.messageIndex),
       ["0", "1", "2", "3", "4", "5"],
       "every message is drawn once, in order",
+    );
+    assert.strictEqual(
+      after[1].querySelector(".llm-answer-mark"),
+      highlight,
+      "the mark was not repainted",
     );
     assert.include(after[5].textContent || "", "Answer 3");
     assert.include(after[4].textContent || "", "Question 3");

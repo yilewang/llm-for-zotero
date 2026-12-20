@@ -7,6 +7,11 @@
  * the in-Zotero workflow tests.
  */
 import * as chatStore from "../../../src/utils/chatStore";
+import * as codex from "../../../src/codexAppServer/store";
+import {
+  changeAnswerHighlight,
+  type AnswerHighlightEdit,
+} from "../../../src/shared/conversationStore/answerHighlightStore";
 import { conversationRepository } from "../../../src/core/conversations/repository";
 import {
   finalizeConversationDeletion,
@@ -51,12 +56,69 @@ const AGENT_CACHE_STAND_INS = {
 
 type Stored = Awaited<ReturnType<typeof storedMessages>>[number];
 
-export async function storedMessages(key: number) {
+export async function storedMessages(
+  key: number,
+  system: "upstream" | "codex" = "upstream",
+) {
   return conversationRepository.loadMessages({
-    system: "upstream",
+    system,
     conversationKey: key,
     limit: Number.MAX_SAFE_INTEGER,
   });
+}
+
+export async function highlight({
+  key,
+  change,
+  system = "upstream",
+}: {
+  key: number;
+  system?: "upstream" | "codex";
+  change: AnswerHighlightEdit["change"];
+}) {
+  const message = (await storedMessages(key, system)).at(-1);
+  if (message?.role !== "assistant") throw new Error("No assistant answer");
+  return changeAnswerHighlight({
+    system,
+    conversationKey: key,
+    libraryID: 1,
+    message,
+    change,
+  });
+}
+
+/** A saved runtime chat with an existing local provider thread. No server is started. */
+export async function seedCodexThread() {
+  const chat = await codex.createCodexGlobalConversation(1);
+  if (!chat) throw new Error("No test chat");
+  const key = chat.conversationKey;
+  await codex.appendCodexMessage(key, {
+    role: "user",
+    text: "question",
+    timestamp: Date.now(),
+  });
+  await codex.appendCodexMessage(key, {
+    role: "assistant",
+    text: "first answer",
+    timestamp: Date.now() + 1,
+  });
+  await codex.upsertCodexConversationSummary({
+    libraryID: 1,
+    kind: "global",
+    conversationKey: key,
+    providerSessionId: "local-thread",
+  });
+  return key;
+}
+
+export async function readCodexThread() {
+  const [chat] = await codex.listCodexGlobalConversations(1);
+  if (!chat) throw new Error("No Codex chat found");
+  return {
+    key: chat.conversationKey,
+    session: chat.providerSessionId,
+    message: (await storedMessages(chat.conversationKey, "codex")).at(-1),
+  };
 }
 
 /** The turns of a chat: each question with the answer after it. */

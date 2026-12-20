@@ -304,6 +304,16 @@ const SHAPES: Record<number, Record<string, string[]>> = {
   },
 };
 
+// Version 2 stores highlights alongside the answer in each of the four stores.
+SHAPES[2] = Object.fromEntries(
+  Object.entries(SHAPES[1]).map(([table, columns]) => [
+    table,
+    table.endsWith("_messages")
+      ? [...columns, "answer_highlights_json"].sort()
+      : columns,
+  ]),
+);
+
 describe("sync data version", function () {
   this.timeout(120_000);
 

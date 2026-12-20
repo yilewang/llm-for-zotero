@@ -37,7 +37,7 @@ describe("workflow: answer highlights", function () {
       const turn = await api.seedPanelStoredTurn(
         panel.panelId,
         "Later",
-        "Repeated phrase. Only mark the second Repeated phrase.",
+        "Repeated phrase. Only mark the second Repeated phrase.\n\nA **short** formula $E=mc^2$ ends here.",
       );
       const bubble = () =>
         q(
@@ -45,25 +45,54 @@ describe("workflow: answer highlights", function () {
             turn.assistantTimestamp +
             '"] .llm-bubble.assistant',
         )!;
-      const trigger = async (node: Node, offset: number) => {
-        const range = doc.createRange();
-        range.setStart(node, offset);
-        range.setEnd(node, offset + "Repeated phrase".length);
+      const choose = async (range: Range, color: string, current?: string) => {
+        // A remount restores scroll position on the first paint. Finish
+        // that scroll before simulating a new selection (scroll hides it).
+        await new Promise<void>((resolve) =>
+          win.requestAnimationFrame(() =>
+            win.requestAnimationFrame(() => resolve()),
+          ),
+        );
         const sel = win.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
         bubble().dispatchEvent(
           new win.MouseEvent("mouseup", { bubbles: true, button: 0 }),
         );
-        const action = () =>
-          q(
-            ".llm-assistant-selection-popup.is-visible .llm-selection-highlight",
-          );
+        const popup = ".llm-assistant-selection-popup.is-visible ";
+        const target =
+          color === "remove"
+            ? ".llm-highlight-remove"
+            : `.llm-highlight-swatch[data-color="${color}"]`;
         await wait(
-          () => Boolean(action()?.getBoundingClientRect().width),
-          "selectable highlight",
+          () => Boolean(q(popup + target)?.getBoundingClientRect().width),
+          `selectable highlight action: ${current || "new"} to ${color}`,
         );
-        action()!.click();
+        const bar = q(popup + ".llm-highlight-palette")!;
+        assert.lengthOf(bar.querySelectorAll(".llm-highlight-swatch"), 8);
+        assert.equal(
+          bar.querySelector<HTMLElement>('[aria-pressed="true"]')?.dataset
+            .color,
+          current,
+        );
+        assert.equal(
+          Boolean(
+            q(popup + ".llm-highlight-remove")?.getBoundingClientRect().width,
+          ),
+          Boolean(current),
+        );
+        q(popup + target)!.click();
+      };
+      const trigger = async (
+        node: Node,
+        offset: number,
+        color = "yellow",
+        current?: string,
+      ) => {
+        const range = doc.createRange();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + "Repeated phrase".length);
+        await choose(range, color, current);
       };
       const mark = () => bubble()?.querySelector("mark.llm-answer-mark");
       const add = async () => {
@@ -83,7 +112,61 @@ describe("workflow: answer highlights", function () {
       panel = await api.remountPanel(panel.panelId);
       await wait(() => Boolean(mark()), "highlight restored");
       assert.equal(doc.querySelectorAll(".llm-answer-mark").length, 1);
-      await trigger(mark()!.firstChild!, 0);
+      await trigger(mark()!.firstChild!, 0, "blue", "yellow");
+      await wait(
+        () => mark()?.getAttribute("data-llm-color") === "blue",
+        "colour changed",
+      );
+      panel = await api.remountPanel(panel.panelId);
+      await wait(
+        () => mark()?.getAttribute("data-llm-color") === "blue",
+        "colour restored",
+      );
+      // The same response can have several colours. A formula is a single
+      // object, never a set of wrappers inside KaTeX's layout.
+      const math = () => bubble().querySelector<HTMLElement>(".katex")!;
+      const formula = math();
+      const mixed = doc.createRange();
+      mixed.selectNodeContents(formula.closest("p")!);
+      await choose(mixed, "green");
+      await wait(() => math().dataset.llmColor === "green", "formula included");
+      assert.strictEqual(math(), formula);
+      assert.isNull(math().querySelector("mark"));
+      assert.equal(mark()!.getAttribute("data-llm-color"), "blue");
+      panel = await api.remountPanel(panel.panelId);
+      await wait(
+        () => math()?.dataset.llmColor === "green",
+        "formula mark restored",
+      );
+      // Exercise the real copy handler without taking the user's clipboard.
+      const paragraph = math().closest("p")!;
+      const selected = doc.createRange();
+      selected.selectNodeContents(paragraph);
+      const selection = win.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(selected);
+      const clipboard = new win.DataTransfer();
+      const copy = new win.Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(copy, "clipboardData", { value: clipboard });
+      paragraph.dispatchEvent(copy);
+      assert.isTrue(copy.defaultPrevented);
+      assert.equal(
+        clipboard.getData("text/plain").split("E=mc^2").length,
+        2,
+        "a marked formula is copied exactly once",
+      );
+      assert.include(clipboard.getData("text/plain"), "ends here");
+      assert.isNotEmpty(clipboard.getData("text/html"));
+
+      const inside = doc.createRange();
+      inside.selectNodeContents(bubble().querySelector("strong mark")!);
+      await choose(inside, "remove", "green");
+      await wait(
+        () => !math().dataset.llmColor,
+        "only that passage was cleared",
+      );
+      assert.equal(mark()!.getAttribute("data-llm-color"), "blue");
+      await trigger(mark()!.firstChild!, 0, "remove", "blue");
       await wait(() => !mark(), "unhighlight");
       await add();
       await api.deletePanelTurn(
@@ -100,7 +183,7 @@ describe("workflow: answer highlights", function () {
       );
       await api.sweepPendingDeletionsAsRestart();
       const rows = await Zotero.DB.queryAsync(
-        "SELECT record_id FROM llm_for_zotero_reader_records WHERE conversation_key=? AND message_time=?",
+        "SELECT answer_highlights_json FROM llm_for_zotero_chat_messages WHERE conversation_key=? AND timestamp=? AND role='assistant'",
         [turn.conversationKey, turn.assistantTimestamp],
       );
       assert.isEmpty(rows);
