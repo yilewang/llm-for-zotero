@@ -617,6 +617,28 @@ export function attachAssistantSelectionPopup(
   promptInput.addEventListener("keypress", stopPromptKeyPropagation);
   promptInput.addEventListener("input", onPromptInput);
 
+  /**
+   * A click on a highlight, with nothing selected, selects the whole
+   * highlight: the popup then opens on it as it does for a selection inside
+   * one, with its colour ticked and Remove shown.
+   */
+  const selectClickedHighlight = (bubble: HTMLElement, mark: HTMLElement) => {
+    const selection = panelWin?.getSelection?.();
+    const id = mark.dataset.llmMark;
+    if (!selection || !selection.isCollapsed || !id) return;
+    const pieces = Array.from(
+      bubble.querySelectorAll(".llm-answer-mark[data-llm-mark]"),
+    ).filter((piece) => (piece as HTMLElement).dataset.llmMark === id);
+    const first = pieces[0];
+    const last = pieces[pieces.length - 1];
+    if (!first || !last) return;
+    const range = panelDoc.createRange();
+    range.setStartBefore(first);
+    range.setEndAfter(last);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
   const onPanelMouseUp = (e: Event) => {
     if (!panelWin) return;
     if (!panelRoot.isConnected) {
@@ -646,7 +668,14 @@ export function attachAssistantSelectionPopup(
     ) as HTMLElement | null;
     const fallbackBubble = bubble || selectionDragStartBubble;
     selectionDragStartBubble = null;
-    panelWin.setTimeout(() => updateSelectionPopup(fallbackBubble), 0);
+    // A link, chip or button inside a highlight keeps its own click.
+    const clickedMark = target?.closest("a, button, [role='button']")
+      ? null
+      : target?.closest<HTMLElement>(".llm-answer-mark[data-llm-mark]");
+    panelWin.setTimeout(() => {
+      if (bubble && clickedMark) selectClickedHighlight(bubble, clickedMark);
+      updateSelectionPopup(fallbackBubble);
+    }, 0);
   };
   const onDocKeyUp = () => {
     if (!panelRoot.isConnected) {

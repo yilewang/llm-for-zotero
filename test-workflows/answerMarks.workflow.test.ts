@@ -122,6 +122,31 @@ describe("workflow: answer highlights", function () {
         () => mark()?.getAttribute("data-llm-color") === "blue",
         "colour restored",
       );
+      // A plain click on a highlight, with nothing selected, opens the
+      // pop-up on that whole highlight.
+      win.getSelection().removeAllRanges();
+      mark()!.dispatchEvent(
+        new win.MouseEvent("mouseup", { bubbles: true, button: 0 }),
+      );
+      const opened = ".llm-assistant-selection-popup.is-visible ";
+      await wait(
+        () =>
+          Boolean(
+            q(opened + ".llm-highlight-remove")?.getBoundingClientRect().width,
+          ),
+        "a click on a highlight opens its pop-up",
+      );
+      assert.equal(
+        q(opened + '.llm-highlight-swatch[aria-pressed="true"]')?.dataset.color,
+        "blue",
+      );
+      assert.equal(win.getSelection().toString(), "Repeated phrase");
+      // Close it, so the next step waits for its own pop-up.
+      win.getSelection().removeAllRanges();
+      bubble().dispatchEvent(
+        new win.MouseEvent("mouseup", { bubbles: true, button: 0 }),
+      );
+      await wait(() => !q(opened), "pop-up closed");
       // The same response can have several colours. A formula is a single
       // object, never a set of wrappers inside KaTeX's layout.
       const math = () => bubble().querySelector<HTMLElement>(".katex")!;
