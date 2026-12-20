@@ -7433,49 +7433,63 @@
   border: 0;
   border-radius: 6px;
   background: var(--material-toolbar);
+  /* Zotero's shadow, and a hairline: the chat behind the card is close to
+     the card's own colour, where the reader's page is not. */
+  --llm-popup-edge: color-mix(in srgb, var(--fill-primary) 20%, transparent);
   box-shadow:
+    0 0 0 1px var(--llm-popup-edge),
     0 0 3px 0 rgba(0, 0, 0, 0.55),
     0 8px 40px 0 rgba(0, 0, 0, 0.25),
     0 0 3px 0 rgba(255, 255, 255, 0.1) inset;
 }
 
+/* The arrow: a triangle of the card's own surface (the surface can be
+   see-through, so nothing is layered under it), edged by a thin V. */
 .llm-assistant-selection-actions.has-palette::before,
 .llm-assistant-selection-actions.has-palette::after {
   content: "";
   position: absolute;
   left: var(--llm-popup-arrow-x, 50%);
-  border: 8px solid transparent;
-  transform: translateX(-8px);
+  pointer-events: none;
 }
 
-.llm-assistant-selection-actions.has-palette[data-arrow="down"]::before,
-.llm-assistant-selection-actions.has-palette[data-arrow="down"]::after {
-  border-bottom-width: 0;
+.llm-assistant-selection-actions.has-palette::after {
+  width: 16px;
+  height: 8px;
+  margin-left: -8px;
+  background: inherit;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
+.llm-assistant-selection-actions.has-palette::before {
+  width: 18px;
+  height: 9px;
+  margin-left: -9px;
+  background: var(--llm-popup-edge);
+  clip-path: polygon(
+    0 0,
+    50% 100%,
+    100% 0,
+    calc(100% - 1.5px) 0,
+    50% calc(100% - 1.5px),
+    1.5px 0
+  );
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="down"]::after,
 .llm-assistant-selection-actions.has-palette[data-arrow="down"]::before {
-  bottom: -9px;
-  border-top-color: var(--color-panedivider);
+  top: 100%;
 }
 
-.llm-assistant-selection-actions.has-palette[data-arrow="down"]::after {
-  bottom: -8px;
-  border-top-color: var(--material-toolbar);
-}
-
-.llm-assistant-selection-actions.has-palette[data-arrow="up"]::before,
-.llm-assistant-selection-actions.has-palette[data-arrow="up"]::after {
-  border-top-width: 0;
-}
-
+.llm-assistant-selection-actions.has-palette[data-arrow="up"]::after,
 .llm-assistant-selection-actions.has-palette[data-arrow="up"]::before {
-  top: -9px;
-  border-bottom-color: var(--color-panedivider);
+  bottom: 100%;
+  transform: scaleY(-1);
 }
 
-.llm-assistant-selection-actions.has-palette[data-arrow="up"]::after {
-  top: -8px;
-  border-bottom-color: var(--material-toolbar);
+.llm-assistant-selection-actions.has-palette:not([data-arrow])::before,
+.llm-assistant-selection-actions.has-palette:not([data-arrow])::after {
+  display: none;
 }
 
 .llm-assistant-selection-actions.has-palette .llm-assistant-selection-action {
