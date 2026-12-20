@@ -3041,7 +3041,12 @@ export function setupHandlers(
     const cache = isWebChatModeActive()
       ? webChatDraftInputCache
       : draftInputCache;
-    inputBox.value = cache.get(getConversationKey(item)) || "";
+    const draft = cache.get(getConversationKey(item)) || "";
+    // A switch restores the draft, then its panel refresh restores it again.
+    // Measuring the composer forces a layout of the whole panel; the same
+    // text keeps the height it has.
+    if (inputBox.value === draft) return;
+    inputBox.value = draft;
     resizeTextareaToContent(inputBox);
   };
   const clearDraftInputState = (itemId: number) => {
