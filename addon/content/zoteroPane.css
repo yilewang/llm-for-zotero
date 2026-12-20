@@ -7205,60 +7205,69 @@
   color: inherit;
 }
 
-/* The colour row of the answer pop-up: Zotero's own reader pop-up shows the
-   same eight colours as small rounded squares, so these match it. */
+/* The colour row of the answer pop-up, with the measurements of the colour
+   row in Zotero's reader pop-up (reader.css, .selection-popup .colors): a
+   20px button holding a small rounded square, 4px apart, centred. */
 .llm-highlight-palette {
   display: flex;
   flex: 1 0 100%;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
+  gap: 4px;
   min-width: 0;
   box-sizing: border-box;
-  /* The buttons below set the card's width; the colours spread to fit it. */
+  /* The buttons below set the card's width, not the colours. */
   contain: inline-size;
 }
 
 .llm-highlight-palette .llm-highlight-swatch {
   appearance: none;
   position: relative;
-  flex: 0 0 16px;
-  width: 16px;
+  display: grid;
+  place-items: center;
+  flex: 0 1 20px;
+  width: 20px;
   min-width: 0;
-  height: 16px;
+  height: 20px;
   min-height: 0;
-  box-sizing: border-box;
   margin: 0;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--fill-primary) 16%, transparent);
-  border-radius: 3.5px;
-  background: var(--llm-mark-color);
-  color: var(--fill-primary);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
   cursor: pointer;
+}
+
+.llm-highlight-swatch::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 3px;
+  background: var(--llm-mark-color);
 }
 
 .llm-highlight-swatch:hover,
 .llm-highlight-swatch:focus-visible {
-  outline: 2px solid var(--fill-quarternary);
-  outline-offset: 1px;
+  background: var(--fill-quinary);
 }
 
 .llm-highlight-swatch[aria-pressed="true"]::after {
   content: "";
   position: absolute;
-  left: 3px;
-  top: 3px;
-  width: 7px;
-  height: 4px;
+  width: 6px;
+  height: 3px;
   border-left: 2px solid black;
   border-bottom: 2px solid black;
-  transform: rotate(-45deg);
+  transform: translateY(-1px) rotate(-45deg);
 }
 
 @media (forced-colors: active) {
   .llm-bubble.assistant .llm-answer-mark {
     text-decoration: underline double;
   }
-  .llm-highlight-swatch,
+  .llm-highlight-swatch::before,
   .llm-highlight-swatch::after {
     forced-color-adjust: none;
   }
@@ -7411,22 +7420,73 @@
   background: var(--fill-quinary);
 }
 
-/* With the colour row, the pop-up is the reader pop-up's card: the colours on
-   top, outlined buttons below, and Remove as an icon button at the end. */
+/* With the colour row, the pop-up is Zotero's reader pop-up (reader.css,
+   .view-popup and .selection-popup): the same surface, shadow, corner, 8px
+   padding and gaps, 198px width and arrow. The buttons are the ones this
+   plugin adds to that pop-up (Add Text and Ask, index.ts). */
 .llm-assistant-selection-actions.has-palette {
+  position: relative;
   gap: 8px;
   min-width: 198px;
   padding: 8px;
-  border-radius: 8px;
+  overflow: visible;
+  border: 0;
+  border-radius: 6px;
+  background: var(--material-toolbar);
+  box-shadow:
+    0 0 3px 0 rgba(0, 0, 0, 0.55),
+    0 8px 40px 0 rgba(0, 0, 0, 0.25),
+    0 0 3px 0 rgba(255, 255, 255, 0.1) inset;
+}
+
+.llm-assistant-selection-actions.has-palette::before,
+.llm-assistant-selection-actions.has-palette::after {
+  content: "";
+  position: absolute;
+  left: var(--llm-popup-arrow-x, 50%);
+  border: 8px solid transparent;
+  transform: translateX(-8px);
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="down"]::before,
+.llm-assistant-selection-actions.has-palette[data-arrow="down"]::after {
+  border-bottom-width: 0;
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="down"]::before {
+  bottom: -9px;
+  border-top-color: var(--color-panedivider);
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="down"]::after {
+  bottom: -8px;
+  border-top-color: var(--material-toolbar);
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="up"]::before,
+.llm-assistant-selection-actions.has-palette[data-arrow="up"]::after {
+  border-top-width: 0;
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="up"]::before {
+  top: -9px;
+  border-bottom-color: var(--color-panedivider);
+}
+
+.llm-assistant-selection-actions.has-palette[data-arrow="up"]::after {
+  top: -8px;
+  border-bottom-color: var(--material-toolbar);
 }
 
 .llm-assistant-selection-actions.has-palette .llm-assistant-selection-action {
   flex: 1 0 auto;
-  min-height: 28px;
-  padding: 0 10px;
-  /* The outline the reader pop-up's Ask button has (index.ts). */
+  min-height: 0;
+  padding: 6px 8px;
   border: 1px solid rgba(130, 130, 130, 0.38);
   border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
@@ -7438,19 +7498,19 @@
 }
 
 .llm-assistant-selection-actions.has-palette .llm-highlight-remove {
-  flex: 0 0 28px;
-  width: 28px;
-  padding: 0;
-  color: var(--accent-red, var(--color-red, #c84b4b));
+  flex: 0 0 29px;
+  width: 29px;
+  padding: 6px 0;
+  color: var(--accent-red, #db2c3a);
 }
 
 .llm-highlight-remove::before {
   content: "";
   width: 14px;
-  height: 14px;
+  height: 15px;
   background: currentColor;
-  mask: url("icons/action-delete.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/action-delete.svg") center / contain no-repeat;
+  mask: url("icons/action-delete.svg") center / 14px no-repeat;
+  -webkit-mask: url("icons/action-delete.svg") center / 14px no-repeat;
 }
 
 /* Welcome Message */

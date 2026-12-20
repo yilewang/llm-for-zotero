@@ -438,6 +438,19 @@ export function attachAssistantSelectionPopup(
     );
     selectionPopup.style.left = `${Math.round(left)}px`;
     selectionPopup.style.top = `${Math.round(top)}px`;
+    // The card's arrow points at the selection, as the reader pop-up's does:
+    // down when the card sits above the text, and never past a corner.
+    const above = top + popupRect.height <= focusTop;
+    actionRow.dataset.arrow = above ? "down" : "up";
+    const arrowX = clampNumber(
+      positionRect.left - panelRect.left - left,
+      16,
+      popupRect.width - 16,
+    );
+    actionRow.style.setProperty(
+      "--llm-popup-arrow-x",
+      `${Math.round(arrowX)}px`,
+    );
     showSelectionPopup();
   };
 
