@@ -9,6 +9,7 @@ import {
   writeFileBytes,
 } from "../../utils/geckoFs";
 import { isMineruSyncEnabled } from "../../utils/mineruConfig";
+import { readLibraryItems } from "../../utils/zoteroLibraryItems";
 import {
   buildAndWriteManifest,
   ensureManifest,
@@ -1177,12 +1178,9 @@ async function collectPackageAttachmentCandidates(
     const libraryID = Number(sourceAttachment.libraryID);
     if (Number.isFinite(libraryID) && libraryID > 0) {
       try {
-        const items = await Zotero.Items.getAll(
-          Math.floor(libraryID),
-          false,
-          false,
-          false,
-        );
+        const items = await readLibraryItems(Math.floor(libraryID), {
+          topLevelOnly: false,
+        });
         for (const item of items) {
           if (
             item?.isAttachment?.() &&
@@ -2294,7 +2292,7 @@ async function getPdfAttachmentsInLibraries(
   for (const libraryID of libraryIds) {
     let allItems: Zotero.Item[];
     try {
-      allItems = await Zotero.Items.getAll(libraryID, true, false, false);
+      allItems = await readLibraryItems(libraryID, { topLevelOnly: true });
     } catch {
       continue;
     }
@@ -2362,12 +2360,9 @@ async function cleanupOrphanSyncedMineruPackages(
 
   let items: Zotero.Item[];
   try {
-    items = await Zotero.Items.getAll(
-      Math.floor(libraryID),
-      false,
-      false,
-      false,
-    );
+    items = await readLibraryItems(Math.floor(libraryID), {
+      topLevelOnly: false,
+    });
   } catch {
     return result;
   }
@@ -2590,16 +2585,15 @@ export async function repairMineruSyncPackages(
   return publishExistingMineruCaches(options);
 }
 
-function getLibraryIdsForCleanup(): number[] {
-  return getKnownLibraryIds();
-}
-
-export async function cleanSyncedMineruPackages(): Promise<MineruSyncCleanupResult> {
+/** Deletes every synced MinerU package in the given libraries (default: all). */
+export async function cleanSyncedMineruPackages(
+  libraryIds: number[] = getKnownLibraryIds(),
+): Promise<MineruSyncCleanupResult> {
   const result: MineruSyncCleanupResult = { deleted: 0, failed: 0 };
-  for (const libraryID of getLibraryIdsForCleanup()) {
+  for (const libraryID of libraryIds) {
     let items: Zotero.Item[];
     try {
-      items = await Zotero.Items.getAll(libraryID, false, false, false);
+      items = await readLibraryItems(libraryID, { topLevelOnly: false });
     } catch {
       continue;
     }

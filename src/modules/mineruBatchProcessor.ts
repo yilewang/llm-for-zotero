@@ -1,5 +1,4 @@
 import { appLogger } from "../core/logging";
-import { getMineruCheckpointRoot } from "../services/mineru/mineruCheckpoint";
 import {
   parsePdfWithMineru,
   publishMineruParsedResult,
@@ -9,13 +8,11 @@ import {
   MineruCancelledError,
   MineruPageLimitError,
 } from "../utils/mineruClient";
-import { getMineruCacheDir } from "../services/mineru/mineruCache";
 import { invalidateCachedContextText } from "../services/paperContent/pdfContext";
 import {
   setItemProcessing,
   setItemCached,
   setItemFailed,
-  clearAllStatuses,
   getAllProcessingIds,
   clearItemStatus,
   runMineruTaskOnce,
@@ -41,6 +38,7 @@ import {
   getMineruMaxAutoPages,
   type MineruFilenameMatcher,
 } from "../utils/mineruConfig";
+import { readLibraryItems } from "../utils/zoteroLibraryItems";
 import { getAbortControllerCtor, getPdfAttachments } from "./mineruAutoWatch";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -53,6 +51,8 @@ export type MineruBatchState = {
   statusMessage: string;
   processedCount: number;
   totalCount: number;
+  /** The library `processedCount` and `totalCount` count; null before any run. */
+  libraryID: number | null;
   error: string | null;
   rateLimited: boolean;
   /** ID of the last item that failed processing (null if last item succeeded) */
@@ -80,6 +80,7 @@ const state: MineruBatchState = {
   statusMessage: "",
   processedCount: 0,
   totalCount: 0,
+  libraryID: null,
   error: null,
   rateLimited: false,
   lastFailedItemId: null,
@@ -88,7 +89,8 @@ const state: MineruBatchState = {
 };
 
 let queue: QueueEntry[] = [];
-let queueBuilt = false;
+/** The library the queued entries belong to; null while no queue is built. */
+let queueLibraryID: number | null = null;
 const listeners = new Set<(s: MineruBatchState) => void>();
 let currentAbort: AbortController | null = null;
 
@@ -215,16 +217,17 @@ function getPdfAttachmentDisplayTitle(pdfAtt: Zotero.Item): string {
 
 // ── Queue building ───────────────────────────────────────────────────────────
 
-async function buildQueue(): Promise<void> {
-  const libraryID = Zotero.Libraries.userLibraryID;
-  const allItems: Zotero.Item[] = await Zotero.Items.getAll(
-    libraryID,
-    true,
-    false,
-    false,
+async function getLibraryPdfCandidates(
+  libraryID: number,
+): Promise<MineruPdfCandidate[]> {
+  return collectMineruPdfCandidates(
+    await readLibraryItems(libraryID, { topLevelOnly: true }),
   );
+}
 
-  const candidates = collectMineruPdfCandidates(allItems);
+/** Queues every PDF of one library that still needs parsing. */
+async function buildQueue(libraryID: number): Promise<void> {
+  const candidates = await getLibraryPdfCandidates(libraryID);
 
   // Sort newest-first by dateAdded
   candidates.sort((a, b) => {
@@ -276,7 +279,8 @@ async function buildQueue(): Promise<void> {
 
   state.totalCount = totalEligible;
   state.processedCount = processed;
-  queueBuilt = true;
+  state.libraryID = libraryID;
+  queueLibraryID = libraryID;
   notify();
 }
 
@@ -467,7 +471,11 @@ export function getMineruBatchState(): MineruBatchState {
   return snapshot();
 }
 
-export async function startBatchProcessing(): Promise<void> {
+/**
+ * Parses one library's backlog. A paused run in the same library resumes
+ * where it stopped; anything else starts from that library's current backlog.
+ */
+export async function startBatchProcessing(libraryID: number): Promise<void> {
   if (state.running) return;
 
   state.paused = false;
@@ -479,8 +487,8 @@ export async function startBatchProcessing(): Promise<void> {
   state.lastFailedItemId = null;
   notify();
 
-  if (!queueBuilt) {
-    await buildQueue();
+  if (queueLibraryID !== libraryID || queue.length === 0) {
+    await buildQueue(libraryID);
   }
 
   if (queue.length === 0) {
@@ -508,6 +516,8 @@ export async function processSelectedItems(
   // Build a queue from the selected IDs. Manager-confirmed selections can
   // override parse filters; bulk/filter actions should keep them.
   queue = [];
+  // A selection comes from one library's list in the manager.
+  queueLibraryID = null;
   const filenameMatcher =
     options.filenameMatcher || buildMineruFilenameMatcher();
   for (const attId of attachmentIds) {
@@ -526,9 +536,10 @@ export async function processSelectedItems(
       title,
       overrideEligibility: options.overrideEligibility === true,
     });
+    queueLibraryID ??= pdfItem.libraryID;
   }
 
-  queueBuilt = true;
+  state.libraryID = queueLibraryID;
   state.paused = false;
   state.rateLimited = false;
   state.error = null;
@@ -553,63 +564,63 @@ export function pauseBatchProcessing(): void {
   notify();
 }
 
-export async function resetBatchQueue(): Promise<void> {
+async function resetBatchQueue(libraryID: number): Promise<void> {
   state.paused = true;
   state.running = false;
   state.currentItemId = null;
   state.currentItemTitle = "";
   state.error = null;
   state.rateLimited = false;
-  queueBuilt = false;
+  queueLibraryID = null;
   queue = [];
   notify();
 
   // Rebuild queue to get fresh counts
-  await buildQueue();
+  await buildQueue(libraryID);
 }
 
-export async function deleteAllMineruCache(): Promise<void> {
-  pauseBatchProcessing();
-  await Promise.all(getAllProcessingIds().map(cancelMineruTaskAndWait));
+/**
+ * Deletes the MinerU cache of every PDF in one library: local files, partial
+ * progress and the synced packages stored in that library. Other libraries
+ * keep theirs.
+ */
+export async function deleteMineruCacheForLibrary(
+  libraryID: number,
+): Promise<void> {
+  // A run in another library keeps going: none of its PDFs are touched.
+  const ownsQueue = queueLibraryID === libraryID;
+  if (ownsQueue) pauseBatchProcessing();
+  const attachmentIds = (await getLibraryPdfCandidates(libraryID)).map(
+    ({ pdfAtt }) => pdfAtt.id,
+  );
+  const inLibrary = new Set(attachmentIds);
+  await Promise.all(
+    getAllProcessingIds()
+      .filter((id) => inLibrary.has(id))
+      .map(cancelMineruTaskAndWait),
+  );
 
-  const cacheDir = getMineruCacheDir();
-  const IOUtils = (
-    globalThis as unknown as {
-      IOUtils?: {
-        remove?: (
-          p: string,
-          opts?: { recursive?: boolean; ignoreAbsent?: boolean },
-        ) => Promise<void>;
-      };
-    }
-  ).IOUtils;
-  if (IOUtils?.remove) {
-    try {
-      await IOUtils.remove(cacheDir, { recursive: true, ignoreAbsent: true });
-      await IOUtils.remove(getMineruCheckpointRoot(), {
-        recursive: true,
-        ignoreAbsent: true,
-      });
-    } catch {
-      /* ignore */
-    }
+  for (const attachmentId of attachmentIds) {
+    await deleteMineruCacheArtifactsForAttachment(attachmentId);
+    clearItemStatus(attachmentId);
   }
-
-  await cleanSyncedMineruPackages();
-  clearAllStatuses();
-  await resetBatchQueue();
+  // Packages whose PDF is gone have no attachment to delete them through.
+  await cleanSyncedMineruPackages([libraryID]);
+  if (ownsQueue) await resetBatchQueue(libraryID);
 }
 
 export async function deleteMineruCacheForItem(itemId: number): Promise<void> {
   await cancelMineruTaskAndWait(itemId);
   await deleteMineruCacheArtifactsForAttachment(itemId);
   clearItemStatus(itemId);
-  // If queue is built, we need to re-add this item to the queue
+  // If this item's library has a queue, the item has to re-enter it.
   // Simplest approach: reset and rebuild
-  if (queueBuilt) {
+  if (
+    queueLibraryID !== null &&
+    Zotero.Items.get(itemId)?.libraryID === queueLibraryID
+  ) {
     const wasRunning = state.running;
-    queueBuilt = false;
-    await buildQueue();
+    await buildQueue(queueLibraryID);
     // Don't auto-resume if it was running — let the user restart
     if (wasRunning && !state.paused) {
       state.running = false;
@@ -643,6 +654,7 @@ export type MineruItemEntry = {
   exclusionReason: MineruParseExclusionReason | null;
   exclusionLabel: string;
   pageCount: number | null;
+  libraryID: number;
   collectionIds: number[];
   tags: string[];
   tagsAuto: string[];
@@ -686,23 +698,47 @@ export type MineruCollectionNode = {
   children: MineruCollectionNode[];
 };
 
-/**
- * Returns the full list of library items with PDF attachments and their
- * MinerU cache status. Used by the manager window to render the items list.
- */
-export async function getMineruItemList(): Promise<MineruItemEntry[]> {
-  const libraryID = Zotero.Libraries.userLibraryID;
-  const allItems: Zotero.Item[] = await Zotero.Items.getAll(
-    libraryID,
-    true,
-    false,
-    false,
-  );
+export type MineruLibraryNode = {
+  libraryID: number;
+  name: string;
+  isGroup: boolean;
+  collections: MineruCollectionNode[];
+};
 
+/**
+ * My Library first, then the group libraries by name. Feeds are left out:
+ * they hold no stored PDFs.
+ */
+function getMineruLibraries(): Array<Omit<MineruLibraryNode, "collections">> {
+  return Zotero.Libraries.getAll()
+    .filter(
+      (library) =>
+        library.libraryType === "user" || library.libraryType === "group",
+    )
+    .map((library) => ({
+      libraryID: library.libraryID,
+      name: library.name,
+      isGroup: library.libraryType === "group",
+    }))
+    .sort(
+      (a, b) =>
+        Number(a.isGroup) - Number(b.isGroup) || a.name.localeCompare(b.name),
+    );
+}
+
+/**
+ * Returns every PDF attachment of one library with its MinerU cache status.
+ * Used by the manager window to render the items list.
+ */
+export async function getMineruItemList(
+  libraryID: number,
+): Promise<MineruItemEntry[]> {
   const results: MineruItemEntry[] = [];
   const filenameMatcher = buildMineruFilenameMatcher();
 
-  for (const { parentItem, pdfAtt } of collectMineruPdfCandidates(allItems)) {
+  for (const { parentItem, pdfAtt } of await getLibraryPdfCandidates(
+    libraryID,
+  )) {
     try {
       let collectionIds: number[] = [];
       try {
@@ -772,6 +808,7 @@ export async function getMineruItemList(): Promise<MineruItemEntry[]> {
         exclusionReason: eligibility.primaryReason,
         exclusionLabel: eligibility.reasonLabel,
         pageCount: eligibility.pageCount,
+        libraryID,
         collectionIds,
         tags: tagNames.manual,
         tagsAuto: tagNames.automatic,
@@ -790,10 +827,16 @@ export async function getMineruItemList(): Promise<MineruItemEntry[]> {
 }
 
 /**
- * Returns the collection tree for the user library.
+ * Returns My Library and the group libraries, each with its collection tree.
  */
-export function getLibraryCollectionTree(): MineruCollectionNode[] {
-  const libraryID = Zotero.Libraries.userLibraryID;
+export function getMineruLibraryTree(): MineruLibraryNode[] {
+  return getMineruLibraries().map((library) => ({
+    ...library,
+    collections: getLibraryCollectionTree(library.libraryID),
+  }));
+}
+
+function getLibraryCollectionTree(libraryID: number): MineruCollectionNode[] {
   let collections: Zotero.Collection[];
   try {
     collections = Zotero.Collections.getByLibrary(libraryID, true) || [];

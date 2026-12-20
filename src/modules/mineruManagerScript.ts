@@ -3,11 +3,11 @@ import { getMineruCheckpointProgress } from "../services/mineru/mineruCheckpoint
 import {
   getMineruBatchState,
   getMineruItemList,
-  getLibraryCollectionTree,
+  getMineruLibraryTree,
   startBatchProcessing,
   pauseBatchProcessing,
   processSelectedItems,
-  deleteAllMineruCache,
+  deleteMineruCacheForLibrary,
   deleteMineruCacheForItem,
   onBatchStateChange,
   groupByParent,
@@ -18,6 +18,7 @@ import type {
   MineruBatchState,
   MineruItemEntry,
   MineruCollectionNode,
+  MineruLibraryNode,
   MineruParentGroup,
 } from "./mineruBatchProcessor";
 import { getMineruItemDir } from "../services/mineru/mineruCache";
@@ -71,7 +72,9 @@ async function confirmDialog(message: string): Promise<boolean> {
     .addCell(0, 0, {
       tag: "div",
       namespace: "html",
-      properties: { innerHTML: message },
+      // Plain text: a message can carry a name someone else chose, such as a
+      // group library's.
+      properties: { textContent: message },
       styles: { width: "320px", lineHeight: "1.45" },
     })
     .addButton("OK", "ok")
@@ -273,10 +276,18 @@ export async function registerMineruManagerScript(
   const sidebarInitialCssText = sidebar.style.cssText;
   const folderClosedIconUrl = `chrome://${idPrefix}/content/icons/folder-closed.svg`;
   const folderOpenIconUrl = `chrome://${idPrefix}/content/icons/folder-open.svg`;
+  const groupLibraryIconUrl = `chrome://${idPrefix}/content/icons/action-library.svg`;
 
-  function createSidebarSvgIcon(kind: "library" | "folder"): HTMLSpanElement {
+  type SidebarIconKind = "library" | "group" | "folder";
+
+  function createSidebarSvgIcon(kind: SidebarIconKind): HTMLSpanElement {
     const icon = doc.createElement("span");
-    const url = kind === "library" ? folderOpenIconUrl : folderClosedIconUrl;
+    const url =
+      kind === "library"
+        ? folderOpenIconUrl
+        : kind === "group"
+          ? groupLibraryIconUrl
+          : folderClosedIconUrl;
     icon.setAttribute("aria-hidden", "true");
     icon.style.cssText =
       "width: 13px; height: 13px; flex-shrink: 0; display: inline-block; background: currentColor; color: #888; mask-repeat: no-repeat; mask-position: center; mask-size: contain; -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; -webkit-mask-size: contain;";
@@ -286,14 +297,24 @@ export async function registerMineruManagerScript(
   }
 
   // ── Data ───────────────────────────────────────────────────────────────────
-  let allItems: MineruItemEntry[] = [];
-  let collectionTree: MineruCollectionNode[] = [];
+  // The PDFs of each library read so far. My Library is read when the manager
+  // opens. A group library is read the first time it is selected: Zotero has
+  // not read a group's items until something asks for them, and reading every
+  // group whenever Settings opens would keep a large account waiting.
+  const itemsByLibrary = new Map<number, MineruItemEntry[]>();
+  let libraryTree: MineruLibraryNode[] = [];
   const directItemsMap = new Map<number, Set<number>>();
   const recursiveItemsMap = new Map<number, Set<number>>();
   let tagIndex = new Map<string, MineruTagInfo>();
 
   // ── UI state ───────────────────────────────────────────────────────────────
+  // One library is shown at a time, as in Zotero's own collection tree. The
+  // list, the tags, the progress count and the Start/Delete buttons follow it.
+  let activeLibraryID = Zotero.Libraries.userLibraryID;
   let activeCollectionId: MineruFolderScope = "all";
+  const expandedGroupLibraries = new Set<number>();
+  /** The scrolling folder tree as last drawn. */
+  let folderTreeEl: HTMLElement | null = null;
   let tagScope: MineruTagScope = "all";
   const selectedTags = new Set<string>();
   let tagFilterQuery = "";
@@ -349,7 +370,33 @@ export async function registerMineruManagerScript(
   }
 
   function getManagerVisibleSourceItems(): MineruItemEntry[] {
-    return [...allItems];
+    return [...(itemsByLibrary.get(activeLibraryID) ?? [])];
+  }
+
+  function findLoadedItem(attachmentId: number): MineruItemEntry | undefined {
+    for (const items of itemsByLibrary.values()) {
+      const entry = items.find((item) => item.attachmentId === attachmentId);
+      if (entry) return entry;
+    }
+    return undefined;
+  }
+
+  function getActiveLibrary(): MineruLibraryNode | undefined {
+    return libraryTree.find((library) => library.libraryID === activeLibraryID);
+  }
+
+  function getLibraryDisplayName(library: MineruLibraryNode): string {
+    return library.isGroup ? library.name : t("My Library");
+  }
+
+  /** Counts the active library's PDFs for the progress bar. */
+  function refreshLocalProgress(): void {
+    const actionableItems = getManagerVisibleSourceItems().filter(
+      (item) => !item.excluded,
+    );
+    localTotalCount = actionableItems.length;
+    localProcessedCount = actionableItems.filter(isMineruAvailable).length;
+    updateProgressBar();
   }
 
   function pruneSelectedIdsToVisibleItems(): void {
@@ -396,7 +443,7 @@ export async function registerMineruManagerScript(
   }
 
   async function refreshEntryAvailability(attachmentId: number): Promise<void> {
-    const entry = allItems.find((i) => i.attachmentId === attachmentId);
+    const entry = findLoadedItem(attachmentId);
     if (!entry) return;
     const availability = await getMineruAvailabilityForAttachmentId(
       attachmentId,
@@ -420,9 +467,8 @@ export async function registerMineruManagerScript(
       const color = (
         Zotero as unknown as {
           Tags?: { getColor?: (libraryID: number, name: string) => unknown };
-          Libraries?: { userLibraryID?: number };
         }
-      ).Tags?.getColor?.(Zotero.Libraries.userLibraryID, name);
+      ).Tags?.getColor?.(activeLibraryID, name);
       if (typeof color === "string") return color;
       if (
         color &&
@@ -531,8 +577,10 @@ export async function registerMineruManagerScript(
     if (activeCollectionId === "all") return "";
     if (activeCollectionId === "unfiled") return t("Unfiled Items");
     return (
-      findCollectionName(collectionTree, activeCollectionId) ||
-      `Collection ${activeCollectionId}`
+      findCollectionName(
+        getActiveLibrary()?.collections ?? [],
+        activeCollectionId,
+      ) || `Collection ${activeCollectionId}`
     );
   }
 
@@ -659,7 +707,7 @@ export async function registerMineruManagerScript(
   function buildCollectionMaps(): void {
     directItemsMap.clear();
     recursiveItemsMap.clear();
-    for (const item of getManagerVisibleSourceItems()) {
+    for (const item of [...itemsByLibrary.values()].flat()) {
       for (const colId of item.collectionIds) {
         let s = directItemsMap.get(colId);
         if (!s) {
@@ -677,7 +725,9 @@ export async function registerMineruManagerScript(
       recursiveItemsMap.set(node.collectionId, set);
       return set;
     }
-    for (const root of collectionTree) recurse(root);
+    for (const library of libraryTree) {
+      for (const root of library.collections) recurse(root);
+    }
   }
 
   // ── Sidebar ────────────────────────────────────────────────────────────────
@@ -792,6 +842,12 @@ export async function registerMineruManagerScript(
 
   function renderSidebar(): void {
     if (!sidebar) return;
+    // The tree is drawn afresh each time. It keeps the place it was scrolled
+    // to, or every click would throw a long tree back to its top, and group
+    // libraries sit at its end.
+    const scrolled = folderTreeEl
+      ? { top: folderTreeEl.scrollTop, left: folderTreeEl.scrollLeft }
+      : null;
     sidebar.style.cssText = `${sidebarInitialCssText}; display: flex; flex-direction: column; overflow: hidden; padding: 0; position: relative;`;
     sidebar.style.minWidth = `${SIDEBAR_MIN_WIDTH}px`;
     sidebar.style.maxWidth = `${SIDEBAR_MAX_WIDTH}px`;
@@ -802,6 +858,11 @@ export async function registerMineruManagerScript(
     sidebar.appendChild(folderPane);
 
     renderFolderSidebar(folderPane);
+    if (scrolled) {
+      folderPane.scrollTop = scrolled.top;
+      folderPane.scrollLeft = scrolled.left;
+    }
+    folderTreeEl = folderPane;
 
     const separator = doc.createElement("div");
     separator.style.cssText =
@@ -836,18 +897,74 @@ export async function registerMineruManagerScript(
     const inner = doc.createElement("div");
     inner.style.cssText = "min-width: max-content;";
     parent.appendChild(inner);
-    const visibleSourceItems = getManagerVisibleSourceItems();
-    inner.appendChild(
-      createSidebarEntry(t("My Library"), "all", 0, visibleSourceItems.length),
+    let groupHeadingShown = false;
+    for (const library of libraryTree) {
+      if (library.isGroup && !groupHeadingShown) {
+        groupHeadingShown = true;
+        const heading = doc.createElement("div");
+        heading.textContent = t("Group Libraries");
+        heading.style.cssText =
+          "padding: 7px 12px 3px; margin-top: 4px; border-top: 1px solid rgba(128,128,128,0.2); font-size: 10.5px; font-weight: 600; color: #888; user-select: none;";
+        inner.appendChild(heading);
+      }
+      renderSidebarLibrary(inner, library);
+    }
+  }
+
+  /**
+   * My Library is always open, as before. A group library is one row that
+   * opens to show its collections, the way Zotero lists group libraries.
+   */
+  function renderSidebarLibrary(
+    parent: HTMLElement,
+    library: MineruLibraryNode,
+  ): void {
+    const { libraryID, isGroup } = library;
+    const expanded = !isGroup || expandedGroupLibraries.has(libraryID);
+    // Not read yet: there is nothing to count until the library is opened.
+    const items = itemsByLibrary.get(libraryID);
+    parent.appendChild(
+      createSidebarRow({
+        libraryID,
+        scope: "all",
+        name: getLibraryDisplayName(library),
+        count: items?.length,
+        icon: isGroup ? "group" : "library",
+        indent: 0,
+        alwaysBold: !isGroup,
+        shortenName: isGroup,
+        twisty: isGroup
+          ? {
+              collapsed: !expanded,
+              onToggle: () => {
+                if (expanded) expandedGroupLibraries.delete(libraryID);
+                else expandedGroupLibraries.add(libraryID);
+                renderSidebar();
+              },
+            }
+          : "none",
+      }),
     );
-    for (const root of collectionTree) renderSidebarNode(inner, root, 1);
-    const uc = visibleSourceItems.filter(
-      (i) => i.collectionIds.length === 0,
+    if (!expanded) return;
+    for (const root of library.collections) {
+      renderSidebarNode(parent, library, root, isGroup ? 2 : 1);
+    }
+    const unfiledCount = (items ?? []).filter(
+      (item) => item.collectionIds.length === 0,
     ).length;
-    if (uc > 0)
-      inner.appendChild(
-        createSidebarEntry(t("Unfiled Items"), "unfiled", 0, uc),
+    if (unfiledCount > 0) {
+      parent.appendChild(
+        createSidebarRow({
+          libraryID,
+          scope: "unfiled",
+          name: t("Unfiled Items"),
+          count: unfiledCount,
+          icon: "folder",
+          indent: isGroup ? 1 : 0,
+          twisty: isGroup ? "leaf" : "none",
+        }),
       );
+    }
   }
 
   function getAllTaggedCount(baseItems: readonly MineruItemEntry[]): number {
@@ -1288,103 +1405,140 @@ export async function registerMineruManagerScript(
     updateItemSearchBarStatus();
   }
 
-  function createSidebarEntry(
-    name: string,
-    key: number | "all" | "unfiled",
-    indent: number,
-    count: number,
-  ): HTMLElement {
+  /** Shows one library, or one folder of it, in the list. */
+  function selectFolderScope(
+    libraryID: number,
+    scope: MineruFolderScope,
+  ): void {
+    const libraryChanged = libraryID !== activeLibraryID;
+    activeLibraryID = libraryID;
+    activeCollectionId = scope;
+    selectedIds.clear();
+    lastClickedId = null;
+    if (getActiveLibrary()?.isGroup) expandedGroupLibraries.add(libraryID);
+    if (libraryChanged) {
+      // Tags belong to a library, so a tag filter does not carry over.
+      selectedTags.clear();
+      tagScope = "all";
+      rebuildTagIndex();
+      refreshLocalProgress();
+    }
+    const redraw = () => {
+      renderSidebar();
+      renderItemsList();
+      updateButtons();
+    };
+    redraw();
+    if (!itemsByLibrary.has(libraryID)) {
+      void loadLibraryItems(libraryID).then(() => {
+        applyLoadedItems();
+        redraw();
+      });
+    }
+  }
+
+  function createSidebarRow(options: {
+    libraryID: number;
+    scope: MineruFolderScope;
+    name: string;
+    /** Left out while the library's PDFs have not been read. */
+    count: number | undefined;
+    icon: SidebarIconKind;
+    indent: number;
+    alwaysBold?: boolean;
+    /**
+     * A group's name is chosen by its owner and can be any length. It shortens
+     * to fit and shows in full on hover, so it cannot widen the tree and push
+     * every row's count out of view.
+     */
+    shortenName?: boolean;
+    /** "none": no arrow column; "leaf": an empty one; else an arrow. */
+    twisty: "none" | "leaf" | { collapsed: boolean; onToggle: () => void };
+  }): HTMLElement {
+    const { libraryID, scope, twisty } = options;
+    const active =
+      activeLibraryID === libraryID && activeCollectionId === scope;
     const row = doc.createElement("div");
     // A click-to-filter control, not a label: it keeps user-select: none like
     // any other button, and now says so for assistive technology.
     row.setAttribute("role", "button");
+    row.dataset.libraryId = String(libraryID);
+    row.dataset.folderScope = String(scope);
     row.style.cssText =
       "display: flex; align-items: center; gap: 4px; padding: 4px 8px; cursor: pointer; user-select: none; border-radius: 4px; margin: 1px 4px;";
-    row.style.paddingLeft = `${8 + indent * 14}px`;
-    if (activeCollectionId === key)
+    row.style.paddingLeft = `${8 + options.indent * 14}px`;
+    if (active)
       row.style.background =
         "color-mix(in srgb, var(--color-accent, #2563eb) 15%, transparent)";
-    row.appendChild(createSidebarSvgIcon(key === "all" ? "library" : "folder"));
+    if (twisty !== "none") {
+      const chev = doc.createElement("span");
+      chev.style.cssText =
+        "width: 10px; flex-shrink: 0; font-size: 9px; text-align: center; color: #888; font-weight: 700;";
+      if (twisty !== "leaf") {
+        chev.dataset.twisty = twisty.collapsed ? "collapsed" : "expanded";
+        chev.textContent = twisty.collapsed ? "\u203A" : "\u2304";
+        chev.addEventListener("click", (e) => {
+          e.stopPropagation();
+          twisty.onToggle();
+        });
+      }
+      row.appendChild(chev);
+    }
+    row.appendChild(createSidebarSvgIcon(options.icon));
     const nm = doc.createElement("span");
     nm.style.cssText = "flex: 1; white-space: nowrap; font-size: 12px;";
-    nm.style.fontWeight =
-      key === "all" || activeCollectionId === key ? "600" : "400";
-    nm.textContent = name;
+    if (options.shortenName) {
+      // No width of its own: it takes the room the row has left.
+      nm.style.cssText +=
+        " flex-basis: 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis;";
+      nm.title = options.name;
+    }
+    nm.style.fontWeight = options.alwaysBold || active ? "600" : "400";
+    nm.textContent = options.name;
     row.appendChild(nm);
     const ct = doc.createElement("span");
     ct.style.cssText = "font-size: 10px; color: #888; flex-shrink: 0;";
-    ct.textContent = String(count);
+    ct.textContent = options.count === undefined ? "" : String(options.count);
     row.appendChild(ct);
-    row.addEventListener("click", () => {
-      activeCollectionId = key;
-      selectedIds.clear();
-      lastClickedId = null;
-      renderSidebar();
-      renderItemsList();
-      updateButtons();
-    });
+    row.addEventListener("click", () => selectFolderScope(libraryID, scope));
     return row;
   }
 
   function renderSidebarNode(
     parent: HTMLElement,
+    library: MineruLibraryNode,
     node: MineruCollectionNode,
     indent: number,
   ): void {
-    const recSet = recursiveItemsMap.get(node.collectionId);
-    const count = recSet ? recSet.size : 0;
+    const { libraryID } = library;
+    const items = itemsByLibrary.get(libraryID);
     const hasChildren = node.children.length > 0;
     const collapsed = collapsedSidebar.has(node.collectionId);
-    const row = doc.createElement("div");
-    // A click-to-filter control, not a label: it keeps user-select: none like
-    // any other button, and now says so for assistive technology.
-    row.setAttribute("role", "button");
-    row.style.cssText =
-      "display: flex; align-items: center; gap: 4px; padding: 4px 8px; cursor: pointer; user-select: none; border-radius: 4px; margin: 1px 4px;";
-    row.style.paddingLeft = `${8 + indent * 14}px`;
-    if (activeCollectionId === node.collectionId)
-      row.style.background =
-        "color-mix(in srgb, var(--color-accent, #2563eb) 15%, transparent)";
-    if (hasChildren) {
-      const chev = doc.createElement("span");
-      chev.style.cssText =
-        "width: 10px; flex-shrink: 0; font-size: 9px; text-align: center; color: #888; font-weight: 700;";
-      chev.textContent = collapsed ? "\u203A" : "\u2304";
-      chev.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (collapsed) collapsedSidebar.delete(node.collectionId);
-        else collapsedSidebar.add(node.collectionId);
-        renderSidebar();
-      });
-      row.appendChild(chev);
-    } else {
-      const sp = doc.createElement("span");
-      sp.style.cssText = "width: 10px; flex-shrink: 0;";
-      row.appendChild(sp);
-    }
-    row.appendChild(createSidebarSvgIcon("folder"));
-    const nm = doc.createElement("span");
-    nm.style.cssText = "flex: 1; white-space: nowrap; font-size: 12px;";
-    nm.style.fontWeight =
-      activeCollectionId === node.collectionId ? "600" : "400";
-    nm.textContent = node.name;
-    row.appendChild(nm);
-    const ct = doc.createElement("span");
-    ct.style.cssText = "font-size: 10px; color: #888; flex-shrink: 0;";
-    ct.textContent = String(count);
-    row.appendChild(ct);
-    row.addEventListener("click", () => {
-      activeCollectionId = node.collectionId;
-      selectedIds.clear();
-      lastClickedId = null;
-      renderSidebar();
-      renderItemsList();
-      updateButtons();
-    });
-    parent.appendChild(row);
+    parent.appendChild(
+      createSidebarRow({
+        libraryID,
+        scope: node.collectionId,
+        name: node.name,
+        count: items
+          ? (recursiveItemsMap.get(node.collectionId)?.size ?? 0)
+          : undefined,
+        icon: "folder",
+        indent,
+        twisty: hasChildren
+          ? {
+              collapsed,
+              onToggle: () => {
+                if (collapsed) collapsedSidebar.delete(node.collectionId);
+                else collapsedSidebar.add(node.collectionId);
+                renderSidebar();
+              },
+            }
+          : "leaf",
+      }),
+    );
     if (hasChildren && !collapsed) {
       for (const child of node.children)
-        renderSidebarNode(parent, child, indent + 1);
+        renderSidebarNode(parent, library, child, indent + 1);
     }
   }
 
@@ -1771,7 +1925,7 @@ export async function registerMineruManagerScript(
   ): Promise<void> {
     const status = await getMineruStatus(attachmentId);
     setDotDisplayStatus(dot, status);
-    const entry = allItems.find((item) => item.attachmentId === attachmentId);
+    const entry = findLoadedItem(attachmentId);
     if (status === "partial") {
       const progress = await getMineruCheckpointProgress(attachmentId);
       dot.title = `${t("Partial")}: ${progress?.completedPages ?? 0}/${progress?.totalPages ?? 0} ${t("pages")} — ${t("Resume to continue from saved progress.")}`;
@@ -1905,6 +2059,15 @@ export async function registerMineruManagerScript(
     const hasSelection = selectedIds.size > 0;
     syncHeaderCheckboxSpacer(hasSelection);
     const fragment = doc.createDocumentFragment();
+
+    if (!itemsByLibrary.has(activeLibraryID)) {
+      const loading = doc.createElement("div");
+      loading.dataset.libraryLoading = "true";
+      loading.textContent = t("Loading…");
+      loading.style.cssText =
+        "padding: 16px 10px; text-align: center; font-size: 12px; color: #888;";
+      fragment.appendChild(loading);
+    }
 
     for (const group of groups) {
       const isMultiPdf = group.children.length > 1;
@@ -2364,17 +2527,14 @@ export async function registerMineruManagerScript(
         await deleteMineruCacheForItem(id);
         await refreshEntryAvailability(id);
       }
-      localProcessedCount = allItems.filter(
-        (i) => !i.excluded && isMineruAvailable(i),
-      ).length;
-      updateProgressBar();
+      refreshLocalProgress();
     });
     addHover(ctxDeleteBtn);
   }
 
   // ── Batch state sync ───────────────────────────────────────────────────────
   function syncUIFromState(s: MineruBatchState): void {
-    if (s.totalCount > 0) {
+    if (s.totalCount > 0 && s.libraryID === activeLibraryID) {
       localTotalCount = s.totalCount;
       localProcessedCount = s.processedCount;
       updateProgressBar();
@@ -2446,7 +2606,7 @@ export async function registerMineruManagerScript(
       const failed = s.lastFailedItemId === lastSeenCurrentId;
       const dot = dotElements.get(lastSeenCurrentId);
       if (dot) void refreshAttachmentDot(lastSeenCurrentId, dot);
-      const entry = allItems.find((i) => i.attachmentId === lastSeenCurrentId);
+      const entry = findLoadedItem(lastSeenCurrentId);
       if (entry && !failed) {
         entry.localCached = true;
         entry.cached = true;
@@ -2511,7 +2671,7 @@ export async function registerMineruManagerScript(
         const ids = getProcessableFilteredItemIds();
         if (ids.length > 0) void processSelectedItems(ids);
       } else {
-        void startBatchProcessing();
+        void startBatchProcessing(activeLibraryID);
       }
     });
   }
@@ -2569,13 +2729,26 @@ export async function registerMineruManagerScript(
     });
   }
 
+  /**
+   * A group keeps its parsed results as files inside the group, where every
+   * member uses them. Deleting them here deletes them for everyone, and the
+   * question says so.
+   */
+  function deleteQuestion(question: string): string {
+    return getActiveLibrary()?.isGroup
+      ? `${question} ${t("Other members will lose the shared results too.")}`
+      : question;
+  }
+
   if (deleteBtn) {
     deleteBtn.addEventListener("click", async () => {
       if (isRepairing) return;
       if (selectedIds.size > 0) {
         if (
           !(await confirmDialog(
-            `${t("Delete MinerU cache for")} ${selectedIds.size} ${t("selected item(s)?")}`,
+            deleteQuestion(
+              `${t("Delete MinerU cache for")} ${selectedIds.size} ${t("selected item(s)?")}`,
+            ),
           ))
         )
           return;
@@ -2585,16 +2758,15 @@ export async function registerMineruManagerScript(
         }
         selectedIds.clear();
         lastClickedId = null;
-        localProcessedCount = allItems.filter(
-          (i) => !i.excluded && isMineruAvailable(i),
-        ).length;
-        updateProgressBar();
+        refreshLocalProgress();
         renderItemsList();
       } else if (isCombinedFilterActive()) {
         const ids = getFilteredItemIds();
         if (
           !(await confirmDialog(
-            `${t("Delete MinerU cache for")} ${ids.length} ${t("item(s) in this filter?")}`,
+            deleteQuestion(
+              `${t("Delete MinerU cache for")} ${ids.length} ${t("item(s) in this filter?")}`,
+            ),
           ))
         )
           return;
@@ -2602,19 +2774,22 @@ export async function registerMineruManagerScript(
           await deleteMineruCacheForItem(id);
           await refreshEntryAvailability(id);
         }
-        localProcessedCount = allItems.filter(
-          (i) => !i.excluded && isMineruAvailable(i),
-        ).length;
-        updateProgressBar();
+        refreshLocalProgress();
         renderItemsList();
       } else {
+        const library = getActiveLibrary();
+        if (!library) return;
         if (
           !(await confirmDialog(
-            t("Delete all MinerU cached files? This cannot be undone."),
+            deleteQuestion(
+              t(
+                "Delete all MinerU cached files in “%s”? This cannot be undone.",
+              ).replace("%s", () => getLibraryDisplayName(library)),
+            ),
           ))
         )
           return;
-        await deleteAllMineruCache();
+        await deleteMineruCacheForLibrary(library.libraryID);
         await loadData();
         renderSidebar();
         renderItemsList();
@@ -2624,26 +2799,68 @@ export async function registerMineruManagerScript(
   }
 
   // ── Load data & initial render ─────────────────────────────────────────────
-  async function loadData(): Promise<void> {
+  /** Reads one library's PDFs into the manager. */
+  async function loadLibraryItems(libraryID: number): Promise<void> {
+    const firstRead = !itemsByLibrary.has(libraryID);
+    let items: MineruItemEntry[];
     try {
-      allItems = await getMineruItemList();
+      items = await getMineruItemList(libraryID);
     } catch (err) {
       appLogger.warn("LLM MinerU: getMineruItemList failed", err);
-      allItems = [];
+      items = [];
     }
+    itemsByLibrary.set(libraryID, items);
+    if (firstRead) {
+      // Default: collapse single-PDF items, expand multi-PDF items
+      for (const g of groupByParent(items)) {
+        if (g.children.length === 1) collapsedParents.add(g.parentItemId);
+      }
+    }
+  }
+
+  /**
+   * Re-reads the library list and the PDFs of every library opened so far.
+   * Group libraries not opened yet stay unread.
+   */
+  async function loadData(): Promise<void> {
     try {
-      collectionTree = getLibraryCollectionTree();
+      libraryTree = getMineruLibraryTree();
     } catch (err) {
-      appLogger.warn("LLM MinerU: getLibraryCollectionTree failed", err);
-      collectionTree = [];
+      appLogger.warn("LLM MinerU: getMineruLibraryTree failed", err);
+      libraryTree = [];
     }
+    // A group library the user left is no longer there to show.
+    if (!getActiveLibrary()) {
+      activeLibraryID = Zotero.Libraries.userLibraryID;
+      activeCollectionId = "all";
+    }
+    for (const libraryID of [...itemsByLibrary.keys()]) {
+      if (!libraryTree.some((library) => library.libraryID === libraryID)) {
+        itemsByLibrary.delete(libraryID);
+      }
+    }
+    for (const libraryID of new Set([
+      activeLibraryID,
+      ...itemsByLibrary.keys(),
+    ])) {
+      await loadLibraryItems(libraryID);
+    }
+    applyLoadedItems();
+  }
+
+  /** Brings the folder counts, tags, selection and progress up to date. */
+  function applyLoadedItems(): void {
     buildCollectionMaps();
+    // A folder that was deleted is no longer there to show.
+    if (
+      typeof activeCollectionId === "number" &&
+      !recursiveItemsMap.has(activeCollectionId)
+    ) {
+      activeCollectionId = "all";
+    }
     rebuildTagIndex();
     pruneSelectedIdsToVisibleItems();
-    const actionableItems = allItems.filter((i) => !i.excluded);
-    localTotalCount = actionableItems.length;
-    localProcessedCount = actionableItems.filter(isMineruAvailable).length;
-    updateProgressBar();
+    refreshLocalProgress();
   }
 
   // ── Auto-refresh on library changes ────────────────────────────────────────
@@ -2657,15 +2874,7 @@ export async function registerMineruManagerScript(
     }
     refreshInProgress = true;
     try {
-      const prevCollectionId = activeCollectionId;
       await loadData();
-      // If the previously selected collection no longer exists, reset to "all"
-      if (
-        typeof prevCollectionId === "number" &&
-        !recursiveItemsMap.has(prevCollectionId)
-      ) {
-        activeCollectionId = "all";
-      }
       renderSidebar();
       renderItemsList();
     } finally {
@@ -2730,13 +2939,15 @@ export async function registerMineruManagerScript(
               (type === "collection" &&
                 ["add", "modify", "delete", "remove"].includes(event)) ||
               (type === "tag" &&
-                ["add", "modify", "delete", "remove"].includes(event))
+                ["add", "modify", "delete", "remove"].includes(event)) ||
+              // A group library was joined, renamed or left.
+              (type === "group" && ["add", "modify", "delete"].includes(event))
             ) {
               debouncedRefresh();
             }
           },
         },
-        ["item", "collection", "tag"],
+        ["item", "collection", "tag", "group"],
         "mineruManager",
       );
     }
@@ -2781,11 +2992,6 @@ export async function registerMineruManagerScript(
   });
 
   await loadData();
-  // Default: collapse single-PDF items, expand multi-PDF items
-  const initGroups = groupByParent(allItems);
-  for (const g of initGroups) {
-    if (g.children.length === 1) collapsedParents.add(g.parentItemId);
-  }
   renderSidebar();
   renderColumnHeaders();
   renderItemSearchBar();

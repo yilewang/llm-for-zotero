@@ -512,6 +512,7 @@ const zhCN: Record<string, string> = {
   // ── MinerU manager ──────────────────────────────────────────────────────
   "My Library": "我的文献库",
   "Unfiled Items": "未分类条目",
+  "Group Libraries": "群组文献库",
   Title: "标题",
   Author: "作者",
   Year: "年份",
@@ -535,8 +536,10 @@ const zhCN: Record<string, string> = {
   "selected item(s) are skipped by MinerU parsing filters. Parse anyway?":
     "个所选条目被 MinerU 解析过滤器跳过。仍要解析吗？",
   "item(s) in this filter?": "个筛选出的条目？",
-  "Delete all MinerU cached files? This cannot be undone.":
-    "删除所有 MinerU 缓存文件？此操作无法撤销。",
+  "Delete all MinerU cached files in “%s”? This cannot be undone.":
+    "删除“%s”中的所有 MinerU 缓存文件？此操作无法撤销。",
+  "Other members will lose the shared results too.":
+    "其他成员也将失去共享的解析结果。",
   Skipped: "已跳过",
   "Manage Files": "管理文件",
   "Folder View": "文件夹视图",
