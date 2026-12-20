@@ -38,6 +38,7 @@ import {
 } from "./portalScope";
 import { isGlobalPortalItem } from "../../services/context/portalItems";
 import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
+import { readLibrariesOfItems } from "../../utils/zoteroLibraryItems";
 import {
   applyPanelFontScale,
   getClaudeCodeModeEnabled,
@@ -1535,6 +1536,9 @@ function openChatWindowInstance(
       // while another paper was on screen. The list and its actions are set
       // up below, once the paper switch code exists.
       let pinnedPaperIDs = getStandalonePinnedPapersPref();
+      // The saved list may name papers of a group Zotero has not read yet;
+      // the list is drawn once Zotero has read their libraries.
+      let pinnedPapersRead = false;
       let readyPinnedPaperIDs = new Set<number>();
       // The main chat each paper last showed in this window.
       const shownPaperConversationKeys = new Map<number, number>();
@@ -6686,7 +6690,7 @@ function openChatWindowInstance(
       };
       renderPinnedPapers = () => {
         // A follower has no Pinned list.
-        if (cancelled || !linkedToReader) return;
+        if (cancelled || !linkedToReader || !pinnedPapersRead) return;
         const list = sidebarView.pinnedList;
         list.replaceChildren();
         const shownPaperID =
@@ -6842,7 +6846,14 @@ function openChatWindowInstance(
           }
         },
       );
-      renderPinnedPapers();
+      void readLibrariesOfItems(pinnedPaperIDs)
+        .catch((err) =>
+          appLogger.warn("LLM: standalone pinned papers not read", err),
+        )
+        .then(() => {
+          pinnedPapersRead = true;
+          renderPinnedPapers();
+        });
 
       // Initial mount preserves the current paper/library conversation. The
       // only automatic blank draft is created once during Zotero startup.

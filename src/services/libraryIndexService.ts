@@ -2,6 +2,7 @@ import {
   zoteroChangeDispatcher,
   type ZoteroChangeEvent,
 } from "./zoteroChangeDispatcher";
+import { readLibraryItems } from "../utils/zoteroLibraryItems";
 import { SnapshotDraft } from "./libraryIndex/snapshotDraft";
 import { reconcileItems } from "./libraryIndex/itemReconciler";
 import { reconcileCollections } from "./libraryIndex/collectionReconciler";
@@ -532,12 +533,10 @@ export class LibraryIndexService {
   ): Promise<LibraryIndexSnapshot> {
     this.metrics.fullBuilds += 1;
     this.metrics.itemsGetAllCalls += 1;
-    const rawItems: Zotero.Item[] = await Zotero.Items.getAll(
-      libraryID,
-      true,
-      true,
-      false,
-    );
+    const rawItems = await readLibraryItems(libraryID, {
+      topLevelOnly: true,
+      includeDeleted: true,
+    });
     const itemById = new Map<number, LibraryIndexItem>();
     const topLevelItemOrder: number[] = [];
     const attachmentById = new Map<number, LibraryIndexAttachment>();

@@ -10,6 +10,7 @@
  */
 
 import { libraryIndexService } from "../../../services/libraryIndexService";
+import { readLibraryItems } from "../../../utils/zoteroLibraryItems";
 import {
   buildCollectionPathMap,
   listLibraryCollections,
@@ -225,12 +226,9 @@ export class CollectionCapability {
     libraryID: number;
     targetKind: "papers" | "items";
   }): Promise<number[]> {
-    const items: Zotero.Item[] = await Zotero.Items.getAll(
-      params.libraryID,
-      true,
-      false,
-      false,
-    );
+    const items = await readLibraryItems(params.libraryID, {
+      topLevelOnly: true,
+    });
     return items
       .filter((item) => {
         if (params.targetKind === "papers") return item.isRegularItem?.();

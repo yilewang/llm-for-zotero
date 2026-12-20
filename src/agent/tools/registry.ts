@@ -18,6 +18,32 @@ import type {
 } from "../types";
 import { InvocationController } from "./execution/controller";
 import { createSyntheticErrorResult } from "./execution/results";
+import { readLibrariesOfItems } from "../../utils/zoteroLibraryItems";
+
+/**
+ * The Zotero item numbers a tool call names, at any depth of its arguments:
+ * values under a key that ends in "Id" or "Ids" (itemId, itemIds,
+ * contextItemId, attachmentId, noteId, ...). Keys that name another kind of
+ * object are left out.
+ */
+function itemNumbersIn(value: unknown, found = new Set<number>()): Set<number> {
+  if (Array.isArray(value)) {
+    for (const entry of value) itemNumbersIn(entry, found);
+  } else if (value && typeof value === "object") {
+    for (const [key, entry] of Object.entries(value)) {
+      if (
+        /ids?$/i.test(key) &&
+        !/(library|collection|conversation|search|group|tag)/i.test(key)
+      ) {
+        for (const id of Array.isArray(entry) ? entry : [entry]) {
+          if (typeof id === "number") found.add(id);
+        }
+      }
+      itemNumbersIn(entry, found);
+    }
+  }
+  return found;
+}
 function assertPortableModelToolSchema(spec: ToolSpec): void {
   if (spec.exposure === "internal") return;
 
@@ -316,6 +342,10 @@ export class AgentToolRegistry {
         { inputRejected: true },
       );
     }
+    // The model may name an item of a group Zotero has not read yet (a
+    // number from an earlier turn); no tool can look that item up until
+    // Zotero has read its library.
+    await readLibrariesOfItems(itemNumbersIn(toolArguments));
     const validation = tool.validate(toolArguments);
     if (!validation.ok) {
       return createSyntheticErrorResult(
