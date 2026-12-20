@@ -7196,8 +7196,6 @@
 .llm-bubble.assistant .llm-answer-mark {
   color: inherit;
   background-color: color-mix(in srgb, var(--llm-mark-color) 32%, transparent);
-  box-shadow: inset 0 -1px
-    color-mix(in srgb, var(--llm-mark-color) 85%, var(--fill-primary));
   border-radius: 2px;
   padding: 0;
 }
@@ -7207,6 +7205,8 @@
   color: inherit;
 }
 
+/* The colour row of the answer pop-up: Zotero's own reader pop-up shows the
+   same eight colours as small rounded squares, so these match it. */
 .llm-highlight-palette {
   display: flex;
   flex: 1 0 100%;
@@ -7214,83 +7214,51 @@
   align-items: center;
   min-width: 0;
   box-sizing: border-box;
-  padding: 3px 5px;
-  border-bottom: 1px solid
-    var(--stroke-secondary, color-mix(in srgb, currentColor 16%, transparent));
+  /* The buttons below set the card's width; the colours spread to fit it. */
+  contain: inline-size;
 }
 
 .llm-highlight-palette .llm-highlight-swatch {
   appearance: none;
   position: relative;
-  display: grid;
-  place-items: center;
-  flex: 1 1 28px;
+  flex: 0 0 16px;
+  width: 16px;
   min-width: 0;
-  height: 28px;
+  height: 16px;
+  min-height: 0;
+  box-sizing: border-box;
   margin: 0;
   padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--fill-primary) 16%, transparent);
+  border-radius: 3.5px;
+  background: var(--llm-mark-color);
   color: var(--fill-primary);
   cursor: pointer;
 }
 
-.llm-highlight-swatch::before {
-  content: "";
-  width: 16px;
-  height: 16px;
-  box-sizing: border-box;
-  background: var(--llm-mark-color);
-  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-  border-radius: 50%;
-}
-
 .llm-highlight-swatch:hover,
 .llm-highlight-swatch:focus-visible {
-  background: var(--fill-quinary);
-}
-
-.llm-highlight-swatch[aria-pressed="true"]::before {
-  outline: 1.5px solid var(--fill-primary);
-  outline-offset: 2px;
+  outline: 2px solid var(--fill-quarternary);
+  outline-offset: 1px;
 }
 
 .llm-highlight-swatch[aria-pressed="true"]::after {
   content: "";
   position: absolute;
+  left: 3px;
+  top: 3px;
   width: 7px;
   height: 4px;
   border-left: 2px solid black;
   border-bottom: 2px solid black;
-  transform: translateY(-1px) rotate(-45deg);
-}
-
-.llm-assistant-selection-actions.has-palette {
-  justify-content: space-around;
-  width: 332px;
-}
-
-.llm-assistant-selection-actions.has-palette .llm-assistant-selection-action {
-  flex: 1 0 auto;
-  padding-inline: 8px;
-}
-
-.llm-assistant-selection-actions .llm-highlight-remove {
-  color: var(
-    --accent-red,
-    var(
-      --color-red,
-      color-mix(in srgb, var(--llm-mark-color) 68%, var(--fill-primary))
-    )
-  );
+  transform: rotate(-45deg);
 }
 
 @media (forced-colors: active) {
   .llm-bubble.assistant .llm-answer-mark {
     text-decoration: underline double;
   }
-  .llm-highlight-swatch::before,
+  .llm-highlight-swatch,
   .llm-highlight-swatch::after {
     forced-color-adjust: none;
   }
@@ -7441,6 +7409,48 @@
 .llm-assistant-selection-actions.is-split
   .llm-assistant-selection-action:focus-visible {
   background: var(--fill-quinary);
+}
+
+/* With the colour row, the pop-up is the reader pop-up's card: the colours on
+   top, outlined buttons below, and Remove as an icon button at the end. */
+.llm-assistant-selection-actions.has-palette {
+  gap: 8px;
+  min-width: 198px;
+  padding: 8px;
+  border-radius: 8px;
+}
+
+.llm-assistant-selection-actions.has-palette .llm-assistant-selection-action {
+  flex: 1 0 auto;
+  min-height: 28px;
+  padding: 0 10px;
+  /* The outline the reader pop-up's Ask button has (index.ts). */
+  border: 1px solid rgba(130, 130, 130, 0.38);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.llm-assistant-selection-actions.has-palette
+  .llm-assistant-selection-action:hover:not(:disabled),
+.llm-assistant-selection-actions.has-palette
+  .llm-assistant-selection-action:focus-visible {
+  background: var(--fill-quinary);
+}
+
+.llm-assistant-selection-actions.has-palette .llm-highlight-remove {
+  flex: 0 0 28px;
+  width: 28px;
+  padding: 0;
+  color: var(--accent-red, var(--color-red, #c84b4b));
+}
+
+.llm-highlight-remove::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  mask: url("icons/action-delete.svg") center / contain no-repeat;
+  -webkit-mask: url("icons/action-delete.svg") center / contain no-repeat;
 }
 
 /* Welcome Message */

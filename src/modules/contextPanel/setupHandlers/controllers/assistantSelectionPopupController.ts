@@ -130,9 +130,9 @@ export function attachAssistantSelectionPopup(
     panelDoc,
     "button",
     "llm-shortcut-btn llm-assistant-selection-action llm-highlight-remove",
-    { type: "button", textContent: t("Remove"), title: t("Remove highlight") },
+    { type: "button", title: t("Remove highlight") },
   );
-  remove.style.setProperty("--llm-mark-color", ZOTERO_HIGHLIGHT_COLORS.red);
+  remove.setAttribute("aria-label", t("Remove highlight"));
   let pendingHighlight: ReturnType<typeof captureAnswerMark> = null;
   actionRow.prepend(palette);
   actionRow.append(remove);
@@ -353,6 +353,10 @@ export function attachAssistantSelectionPopup(
       : captureAnswerMark(panelRoot, targetBubble, selected);
     palette.style.display = pendingHighlight ? "" : "none";
     actionRow.classList.toggle("has-palette", Boolean(pendingHighlight));
+    // Beside the colour row the buttons share one short line.
+    sideChatQuoteButton.textContent = pendingHighlight
+      ? t("Side chat")
+      : "❞ " + t("Quote in side chat");
     remove.style.display = pendingHighlight?.existing ? "" : "none";
     for (const { button, color } of swatches) {
       button.setAttribute(
