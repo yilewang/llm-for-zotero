@@ -125,8 +125,15 @@ describe("workflow: answer highlights", function () {
       // A plain click on a highlight, with nothing selected, opens the
       // pop-up on that whole highlight.
       win.getSelection().removeAllRanges();
+      const markRect = mark()!.getBoundingClientRect();
+      const clickX = markRect.left + 4;
       mark()!.dispatchEvent(
-        new win.MouseEvent("mouseup", { bubbles: true, button: 0 }),
+        new win.MouseEvent("mouseup", {
+          bubbles: true,
+          button: 0,
+          clientX: clickX,
+          clientY: markRect.top + markRect.height / 2,
+        }),
       );
       const opened = ".llm-assistant-selection-popup.is-visible ";
       await wait(
@@ -141,6 +148,12 @@ describe("workflow: answer highlights", function () {
         "blue",
       );
       assert.equal(win.getSelection().toString(), "Repeated phrase");
+      // Its arrow points at the clicked spot, not at an end of the highlight.
+      const card = q(opened + ".llm-assistant-selection-actions")!;
+      const arrowX =
+        card.getBoundingClientRect().left +
+        parseFloat(card.style.getPropertyValue("--llm-popup-arrow-x"));
+      assert.closeTo(arrowX, clickX, 2);
       // Close it, so the next step waits for its own pop-up.
       win.getSelection().removeAllRanges();
       bubble().dispatchEvent(

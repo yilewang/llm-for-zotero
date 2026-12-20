@@ -322,7 +322,14 @@ export function attachAssistantSelectionPopup(
     return bubbleA as HTMLElement;
   };
 
-  const updateSelectionPopup = (bubble?: HTMLElement | null) => {
+  /**
+   * `clickPoint` is where a highlight was clicked: the popup then opens at
+   * that point of the clicked line, not at the end of the highlight.
+   */
+  const updateSelectionPopup = (
+    bubble?: HTMLElement | null,
+    clickPoint?: { x: number; y: number } | null,
+  ) => {
     if (promptExpanded) return;
     if (
       !panelWin ||
@@ -398,9 +405,30 @@ export function attachAssistantSelectionPopup(
     } catch (_err) {
       void _err;
     }
-    const positionRect = focusRect || anchorRect || rect;
+    let positionRect = focusRect || anchorRect || rect;
     if ((!rect.width || !rect.height) && anchorRect) {
       rect = anchorRect;
+    }
+    const clickedLine =
+      clickPoint &&
+      Array.from(rects || []).find(
+        (line) =>
+          line.width > 0 &&
+          clickPoint.y >= line.top &&
+          clickPoint.y <= line.bottom &&
+          clickPoint.x >= line.left &&
+          clickPoint.x <= line.right,
+      );
+    if (clickPoint && clickedLine) {
+      // The clicked line alone also decides where the popup goes when it
+      // has no room above.
+      rect = new panelWin.DOMRect(
+        clickPoint.x,
+        clickedLine.top,
+        0,
+        clickedLine.height,
+      );
+      positionRect = rect;
     }
     if (!rect.width && !rect.height) {
       hideSelectionPopup();
@@ -625,18 +653,19 @@ export function attachAssistantSelectionPopup(
   const selectClickedHighlight = (bubble: HTMLElement, mark: HTMLElement) => {
     const selection = panelWin?.getSelection?.();
     const id = mark.dataset.llmMark;
-    if (!selection || !selection.isCollapsed || !id) return;
+    if (!selection || !selection.isCollapsed || !id) return false;
     const pieces = Array.from(
       bubble.querySelectorAll(".llm-answer-mark[data-llm-mark]"),
     ).filter((piece) => (piece as HTMLElement).dataset.llmMark === id);
     const first = pieces[0];
     const last = pieces[pieces.length - 1];
-    if (!first || !last) return;
+    if (!first || !last) return false;
     const range = panelDoc.createRange();
     range.setStartBefore(first);
     range.setEndAfter(last);
     selection.removeAllRanges();
     selection.addRange(range);
+    return true;
   };
 
   const onPanelMouseUp = (e: Event) => {
@@ -672,9 +701,11 @@ export function attachAssistantSelectionPopup(
     const clickedMark = target?.closest("a, button, [role='button']")
       ? null
       : target?.closest<HTMLElement>(".llm-answer-mark[data-llm-mark]");
+    const point = { x: me.clientX, y: me.clientY };
     panelWin.setTimeout(() => {
-      if (bubble && clickedMark) selectClickedHighlight(bubble, clickedMark);
-      updateSelectionPopup(fallbackBubble);
+      const clicked =
+        bubble && clickedMark && selectClickedHighlight(bubble, clickedMark);
+      updateSelectionPopup(fallbackBubble, clicked ? point : null);
     }, 0);
   };
   const onDocKeyUp = () => {
