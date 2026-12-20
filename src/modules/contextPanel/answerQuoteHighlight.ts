@@ -12,6 +12,11 @@
 
 import { extractInlineCitationMentions } from "./assistantCitationLinks";
 
+import type {
+  ActiveHighlight,
+  AnswerPassage,
+} from "../../shared/conversationStore/answerHighlights";
+
 const HIGHLIGHT_CLASS = "llm-answer-quote-highlight";
 const PULSE_CLASS = "llm-answer-quote-pulse";
 const ROW_HIGHLIGHT_CLASS = "llm-answer-quote-row";
@@ -44,7 +49,7 @@ const CHIPS =
 const ANSWERS =
   ".llm-assistant-answer, .llm-plan-document-card .llm-plan-document-content, .llm-agent-inline-text";
 
-type Piece = { node: Text; start: number; end: number };
+type Piece = { node: Text; start: number; end: number; atom?: HTMLElement };
 
 /**
  * Words as compared: one space between them, plain quotes and dashes, no
@@ -130,15 +135,31 @@ function dropMatches(
 }
 
 /** The text of `root` as compared, and where each character came from. */
-function textMap(root: Element): { text: string; map: Piece[] } {
+function textMap(
+  root: Element,
+  includeAtoms = false,
+): { text: string; map: Piece[] } {
   const doc = root.ownerDocument;
   const walker = doc.createTreeWalker(root, 4);
   let text = "";
   const map: Piece[] = [];
   let bareLink: Element | null = null;
+  let lastAtom: HTMLElement | null = null;
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
-    if (node.parentElement?.closest(SKIPPED)) continue;
+    if (node.parentElement?.closest(SKIPPED)) {
+      if (includeAtoms) {
+        const atom = node.parentElement.closest<HTMLElement>(
+          `${CHIPS}, .katex`,
+        );
+        if (atom && atom !== lastAtom && !atom.closest(".llm-quote-card")) {
+          text += "\ufffc";
+          map.push({ node, start: 0, end: 0, atom });
+          lastAtom = atom;
+        }
+      }
+      continue;
+    }
     const link = node.parentElement?.closest("a");
     if (link && BARE_LINK.test((link.textContent || "").trim())) {
       // "(link)" after a sentence's citation: as a quote has it, gone.
@@ -181,22 +202,32 @@ function searchWords(quote: string): string[] {
   return tries;
 }
 
-function wrapPieces(pieces: Piece[]): HTMLElement[] {
+function wrapPieces(
+  pieces: Piece[],
+  className = HIGHLIGHT_CLASS,
+): HTMLElement[] {
   const byNode = new Map<Text, { start: number; end: number }>();
+  const spans: HTMLElement[] = [];
   for (const piece of pieces) {
+    if (piece.atom) {
+      piece.atom.classList.add(className);
+      spans.push(piece.atom);
+      continue;
+    }
     const known = byNode.get(piece.node);
     if (known) known.end = Math.max(known.end, piece.end);
     else byNode.set(piece.node, { start: piece.start, end: piece.end });
   }
-  const spans: HTMLElement[] = [];
   for (const [node, range] of byNode) {
     const doc = node.ownerDocument;
     let target = node;
     if (range.start > 0) target = target.splitText(range.start);
     if (range.end - range.start < (target.nodeValue || "").length)
       target.splitText(range.end - range.start);
-    const span = doc.createElement("span");
-    span.className = HIGHLIGHT_CLASS;
+    const span = doc.createElement(
+      className === HIGHLIGHT_CLASS ? "span" : "mark",
+    );
+    span.className = className;
     target.parentNode?.replaceChild(span, target);
     span.appendChild(target);
     spans.push(span);
@@ -748,13 +779,16 @@ export const SHOW_QUOTED_ANSWER_TEXT_EVENT = "llm-show-quoted-answer-text";
 
 export type ShowQuotedAnswerTextDetail = {
   text: string;
-  /** The selection's drawn words, from `readSelectedAnswerWords`. */
+  /** The selection's drawn words, from `readAnswerSelection`. */
   answerWords?: string;
 };
 
 /** Text as the quote search compares it: drawn words with no spaces. */
-function compactTextMap(root: Element): { text: string; map: Piece[] } {
-  const { text, map } = textMap(root);
+function compactTextMap(
+  root: Element,
+  includeAtoms = false,
+): { text: string; map: Piece[] } {
+  const { text, map } = textMap(root, includeAtoms);
   let compact = "";
   const kept: Piece[] = [];
   for (let at = 0; at < text.length; at += 1) {
@@ -772,45 +806,115 @@ function quotableAnswerRoots(body: ParentNode): HTMLElement[] {
     .reverse();
 }
 
-/**
- * The words the user selected in `bubble`, read with the same walk that
- * lights them, so they are always found again while the answer is drawn:
- * the Markdown a quote keeps for the model (bold marks, list markers,
- * LaTeX) is not what the chat draws. Empty when nothing is selected there.
- */
-export function readSelectedAnswerWords(
-  doc: Document,
-  bubble: Element,
-): string {
-  const selection = doc.defaultView?.getSelection?.();
-  if (!selection || selection.isCollapsed) return "";
-  const ranges: Range[] = [];
-  for (let index = 0; index < selection.rangeCount; index += 1)
-    ranges.push(selection.getRangeAt(index));
-  const roots = [
+function passageRoots(bubble: Element): HTMLElement[] {
+  return [
     ...(bubble.matches(ANSWERS) ? [bubble as HTMLElement] : []),
     ...quotableAnswerRoots(bubble).reverse(),
   ];
-  let words = "";
-  for (const root of roots) {
-    const { text, map } = compactTextMap(root);
-    for (let at = 0; at < text.length; at += 1) {
-      const { node, start, end } = map[at];
+}
+
+/** Read the words a quote uses and their exact occurrence in a single
+ * walk. A quote can span several cards. Only one contiguous passage in
+ * one answer root can be marked. Chips and math count as whole objects
+ * for a mark but never add their internal text to a quote. */
+export function readAnswerSelection(
+  doc: Document,
+  bubble: Element,
+): { answerWords: string; passage?: AnswerPassage; highlightId?: string } {
+  const selection = doc.defaultView?.getSelection?.();
+  if (!selection || selection.isCollapsed) return { answerWords: "" };
+  const ranges = Array.from({ length: selection.rangeCount }, (_, i) =>
+    selection.getRangeAt(i),
+  );
+  let answerWords = "";
+  let passage: AnswerPassage | undefined;
+  let first: Piece | undefined;
+  let last: Piece | undefined;
+  let contiguous = true;
+  for (const [root, element] of passageRoots(bubble).entries()) {
+    const { text, map } = compactTextMap(element, true);
+    for (let at = 0; at < map.length; at++) {
+      const { node, start, end, atom } = map[at];
       if (
-        ranges.some(
-          (range) =>
-            range.comparePoint(node, start) >= 0 &&
-            range.comparePoint(node, end) <= 0,
+        !ranges.some((range) =>
+          atom
+            ? range.intersectsNode(atom)
+            : range.comparePoint(node, start) >= 0 &&
+              range.comparePoint(node, end) <= 0,
         )
       )
-        words += text[at];
+        continue;
+      if (!atom) answerWords += text[at];
+      first ??= map[at];
+      last = map[at];
+      if (!passage) passage = { root, start: at, words: "" };
+      if (passage.root !== root || passage.start + passage.words.length !== at)
+        contiguous = false;
+      passage.words += text[at];
     }
   }
-  return words;
+  if (!contiguous || !first || !last) return { answerWords };
+  // Match the actual painted passage. On another computer its unique
+  // text may have been restored at a different offset. A passage can
+  // span several wrappers, including a formula or a citation chip.
+  const markAt = (piece: Piece) =>
+    (piece.atom || piece.node.parentElement)?.closest<HTMLElement>(
+      ".llm-answer-mark[data-llm-mark]",
+    )?.dataset.llmMark;
+  const id = markAt(first);
+  return {
+    answerWords,
+    passage,
+    highlightId: id && id === markAt(last) ? id : undefined,
+  };
+}
+
+/** Work backwards through each marked root: splitting a later text node
+ * leaves the earlier offsets intact. Only overlapping marks from separate
+ * devices need a fresh map. Never guess between two repeated passages. */
+export function wrapAnswerPassages(
+  bubble: Element,
+  marks: readonly ActiveHighlight[],
+  decorate: (element: HTMLElement, mark: ActiveHighlight) => void,
+): void {
+  const roots = passageRoots(bubble);
+  const grouped = new Map<HTMLElement, ActiveHighlight[]>();
+  for (const mark of marks) {
+    const root = roots[mark.root];
+    if (!root) continue;
+    const group = grouped.get(root) || [];
+    group.push(mark);
+    grouped.set(root, group);
+  }
+  for (const [root, group] of grouped) {
+    const mapped = compactTextMap(root, true);
+    const { text } = mapped;
+    let map = mapped.map;
+    const located = group
+      .map((mark) => {
+        let at = mark.start;
+        if (!text.startsWith(mark.words, at)) {
+          at = text.indexOf(mark.words);
+          if (at !== text.lastIndexOf(mark.words)) at = -1;
+        }
+        return { mark, at };
+      })
+      .sort((a, b) => b.at - a.at);
+    let previous = Infinity;
+    for (const { mark, at } of located) {
+      if (at < 0) continue;
+      const end = at + mark.words.length;
+      if (end > previous) map = compactTextMap(root, true).map;
+      const pieces = map.slice(at, end);
+      for (const el of wrapPieces(pieces, "llm-answer-mark"))
+        decorate(el, mark);
+      previous = at;
+    }
+  }
 }
 
 /**
- * Light the selected words a quote recorded (`readSelectedAnswerWords`):
+ * Light the selected words a quote recorded (`readAnswerSelection`):
  * the newest answer that draws them.
  */
 function highlightSelectedAnswerWords(

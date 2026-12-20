@@ -1,4 +1,5 @@
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
+import type { AnswerHighlight } from "../../shared/conversationStore/answerHighlights";
 import type { AnswerFigureRecipe } from "../../shared/answerFigureRecipes";
 import type { ContextAttachmentSupport } from "../../services/paperContent/contextAttachmentTypes";
 import type {
@@ -49,6 +50,7 @@ export interface Message {
   id?: number;
   /** The stored message's permanent ID (messageSyncFields.ts). */
   syncId?: string;
+  answerHighlights?: AnswerHighlight[];
   /** The stored message's fixed order key (messageSyncFields.ts). */
   orderAt?: number;
   /** Internal lifecycle witness; never persisted as conversation content. */

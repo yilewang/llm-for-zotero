@@ -62,6 +62,12 @@ import {
 } from "../../../core/conversations/conversationSystems";
 import { appLogger } from "../../../core/logging";
 import type { StoredChatMessage } from "../../../utils/chatStore";
+import {
+  mergeAnswerHighlights,
+  readAnswerHighlights,
+  type AnswerHighlight,
+} from "../../../shared/conversationStore/answerHighlights";
+import type { HighlightUpdate } from "../../../shared/conversationStore/answerHighlightStore";
 import type { MessageSyncFields } from "../../../shared/conversationStore/messageSyncFields";
 import { replaceOwnerAttachmentRefs } from "../../../utils/attachmentRefStore";
 import { t } from "../../../utils/i18n";
@@ -119,6 +125,7 @@ export type PortableMessage = Record<string, unknown> & {
   o: number;
   /** The edit stamp (edit_stamp). */
   e: number;
+  answerHighlights?: AnswerHighlight[];
   role: "user" | "assistant";
   text: string;
   timestamp: number;
@@ -1172,6 +1179,10 @@ function isPortableMessage(value: unknown): value is PortableMessage {
     typeof message.timestamp === "number" &&
     Number.isFinite(message.timestamp) &&
     message.timestamp > 0 &&
+    (message.answerHighlights === undefined ||
+      (message.role === "assistant" &&
+        Array.isArray(message.answerHighlights) &&
+        !!readAnswerHighlights(message.answerHighlights))) &&
     isMessageId(message.id) &&
     (message.p === undefined ||
       (isMessageId(message.p) && message.p !== message.id)) &&
@@ -1276,7 +1287,17 @@ function laterVersion(a: PortableMessage, b: PortableMessage): PortableMessage {
   if (sameFields(a, b)) return a;
   const x = JSON.stringify(sortKeys(a));
   const y = JSON.stringify(sortKeys(b));
-  return x >= y ? a : b;
+  const winner = x >= y ? a : b;
+  if ((a.answerHighlights || b.answerHighlights) && a.text === b.text) {
+    return {
+      ...winner,
+      answerHighlights: mergeAnswerHighlights(
+        a.answerHighlights || [],
+        b.answerHighlights || [],
+      ),
+    };
+  }
+  return winner;
 }
 
 /**
@@ -1495,6 +1516,8 @@ type ReadChat = {
   data: ChatData;
   /** The stored messages the read was made from, by permanent ID. */
   stored: Map<string, StoredChatMessage>;
+  /** A trimmed message may travel in the sync log without a row to patch. */
+  inRows: ReadonlySet<string | undefined>;
 };
 
 /**
@@ -1720,7 +1743,11 @@ async function readChat(
     const kept = row.kept[fields.syncId];
     unsorted.push(
       kept && kept.e === fields.editStamp
-        ? kept.j
+        ? // Kept forms preserve unresolved links. A local annotation changes
+          // neither those links nor the edit stamp of the answer.
+          message.answerHighlights
+          ? { ...kept.j, answerHighlights: message.answerHighlights }
+          : kept.j
         : await exportMessage(message, lookup),
     );
   }
@@ -1752,7 +1779,7 @@ async function readChat(
     ...(deletes.length ? { deletes } : {}),
     ...noteFields(row.note),
   };
-  return { entry, hash: await hashSyncData(data), data, stored };
+  return { entry, hash: await hashSyncData(data), data, stored, inRows };
 }
 
 /**
@@ -2234,6 +2261,7 @@ async function writeMessagesAndTitle(
     (id) => !targetIds.has(id),
   );
   const kept: KeptMessages = {};
+  const highlightUpdates: HighlightUpdate[] = [];
   const writes: Array<{
     incoming: PortableMessage;
     message: StoredChatMessage;
@@ -2245,6 +2273,25 @@ async function writeMessagesAndTitle(
     const unchanged = here !== undefined && stableEquals(here, incoming);
     if (unchanged && !options.rewriteIds?.has(incoming.id)) {
       if (row.kept[incoming.id]) kept[incoming.id] = row.kept[incoming.id];
+      continue;
+    }
+    // Keep the row and local provider session when only annotations moved.
+    if (
+      here &&
+      incoming.answerHighlights &&
+      current?.inRows.has(incoming.id) &&
+      !options.rewriteIds?.has(incoming.id) &&
+      stableEquals(
+        { ...here, answerHighlights: incoming.answerHighlights },
+        incoming,
+      )
+    ) {
+      highlightUpdates.push({
+        syncId: incoming.id,
+        highlights: incoming.answerHighlights,
+      });
+      const saved = row.kept[incoming.id];
+      if (saved) kept[incoming.id] = { ...saved, j: incoming };
       continue;
     }
     if (here) removeSyncIds.push(incoming.id);
@@ -2267,7 +2314,10 @@ async function writeMessagesAndTitle(
     }
   }
   const writesMessages =
-    writes.length > 0 || removeSyncIds.length > 0 || deletions.length > 0;
+    highlightUpdates.length > 0 ||
+    writes.length > 0 ||
+    removeSyncIds.length > 0 ||
+    deletions.length > 0;
   const note = noteFields({
     deletedOn: data.deletedOn,
     keptAfter: data.keptAfter,
@@ -2288,6 +2338,7 @@ async function writeMessagesAndTitle(
       conversationKey: key,
       instanceID: entry.instanceID,
       removeSyncIds,
+      highlightUpdates,
       messages: writes.map(({ message, fields }) => ({ message, fields })),
       deletions,
       beforeWrite: async () => {

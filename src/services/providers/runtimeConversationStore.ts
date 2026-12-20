@@ -146,6 +146,7 @@ import {
   type ConversationStoreCatalogConfig,
 } from "./conversationStoreCatalogSummary";
 import { loadStoredConversationMessages } from "./conversationStoreMessageMapping";
+import { updateHighlightsInTransaction } from "../../shared/conversationStore/answerHighlightStore";
 import {
   EDIT_STAMP_SET_SQL,
   ensureMessageSyncColumns,
@@ -1346,8 +1347,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const identityPlaceholder = identityAvailable ? ", ?" : "";
     await Zotero.DB.queryAsync(
       `INSERT INTO ${tables.messages}
-        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp${identityColumn})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
+        (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp, answer_highlights_json${identityColumn})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
       [
         conversationID,
         normalizedKey,
@@ -1411,6 +1412,9 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         fields.parentSyncId || null,
         fields.orderAt,
         fields.editStamp,
+        message.role === "assistant" && message.answerHighlights?.length
+          ? JSON.stringify(message.answerHighlights)
+          : null,
         ...(identityAvailable ? [appendIdentity.instanceID] : []),
       ],
     );
@@ -1499,6 +1503,11 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
             tables.messages,
             selector,
             params.removeSyncIds,
+          );
+          await updateHighlightsInTransaction(
+            tables.messages,
+            selector,
+            params.highlightUpdates,
           );
           await recordSyncedRemovalsInTransaction(
             system,
@@ -1808,6 +1817,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       await Zotero.DB.queryAsync(
         `UPDATE ${tables.messages}
        SET ${EDIT_STAMP_SET_SQL},
+           answer_highlights_json = CASE WHEN text = ? THEN answer_highlights_json END,
            text = ?,
            timestamp = ?,
            run_mode = ?,
@@ -1836,6 +1846,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
        )`,
         [
           Date.now(),
+          message.text || "",
           message.text || "",
           messageTimestamp,
           message.runMode || null,

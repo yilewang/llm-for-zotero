@@ -17,7 +17,11 @@
  * (inlineAskContinue.ts).
  */
 import { getAgentApi, initAgentSubsystem } from "../../../agent";
-import { ZOTERO_HIGHLIGHT_COLORS } from "../../../agent/services/pdfAnnotationGeometry";
+import {
+  ZOTERO_HIGHLIGHT_COLORS,
+  ZOTERO_HIGHLIGHT_COLOR_LABELS,
+  ZOTERO_HIGHLIGHT_COLOR_NAMES,
+} from "../../../shared/zoteroHighlightColors";
 import type { ReasoningConfig } from "../../../shared/llm";
 import { buildCodexReasoningConfig } from "../../../codex/catalogSelection";
 import {
@@ -368,21 +372,6 @@ async function resolveAnchorText(
     .join("\n\n");
 }
 
-/** Zotero's highlight colors, yellow first (the default). */
-const HIGHLIGHT_COLOR_LABELS: Record<
-  keyof typeof ZOTERO_HIGHLIGHT_COLORS,
-  string
-> = {
-  yellow: "Yellow",
-  red: "Red",
-  green: "Green",
-  blue: "Blue",
-  purple: "Purple",
-  magenta: "Magenta",
-  orange: "Orange",
-  gray: "Gray",
-};
-
 function saveBlockReason(
   block: InlineAskSaveBlock,
   isScreenshot = false,
@@ -516,13 +505,9 @@ function buildInlineAskSaveSetup(
   const pageLabel =
     (draft.ok && draft.selection.pageLabel) || snapshot.pageLabel;
   return {
-    colors: (
-      Object.keys(ZOTERO_HIGHLIGHT_COLORS) as Array<
-        keyof typeof ZOTERO_HIGHLIGHT_COLORS
-      >
-    ).map((name) => ({
+    colors: ZOTERO_HIGHLIGHT_COLOR_NAMES.map((name) => ({
       hex: ZOTERO_HIGHLIGHT_COLORS[name],
-      label: t(HIGHLIGHT_COLOR_LABELS[name]),
+      label: t(ZOTERO_HIGHLIGHT_COLOR_LABELS[name]),
     })),
     pageText: pageLabel ? t("Page {label}").replace("{label}", pageLabel) : "",
     labels: {

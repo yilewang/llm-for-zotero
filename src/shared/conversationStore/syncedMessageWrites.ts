@@ -2,6 +2,7 @@
  * The parts of a chat store's writes that keep messageRemovals.ts right,
  * shared by both stores: sync's batch write of another computer's messages.
  */
+import type { HighlightUpdate } from "./answerHighlightStore";
 import type { MessageConversationSelector } from "./messageConversationSelector";
 import type { MessageSyncFields } from "./messageSyncFields";
 import {
@@ -19,6 +20,7 @@ import {
  */
 export type SyncedMessagesBatch<M> = {
   removeSyncIds: ReadonlyArray<string>;
+  highlightUpdates?: readonly HighlightUpdate[];
   messages: ReadonlyArray<{
     message: M;
     fields: MessageSyncFields;

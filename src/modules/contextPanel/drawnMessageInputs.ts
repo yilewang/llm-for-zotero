@@ -9,7 +9,19 @@
  * reading long texts or images again unless they were replaced.
  */
 
+import type { Message } from "./types";
+
 export type DrawnInputSnapshot = unknown;
+
+/**
+ * What each drawn message wrapper was drawn from: the message, a snapshot of
+ * its data, and the rest of what its drawing read (see messageRenderContext
+ * in renderChatForPanel).
+ */
+export const drawnMessageRecords = new WeakMap<
+  HTMLElement,
+  { message: Message; content: DrawnInputSnapshot; context: string }
+>();
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object") return false;

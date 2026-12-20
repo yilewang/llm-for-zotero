@@ -20,8 +20,11 @@
  *   changes, to max(now, previous + 1). Of two versions of one message, the
  *   one with the larger stamp is the later edit, and an edit made after
  *   seeing another always has the larger stamp.
+ * - `answer_highlights_json`: optional annotations with their own
+ *   revisions. Applying them leaves the message's edit stamp intact.
  */
 import type { MessageConversationSelector } from "./messageConversationSelector";
+import { readAnswerHighlights, type AnswerHighlight } from "./answerHighlights";
 import { ensureChatRowRevisionTriggers } from "./chatRevisions";
 
 declare const Zotero: any;
@@ -31,13 +34,15 @@ export const MESSAGE_SYNC_COLUMNS = [
   ["parent_sync_id", "parent_sync_id TEXT"],
   ["order_at", "order_at INTEGER"],
   ["edit_stamp", "edit_stamp INTEGER"],
+  ["answer_highlights_json", "answer_highlights_json TEXT"],
 ] as const;
 
 /** The columns as StoredChatMessage fields, for a message SELECT. */
 export const MESSAGE_SYNC_SELECT_SQL = `sync_id AS syncId,
             parent_sync_id AS parentSyncId,
             order_at AS orderAt,
-            edit_stamp AS editStamp`;
+            edit_stamp AS editStamp,
+            answer_highlights_json AS answerHighlightsJson`;
 
 export type MessageSyncFields = {
   syncId: string;
@@ -57,13 +62,16 @@ export function newMessageSyncId(): string {
 /** The fields read from a message row, or none when the row has no ID. */
 export function readMessageSyncFields(
   row: Record<string, unknown>,
-): Partial<MessageSyncFields> {
+): Partial<MessageSyncFields> & { answerHighlights?: AnswerHighlight[] } {
   if (typeof row.syncId !== "string" || !row.syncId) return {};
   return {
     syncId: row.syncId,
     parentSyncId: typeof row.parentSyncId === "string" ? row.parentSyncId : "",
     orderAt: Number(row.orderAt) || 0,
     editStamp: Number(row.editStamp) || 0,
+    ...(row.answerHighlightsJson
+      ? { answerHighlights: readAnswerHighlights(row.answerHighlightsJson) }
+      : {}),
   };
 }
 

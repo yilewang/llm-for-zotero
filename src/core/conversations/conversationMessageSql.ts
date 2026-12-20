@@ -136,6 +136,9 @@ export function buildLatestStoredMessagesQuery(params: {
   const beforeSql = params.before
     ? ` AND (order_at, ${storedMessageRoleOrderSql()}, sync_id, id) < (?, ?, ?, ?)`
     : "";
+  // Pick the page by primary key first. A legacy-ID fallback can make
+  // SQLite sort the entire conversation. Keep large answers, attachments
+  // and highlight JSON out of that sort. The window orders the page again.
   // The inner rows carry the order columns under their own names, for the
   // ORDER BY that numbers them (the select list may rename them).
   // A message's part: the characters of the messages before it, in
@@ -154,11 +157,14 @@ export function buildLatestStoredMessagesQuery(params: {
           FROM (
             SELECT ${params.selectColumnsSql}, order_at, sync_id
             FROM ${params.tableName}
-            WHERE ${params.whereSql}${beforeSql}
-            ORDER BY ${storedMessageDisplayOrderSql({
-              direction: params.fromStart ? "asc" : "desc",
-            })}
-            LIMIT ?
+            WHERE id IN (
+              SELECT id FROM ${params.tableName}
+              WHERE ${params.whereSql}${beforeSql}
+              ORDER BY ${storedMessageDisplayOrderSql({
+                direction: params.fromStart ? "asc" : "desc",
+              })}
+              LIMIT ?
+            )
           )
         )
       )
