@@ -11,3 +11,22 @@ export const ZOTERO_HIGHLIGHT_COLORS = {
 } as const;
 
 export type ZoteroHighlightColorName = keyof typeof ZOTERO_HIGHLIGHT_COLORS;
+
+/** Zotero's highlight colors, yellow first (the default). */
+export const ZOTERO_HIGHLIGHT_COLOR_NAMES = Object.keys(
+  ZOTERO_HIGHLIGHT_COLORS,
+) as ZoteroHighlightColorName[];
+
+export const ZOTERO_HIGHLIGHT_COLOR_LABELS: Record<
+  ZoteroHighlightColorName,
+  string
+> = {
+  yellow: "Yellow",
+  red: "Red",
+  green: "Green",
+  blue: "Blue",
+  purple: "Purple",
+  magenta: "Magenta",
+  orange: "Orange",
+  gray: "Gray",
+};

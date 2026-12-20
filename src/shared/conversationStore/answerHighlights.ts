@@ -4,13 +4,11 @@
  * Keep a removed ID and its revision, never the passage it used to mark.
  */
 import {
-  ZOTERO_HIGHLIGHT_COLORS,
+  ZOTERO_HIGHLIGHT_COLOR_NAMES,
   type ZoteroHighlightColorName,
 } from "../zoteroHighlightColors";
+
 export type HighlightColor = ZoteroHighlightColorName;
-export const HIGHLIGHT_COLORS = Object.keys(
-  ZOTERO_HIGHLIGHT_COLORS,
-) as HighlightColor[];
 export type AnswerPassage = { root: number; start: number; words: string };
 export type ActiveHighlight = AnswerPassage & {
   id: string;
@@ -39,7 +37,7 @@ function isHighlight(value: unknown): value is AnswerHighlight {
     return false;
   if (m.removed === true) return !("color" in m) && !("words" in m);
   return (
-    HIGHLIGHT_COLORS.includes(m.color as HighlightColor) &&
+    ZOTERO_HIGHLIGHT_COLOR_NAMES.includes(m.color as HighlightColor) &&
     Number.isSafeInteger(m.root) &&
     Number(m.root) >= 0 &&
     Number.isSafeInteger(m.start) &&

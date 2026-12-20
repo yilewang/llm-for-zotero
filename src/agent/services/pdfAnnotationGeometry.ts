@@ -22,7 +22,6 @@ import {
   ZOTERO_HIGHLIGHT_COLORS,
   type ZoteroHighlightColorName,
 } from "../../shared/zoteroHighlightColors";
-export { ZOTERO_HIGHLIGHT_COLORS, type ZoteroHighlightColorName };
 
 export function resolveHighlightColor(value: unknown): string | null {
   if (typeof value !== "string") return null;

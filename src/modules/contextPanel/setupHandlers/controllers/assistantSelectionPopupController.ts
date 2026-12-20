@@ -13,11 +13,12 @@ import {
 } from "../../textUtils";
 import { sanitizeText } from "../../../../utils/textSanitization";
 import { readAnswerSelection } from "../../answerQuoteHighlight";
+import type { HighlightColor } from "../../../../shared/conversationStore/answerHighlights";
 import {
-  HIGHLIGHT_COLORS,
-  type HighlightColor,
-} from "../../../../shared/conversationStore/answerHighlights";
-import { ZOTERO_HIGHLIGHT_COLORS } from "../../../../shared/zoteroHighlightColors";
+  ZOTERO_HIGHLIGHT_COLORS,
+  ZOTERO_HIGHLIGHT_COLOR_LABELS,
+  ZOTERO_HIGHLIGHT_COLOR_NAMES,
+} from "../../../../shared/zoteroHighlightColors";
 import { applyAnswerMark, captureAnswerMark } from "../../answerMarks";
 import {
   classifySelectionPromptKey,
@@ -110,8 +111,8 @@ export function attachAssistantSelectionPopup(
   const palette = createElement(panelDoc, "div", "llm-highlight-palette");
   palette.setAttribute("role", "group");
   palette.setAttribute("aria-label", t("Highlight"));
-  const swatches = HIGHLIGHT_COLORS.map((color) => {
-    const name = t(color[0].toUpperCase() + color.slice(1));
+  const swatches = ZOTERO_HIGHLIGHT_COLOR_NAMES.map((color) => {
+    const name = t(ZOTERO_HIGHLIGHT_COLOR_LABELS[color]);
     const button = createElement(panelDoc, "button", "llm-highlight-swatch", {
       type: "button",
       title: name,
