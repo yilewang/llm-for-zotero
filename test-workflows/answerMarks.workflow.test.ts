@@ -154,6 +154,12 @@ describe("workflow: answer highlights", function () {
         card.getBoundingClientRect().left +
         parseFloat(card.style.getPropertyValue("--llm-popup-arrow-x"));
       assert.closeTo(arrowX, clickX, 2);
+      // The card never covers the highlight it was opened for.
+      const cardRect = card.getBoundingClientRect();
+      assert.isTrue(
+        cardRect.bottom <= markRect.top || cardRect.top >= markRect.bottom,
+        "pop-up clear of the highlight",
+      );
       // Close it, so the next step waits for its own pop-up.
       win.getSelection().removeAllRanges();
       bubble().dispatchEvent(

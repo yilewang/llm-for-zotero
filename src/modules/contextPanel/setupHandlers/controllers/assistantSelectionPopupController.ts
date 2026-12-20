@@ -419,20 +419,17 @@ export function attachAssistantSelectionPopup(
           clickPoint.x >= line.left &&
           clickPoint.x <= line.right,
       );
+    if (!rect.width && !rect.height) {
+      hideSelectionPopup();
+      return;
+    }
     if (clickPoint && clickedLine) {
-      // The clicked line alone also decides where the popup goes when it
-      // has no room above.
-      rect = new panelWin.DOMRect(
+      positionRect = new panelWin.DOMRect(
         clickPoint.x,
         clickedLine.top,
         0,
         clickedLine.height,
       );
-      positionRect = rect;
-    }
-    if (!rect.width && !rect.height) {
-      hideSelectionPopup();
-      return;
     }
     const panelRect = panelRoot.getBoundingClientRect();
     const chatRect = chatBox.getBoundingClientRect();
@@ -448,9 +445,27 @@ export function attachAssistantSelectionPopup(
     let left = pendingHighlight
       ? positionRect.left - panelRect.left - popupRect.width / 2
       : focusX + 8;
-    let top = focusTop - popupRect.height - 10;
-    if (top < hostTop + margin) top = rect.bottom - panelRect.top + 10;
-    if (top < hostTop + margin) top = focusBottom + 10;
+    // The popup stays clear of the whole passage: above or below it,
+    // whichever edge is nearer the click or the end of the selection. Only a
+    // passage with no room on either side has the popup over it, beside the
+    // line it was opened from.
+    const gap = 10;
+    const fits = (candidate: number) =>
+      candidate >= hostTop + margin &&
+      candidate + popupRect.height <= hostBottom - margin;
+    const abovePassage = rect.top - panelRect.top - popupRect.height - gap;
+    const belowPassage = rect.bottom - panelRect.top + gap;
+    const nearerTop =
+      positionRect.top - rect.top <= rect.bottom - positionRect.bottom;
+    const top =
+      (nearerTop ? [abovePassage, belowPassage] : [belowPassage, abovePassage])
+        .concat([focusTop - popupRect.height - gap, focusBottom + gap])
+        .find(fits) ??
+      clampNumber(
+        focusBottom + gap,
+        hostTop + margin,
+        hostBottom - popupRect.height - margin,
+      );
     if (!pendingHighlight && left > hostRight - popupRect.width - margin) {
       left = focusX - popupRect.width - 8;
     }
@@ -458,11 +473,6 @@ export function attachAssistantSelectionPopup(
       left,
       hostLeft + margin,
       hostRight - popupRect.width - margin,
-    );
-    top = clampNumber(
-      top,
-      hostTop + margin,
-      hostBottom - popupRect.height - margin,
     );
     selectionPopup.style.left = `${Math.round(left)}px`;
     selectionPopup.style.top = `${Math.round(top)}px`;
