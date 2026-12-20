@@ -350,7 +350,7 @@ export function attachAssistantSelectionPopup(
     selectionPopupQuote = selected;
     pendingHighlight = getChatPanelExtensions(body)?.readOnly
       ? null
-      : captureAnswerMark(panelRoot, targetBubble, selected.passage);
+      : captureAnswerMark(panelRoot, targetBubble, selected);
     palette.style.display = pendingHighlight ? "" : "none";
     actionRow.classList.toggle("has-palette", Boolean(pendingHighlight));
     remove.style.display = pendingHighlight?.existing ? "" : "none";

@@ -158,9 +158,16 @@ describe("workflow: answer highlights", function () {
       assert.include(clipboard.getData("text/plain"), "ends here");
       assert.isNotEmpty(clipboard.getData("text/html"));
 
+      // Extra context rendered before the mark can move it away from its
+      // stored offset. Select part of the visible mark, across that shift.
+      const prefix = doc.createTextNode(
+        "More rendered text before this formula and its explanation. ",
+      );
+      paragraph.prepend(prefix);
       const inside = doc.createRange();
       inside.selectNodeContents(bubble().querySelector("strong mark")!);
       await choose(inside, "remove", "green");
+      prefix.remove();
       await wait(
         () => !math().dataset.llmColor,
         "only that passage was cleared",

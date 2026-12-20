@@ -820,7 +820,7 @@ function passageRoots(bubble: Element): HTMLElement[] {
 export function readAnswerSelection(
   doc: Document,
   bubble: Element,
-): { answerWords: string; passage?: AnswerPassage } {
+): { answerWords: string; passage?: AnswerPassage; highlightId?: string } {
   const selection = doc.defaultView?.getSelection?.();
   if (!selection || selection.isCollapsed) return { answerWords: "" };
   const ranges = Array.from({ length: selection.rangeCount }, (_, i) =>
@@ -828,6 +828,8 @@ export function readAnswerSelection(
   );
   let answerWords = "";
   let passage: AnswerPassage | undefined;
+  let first: Piece | undefined;
+  let last: Piece | undefined;
   let contiguous = true;
   for (const [root, element] of passageRoots(bubble).entries()) {
     const { text, map } = compactTextMap(element, true);
@@ -843,13 +845,28 @@ export function readAnswerSelection(
       )
         continue;
       if (!atom) answerWords += text[at];
+      first ??= map[at];
+      last = map[at];
       if (!passage) passage = { root, start: at, words: "" };
       if (passage.root !== root || passage.start + passage.words.length !== at)
         contiguous = false;
       passage.words += text[at];
     }
   }
-  return { answerWords, passage: contiguous ? passage : undefined };
+  if (!contiguous || !first || !last) return { answerWords };
+  // Match the actual painted passage. On another computer its unique
+  // text may have been restored at a different offset. A passage can
+  // span several wrappers, including a formula or a citation chip.
+  const markAt = (piece: Piece) =>
+    (piece.atom || piece.node.parentElement)?.closest<HTMLElement>(
+      ".llm-answer-mark[data-llm-mark]",
+    )?.dataset.llmMark;
+  const id = markAt(first);
+  return {
+    answerWords,
+    passage,
+    highlightId: id && id === markAt(last) ? id : undefined,
+  };
 }
 
 /** Work backwards through each marked root: splitting a later text node

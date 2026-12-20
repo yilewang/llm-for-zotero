@@ -28,7 +28,7 @@ function readerScope(panel: HTMLElement) {
 export function captureAnswerMark(
   panel: HTMLElement,
   bubble: HTMLElement,
-  passage?: AnswerPassage,
+  { passage, highlightId }: { passage?: AnswerPassage; highlightId?: string },
 ) {
   const scope = readerScope(panel);
   const wrapper = bubble.closest<HTMLElement>(".llm-message-wrapper.assistant");
@@ -42,14 +42,12 @@ export function captureAnswerMark(
     !message.timestamp
   )
     return null;
-  const end = passage.start + passage.words.length;
-  const active = message.answerHighlights?.filter(isActiveHighlight) || [];
-  const existing = active.find(
-    (mark) =>
-      mark.root === passage.root &&
-      passage.start >= mark.start &&
-      end <= mark.start + mark.words.length,
-  );
+  const existing = highlightId
+    ? message.answerHighlights
+        ?.filter(isActiveHighlight)
+        .find((mark) => mark.id === highlightId)
+    : undefined;
+  if (highlightId && !existing) return null;
   return {
     scope,
     bubble,
