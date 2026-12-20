@@ -138,7 +138,10 @@ import {
   resolveRepairingMessageConversationSelector as resolveSharedRepairingMessageConversationSelector,
   type MessageConversationSelector,
 } from "../shared/conversationStore/messageConversationSelector";
-import type { AnswerHighlight } from "../shared/conversationStore/answerHighlights";
+import {
+  readAnswerHighlights,
+  type AnswerHighlight,
+} from "../shared/conversationStore/answerHighlights";
 import { getMessagePaperContextRows } from "../shared/conversationStore/messagePaperContextRows";
 import { updateHighlightsInTransaction } from "../shared/conversationStore/answerHighlightStore";
 import {
@@ -339,6 +342,7 @@ const CHAT_MESSAGE_SELECT_COLUMNS_SQL = `id,
             model_attachments_json AS modelAttachmentsJson,
             generated_images_json AS generatedImagesJson,
             figure_recipes_json AS figureRecipesJson,
+            answer_highlights_json AS answerHighlightsJson,
             model_name AS modelName,
             model_entry_id AS modelEntryId,
             model_provider_label AS modelProviderLabel,
@@ -1458,6 +1462,12 @@ export async function initChatStore(): Promise<void> {
       "figure_recipes_json",
       "figure_recipes_json TEXT",
     );
+    await ensureColumn(
+      CHAT_MESSAGES_TABLE,
+      messageColumns,
+      "answer_highlights_json",
+      "answer_highlights_json TEXT",
+    );
     // A divider line ("Conversation compacted", /autocompact), as the
     // runtime stores keep it; without it a reopened chat shows it as an answer.
     await ensureColumn(
@@ -2363,6 +2373,7 @@ async function loadUpstreamMessageRows(
     modelAttachmentsJson?: unknown;
     generatedImagesJson?: unknown;
     figureRecipesJson?: unknown;
+    answerHighlightsJson?: unknown;
     modelName?: unknown;
     modelEntryId?: unknown;
     modelProviderLabel?: unknown;
@@ -2716,6 +2727,7 @@ async function loadUpstreamMessageRows(
       modelAttachments,
       generatedImages,
       figureRecipes,
+      answerHighlights: readAnswerHighlights(row.answerHighlightsJson),
       modelName: typeof row.modelName === "string" ? row.modelName : undefined,
       modelEntryId:
         typeof row.modelEntryId === "string" ? row.modelEntryId : undefined,

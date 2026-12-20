@@ -328,6 +328,7 @@ export const RUNTIME_MESSAGE_SELECT_COLUMNS_SQL = `id,
             attachments_json AS attachmentsJson,
             generated_images_json AS generatedImagesJson,
             figure_recipes_json AS figureRecipesJson,
+            answer_highlights_json AS answerHighlightsJson,
             model_name AS modelName,
             model_entry_id AS modelEntryId,
             model_provider_label AS modelProviderLabel,
@@ -2819,6 +2820,12 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns,
         "figure_recipes_json",
         "figure_recipes_json TEXT",
+      );
+      await ensureColumn(
+        tables.messages,
+        columns,
+        "answer_highlights_json",
+        "answer_highlights_json TEXT",
       );
       await ensureColumn(
         tables.messages,

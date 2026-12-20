@@ -236,13 +236,11 @@ const CONVERSATION_TRANSFER_COLUMNS = [
  * its sync fields, so a moved message stays the same message on every
  * computer (a fork copy gets new ones instead).
  */
-const MESSAGE_TRANSFER_COLUMNS = Array.from(
-  new Set([
-    "conversation_key",
-    ...CODEX_MESSAGE_COPY_COLUMNS,
-    ...MESSAGE_SYNC_COLUMNS.map(([name]) => name),
-  ]),
-);
+const MESSAGE_TRANSFER_COLUMNS = [
+  "conversation_key",
+  ...CODEX_MESSAGE_COPY_COLUMNS,
+  ...MESSAGE_SYNC_COLUMNS.map(([name]) => name),
+] as const;
 
 function transferColumnSql(columns: readonly string[]): string {
   return columns.join(", ");

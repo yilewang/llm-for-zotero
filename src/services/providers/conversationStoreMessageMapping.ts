@@ -11,6 +11,7 @@ import {
   type StoredMessagePage,
 } from "../../shared/conversationMessageSql";
 import { parseForcedSkillIdsJson } from "../../shared/skillIds";
+import { readAnswerHighlights } from "../../shared/conversationStore/answerHighlights";
 import { readMessageSyncFields } from "../../shared/conversationStore/messageSyncFields";
 import {
   normalizeCollectionContextRefs,
@@ -405,6 +406,7 @@ export async function loadStoredConversationMessages(config: {
       attachments,
       generatedImages,
       figureRecipes,
+      answerHighlights: readAnswerHighlights(row.answerHighlightsJson),
       modelName: typeof row.modelName === "string" ? row.modelName : undefined,
       modelEntryId:
         typeof row.modelEntryId === "string" ? row.modelEntryId : undefined,
