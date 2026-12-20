@@ -618,6 +618,7 @@ import {
 } from "../../claudeCode/runtimeRetention";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
 import { installChatShellResizeBehavior } from "./chatShellResize";
+import { classifySendBoxKey, sendKeyLabels } from "../keyboardShortcuts";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
@@ -8146,9 +8147,15 @@ export function setupHandlers(
       steerBtn.className = "llm-queued-input-steer";
       steerBtn.textContent = t("Steer");
       steerBtn.disabled = !steerable || !!entry.steering;
-      steerBtn.title = steerable
-        ? t("Send into the running turn now (⌘/Ctrl+Enter)")
-        : t("Sends when the current turn ends");
+      const steerKey = sendKeyLabels().steer;
+      steerBtn.title = !steerable
+        ? t("Sends when the current turn ends")
+        : steerKey
+          ? t("Send into the running turn now ({keys})").replace(
+              "{keys}",
+              steerKey,
+            )
+          : t("Send into the running turn now");
       steerBtn.addEventListener("click", (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -8188,9 +8195,14 @@ export function setupHandlers(
 
     const hint = ownerDoc.createElement("div") as HTMLDivElement;
     hint.className = "llm-queued-input-hint";
-    hint.textContent = steerable
-      ? t("Enter queues · ⌘/Ctrl+Enter steers now")
-      : t("Queued messages send when the turn ends");
+    const keys = sendKeyLabels();
+    hint.textContent = !steerable
+      ? t("Queued messages send when the turn ends")
+      : keys.steer
+        ? t("{send} queues · {steer} steers now")
+            .replace("{send}", keys.send)
+            .replace("{steer}", keys.steer)
+        : t("{send} queues").replace("{send}", keys.send);
 
     queueBar.append(list, hint);
   };
@@ -8222,7 +8234,7 @@ export function setupHandlers(
   };
 
   /**
-   * Cmd/Ctrl+Enter while a turn runs: the draft is queued and steered into
+   * The steer key while a turn runs: the draft is queued and steered into
    * the turn at once, or with an empty draft the oldest queued message is.
    * Returns false when no turn is running, so the key sends as usual.
    */
@@ -9129,14 +9141,15 @@ export function setupHandlers(
       refreshConversationPanels(body, item);
       return;
     }
-    if (ke.key === "Enter" && !ke.shiftKey) {
+    const sendKeyAction = classifySendBoxKey(ke);
+    if (sendKeyAction === "send" || sendKeyAction === "steer") {
       e.preventDefault();
       e.stopPropagation();
       // A held Enter that started in an inline selection prompt lands here
       // as auto-repeat after that box closes; it must not send the draft.
       if (ke.repeat) return;
-      // While a turn runs, Cmd/Ctrl+Enter steers instead of queueing.
-      if ((ke.metaKey || ke.ctrlKey) && steerComposerInput()) return;
+      // While a turn runs, the steer key steers instead of queueing.
+      if (sendKeyAction === "steer" && steerComposerInput()) return;
       void executeSend();
     }
   });

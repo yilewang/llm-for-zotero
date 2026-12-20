@@ -4,17 +4,23 @@ import { config } from "../../package.json";
  * The plugin's keyboard shortcuts, each one changeable or off in Settings ›
  * Customization (keyboardShortcutsPanel.ts).
  *
- * Two scopes:
+ * Three scopes:
  * - "window" shortcuts work anywhere in a Zotero main window. They are XUL
  *   keys in a keyset of the plugin's own (installWindowShortcuts), so Zotero
  *   routes them like its own shortcuts, reader tabs included.
  * - "panel" shortcuts work while a chat panel or the standalone window has
  *   focus. The panel's keydown listener asks matchesShortcut.
+ * - "composer" shortcuts are Enter with modifiers, pressed in a box that
+ *   sends (classifySendBoxKey). Only they may use Enter, and they must.
  *
  * A pref holds a "+"-joined list such as "Accel+Shift+X": the modifiers
- * (Accel, Ctrl, Alt, Shift, Meta) and then one key (A-Z, 0-9, F1-F12, "="
- * or "-"). "Accel" is Cmd on macOS and Ctrl elsewhere. An empty value turns
- * the shortcut off; an unset or unusable value means the default.
+ * (Accel, Ctrl, Alt, Shift, Meta) and then one key (A-Z, 0-9, F1-F12, "=",
+ * "-" or Enter). "Accel" is Cmd on macOS and Ctrl elsewhere. An empty value
+ * turns the shortcut off; an unset or unusable value means the default.
+ *
+ * This module also owns the send key (readSendKey): whether Enter or
+ * Cmd/Ctrl+Enter sends in the boxes that send a message, and the hint text
+ * that names those keys, so every box and hint follows the same setting.
  */
 
 export type ShortcutId =
@@ -22,12 +28,17 @@ export type ShortcutId =
   | "screenshotAsk"
   | "zoomIn"
   | "zoomOut"
-  | "zoomReset";
+  | "zoomReset"
+  | "steer";
 
-export type ShortcutScope = "window" | "panel";
+export type ShortcutScope = "window" | "panel" | "composer";
 
 type ShortcutDefinition = {
   pref: string;
+  /**
+   * The stored default. FOLLOWS_SEND_KEY means the default depends on the
+   * send key (followingDefault).
+   */
   defaultValue: string;
   scope: ShortcutScope;
   /** Settings row label, in English (t() translates it). */
@@ -35,6 +46,9 @@ type ShortcutDefinition = {
   /** Where the shortcut works, under the label. */
   where: string;
 };
+
+/** Stored for a shortcut whose default follows the send key. */
+const FOLLOWS_SEND_KEY = "auto";
 
 export const SHORTCUT_DEFINITIONS: Readonly<
   Record<ShortcutId, ShortcutDefinition>
@@ -74,6 +88,13 @@ export const SHORTCUT_DEFINITIONS: Readonly<
     label: "Reset zoom",
     where: "While the chat panel or standalone window is focused",
   },
+  steer: {
+    pref: "shortcutSteer",
+    defaultValue: FOLLOWS_SEND_KEY,
+    scope: "composer",
+    label: "Steer a running answer",
+    where: "While an answer is running in the chat box",
+  },
 };
 
 export const SHORTCUT_IDS = Object.keys(SHORTCUT_DEFINITIONS) as ShortcutId[];
@@ -87,14 +108,23 @@ type Modifier = (typeof MODIFIER_ORDER)[number];
 
 export type Shortcut = { modifiers: Modifier[]; key: string };
 
+const ENTER = "ENTER";
+
 function normalizeKey(raw: string): string | null {
   const key = raw.trim().toUpperCase();
-  if (/^[A-Z0-9=-]$/.test(key)) return key;
+  if (/^[A-Z0-9=-]$/.test(key) || key === ENTER) return key;
   return /^F([1-9]|1[0-2])$/.test(key) ? key : null;
 }
 
 function isFunctionKey(key: string): boolean {
   return key.length > 1 && key.startsWith("F");
+}
+
+/** Enter belongs to the composer scope only, and a composer shortcut to it. */
+export function shortcutFitsScope(id: ShortcutId, shortcut: Shortcut): boolean {
+  return (
+    (SHORTCUT_DEFINITIONS[id].scope === "composer") === (shortcut.key === ENTER)
+  );
 }
 
 /**
@@ -140,8 +170,19 @@ function prefKey(id: ShortcutId): string {
   return `${config.prefsPrefix}.${SHORTCUT_DEFINITIONS[id].pref}`;
 }
 
+/**
+ * The steer key's default: Cmd/Ctrl+Enter while Enter sends (as before the
+ * setting existed), Cmd/Ctrl+Shift+Enter while Cmd/Ctrl+Enter sends.
+ */
+function followingDefault(): string {
+  return readSendKey() === "accelEnter" ? "Accel+Shift+Enter" : "Accel+Enter";
+}
+
 export function defaultShortcut(id: ShortcutId): Shortcut {
-  return parseShortcut(SHORTCUT_DEFINITIONS[id].defaultValue) as Shortcut;
+  const value = SHORTCUT_DEFINITIONS[id].defaultValue;
+  return parseShortcut(
+    value === FOLLOWS_SEND_KEY ? followingDefault() : value,
+  ) as Shortcut;
 }
 
 /** The shortcut in use: the default when unset or unusable, null when off. */
@@ -149,24 +190,34 @@ export function readShortcut(id: ShortcutId): Shortcut | null {
   const stored = Zotero.Prefs.get(prefKey(id), true);
   if (typeof stored !== "string") return defaultShortcut(id);
   if (!stored.trim()) return null;
-  return parseShortcut(stored) || defaultShortcut(id);
+  const shortcut = parseShortcut(stored);
+  return shortcut && shortcutFitsScope(id, shortcut)
+    ? shortcut
+    : defaultShortcut(id);
 }
 
 export function isDefaultShortcut(id: ShortcutId): boolean {
   return sameShortcut(readShortcut(id), defaultShortcut(id));
 }
 
-/** Saves a shortcut; null turns it off. */
+/**
+ * Saves a shortcut; null turns it off. The default is saved as the stored
+ * default, so a default that follows the send key keeps following it.
+ */
 export function writeShortcut(id: ShortcutId, shortcut: Shortcut | null): void {
   Zotero.Prefs.set(
     prefKey(id),
-    shortcut ? serializeShortcut(shortcut) : "",
+    !shortcut
+      ? ""
+      : sameShortcut(shortcut, defaultShortcut(id))
+        ? SHORTCUT_DEFINITIONS[id].defaultValue
+        : serializeShortcut(shortcut),
     true,
   );
 }
 
 export function resetShortcut(id: ShortcutId): void {
-  writeShortcut(id, defaultShortcut(id));
+  Zotero.Prefs.set(prefKey(id), SHORTCUT_DEFINITIONS[id].defaultValue, true);
 }
 
 function isMacPlatform(): boolean {
@@ -174,7 +225,7 @@ function isMacPlatform(): boolean {
 }
 
 function keyLabel(key: string): string {
-  return key === "=" ? "+" : key === "-" ? "−" : key;
+  return key === "=" ? "+" : key === "-" ? "−" : key === ENTER ? "Enter" : key;
 }
 
 /**
@@ -230,6 +281,7 @@ type KeyEventLike = Pick<
  */
 function keyFromEvent(event: KeyEventLike): string | null {
   const key = `${event.key || ""}`;
+  if (key === "Enter") return ENTER;
   if (/^[a-z0-9]$/i.test(key)) return key.toUpperCase();
   if (key === "=" || key === "+") return "=";
   if (key === "-" || key === "_") return "-";
@@ -307,13 +359,15 @@ const ZOTERO_KEY_LABELS: Record<string, string> = {
 
 export type ShortcutConflict =
   | { kind: "zotero"; label: string }
-  | { kind: "plugin"; id: ShortcutId };
+  | { kind: "plugin"; id: ShortcutId }
+  | { kind: "send" };
 
 /** What already uses `shortcut`, other than shortcut `id` itself. */
 export function findShortcutConflict(
   id: ShortcutId,
   shortcut: Shortcut,
 ): ShortcutConflict | null {
+  if (sameShortcut(sendShortcut(), shortcut)) return { kind: "send" };
   for (const other of SHORTCUT_IDS) {
     if (other !== id && sameShortcut(readShortcut(other), shortcut))
       return { kind: "plugin", id: other };
@@ -405,15 +459,16 @@ type PrefsObserverApi = {
 };
 
 /**
- * Calls `onChange` when any shortcut pref changes. Returns a function that
+ * Calls `onChange` when any shortcut pref or the send key changes. Returns a function that
  * stops watching.
  */
 export function watchShortcutPrefs(onChange: () => void): () => void {
   const prefs = Zotero.Prefs as unknown as PrefsObserverApi;
   const ids: Array<symbol | number> = [];
-  for (const id of SHORTCUT_IDS) {
+  const names = [...SHORTCUT_IDS.map(prefKey), SEND_KEY_PREF];
+  for (const name of names) {
     try {
-      ids.push(prefs.registerObserver(prefKey(id), () => onChange(), true));
+      ids.push(prefs.registerObserver(name, () => onChange(), true));
     } catch {
       // Without observers a change applies at the next start.
     }
@@ -426,5 +481,78 @@ export function watchShortcutPrefs(onChange: () => void): () => void {
         // Already gone.
       }
     }
+  };
+}
+
+// ── The send key ────────────────────────────────────────────────────────────
+
+/**
+ * Which key sends in the boxes that send a message (the chat box in the
+ * panel and the standalone window, the Inline Ask card, the note writing
+ * pop-up): "enter" (the default) or "accelEnter" (Cmd/Ctrl+Enter).
+ */
+export type SendKey = "enter" | "accelEnter";
+
+const SEND_KEY_PREF = `${config.prefsPrefix}.sendKey`;
+
+export function readSendKey(): SendKey {
+  return Zotero.Prefs.get(SEND_KEY_PREF, true) === "accelEnter"
+    ? "accelEnter"
+    : "enter";
+}
+
+export function writeSendKey(sendKey: SendKey): void {
+  Zotero.Prefs.set(SEND_KEY_PREF, sendKey, true);
+}
+
+function sendShortcut(): Shortcut | null {
+  return readSendKey() === "accelEnter"
+    ? { modifiers: ["Accel"], key: ENTER }
+    : null;
+}
+
+/**
+ * What a key press does in a box that sends a message:
+ * - "send": the send key.
+ * - "steer": the steer key; the chat box steers a running answer with it,
+ *   and sends with it when nothing runs.
+ * - "newline": Enter that only adds a line; the box keeps its default.
+ * - "other": not Enter, or Enter that belongs to an input method choosing
+ *   characters.
+ */
+export type SendBoxKeyAction = "send" | "steer" | "newline" | "other";
+
+export function classifySendBoxKey(
+  event: KeyEventLike & Partial<Pick<KeyboardEvent, "isComposing" | "keyCode">>,
+  isMac: boolean = isMacPlatform(),
+): SendBoxKeyAction {
+  if (event.key !== "Enter") return "other";
+  if (event.isComposing || event.keyCode === 229) return "other";
+  const steer = readShortcut("steer");
+  if (steer && sameShortcut(shortcutFromKeyEvent(event, isMac), steer))
+    return "steer";
+  if (readSendKey() === "enter") return event.shiftKey ? "newline" : "send";
+  const accel = isMac ? event.metaKey : event.ctrlKey;
+  const otherCommand = isMac ? event.ctrlKey : event.metaKey;
+  return accel && !otherCommand && !event.shiftKey && !event.altKey
+    ? "send"
+    : "newline";
+}
+
+/** The keys the send-box hints name, as they read on this computer. */
+export function sendKeyLabels(isMac: boolean = isMacPlatform()): {
+  /** The key that sends, such as "Enter" or "⌘Enter". */
+  send: string;
+  /** The key a hint offers for a new line. */
+  newline: string;
+  /** The steer key, or "" when it is off. */
+  steer: string;
+} {
+  const send = sendShortcut();
+  const steer = readShortcut("steer");
+  return {
+    send: send ? formatShortcut(send, isMac) : "Enter",
+    newline: send ? "Enter" : "Shift+Enter",
+    steer: steer ? formatShortcut(steer, isMac) : "",
   };
 }

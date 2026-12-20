@@ -37,6 +37,7 @@ import type { QuickPrompt } from "../selectionPrompt/quickPromptStore";
 import { isDarkReaderDocument } from "../selectionPrompt/readerOverlayShared";
 import { createInlineCardCloseButton } from "../selectionPrompt/inlineCardCloseButton";
 import { INLINE_ASK_TEXT_SIZES } from "../selectionPrompt/inlineAskOverlay";
+import { classifySendBoxKey } from "../../keyboardShortcuts";
 import {
   buildTextSizeMenu,
   MORE_BUTTON_GLYPH,
@@ -889,7 +890,8 @@ export function openNoteInlinePopup(
   };
   sendBtn.addEventListener("click", sendComposer);
   composer.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    const action = classifySendBoxKey(event);
+    if (action === "send" || action === "steer") {
       event.preventDefault();
       sendComposer();
     }

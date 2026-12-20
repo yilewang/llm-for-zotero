@@ -1192,6 +1192,23 @@ const zhCN: Record<string, string> = {
   "Reset zoom": "重置缩放",
   "While the chat panel or standalone window is focused":
     "聊天面板或独立窗口聚焦时",
+  "Send a message": "发送消息",
+  "{send} sends · {newline} adds a new line": "{send} 发送 · {newline} 换行",
+  "{send} sends · Enter and Shift+Enter add a new line":
+    "{send} 发送 · Enter 和 Shift+Enter 换行",
+  "Steer a running answer": "引导正在生成的回答",
+  "While an answer is running in the chat box": "聊天框中回答正在生成时",
+  "The steer key is Enter with ⌘, ⌃ or ⌥.": "引导键需要 Enter 加 ⌘、⌃ 或 ⌥。",
+  "The steer key is Enter with Ctrl or Alt.":
+    "引导键需要 Enter 加 Ctrl 或 Alt。",
+  "Enter works only for sending and steering. Pick another.":
+    "Enter 只能用于发送和引导。请换一个。",
+  "{keys} sends a message. Pick another.": "{keys} 用于发送消息。请换一个。",
+  "{send} queues · {steer} steers now": "{send} 排队 · {steer} 立即引导",
+  "{send} queues": "{send} 排队",
+  "Send into the running turn now ({keys})":
+    "立即发送到正在生成的回答（{keys}）",
+  "Send into the running turn now": "立即发送到正在生成的回答",
   "Save to Zotero": "保存到 Zotero",
   "New Item": "新建条目",
   "New Note": "新建笔记",
@@ -1921,8 +1938,8 @@ const zhCN: Record<string, string> = {
   "Ask about the selected text here": "在这里就选中文字提问",
   "Ask about the selection": "就选中文字提问",
   "Ask a follow-up": "继续追问",
-  "Enter to send · Shift+Enter for a new line · Esc to close":
-    "Enter 发送 · Shift+Enter 换行 · Esc 关闭",
+  "{send} to send · {newline} for a new line · Esc to close":
+    "{send} 发送 · {newline} 换行 · Esc 关闭",
   "Reading the selection…": "正在阅读选中文字…",
   Discard: "丢弃",
   "Continue in sidebar": "在侧边栏中继续",

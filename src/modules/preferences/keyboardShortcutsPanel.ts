@@ -6,20 +6,27 @@ import {
   findShortcutConflict,
   formatShortcut,
   isDefaultShortcut,
+  readSendKey,
   readShortcut,
   resetShortcut,
+  sendKeyLabels,
   SHORTCUT_DEFINITIONS,
   SHORTCUT_IDS,
+  shortcutFitsScope,
   shortcutFromKeyEvent,
   watchShortcutPrefs,
+  writeSendKey,
   writeShortcut,
+  type SendKey,
   type ShortcutId,
 } from "../keyboardShortcuts";
 
 /**
  * The body of the Keyboard shortcuts card on the General tab
- * (approved prototype): one row per shortcut with its label, where it
- * works, the key box and a Reset link when it differs from the default.
+ * (approved prototype): first the Send a message row, a two-way switch
+ * between Enter and Cmd/Ctrl+Enter (#642), then one row per shortcut with
+ * its label, where it works, the key box and a Reset link when it differs
+ * from the default.
  * The card's head shows how many shortcuts differ from their defaults and
  * holds Reset all. The card starts folded; its head opens it.
  *
@@ -32,6 +39,8 @@ import {
 const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "OS"]);
 
 const ERROR_COLOR = "#c0281c";
+/** Label, control (key box or switch), Reset. */
+const ROW_COLUMNS = "minmax(0,1fr) 150px 56px";
 const ACCENT = "var(--accent-blue, #3478f6)";
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -63,6 +72,9 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
   const modifierHint = isMac
     ? t("A shortcut needs ⌘, ⌃ or ⌥.")
     : t("A shortcut needs Ctrl or Alt.");
+  const steerHint = isMac
+    ? t("The steer key is Enter with ⌘, ⌃ or ⌥.")
+    : t("The steer key is Enter with Ctrl or Alt.");
 
   // The card's head (preferences.xhtml) holds the summary line and Reset
   // all; this module fills the card's body and keeps both current.
@@ -74,12 +86,15 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
   ) as HTMLButtonElement | null;
   resetAll?.addEventListener("click", () => {
     states.clear();
+    writeSendKey("enter");
     for (const id of SHORTCUT_IDS) resetShortcut(id);
     render();
   });
 
   const render = () => {
-    const changed = SHORTCUT_IDS.filter((id) => !isDefaultShortcut(id)).length;
+    const changed =
+      SHORTCUT_IDS.filter((id) => !isDefaultShortcut(id)).length +
+      (readSendKey() === "enter" ? 0 : 1);
     if (resetAll) resetAll.disabled = changed === 0;
     if (summary) {
       summary.textContent = (
@@ -87,7 +102,7 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
           ? t("{count} shortcuts · all at their defaults")
           : t("{count} shortcuts · {changed} changed")
       )
-        .replace("{count}", String(SHORTCUT_IDS.length))
+        .replace("{count}", String(SHORTCUT_IDS.length + 1))
         .replace("{changed}", String(changed));
     }
 
@@ -114,6 +129,7 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
       "background:var(--llm-pref-head)",
       "overflow:hidden",
     ]);
+    table.append(renderSendRow());
     SHORTCUT_IDS.forEach((id, index) => {
       table.append(renderRow(id, index === SHORTCUT_IDS.length - 1));
     });
@@ -149,14 +165,30 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
       finish(id);
       return;
     }
+    const composer = SHORTCUT_DEFINITIONS[id].scope === "composer";
     const shortcut = shortcutFromKeyEvent(event, isMac);
     if (!shortcut) {
-      states.set(id, { kind: "recording", error: modifierHint });
+      states.set(id, {
+        kind: "recording",
+        error: composer ? steerHint : modifierHint,
+      });
       focusAfterRender = id;
       render();
       return;
     }
     const keys = formatShortcut(shortcut, isMac);
+    if (!shortcutFitsScope(id, shortcut)) {
+      states.set(id, {
+        kind: "recording",
+        error: composer
+          ? steerHint
+          : t("Enter works only for sending and steering. Pick another."),
+        attempted: keys,
+      });
+      focusAfterRender = id;
+      render();
+      return;
+    }
     const conflict = findShortcutConflict(id, shortcut);
     if (conflict) {
       const error =
@@ -164,9 +196,11 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
           ? t("{keys} is Zotero's “{name}”. Pick another.")
               .replace("{keys}", keys)
               .replace("{name}", t(conflict.label))
-          : t("{keys} is already “{name}”. Pick another.")
-              .replace("{keys}", keys)
-              .replace("{name}", t(SHORTCUT_DEFINITIONS[conflict.id].label));
+          : conflict.kind === "send"
+            ? t("{keys} sends a message. Pick another.").replace("{keys}", keys)
+            : t("{keys} is already “{name}”. Pick another.")
+                .replace("{keys}", keys)
+                .replace("{name}", t(SHORTCUT_DEFINITIONS[conflict.id].label));
       states.set(id, { kind: "recording", error, attempted: keys });
       focusAfterRender = id;
       render();
@@ -183,7 +217,7 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
     const error = recording ? state.error : undefined;
     const row = el(doc, "div", [
       "display:grid",
-      "grid-template-columns:minmax(0,1fr) 128px 56px",
+      `grid-template-columns:${ROW_COLUMNS}`,
       "align-items:center",
       "gap:10px",
       "padding:8px 12px",
@@ -294,6 +328,126 @@ export function registerKeyboardShortcutsPreferencePanel(win: Window): void {
       reset.append(link);
     }
     row.append(text, box, reset);
+    return row;
+  };
+
+  /**
+   * The Send a message row: a two-way switch between Enter (the default)
+   * and Cmd/Ctrl+Enter. Its line says which key sends and which adds a new
+   * line, as every hint that names the keys does (sendKeyLabels).
+   */
+  const renderSendRow = (): HTMLElement => {
+    const current = readSendKey();
+    const keys = sendKeyLabels(isMac);
+    const row = el(doc, "div", [
+      "display:grid",
+      `grid-template-columns:${ROW_COLUMNS}`,
+      "align-items:center",
+      "gap:10px",
+      "padding:8px 12px",
+      "border-bottom:1px solid var(--llm-pref-stroke)",
+    ]);
+    row.setAttribute("data-llm-send-key-row", "true");
+
+    const text = el(doc, "div", [
+      "display:flex",
+      "flex-direction:column",
+      "gap:1px",
+      "min-width:0",
+    ]);
+    const label = el(
+      doc,
+      "span",
+      ["font-weight:600", "font-size:12px"],
+      t("Send a message"),
+    );
+    const where = el(
+      doc,
+      "span",
+      ["font-size:11px", "color:var(--fill-secondary, #888)"],
+      (current === "enter"
+        ? t("{send} sends · {newline} adds a new line")
+        : t("{send} sends · Enter and Shift+Enter add a new line")
+      )
+        .replace("{send}", keys.send)
+        .replace("{newline}", keys.newline),
+    );
+    where.setAttribute("data-llm-send-key-where", "true");
+    text.append(label, where);
+
+    const group = el(doc, "div", [
+      "display:grid",
+      "grid-template-columns:1fr 1fr",
+      "padding:2px",
+      "border-radius:7px",
+      "background:var(--fill-quinary, rgba(0,0,0,0.06))",
+      "border:1px solid var(--llm-pref-stroke)",
+    ]);
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", t("Send a message"));
+    const options: Array<[SendKey, string]> = [
+      ["enter", "Enter"],
+      [
+        "accelEnter",
+        formatShortcut({ modifiers: ["Accel"], key: "ENTER" }, isMac),
+      ],
+    ];
+    for (const [value, keysText] of options) {
+      const on = value === current;
+      const button = el(
+        doc,
+        "button",
+        [
+          "font:inherit",
+          "font-size:12px",
+          "padding:4px 0",
+          "border:0",
+          "border-radius:5px",
+          "cursor:pointer",
+          "white-space:nowrap",
+          ...(on
+            ? [
+                "background:var(--material-background, #fff)",
+                "color:inherit",
+                "font-weight:600",
+                "box-shadow:0 1px 2px rgba(0,0,0,0.15)",
+              ]
+            : ["background:transparent", "color:var(--fill-secondary, #888)"]),
+        ],
+        keysText,
+      );
+      button.type = "button";
+      button.setAttribute("role", "radio");
+      button.setAttribute("aria-checked", on ? "true" : "false");
+      button.setAttribute("data-llm-send-key-option", value);
+      button.addEventListener("click", () => {
+        if (readSendKey() === value) return;
+        writeSendKey(value);
+        render();
+      });
+      group.append(button);
+    }
+
+    const reset = el(doc, "span", ["font-size:11px", "text-align:center"]);
+    if (current === "enter") {
+      reset.textContent = t("Default");
+      reset.style.color = "var(--fill-tertiary, #b0b0b5)";
+    } else {
+      const link = el(
+        doc,
+        "a",
+        ["cursor:pointer", "color:var(--accent-blue, #2b62c9)"],
+        t("Reset"),
+      );
+      link.setAttribute("href", "#");
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        writeSendKey("enter");
+        render();
+      });
+      reset.append(link);
+    }
+    row.append(text, group, reset);
     return row;
   };
 

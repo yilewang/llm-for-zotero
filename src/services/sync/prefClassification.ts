@@ -228,6 +228,10 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   shortcutZoomIn: "device",
   shortcutZoomOut: "device",
   shortcutZoomReset: "device",
+  // The send key and the steer key are typing habits, not free keys: they
+  // only use Enter inside the plugin's own boxes, so they follow the user.
+  sendKey: "synced",
+  shortcutSteer: "synced",
 };
 
 /**

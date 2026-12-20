@@ -95,6 +95,7 @@ import {
   type InlineAskSaveBlock,
 } from "./inlineAskSnapshot";
 import type { ReaderOverlayAnchor } from "./readerOverlayShared";
+import { sendKeyLabels } from "../../keyboardShortcuts";
 import type { ReaderRegionOnPage } from "../../../services/pdf/readerRegionLocator";
 
 /** The reader sidebar panels are the "embedded" selection surface. */
@@ -630,6 +631,7 @@ export function openInlineAskCardForReader(params: {
             }),
           }),
   });
+  const sendKeys = sendKeyLabels();
   const handle = openInlineAskOverlay({
     doc: params.doc,
     anchor: params.anchor,
@@ -657,7 +659,9 @@ export function openInlineAskCardForReader(params: {
         ? t("Ask about the screenshot")
         : t("Ask about the selection"),
       followUpPlaceholder: t("Ask a follow-up"),
-      hint: t("Enter to send · Shift+Enter for a new line · Esc to close"),
+      hint: t("{send} to send · {newline} for a new line · Esc to close")
+        .replace("{send}", sendKeys.send)
+        .replace("{newline}", sendKeys.newline),
       send: t("Send"),
       reading: screenshot
         ? t("Reading the screenshot…")

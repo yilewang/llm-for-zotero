@@ -96,6 +96,7 @@ import {
   type ReaderOverlayHandle,
 } from "./readerOverlayShared";
 import { classifySelectionPromptKey } from "./selectionPromptKeys";
+import { classifySendBoxKey, readSendKey } from "../../keyboardShortcuts";
 import { inlineAskButtonCss, inlineAskPalette } from "./inlineAskPalette";
 import {
   buildTextSizeMenu,
@@ -2364,13 +2365,22 @@ export function openInlineAskOverlay(
       }
       return;
     }
-    if (modEnter && session.getState().phase === "answered") {
-      // Mod+Enter on an answer opens the save view; it never sends.
+    // The send key decides what sends (keyboardShortcuts.ts); the steer key
+    // sends too, as there is no turn here to steer.
+    const sendKeyAction = classifySendBoxKey(keyEvent);
+    const sends = sendKeyAction === "send" || sendKeyAction === "steer";
+    if (
+      modEnter &&
+      session.getState().phase === "answered" &&
+      !(sends && readSendKey() === "accelEnter" && textBox.readText().trim())
+    ) {
+      // Mod+Enter on an answer opens the save view; it never sends. When
+      // Cmd/Ctrl+Enter is the send key, it still sends a typed follow-up.
       e.preventDefault();
       openSaveView();
       return;
     }
-    if (action !== "submit" && !modEnter) return;
+    if (!sends) return;
     const target = e.target as Node | null;
     // Enter on a button belongs to the button.
     if (!target || !editor.contains(target)) return;

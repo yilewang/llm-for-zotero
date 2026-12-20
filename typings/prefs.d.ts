@@ -41,6 +41,8 @@ declare namespace _ZoteroTypes {
       "shortcutZoomIn": string;
       "shortcutZoomOut": string;
       "shortcutZoomReset": string;
+      "shortcutSteer": string;
+      "sendKey": string;
       "noteIncludeUserPrompt": boolean;
       "inlineAskPrompts": string;
       "inlineAskDeletedPrompts": string;

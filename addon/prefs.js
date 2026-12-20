@@ -32,6 +32,10 @@ pref("shortcutScreenshotAsk", "Accel+Shift+X");
 pref("shortcutZoomIn", "Accel+=");
 pref("shortcutZoomOut", "Accel+-");
 pref("shortcutZoomReset", "Accel+0");
+// "auto": follows the send key (keyboardShortcuts.ts).
+pref("shortcutSteer", "auto");
+// "enter" or "accelEnter": which key sends a message.
+pref("sendKey", "enter");
 pref("noteIncludeUserPrompt", true);
 pref("inlineAskPrompts", "");
 pref("inlineAskDeletedPrompts", "");
