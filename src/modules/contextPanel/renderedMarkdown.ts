@@ -25,6 +25,9 @@ import {
   openStandaloneViewerWindow,
 } from "./standaloneMermaidWindow";
 import { sanitizeText } from "../../utils/textSanitization";
+import type { QuoteCitation } from "../../shared/types";
+import { PARAGRAPH_CITATION_TOKEN_PATTERN } from "./quoteRenderPlan";
+import { stripSelectionChrome } from "./selectionMarkdown";
 import {
   buildHtmlPreviewExportDocument,
   createSandboxedHtmlFrame,
@@ -33,6 +36,10 @@ import {
 import { t } from "../../utils/i18n";
 import {
   PREVIEW_SURFACE_ATTRIBUTE,
+  STANDALONE_CHAT_ROOT_ID,
+  STANDALONE_THEME_ATTRIBUTE,
+  getPreviewThemeKey,
+  isDarkCssColor,
   applySvgPreviewTheme,
   buildSvgExportMarkup,
   previewThemeFor,
@@ -220,174 +227,6 @@ function getMermaidConfig(themeKey: MermaidThemeKey) {
     ...MERMAID_BASE_CONFIG,
     themeVariables: MERMAID_THEME_VARIABLES[themeKey],
   };
-}
-
-function parseCssColorChannel(channel: string): number | null {
-  const value = channel.trim();
-  if (!value) return null;
-  if (value.endsWith("%")) {
-    const percent = Number.parseFloat(value.slice(0, -1));
-    if (!Number.isFinite(percent)) return null;
-    return Math.min(255, Math.max(0, (percent / 100) * 255));
-  }
-  const number = Number.parseFloat(value);
-  return Number.isFinite(number) ? Math.min(255, Math.max(0, number)) : null;
-}
-
-function parseCssColor(value: string): [number, number, number] | null {
-  const trimmed = value.trim();
-  const hex = trimmed.match(/^#([\da-f]{3}|[\da-f]{6})$/i);
-  if (hex) {
-    const raw = hex[1];
-    const expanded =
-      raw.length === 3
-        ? raw
-            .split("")
-            .map((char) => `${char}${char}`)
-            .join("")
-        : raw;
-    return [
-      Number.parseInt(expanded.slice(0, 2), 16),
-      Number.parseInt(expanded.slice(2, 4), 16),
-      Number.parseInt(expanded.slice(4, 6), 16),
-    ];
-  }
-
-  const rgb = trimmed.match(/^rgba?\((.+)\)$/i);
-  if (!rgb) return null;
-  const parts = rgb[1]
-    .replace(/\s*\/\s*[\d.]+%?\s*$/, "")
-    .split(/[\s,]+/)
-    .filter(Boolean);
-  if (parts.length < 3) return null;
-  const channels = parts.slice(0, 3).map(parseCssColorChannel);
-  if (channels.some((channel) => channel === null)) return null;
-  return channels as [number, number, number];
-}
-
-function getCssColorLuminance(color: [number, number, number]): number {
-  const [red, green, blue] = color.map((channel) => {
-    const normalized = channel / 255;
-    return normalized <= 0.03928
-      ? normalized / 12.92
-      : ((normalized + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-}
-
-function isLightCssColor(value: string): boolean {
-  const color = parseCssColor(value);
-  return color ? getCssColorLuminance(color) > 0.5 : false;
-}
-
-function isDarkCssColor(value: string): boolean {
-  const color = parseCssColor(value);
-  return color ? getCssColorLuminance(color) < 0.35 : false;
-}
-
-function isTransparentCssColor(value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  if (!normalized || normalized === "transparent") return true;
-  if (!/^rgba?\(/.test(normalized)) return false;
-  return /[,/]\s*0(?:\.0+)?%?\s*\)?$/.test(normalized);
-}
-
-function getCssColorTheme(value: string): MermaidThemeKey | null {
-  if (!value || isTransparentCssColor(value)) return null;
-  if (isLightCssColor(value)) return "light";
-  if (isDarkCssColor(value)) return "dark";
-  return null;
-}
-
-export function resolveMermaidThemeFromColors(
-  backgrounds: string[],
-  foregrounds: string[],
-  darkHint = false,
-): MermaidThemeKey {
-  for (const background of backgrounds) {
-    const theme = getCssColorTheme(background);
-    if (theme) return theme;
-  }
-
-  for (const foreground of foregrounds) {
-    if (!foreground || isTransparentCssColor(foreground)) continue;
-    if (isDarkCssColor(foreground)) return "light";
-    if (isLightCssColor(foreground)) return "dark";
-  }
-
-  return darkHint ? "dark" : "light";
-}
-
-function getMermaidThemeElements(
-  doc: Document,
-  anchor?: HTMLElement,
-): HTMLElement[] {
-  const elements: HTMLElement[] = [];
-  const add = (element: Element | null | undefined) => {
-    if (
-      element &&
-      element.nodeType === 1 &&
-      !elements.includes(element as HTMLElement)
-    ) {
-      elements.push(element as HTMLElement);
-    }
-  };
-  add(anchor?.closest(".llm-panel"));
-  add(anchor?.closest(".llm-rendered-markdown"));
-  add(doc.body);
-  add(doc.documentElement);
-  return elements;
-}
-
-/**
- * The standalone window copies Zotero's theme a moment after the switch and
- * records it on its root; that record is the window's theme.
- */
-const STANDALONE_CHAT_ROOT_ID = "llmforzotero-standalone-chat-root";
-const STANDALONE_THEME_ATTRIBUTE = "data-standalone-theme";
-
-function getMermaidThemeKey(
-  doc: Document,
-  anchor?: HTMLElement,
-): MermaidThemeKey {
-  const standaloneTheme = doc
-    .getElementById?.(STANDALONE_CHAT_ROOT_ID)
-    ?.getAttribute(STANDALONE_THEME_ATTRIBUTE);
-  if (standaloneTheme === "light" || standaloneTheme === "dark") {
-    return standaloneTheme;
-  }
-  const root = doc.documentElement;
-  const body = doc.body;
-  const darkHint = Boolean(
-    anchor?.closest(".window-is-dark") ||
-    root?.classList.contains("window-is-dark") ||
-    body?.classList.contains("window-is-dark") ||
-    root?.hasAttribute("lwtheme-brighttext"),
-  );
-
-  const win = doc.defaultView;
-  if (!win) return darkHint ? "dark" : "light";
-  const backgrounds: string[] = [];
-  const foregrounds: string[] = [];
-  for (const element of getMermaidThemeElements(doc, anchor)) {
-    const computed = win.getComputedStyle(element);
-    if (!computed) continue;
-    backgrounds.push(
-      computed.backgroundColor,
-      computed.getPropertyValue("--material-sidepane").trim(),
-      computed.getPropertyValue("--material-background").trim(),
-    );
-    foregrounds.push(
-      computed.getPropertyValue("--fill-primary").trim(),
-      computed.color,
-    );
-  }
-
-  return resolveMermaidThemeFromColors(
-    backgrounds.filter(Boolean),
-    foregrounds.filter(Boolean),
-    darkHint,
-  );
 }
 
 async function initializeMermaidRenderer(
@@ -1630,7 +1469,7 @@ function openMermaidPreviewFullView(
   themeKey: MermaidThemeKey,
   source: string,
 ): void {
-  const currentThemeKey = getMermaidThemeKey(doc, preview);
+  const currentThemeKey = getPreviewThemeKey(doc, preview);
   if (currentThemeKey !== themeKey) {
     preview.dataset.mermaidState = "pending";
     void renderMermaidBlocks(
@@ -1655,7 +1494,7 @@ function openSvgPreviewFullView(
 ): void {
   // A paper drawing opens on the white (light) viewer in every theme; a
   // themed one carries its sheet into the viewer.
-  const themeKey = previewThemeFor(svgMarkup, getMermaidThemeKey(doc, preview));
+  const themeKey = previewThemeFor(svgMarkup, getPreviewThemeKey(doc, preview));
   const viewerMarkup = needsPreviewThemeSheet(svgMarkup)
     ? applySvgPreviewTheme(svgMarkup, themeKey)
     : svgMarkup;
@@ -1687,7 +1526,7 @@ function openHtmlPreviewFullView(
     kind: "html",
     source,
     title: t("HTML preview"),
-    themeKey: previewThemeFor(source, getMermaidThemeKey(doc, preview)),
+    themeKey: previewThemeFor(source, getPreviewThemeKey(doc, preview)),
     // The dialog opens over the window the button is in.
     saveAsHtml: (targetDoc) =>
       saveFlatPreviewAsHtml(targetDoc, source, parseHtmlTitle(source)),
@@ -1729,7 +1568,7 @@ export function openHtmlPreviewViewer(
   source: string,
   anchor: HTMLElement,
 ): void {
-  const appTheme = getMermaidThemeKey(doc, anchor);
+  const appTheme = getPreviewThemeKey(doc, anchor);
   const viewerFrame = createSandboxedHtmlFrame(
     doc,
     source,
@@ -1810,7 +1649,7 @@ function attachRenderedHtmlPreviews(root: ParentNode, doc: Document): void {
     if (!source.trim()) continue;
     preview.dataset.llmHtmlHydrated = "true";
 
-    const appTheme = getMermaidThemeKey(doc, preview);
+    const appTheme = getPreviewThemeKey(doc, preview);
     const frame = createSandboxedHtmlFrame(
       doc,
       source,
@@ -1853,7 +1692,7 @@ function syncPreviewThemes(root: ParentNode, doc: Document): boolean {
     root.querySelectorAll(`.llm-html-preview${themed}[data-llm-html-source]`),
   ) as HTMLElement[];
   for (const preview of drawings) {
-    const theme = getMermaidThemeKey(doc, preview);
+    const theme = getPreviewThemeKey(doc, preview);
     if (preview.dataset.llmPreviewTheme === theme) continue;
     const svgMarkup = buildSafeSvgMarkup(preview.dataset.llmSvgSource || "");
     // The picture may have moved into a tab's zoom stage.
@@ -1867,7 +1706,7 @@ function syncPreviewThemes(root: ParentNode, doc: Document): boolean {
   }
   for (const preview of pages) {
     if (preview.dataset.llmHtmlHydrated !== "true") continue;
-    const theme = getMermaidThemeKey(doc, preview);
+    const theme = getPreviewThemeKey(doc, preview);
     if (preview.dataset.llmPreviewTheme === theme) continue;
     // A page that tried to leave was replaced by a note: leave it.
     const oldFrame = preview.querySelector(":scope > iframe");
@@ -2489,7 +2328,7 @@ async function renderMermaidBlocksNow(
   // cache misses need the renderer at all.
   const pendingPreviews: HTMLElement[] = [];
   for (const preview of previews) {
-    const themeKey = getMermaidThemeKey(doc, preview);
+    const themeKey = getPreviewThemeKey(doc, preview);
     if (
       preview.dataset.mermaidState === "rendered" &&
       getRenderedMermaidTheme(preview) === themeKey
@@ -2541,7 +2380,7 @@ async function renderMermaidBlocksNow(
   }
 
   for (const preview of pendingPreviews) {
-    const themeKey = getMermaidThemeKey(doc, preview);
+    const themeKey = getPreviewThemeKey(doc, preview);
     if (
       preview.dataset.mermaidState === "rendered" &&
       getRenderedMermaidTheme(preview) === themeKey
@@ -2611,7 +2450,7 @@ export async function renderMermaidSourceToSvg(
   const normalizedSource = source.trim();
   if (!normalizedSource) return null;
   return enqueueMermaidRender(async () => {
-    const themeKey = forcedThemeKey || getMermaidThemeKey(doc, anchor);
+    const themeKey = forcedThemeKey || getPreviewThemeKey(doc, anchor);
     const mermaid = await getMermaidRenderer(doc);
     await initializeMermaidRenderer(mermaid, doc, themeKey);
     const svg = await renderMermaidSvgWithRetry(
@@ -2833,7 +2672,10 @@ function appendBlockLargerView(
         markdown: block.dataset.llmCopySource || "",
         renderMarkdown(target, markdown) {
           target.classList.add("llm-block-larger-view");
-          renderRenderedMarkdownInto(target, markdown, target.ownerDocument);
+          const renderBody = getSideItemRequestBuilder(block)?.()?.renderBody;
+          if (renderBody) renderBody(target.ownerDocument, target);
+          else
+            renderRenderedMarkdownInto(target, markdown, target.ownerDocument);
         },
       }),
   });
@@ -2851,11 +2693,12 @@ function appendTableOrEquationViews(
     doc: block.ownerDocument,
     parent: bar,
     className: "llm-content-bar-btn llm-side-move-glyph",
-    buildRequest: () => ({
-      kind,
-      element: block,
-      source: block.dataset.llmCopySource || "",
-    }),
+    buildRequest: () =>
+      getSideItemRequestBuilder(block)?.() ?? {
+        kind,
+        element: block,
+        source: block.dataset.llmCopySource || "",
+      },
   });
   if (move) block.setAttribute(SIDE_ITEM_KIND_ATTRIBUTE, kind);
 }
@@ -3012,7 +2855,7 @@ function getFlatSaveBackground(
 ): string {
   if (kind !== "mermaid") return "#ffffff";
   const themeKey =
-    getRenderedMermaidTheme(preview) || getMermaidThemeKey(doc, preview);
+    getRenderedMermaidTheme(preview) || getPreviewThemeKey(doc, preview);
   return themeKey === "dark" ? "#1e1e1e" : "#ffffff";
 }
 
@@ -3451,8 +3294,132 @@ function readTableRows(table: HTMLElement): {
   return { header, body };
 }
 
-const cellText = (cell: HTMLElement): string =>
-  (cell.textContent || "").replace(/\s+/g, " ").trim();
+// Column detection reads the table before citation binding, CSV after it.
+// Neither the placeholder nor a passage number is part of a measured value.
+function cellText(cell: HTMLElement): string {
+  let content = cell;
+  if (cell.querySelector("button, .katex")) {
+    content = cell.cloneNode(true) as HTMLElement;
+    stripSelectionChrome(content);
+  }
+  return (content.textContent || "")
+    .replace(PARAGRAPH_CITATION_TOKEN_PATTERN, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Recognise a study by the paper behind its passage marks, never by a
+ * translated heading or a guessed author name. A value with mixed sources
+ * or separate claims has no single preview to open.
+ */
+function valuePaper(
+  cell: HTMLElement,
+  citations: ReadonlyMap<string, QuoteCitation>,
+): number | undefined {
+  const marks = cell.querySelectorAll<HTMLElement>(".llm-paper-cite-mark");
+  if (marks.length !== 1) return;
+  const ids = marks[0].dataset.citationIds?.split(" ") || [];
+  const papers = ids.map((id) => {
+    const citation = citations.get(id);
+    return citation?.itemId || citation?.contextItemId;
+  });
+  if (papers.every((id) => id === papers[0])) return papers[0];
+}
+
+/**
+ * Keep a single table and its working citation buttons. On narrow surfaces
+ * CSS groups the same cells by measure. Both orientations of the original
+ * matrix are valid; every study must have a distinct, consistent source.
+ */
+export function preparePaperComparison(
+  block: HTMLElement,
+  citations: ReadonlyMap<string, QuoteCitation>,
+): void {
+  const table = block.querySelector<HTMLElement>("table");
+  if (
+    !table ||
+    isOutsideAnswerContent(block) ||
+    table.querySelector("a, img, .llm-quote-card, .llm-web-source-chip-sites")
+  )
+    return;
+  const { header, body } = readTableRows(table);
+  if (
+    header.length !== 1 ||
+    header[0].length < 3 ||
+    body.length < 2 ||
+    body.some((row) => row.length !== header[0].length)
+  )
+    return;
+
+  const columns = header[0].slice(1);
+  const rows = body.map((row) => row[0]);
+  const columnLabels = columns.map(cellText);
+  const rowLabels = rows.map(cellText);
+  if (
+    [...header[0], ...rows].some((label) =>
+      label.querySelector(".llm-paper-cite-mark, .katex"),
+    )
+  )
+    return;
+  for (const labels of [columnLabels, rowLabels]) {
+    if (labels.includes("") || new Set(labels).size !== labels.length) return;
+  }
+
+  const values = body.map((row) =>
+    row.slice(1).map((cell) => ({
+      cell,
+      paper: valuePaper(cell, citations),
+      text: cellText(cell),
+    })),
+  );
+  if (values.some((row) => row.some(({ paper, text }) => !paper || !text)))
+    return;
+  const byRow = values.every((row) =>
+    row.every(({ paper }) => paper === row[0].paper),
+  );
+  if (
+    !byRow &&
+    !values.every((row) =>
+      row.every(({ paper }, i) => paper === values[0][i].paper),
+    )
+  )
+    return;
+  const studyIds = byRow
+    ? values.map((row) => row[0].paper)
+    : values[0].map(({ paper }) => paper);
+  if (new Set(studyIds).size !== studyIds.length) return;
+
+  block.classList.add("llm-paper-comparison");
+  const measures = byRow ? columns : rows;
+  measures.forEach((cell, i) => {
+    cell.classList.add("llm-measure-heading");
+    cell.style.order = String(i);
+  });
+  values.forEach((row, r) =>
+    row.forEach(({ cell, text }, c) => {
+      const measureIndex = byRow ? c : r;
+      const study = byRow ? rowLabels[r] : columnLabels[c];
+      const measure = byRow ? columnLabels[c] : rowLabels[r];
+      cell.dataset.study = study;
+      cell.style.order = String(measureIndex);
+      cell
+        .querySelector(".llm-paper-cite-mark button")
+        ?.setAttribute("aria-description", [measure, study, text].join(", "));
+      const value = block.ownerDocument.createElement("span");
+      while (cell.firstChild) value.appendChild(cell.firstChild);
+      cell.appendChild(value);
+    }),
+  );
+  const expand = block.querySelector<HTMLButtonElement>(
+    ":scope > .llm-content-bar > .llm-content-bar-fullview",
+  );
+  if (expand) {
+    expand.textContent = t("Full table");
+    expand.title = t("Full table");
+    expand.setAttribute("aria-label", t("Full table"));
+  }
+}
 
 /** "Save as CSV": the table as text, written where the user picks. */
 async function saveFlatTableAsCsv(

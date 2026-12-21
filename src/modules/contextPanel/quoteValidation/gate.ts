@@ -37,6 +37,7 @@ import {
   addCitedAttachmentPageEvidence,
   hasOpenEndedQuoteSourceScope,
   registeredQuoteCitationsForReview,
+  warmQuoteSourceCachesForPaperContexts,
   shouldRequireBodyEvidenceQuoteSearch,
   type AssistantQuoteFinalizationOptions,
   type QuoteSourceEvidence,
@@ -94,6 +95,44 @@ async function locateParagraphCitations(
     out.push(located || citation);
   }
   return out;
+}
+
+/** A proposed note can precede the answer's quote validation. Resolve only
+ * the requested host records and only against their own attachments. */
+export async function locateReviewPassages(
+  ids: readonly string[],
+  citations: readonly QuoteCitation[],
+  shouldContinue: () => boolean,
+): Promise<QuoteCitation[]> {
+  const byId = new Map(citations.map((citation) => [citation.id, citation]));
+  const requested = [...new Set(ids)].flatMap((id) => byId.get(id) ?? []);
+  if (!requested.length) return [];
+  const yieldToMain = async () => {
+    await Zotero.Promise.delay(0);
+  };
+  await yieldToMain();
+  if (!shouldContinue()) return [];
+  await warmQuoteSourceCachesForPaperContexts([], {
+    priorityContextItemIds: requested.flatMap(
+      (citation) => citation.contextItemId ?? [],
+    ),
+    shouldContinue,
+    yieldToMain,
+  });
+  if (!shouldContinue()) return [];
+  const evidence = addCitedAttachmentPageEvidence(
+    { sourceTexts: [], complete: false },
+    requested,
+  );
+  const sourceIndex = buildQuoteSourceIndex({
+    sourceTexts: evidence.sourceTexts,
+  });
+  return (
+    (await locateParagraphCitations(requested, sourceIndex, {
+      yieldToMain,
+      shouldContinue,
+    })) ?? []
+  );
 }
 
 export async function applyAssistantMessageQuoteGate(

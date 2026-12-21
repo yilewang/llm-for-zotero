@@ -251,6 +251,25 @@ export function windowBodyRanges(
   return out;
 }
 
+/**
+ * The texts a passage's ID may be cut from, in text order. `source` is the
+ * original paragraph when a long passage has been split. The quote is the
+ * passage's body text (the shared window rule: never a heading, never a cut
+ * formula); a passage that keeps all of it is its own quote.
+ */
+export function passageQuoteTexts(passage: string, source = passage): string[] {
+  const flatSource = flattenText(source);
+  const flatPassage = flattenText(passage);
+  const start = flatSource.indexOf(flatPassage);
+  if (!flatPassage || start < 0) return [];
+  const window = { start, end: start + flatPassage.length };
+  return windowBodyRanges(source, window).map((range) =>
+    range.start === window.start && range.end === window.end
+      ? passage
+      : flatSource.slice(range.start, range.end).trim(),
+  );
+}
+
 /** True when a line of `text` is a Markdown heading. */
 export function hasHeadingLine(text: string): boolean {
   return text.split("\n").some((line) => HEADING_LINE.test(line));

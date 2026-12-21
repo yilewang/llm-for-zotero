@@ -1,6 +1,5 @@
 /**
- * The one owner of how model drawings (```svg) and web pages (```html) meet
- * the light and dark themes.
+ * Choose the theme for inline content and standalone viewers.
  *
  * A source that colors itself with the named theme colors (`var(--llm-...)`)
  * and paints no fixed white background is "themed": it gets the colors of the
@@ -219,4 +218,175 @@ export function buildHtmlPreviewThemeSheet(
       : "<style>:root{color-scheme:light}</style>";
   }
   return `<style>:root{${themeDeclarations(theme)}}body{background:transparent}</style>`;
+}
+
+function parseCssColorChannel(channel: string): number | null {
+  const value = channel.trim();
+  if (!value) return null;
+  if (value.endsWith("%")) {
+    const percent = Number.parseFloat(value.slice(0, -1));
+    if (!Number.isFinite(percent)) return null;
+    return Math.min(255, Math.max(0, (percent / 100) * 255));
+  }
+  const number = Number.parseFloat(value);
+  return Number.isFinite(number) ? Math.min(255, Math.max(0, number)) : null;
+}
+
+function parseCssColor(value: string): [number, number, number] | null {
+  const trimmed = value.trim();
+  const hex = trimmed.match(/^#([\da-f]{3}|[\da-f]{6})$/i);
+  if (hex) {
+    const raw = hex[1];
+    const expanded =
+      raw.length === 3
+        ? raw
+            .split("")
+            .map((char) => `${char}${char}`)
+            .join("")
+        : raw;
+    return [
+      Number.parseInt(expanded.slice(0, 2), 16),
+      Number.parseInt(expanded.slice(2, 4), 16),
+      Number.parseInt(expanded.slice(4, 6), 16),
+    ];
+  }
+
+  const rgb = trimmed.match(/^rgba?\((.+)\)$/i);
+  if (!rgb) return null;
+  const parts = rgb[1]
+    .replace(/\s*\/\s*[\d.]+%?\s*$/, "")
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  if (parts.length < 3) return null;
+  const channels = parts.slice(0, 3).map(parseCssColorChannel);
+  if (channels.some((channel) => channel === null)) return null;
+  return channels as [number, number, number];
+}
+
+function getCssColorLuminance(color: [number, number, number]): number {
+  const [red, green, blue] = color.map((channel) => {
+    const normalized = channel / 255;
+    return normalized <= 0.03928
+      ? normalized / 12.92
+      : ((normalized + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function isLightCssColor(value: string): boolean {
+  const color = parseCssColor(value);
+  return color ? getCssColorLuminance(color) > 0.5 : false;
+}
+
+export function isDarkCssColor(value: string): boolean {
+  const color = parseCssColor(value);
+  return color ? getCssColorLuminance(color) < 0.35 : false;
+}
+
+function isTransparentCssColor(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized || normalized === "transparent") return true;
+  if (!/^rgba\(/.test(normalized) && !normalized.includes("/")) return false;
+  return /[,/]\s*0(?:\.0+)?%?\s*\)?$/.test(normalized);
+}
+
+function getCssColorTheme(value: string): PreviewThemeKey | null {
+  if (!value || isTransparentCssColor(value)) return null;
+  if (isLightCssColor(value)) return "light";
+  if (isDarkCssColor(value)) return "dark";
+  return null;
+}
+
+function resolvePreviewThemeFromColors(
+  backgrounds: string[],
+  foregrounds: string[],
+  darkHint = false,
+): PreviewThemeKey {
+  for (const background of backgrounds) {
+    const theme = getCssColorTheme(background);
+    if (theme) return theme;
+  }
+
+  for (const foreground of foregrounds) {
+    if (!foreground || isTransparentCssColor(foreground)) continue;
+    if (isDarkCssColor(foreground)) return "light";
+    if (isLightCssColor(foreground)) return "dark";
+  }
+
+  return darkHint ? "dark" : "light";
+}
+
+function getPreviewThemeElements(
+  doc: Document,
+  anchor?: HTMLElement,
+): HTMLElement[] {
+  const elements: HTMLElement[] = [];
+  const add = (element: Element | null | undefined) => {
+    if (
+      element &&
+      element.nodeType === 1 &&
+      !elements.includes(element as HTMLElement)
+    ) {
+      elements.push(element as HTMLElement);
+    }
+  };
+  add(anchor?.closest(".llm-panel"));
+  add(anchor?.closest(".llm-rendered-markdown"));
+  if (anchor) add(doc.body);
+  add(doc.documentElement);
+  return elements;
+}
+
+/**
+ * The standalone window copies Zotero's theme a moment after the switch and
+ * records it on its root; that record is the window's theme.
+ */
+export const STANDALONE_CHAT_ROOT_ID = "llmforzotero-standalone-chat-root";
+export const STANDALONE_THEME_ATTRIBUTE = "data-standalone-theme";
+
+export function getPreviewThemeKey(
+  doc: Document,
+  anchor?: HTMLElement,
+): PreviewThemeKey {
+  const standaloneTheme = doc
+    .getElementById?.(STANDALONE_CHAT_ROOT_ID)
+    ?.getAttribute(STANDALONE_THEME_ATTRIBUTE);
+  if (standaloneTheme === "light" || standaloneTheme === "dark") {
+    return standaloneTheme;
+  }
+  const root = doc.documentElement;
+  const body = doc.body;
+  const darkHint = Boolean(
+    anchor?.closest(".window-is-dark") ||
+    root?.classList.contains("window-is-dark") ||
+    body?.classList.contains("window-is-dark") ||
+    root?.hasAttribute("lwtheme-brighttext") ||
+    doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)")?.matches,
+  );
+
+  const win = doc.defaultView;
+  if (!win) return darkHint ? "dark" : "light";
+  // A window inherits Zotero's material colors. Its document background
+  // may be transparent or belong to a different surface, such as the reader.
+  const backgrounds: string[] = [];
+  const foregrounds: string[] = [];
+  for (const element of getPreviewThemeElements(doc, anchor)) {
+    const computed = win.getComputedStyle(element);
+    if (!computed) continue;
+    backgrounds.push(
+      ...(anchor ? [computed.backgroundColor] : []),
+      computed.getPropertyValue("--material-background").trim(),
+      computed.getPropertyValue("--material-sidepane").trim(),
+    );
+    foregrounds.push(
+      computed.getPropertyValue("--fill-primary").trim(),
+      computed.color,
+    );
+  }
+
+  return resolvePreviewThemeFromColors(
+    backgrounds.filter(Boolean),
+    foregrounds.filter(Boolean),
+    darkHint,
+  );
 }

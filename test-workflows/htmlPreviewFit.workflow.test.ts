@@ -222,6 +222,53 @@ describe("workflow: chat web page previews fit their page", function () {
     if (paper) await api.cleanupFixture(paper);
   });
 
+  it("keeps an unfamiliar example interactive and its explanation outside the sandbox", async function () {
+    const panel = await api.renderPanelForItem(paper.parentItemId);
+    const win = Zotero.getMainWindow();
+    const host = win.document.querySelector<HTMLElement>(
+      `[data-workflow-panel-id="${panel.panelId}"]`,
+    )!;
+    host.style.width = "310px";
+    const explanation = "Longer averaging delays the response to a step.";
+    const example = [
+      explanation,
+      "",
+      "```html",
+      '<label>Illustrative window <input type="range" min="1" max="10" value="2"></label>',
+      '<output aria-live="polite"></output>',
+      '<script>const n=document.querySelector("input"), out=document.querySelector("output");',
+      "n.oninput=()=>out.value=String(10/n.value);n.oninput()</script>",
+      "```",
+    ].join("\n");
+    await api.seedPanelStoredTurn(panel.panelId, "Explain smoothing.", example);
+    const frame = host.querySelector<HTMLIFrameElement>(
+      ".llm-html-preview iframe",
+    )!;
+    assert.isOk(frame);
+    assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+    assert.include(frame.srcdoc, "default-src 'none'");
+    assert.include(
+      host.querySelector(".llm-assistant-answer")!.textContent!,
+      explanation,
+    );
+    for (
+      let i = 0;
+      i < 100 && !frame.contentDocument?.querySelector("output")?.value;
+      i++
+    )
+      await Zotero.Promise.delay(20);
+    const input = frame.contentDocument!.querySelector("input")!;
+    const output = frame.contentDocument!.querySelector("output")!;
+    assert.equal(output.value, "5");
+    input.value = "5";
+    input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    assert.equal(output.value, "2");
+    assert.isAtMost(
+      frame.contentDocument!.documentElement.scrollWidth,
+      frame.clientWidth + 1,
+    );
+  });
+
   for (const dark of [false, true]) {
     const theme = dark ? "dark" : "light";
 

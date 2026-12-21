@@ -687,6 +687,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         const rawPdfMode = requestLocalDocuments(params.request).length > 0;
         const profileSignature = mcp.profileSignature();
         const mcpScope = mcp.buildScope(params.request, profileSignature);
+        mcpScope.turnQuoteCitations = preloadedPaperContext?.quoteCitations;
         mcpScope.publishHostEvent = emitTurnEvent;
         mcpScope.requestInteraction = (action) => requestInteraction(action);
         mcpScope.signal = params.signal;

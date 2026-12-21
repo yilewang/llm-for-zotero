@@ -2236,6 +2236,7 @@ export type WorkflowTestApi = {
     pending: {
       requestId: string;
       action: import("../../agent/types").AgentPendingAction;
+      quoteCitations?: import("../../shared/types").QuoteCitation[];
     },
   ) => Promise<import("../../agent/types").AgentConfirmationResolution>;
   exerciseTargetedQuoteRefresh: (

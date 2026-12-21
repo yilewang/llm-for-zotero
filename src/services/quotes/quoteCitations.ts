@@ -1704,7 +1704,7 @@ function collectInvalidQuoteCitationIds(value: unknown): Set<string> {
 }
 
 export function mergeQuoteCitations(
-  ...groups: Array<QuoteCitation[] | undefined | null>
+  ...groups: Array<readonly QuoteCitation[] | undefined | null>
 ): QuoteCitation[] {
   const out: QuoteCitation[] = [];
   const byId = new Map<string, QuoteCitation>();

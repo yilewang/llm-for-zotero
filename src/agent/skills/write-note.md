@@ -1,7 +1,7 @@
 ---
 id: write-note
 description: Create, save, or edit a Zotero note or Markdown note, including requested figures or an existing answer. Use only when the user explicitly requests a note.
-version: 19
+version: 20
 contexts: any
 activation: auto
 ---
@@ -17,6 +17,7 @@ Resolve an ambiguous target or operation before writing.
 ### Choose the content
 
 - To save an existing answer unchanged, use `note_write` with its `sourceMessageId` and destination; do not regenerate or reformat it.
+- For claims based on passages retrieved this turn, include their supplied quoteCitationIds in `note_write.sourcePassageIds` for review. In a Zotero note use `{{cite item=<regular itemId>}}` for a native citation. Do not repeat its author-year label or put chat markers in the note.
 - For a narrowly scoped note, such as selected figures with captions or a requested paragraph, keep that scope.
   Do not expand it into a reading-note template or add scientific interpretation that was not requested.
 - For new or revised reading notes, reuse supplied evidence and read further only as needed.

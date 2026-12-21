@@ -1,6 +1,7 @@
 import { t } from "../../utils/i18n";
 import { copyFlatContentScope } from "./contentChrome";
 import { createSourcePopover } from "./sourcePopover";
+import { openStandaloneViewerWindow } from "./standaloneMermaidWindow";
 import {
   createCitationNumberer,
   getAssistantRenderDisplay,
@@ -3677,6 +3678,8 @@ function createParagraphCitationMark(params: {
   candidates: AssistantCitationPaperCandidate[];
   citations: QuoteCitation[];
   numberOf: (id: string) => number;
+  /** A named link in a draft review has no answer-wide citation number. */
+  linkLabel?: string;
 }): HTMLElement {
   const numbered = params.citations
     .map((citation) => ({
@@ -3686,17 +3689,21 @@ function createParagraphCitationMark(params: {
     .sort((left, right) => left.number - right.number);
   const face = numbered.map((entry) => String(entry.number)).join(", ");
   const count = params.ownerDoc.createElement("span");
-  count.className = "llm-paper-source-count";
-  count.textContent = face;
+  if (!params.linkLabel) count.className = "llm-paper-source-count";
+  count.textContent = params.linkLabel || face;
   const mark = createSourcePopover(params.ownerDoc, {
     activation: "click",
-    label: t("Supporting passages {numbers}").replace("{numbers}", face),
+    label:
+      params.linkLabel ||
+      t("Supporting passages {numbers}").replace("{numbers}", face),
     icon: count,
     populate: (popover) => {
       popover.classList.add("llm-paper-source-popover");
       const title = params.ownerDoc.createElement("div");
       title.className = "llm-paper-source-title";
-      title.textContent = t("Supporting passages");
+      title.textContent = params.linkLabel
+        ? t("Source passage")
+        : t("Supporting passages");
       popover.appendChild(title);
       for (const { citation, number } of numbered) {
         const row = params.ownerDoc.createElement("div");
@@ -3727,6 +3734,10 @@ function createParagraphCitationMark(params: {
       }
     },
   });
+  if (params.linkLabel) {
+    mark.classList.add("llm-note-review-source");
+    return mark;
+  }
   mark.classList.add("llm-paper-source-indicator", "llm-paper-cite-mark");
   mark.dataset.citationIds = numbered
     .map((entry) => entry.citation.id)
@@ -3735,6 +3746,26 @@ function createParagraphCitationMark(params: {
     .map((entry) => String(entry.number))
     .join(" ");
   return mark;
+}
+
+/** A review refers only to an original passage the current turn can locate. */
+export function createNoteReviewSourceLink(
+  body: HTMLElement,
+  citation: QuoteCitation,
+): HTMLElement | undefined {
+  if (!citation.itemId || !hasVerifiedQuoteLocation(citation)) return;
+  const source = extractStandalonePaperSourceLabel(citation.citationLabel);
+  const panelItem = Zotero.Items.get(citation.itemId);
+  if (!source || !panelItem || panelItem.deleted) return;
+  return createParagraphCitationMark({
+    ownerDoc: body.ownerDocument,
+    body,
+    panelItem,
+    candidates: collectAssistantCitationCandidates(panelItem, undefined),
+    citations: [citation],
+    numberOf: () => 1,
+    linkLabel: `${t("Source passage")} · ${source.displayCitationLabel} ↗`,
+  });
 }
 
 function createQuoteCitationAnchorElement(params: {
@@ -4020,11 +4051,11 @@ function liftQuoteCardsOutOfParagraph(paragraph: HTMLElement): void {
  */
 let renderScopeSource: Element | null = null;
 
-function withRenderScope(scopeSource: Element, run: () => void): void {
+function withRenderScope<T>(scopeSource: Element, run: () => T): T {
   const previous = renderScopeSource;
   renderScopeSource = scopeSource;
   try {
-    run();
+    return run();
   } finally {
     renderScopeSource = previous;
   }
@@ -4037,10 +4068,61 @@ export function renderQuoteCitationPlaceholders(params: {
   assistantMessage: Message;
   pairedUserMessage?: Message | null;
   webSourceAnchors?: readonly WebSourceAnchor[];
-}): void {
-  withRenderScope(params.body, () =>
+}): ReadonlyMap<string, QuoteCitation> | undefined {
+  return withRenderScope(params.body, () =>
     renderQuoteCitationPlaceholdersNow(params),
   );
+}
+
+/** Keep the original cards, PDF targets and reading order across widths. */
+function comparePassages(
+  cards: HTMLElement[],
+  occurrences: QuoteRenderOccurrence[],
+  renderCard: (
+    occurrence: QuoteRenderOccurrence,
+    body: HTMLElement,
+  ) => HTMLElement,
+): void {
+  if (
+    cards.length < 2 ||
+    cards.some(
+      (card, index) =>
+        card.dataset.quoteStatus !== "verified" ||
+        !card.parentElement ||
+        (index > 0 && cards[index - 1].nextElementSibling !== card),
+    )
+  )
+    return;
+  const doc = cards[0].ownerDocument;
+  const group = doc.createElement("div");
+  group.className = "llm-passage-comparison";
+  const grid = doc.createElement("div");
+  grid.className = "llm-passage-grid";
+  cards[0].before(group);
+  group.append(grid);
+  grid.append(...cards);
+  for (const card of cards) quoteCardExpansionControls.get(card)?.(true);
+  const title = t("Compare passages");
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.textContent = title + " ↗";
+  button.addEventListener("click", () => {
+    openStandaloneViewerWindow(doc, {
+      kind: "markdown",
+      title,
+      contentLabel: title,
+      markdown: occurrences.map((passage) => passage.displayText).join("\n\n"),
+      renderMarkdown(target) {
+        target.classList.add("llm-block-larger-view", "llm-passage-grid");
+        for (const passage of occurrences) {
+          const card = renderCard(passage, target);
+          target.append(card);
+          quoteCardExpansionControls.get(card)?.(true);
+        }
+      },
+    });
+  });
+  group.append(button);
 }
 
 function renderQuoteCitationPlaceholdersNow(params: {
@@ -4050,7 +4132,7 @@ function renderQuoteCitationPlaceholdersNow(params: {
   assistantMessage: Message;
   pairedUserMessage?: Message | null;
   webSourceAnchors?: readonly WebSourceAnchor[];
-}): void {
+}): ReadonlyMap<string, QuoteCitation> | undefined {
   const hasTokens = containsCitationToken(params.bubble.textContent || "");
   // Diagnostics can refer to a missing token, so keep the plan in debug logs.
   if (!hasTokens && !appLogger.isEnabled("debug")) return;
@@ -4081,12 +4163,17 @@ function renderQuoteCitationPlaceholdersNow(params: {
   );
   // Trace text is planned from the message's records even when the answer's
   // display override has none (agentTrace/render.ts).
-  const traceCitationsById = new Map(
-    normalizeQuoteCitations(
-      params.assistantMessage.quoteDisplayOverride?.quoteCitations ||
-        params.assistantMessage.quoteCitations,
-    ).map((citation) => [citation.id, citation]),
-  );
+  const traceCitations =
+    params.assistantMessage.quoteDisplayOverride?.quoteCitations ||
+    params.assistantMessage.quoteCitations;
+  let passageSources = citationsById;
+  if (traceCitations && traceCitations !== display.quoteCitations) {
+    passageSources = new Map(citationsById);
+    for (const citation of normalizeQuoteCitations(traceCitations)) {
+      if (!passageSources.has(citation.id))
+        passageSources.set(citation.id, citation);
+    }
+  }
   const ownerDoc = params.bubble.ownerDocument;
   if (!ownerDoc) return;
   const candidates = collectAssistantCitationCandidates(
@@ -4144,6 +4231,24 @@ function renderQuoteCitationPlaceholdersNow(params: {
     paragraphCitationNumbers(plan),
     shownNumbers,
   );
+  const comparisons = new Map<
+    string,
+    { cards: HTMLElement[]; passages: QuoteRenderOccurrence[] }
+  >();
+  const renderCard = (occurrence: QuoteRenderOccurrence, body: Element) =>
+    createQuoteRenderOccurrenceElement({
+      ownerDoc: body.ownerDocument,
+      body,
+      panelItem: params.panelItem,
+      candidates,
+      occurrence,
+      quoteContent:
+        body === params.body
+          ? immediateQuoteBodies.get(occurrence.occurrenceId)
+          : null,
+      agentRunId: params.assistantMessage.agentRunId,
+      scopeCollectionIds,
+    });
   for (const textNode of targets) {
     const text = textNode.nodeValue || "";
     const nodeOccurrences = occurrencesFor(textNode);
@@ -4194,8 +4299,7 @@ function renderQuoteCitationPlaceholdersNow(params: {
       const citations =
         match.kind === "paragraph"
           ? paragraphCitationPlaceholderIds(match.id).flatMap((id) => {
-              const citation =
-                citationsById.get(id) || traceCitationsById.get(id);
+              const citation = passageSources.get(id);
               return citation ? [citation] : [];
             })
           : [];
@@ -4228,19 +4332,17 @@ function renderQuoteCitationPlaceholdersNow(params: {
       } else if (match.kind === "occurrence") {
         const occurrence = nodeOccurrences.get(match.id);
         if (occurrence) {
-          fragment.appendChild(
-            createQuoteRenderOccurrenceElement({
-              ownerDoc,
-              body: params.body,
-              panelItem: params.panelItem,
-              candidates,
-              occurrence,
-              quoteContent:
-                immediateQuoteBodies.get(occurrence.occurrenceId) || null,
-              agentRunId: params.assistantMessage.agentRunId,
-              scopeCollectionIds,
-            }),
-          );
+          const card = renderCard(occurrence, params.body);
+          fragment.appendChild(card);
+          if (occurrence.passageGroup) {
+            const group = comparisons.get(occurrence.passageGroup) ?? {
+              cards: [],
+              passages: [],
+            };
+            group.cards.push(card);
+            group.passages.push(occurrence);
+            comparisons.set(occurrence.passageGroup, group);
+          }
         }
       } else {
         const quoteCitation = citationsById.get(match.id);
@@ -4279,6 +4381,10 @@ function renderQuoteCitationPlaceholdersNow(params: {
       }
     }
   }
+  for (const { cards, passages } of comparisons.values())
+    comparePassages(cards, passages, renderCard);
+  // A table must resolve its copied labels against the same records as its buttons.
+  return passageSources;
 }
 
 function containsCitationToken(text: string): boolean {

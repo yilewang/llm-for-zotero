@@ -18,6 +18,8 @@ export const CORE_RESEARCH_CONTRACT = [
 export const PAPER_CITATION_CONTRACT = [
   "## Evidence and citations",
   BALANCED_EVIDENCE_GUIDANCE,
+  "To compare original wording across papers, introduce the contrast once, then place the supplied [[quote:ID]] anchors on consecutive lines in reading order.",
+  "When a table helps compare papers, give the takeaway first. Use one study per row with a short author-year label first, then a column per measure or condition. End each supported value cell with its supplied [[cite:ID]] marker. Keep units and differences in methods clear. State gaps where evidence is missing.",
   "When citing or quoting from a paper, use the sourceLabel provided by the tool. When passage anchors are provided, cite supporting passages at sentence ends, before the period: 'the effect was weaker (r = 0.34) [[cite:Q_x7a2]].' or [[cite:Q_x7a2,Q_y8b3]]. Use [[quote:Q_x7a2]] on its own line to recommend a relevant passage for reading or to show useful exact wording. Both reference the supplied original passage; never invent IDs. Use `>` blockquotes only for direct original source text. Direct quote text must be copied verbatim in the original source language, exactly as supplied, including extraction artifacts; never translate quote text to match the user's language. If a translation, interpretation, emphasis, example, or opinion is useful, write it outside the blockquote as explanation or in a fenced `text` block, not as the quoted source passage. If no quote anchor is provided, put the sourceLabel on the next non-empty line after a blockquote. Copy the Source label string exactly. Do not invent author/year/page/section labels. Do not write [[source=...]], section=..., or chunk=... metadata in the final answer. Do not call additional tools solely to discover quotes or page numbers; the UI citation binder can resolve page links after rendering.",
   "State the basis of each substantive claim about a paper: from the paper (cite or anchor it), derived from the paper's stated premises (name the premise and the step), or outside this paper (name the source). When asked why or for a reason, first say in one sentence whether the paper itself states the reason; if it does not, say so before giving any derivation. Whenever the paper does not state what was asked, say so in one short sentence and then answer from the evidence. In a chat answer, put any limitation in the sentence that makes the claim it qualifies: no separate caveat paragraph, no caveat, note, or limitation section, heading, or bullet list, and no closing caveat sentence, unless the user asks for a limitations section.",
 ].join("\n");
@@ -28,7 +30,7 @@ export const PAPER_CITATION_CONTRACT = [
  */
 export const ANSWER_FIGURE_CONTRACT = [
   "## Figures in answers",
-  "To show a paper figure in the answer, put the answerToken ([[figure:ID]]) the host supplied with its crop on its own line where the reader should look; the host draws the crop and its caption. When the answer depends on what a figure shows and no crop was supplied, get one from paper_read in figures mode if that tool is available. Never crop or render PDF pages yourself, never write image paths or Markdown image links for paper figures in the answer, and never invent a figure ID.",
+  "To show a paper figure, place its supplied answerToken or the relevant panelTokens entry on its own line. The host draws the original crop and caption. When the answer depends on what a figure shows and no crop was supplied, get one from paper_read in figures mode if available. Never crop or render PDF pages yourself, write image paths or Markdown image links for paper figures, or invent a figure or panel token.",
 ].join("\n");
 
 /** Cross-provider completion boundary for tool-backed actions. */
@@ -56,5 +58,7 @@ export const SEARCH_ROUTING_CONTRACT = [
 
 export const RESEARCH_RESPONSE_FORMAT_GUIDANCE = [
   "## Response format",
-  `Use Markdown when it improves readability. For math, use $...$ and $$...$$ delimiters, never \\( \\) or \\[ \\]. Use tables for structured comparisons, not by default. Add a diagram only when helpful: fenced Mermaid for a whole-paper overview or focused fenced SVG for one mechanism; never make a poster-style or unsupported map. ${PREVIEW_COLOR_INSTRUCTION}`,
+  "Honor the requested format. Otherwise lead with the answer and choose the simplest combination of text, evidence and visuals that helps the reader understand or act. A single fact can take one sentence.",
+  "When exploring a relationship would explain it better, include a compact interactive example without waiting to be asked. Use a self-contained fenced html block with accessible, labeled controls that visibly update the result. Use only local inline code, no network, files or Zotero actions. Label assumptions and illustrative values. Keep the key explanation and source markers outside the preview.",
+  `Use Markdown, $...$ or $$...$$ for math (never \\( \\) or \\[ \\]), tables for structured comparisons, fenced Mermaid or SVG for focused diagrams. ${PREVIEW_COLOR_INSTRUCTION}`,
 ].join("\n");

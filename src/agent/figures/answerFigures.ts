@@ -72,8 +72,17 @@ export function mintAnswerFigureId(input: {
   return `F_${fnv1a32Raw(key).toString(36).padStart(7, "0").slice(0, 8)}`;
 }
 
-export function answerFigureToken(figureId: string): string {
-  return `[[figure:${figureId}]]`;
+export function answerFigureToken(figureId: string, panel?: string): string {
+  return `[[figure:${figureId}${panel ? ":" + panel : ""}]]`;
+}
+
+/** Focus is a view of one source. Recipes and exported images use the full figure. */
+export function parseAnswerFigurePlacement(id: string): {
+  figureId: string;
+  panel?: string;
+} {
+  const match = /^(F_[a-z0-9]+):([a-z])$/i.exec(id);
+  return match ? { figureId: match[1], panel: match[2] } : { figureId: id };
 }
 
 /** A fresh `[[figure:ID]]` pattern whose group 1 is the id. */
@@ -175,7 +184,7 @@ function mapAnswerFigureTokens(
       continue;
     }
     const next = line.replace(answerFigureTokenPattern(), (_token, id) =>
-      replace(String(id)),
+      replace(parseAnswerFigurePlacement(String(id)).figureId),
     );
     if (next.trim() || !line.trim()) out.push(next);
   }

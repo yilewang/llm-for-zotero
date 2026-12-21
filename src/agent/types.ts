@@ -277,6 +277,8 @@ export type AgentPendingField =
         id: string;
         label: string;
         description?: string;
+        /** Tags of this exact item when the proposal was prepared. */
+        existingTags?: string[];
         value?: string | string[];
         placeholder?: string;
       }>;
@@ -339,6 +341,8 @@ export type AgentPendingField =
     });
 
 export type AgentPendingAction = {
+  /** Review-only references to passages retrieved in this turn. */
+  sourcePassageIds?: string[];
   /** Stable identity for an expandable discovery card. */
   discovery?: { sessionId: string; revision: number };
   /**
@@ -1442,6 +1446,8 @@ export type AgentJournalActionScope = {
 };
 
 export type AgentToolContext = {
+  /** Paper passages the host supplied to this run, never model arguments. */
+  readTurnCitations?: () => readonly QuoteCitation[];
   /** Reuse the running loop's completed actions when reviewing intermediate work. */
   readCurrentTurnActions?: () => import("./authorization/types").ActionReviewInput["currentTurnActions"];
   /** Announce instructions loaded during the current run through its durable trace. */

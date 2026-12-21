@@ -1,7 +1,7 @@
 ---
 id: analyze-figures
 description: Extract, crop, or analyze figures, tables, and diagrams from papers
-version: 13
+version: 14
 contexts: single-paper,paper-set,library-corpus,visual-input
 activation: auto
 ---
@@ -17,7 +17,7 @@ Read tables and surrounding discussion with `targeted` mode; use `visual` for re
 ### Show figures in the answer
 
 When the answer depends on what a figure shows, extract it even if the user did not name it.
-To show a returned figure in the chat answer, put its `answerToken` (`[[figure:ID]]`) on its own line where the reader should look; the host draws the crop with its caption.
+To show a returned figure, put its `answerToken` on its own line where the reader should look. If a particular panel best answers the question, use its supplied `panelTokens` entry instead. When no panel token is available, show the whole figure.
 Never write crop paths or Markdown image links in a chat answer, and never invent a figure id.
 
 Inspect the complete crop and caption before interpreting a panel.

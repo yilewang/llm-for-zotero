@@ -35,13 +35,15 @@ describe("workflow: multiline note patch review and undo", function () {
         blob: new win.Blob([pixels], { type: "image/png" }),
         parentItemID: note.id,
       });
+      // Start in the editor's native form so its initial HTML normalization
+      // cannot race the exact before/after and undo comparisons.
       note.setNote(
-        `<h2>Keep heading</h2><p><strong>First paragraph</strong><img data-attachment-key="${image.key}"/></p><p>Second paragraph</p><p>Keep trailing paragraph.</p>`,
+        '<div data-schema-version="9"><h2>Keep heading</h2>\n' +
+          `<p><strong>First paragraph</strong><img alt="" data-attachment-key="${image.key}"></p>\n` +
+          "<p>Second paragraph</p>\n<p>Keep trailing paragraph.</p>\n</div>",
       );
       await note.saveTx();
       const panel = await api.renderPanelForItem(note.id);
-      // Opening the note lets Zotero's editor save it in its own wrapper.
-      await Zotero.Promise.delay(1500);
       await note.reload(["note"], true);
       const before = note.getNote();
       await api.selectNoteEditorText(

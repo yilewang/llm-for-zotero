@@ -36,7 +36,10 @@ import {
   type ReaderSelection,
 } from "../../shared/readerSelection";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
-import { extractQuoteCitationsFromToolContent } from "../../services/quotes/quoteCitations";
+import {
+  extractQuoteCitationsFromToolContent,
+  mergeQuoteCitations,
+} from "../../services/quotes/quoteCitations";
 import type { AgentToolRegistry } from "../tools/registry";
 import type { AgentActionReceipt } from "../contracts/types";
 import type { ZoteroGateway } from "../services/zoteroGateway";
@@ -575,6 +578,8 @@ type ZoteroMcpScopeMetadata = {
   /** Host-created execution facts; never accepted from MCP tool arguments. */
   executionContext?: AgentRuntimeRequest["executionContext"];
   documentReadObservations?: AgentRuntimeRequest["documentReadObservations"];
+  /** Host-owned passage references, scoped to this turn like read observations. */
+  turnQuoteCitations?: readonly QuoteCitation[];
   documentArtifactObservations?: AgentRuntimeRequest["documentArtifactObservations"];
   /** Host-recorded outside papers of the run; never from MCP tool arguments. */
   outsidePaperRecords?: AgentRuntimeRequest["outsidePaperRecords"];
@@ -1241,6 +1246,7 @@ function normalizeActiveScope(
     requestInteraction: scope.requestInteraction,
     publishHostEvent: scope.publishHostEvent,
     clarificationHistory: scope.clarificationHistory,
+    turnQuoteCitations: scope.turnQuoteCitations,
     documentReadObservations: scope.documentReadObservations
       ? cloneTrustedReadObservations(scope.documentReadObservations)
       : undefined,
@@ -2748,6 +2754,7 @@ function createToolContext(
       standalone: !scope?.runtimeAuthority,
     },
     isToolVisible: (spec) => isMcpToolVisibleInScope(spec, scope),
+    readTurnCitations: () => scope?.turnQuoteCitations || [],
     conversationSystem: scope?.runtimeAuthority
       ? CONVERSATION_SYSTEM_BY_RUNTIME_AUTHORITY[scope.runtimeAuthority]
       : undefined,
@@ -2930,13 +2937,19 @@ async function buildMcpImageArtifactContent(
   return parts;
 }
 
-function rememberDocumentReadObservations(
+function rememberScopeReadEvidence(
   headers: Record<string, string> | undefined,
   observations: readonly TrustedReadObservation[],
+  citations: readonly QuoteCitation[],
 ): void {
-  if (!observations.length) return;
   const scope = resolveScopedMcpScope(headers);
   if (!scope?.runtimeAuthority) return;
+  if (citations.length)
+    scope.turnQuoteCitations = mergeQuoteCitations(
+      scope.turnQuoteCitations,
+      citations,
+    );
+  if (!observations.length) return;
   const merged = new Map(
     (scope.documentReadObservations || []).map((entry) => [
       entry.observationId,
@@ -3280,7 +3293,11 @@ async function handleToolsCall(
         : null;
     const cachedReadResult = getCachedMcpReadResult(readDedupeKey);
     if (cachedReadResult) {
-      rememberDocumentReadObservations(headers, cachedReadResult.observations);
+      rememberScopeReadEvidence(
+        headers,
+        cachedReadResult.observations,
+        cachedReadResult.quoteCitations,
+      );
       rememberScopeOutsidePapers(headers, cachedReadResult.outsidePapers);
       rememberDocumentArtifacts(
         headers,
@@ -3417,7 +3434,10 @@ async function handleToolsCall(
                   runId: scope?.runId,
                 }),
           };
-    rememberDocumentReadObservations(headers, readObservations);
+    const quoteCitations = executionOk
+      ? extractQuoteCitationsFromToolContent(prepared.execution.result.content)
+      : [];
+    rememberScopeReadEvidence(headers, readObservations, quoteCitations);
     // The outside papers a document of this run may cite: what
     // literature_search and literature_read returned.
     const outsidePapers = !executionOk
@@ -3467,9 +3487,6 @@ async function handleToolsCall(
       ],
     });
     // From the whole result: the text the model reads may leave them out.
-    const quoteCitations = extractQuoteCitationsFromToolContent(
-      prepared.execution.result.content,
-    );
     completeActivity({
       ok: !result.isError,
       error: extractToolCallErrorText(result),

@@ -1,4 +1,6 @@
 import { HTML_NS } from "../../utils/domHelpers";
+import { t } from "../../utils/i18n";
+import type { FigurePanel } from "../../shared/answerFigureRecipes";
 import { registerAddonInPanelDialog } from "../../utils/dialogRegistry";
 import { ZOOM_BUTTON_STEP, getWheelZoomScale } from "./wheelZoom";
 
@@ -84,6 +86,7 @@ export function zoomFigureAround(
 export type FigureViewerOptions = {
   src: string;
   alt: string;
+  panels?: FigurePanel[];
   /** "Figure 1 · p. 3"; the bar shows it and the dialog is named by it. */
   caption: string;
   /**
@@ -101,6 +104,40 @@ function htmlEl<K extends keyof HTMLElementTagNameMap>(
   const node = doc.createElementNS(HTML_NS, tag) as HTMLElementTagNameMap[K];
   node.className = className;
   return node;
+}
+
+/** Selection changes the visible region only. The full image stays the source
+ * for copying, saving, opening the PDF and reopening the answer. */
+export function createFigurePanelControls(
+  image: HTMLImageElement,
+  panels: FigurePanel[],
+  initial: string | undefined,
+  show: (panel?: FigurePanel) => void,
+): HTMLElement {
+  const doc = image.ownerDocument;
+  const alt = image.alt;
+  const group = htmlEl(doc, "div", "llm-figure-panels");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", t("Figure panels"));
+  const views = [undefined, ...panels];
+  const select = (panel?: FigurePanel) => {
+    for (const [index, view] of views.entries())
+      group.children[index].setAttribute(
+        "aria-pressed",
+        String(view === panel),
+      );
+    image.alt = panel ? `${alt} · ${panel.label}` : alt;
+    show(panel);
+  };
+  for (const panel of views) {
+    const button = htmlEl(doc, "button", "llm-figure-panel");
+    button.type = "button";
+    button.textContent = panel?.label ?? t("Whole figure");
+    button.addEventListener("click", () => select(panel));
+    group.append(button);
+  }
+  select(panels.find(({ label }) => label === initial));
+  return group;
 }
 
 /**
@@ -172,6 +209,7 @@ export function attachFigurePanZoom(params: {
   stage: HTMLElement;
   /** A picture, or another element (an inline SVG) given `naturalSize`. */
   image: HTMLElement | SVGElement;
+  panels?: FigurePanel[];
   /** Size of a non-picture element; null while it is not known yet. */
   naturalSize?: () => FigureViewSize | null;
   /** Gets the zoomed / dragging classes for the cursors. */
@@ -182,6 +220,7 @@ export function attachFigurePanZoom(params: {
 }): FigurePanZoom {
   const { stage, stateRoot, percent, naturalSize } = params;
   const image = params.image as HTMLElement & Partial<HTMLImageElement>;
+  let panel: FigurePanel | undefined;
   let natural: FigureViewSize = { width: 0, height: 0 };
   let view: FigureViewTransform = { scale: 1, x: 0, y: 0 };
   let minScale = 1;
@@ -192,9 +231,13 @@ export function attachFigurePanZoom(params: {
   });
   const isZoomed = () => view.scale > minScale + 0.001;
   const paint = () => {
-    image.style.width = `${natural.width}px`;
-    image.style.height = `${natural.height}px`;
-    image.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+    const width = natural.width / (panel?.width ?? 1);
+    const height = natural.height / (panel?.height ?? 1);
+    const left = view.x - (panel?.left ?? 0) * width * view.scale;
+    const top = view.y - (panel?.top ?? 0) * height * view.scale;
+    image.style.width = `${width}px`;
+    image.style.height = `${height}px`;
+    image.style.transform = `translate(${left}px, ${top}px) scale(${view.scale})`;
     if (percent) percent.textContent = `${Math.round(view.scale * 100)}%`;
     stateRoot.classList.toggle("llm-figure-viewer-zoomed", isZoomed());
   };
@@ -241,8 +284,8 @@ export function attachFigurePanZoom(params: {
       natural = size;
     } else {
       natural = {
-        width: image.naturalWidth || 800,
-        height: image.naturalHeight || 600,
+        width: (image.naturalWidth || 800) * (panel?.width ?? 1),
+        height: (image.naturalHeight || 600) * (panel?.height ?? 1),
       };
     }
     fit();
@@ -251,6 +294,22 @@ export function attachFigurePanZoom(params: {
   if (naturalSize) {
     onImageReady();
   } else {
+    if (params.panels?.length) {
+      stage.before(
+        createFigurePanelControls(
+          image as HTMLImageElement,
+          params.panels,
+          undefined,
+          (region) => {
+            panel = region;
+            image.style.clipPath = region
+              ? `inset(${region.top * 100}% ${(1 - region.left - region.width) * 100}% ${(1 - region.top - region.height) * 100}% ${region.left * 100}%)`
+              : "";
+            if (image.naturalWidth) onImageReady();
+          },
+        ),
+      );
+    }
     image.addEventListener("load", onImageReady);
     if (image.complete && image.naturalWidth) onImageReady();
   }
@@ -385,6 +444,7 @@ export function openFigureViewer(
   const panZoom = attachFigurePanZoom({
     stage,
     image,
+    panels: options.panels,
     stateRoot: overlay,
     percent,
     onClick: (onImage, clientX, clientY) => {
@@ -526,6 +586,7 @@ function fillTabZoomStage(
   stage: HTMLElement,
   media: HTMLElement | SVGElement,
   naturalSize?: () => FigureViewSize | null,
+  panels?: FigurePanel[],
 ): FigurePanZoom | null {
   const doc = stage.ownerDocument;
   const win = doc?.defaultView;
@@ -554,6 +615,7 @@ function fillTabZoomStage(
     stage,
     image: media,
     naturalSize,
+    panels,
     stateRoot,
     percent,
   });
@@ -594,6 +656,7 @@ function fillTabZoomStage(
 export function mountFigureTabZoom(
   frame: HTMLElement,
   image: HTMLImageElement,
+  panels?: FigurePanel[],
 ): FigurePanZoom | null {
   const doc = frame.ownerDocument;
   if (!doc?.defaultView) return null;
@@ -602,7 +665,7 @@ export function mountFigureTabZoom(
   image.replaceWith(stage);
   image.classList.add("llm-figure-tab-image");
   image.removeAttribute("title");
-  return fillTabZoomStage(frame, stage, image);
+  return fillTabZoomStage(frame, stage, image, undefined, panels);
 }
 
 /**

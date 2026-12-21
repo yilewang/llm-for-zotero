@@ -211,16 +211,13 @@ export function createApplyTagsTool(
         const pageLabel = isSinglePaper
           ? ""
           : readPagedOperationLabel(operation.id);
-        const tagSummary = operation.tags?.length
-          ? `Tags to add: ${operation.tags.join(", ")}`
-          : "Edit or remove suggested tags, or add your own. Existing tags are kept.";
-
         return {
           toolName: "apply_tags",
           title: `${pageLabel ? `${pageLabel}: ` : ""}Add tags to ${itemCount} item${itemCount === 1 ? "" : "s"}`,
           confirmLabel: "Apply",
           cancelLabel: pageLabel ? "Stop" : "Cancel",
-          description: tagSummary,
+          description:
+            "Edit or remove suggested tags, or add your own. Existing tags are kept.",
           fields,
           ...(pageMeta
             ? buildPagedReviewActionConfig(pageMeta, { includeRefresh: true })

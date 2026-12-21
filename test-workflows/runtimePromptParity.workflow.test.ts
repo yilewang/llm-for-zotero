@@ -1,5 +1,7 @@
 import { assert } from "chai";
 import { AGENT_PERSONA_INSTRUCTIONS } from "../src/agent/model/agentPersona";
+import { RESEARCH_RESPONSE_FORMAT_GUIDANCE } from "../src/shared/instructionContracts";
+import { prepareChatRequest } from "../src/utils/llmClient";
 import {
   getCanonicalSkillDir,
   getCanonicalSkillFilePath,
@@ -142,6 +144,34 @@ describe("workflow: runtime prompt parity", function () {
       }
     }
     assertDeclaredBlocksSent(result);
+  });
+
+  it("delivers the same presentation guidance once across runtimes", async function () {
+    const prompt = "How does smoothing affect a changing signal?";
+    const result = await render("presentation", {
+      userText: prompt,
+      conversationKind: "global",
+    });
+    // Codex receives the panel's system message, outside the turn blocks.
+    const codex = prepareChatRequest({
+      prompt,
+      authMode: "codex_app_server",
+      model: "gpt-5",
+      apiKey: "unused",
+    });
+    const system = codex.messages.find((message) => message.role === "system");
+    for (const [name, text] of Object.entries({
+      agent: result.native.system,
+      claude_code: result.runtimes.claude_code.standing,
+      antigravity: result.runtimes.antigravity.standing,
+      codex: String(system?.content),
+    })) {
+      assert.equal(
+        text.split(RESEARCH_RESPONSE_FORMAT_GUIDANCE).length,
+        2,
+        name,
+      );
+    }
   });
 
   it("a quote from a model reply reaches every runtime with its question (#586, #587)", async function () {

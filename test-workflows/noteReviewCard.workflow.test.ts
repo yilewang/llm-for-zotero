@@ -1,9 +1,185 @@
 import { assert } from "chai";
+import { preparePaperPromptContext } from "../src/agent/context/paperPromptContext";
+import { resolveAgentRuntimeRequest } from "../src/agent/context/resolvedAgentRequest";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import type { AgentPendingAction } from "../src/agent/types";
 
 describe("workflow: editable note review card", function () {
   this.timeout(60000);
+
+  it("opens the retrieved original for the exact draft and withdraws it on edit", async function () {
+    const api = (Zotero as any).LLMForZotero.api
+      .workflowTest as WorkflowTestApi;
+    const passage =
+      "Our decoder kept the original weights during the delayed test.";
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Decoder generalization",
+      creators: ["Lin"],
+      date: "2024",
+      pages: [passage],
+    });
+    const item = Zotero.Items.get(paper.parentItemId);
+    const win = Zotero.getMainWindow();
+    const note = new Zotero.Item("note");
+    note.libraryID = item.libraryID;
+    note.parentID = item.id;
+    note.setNote("<p>Stable activity.</p>");
+    await note.saveTx();
+    try {
+      const request = resolveAgentRuntimeRequest({
+        mode: "agent",
+        conversationKind: "paper",
+        conversationKey: item.id,
+        libraryID: item.libraryID,
+        userText: "Revise the stability claim.",
+        activePaperContext: {
+          libraryID: item.libraryID,
+          itemId: item.id,
+          contextItemId: paper.pdfAttachmentId,
+          title: "Decoder generalization",
+          firstCreator: "Lin",
+          year: "2024",
+        },
+      });
+      const evidence = await preparePaperPromptContext(request, {
+        tokenBudget: 10000,
+      });
+      const original = evidence.quoteCitations.find(
+        (citation) => citation.contextItemId === paper.pdfAttachmentId,
+      )!;
+      assert.include(original.quoteText, passage);
+      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+        "note_write",
+      );
+      const proposal = "Lin tested the original weights again.";
+      const input = tool.validate({
+        mode: "edit",
+        targetNoteId: note.id,
+        content: `${proposal} [[cite:${original.id},${original.id}]]`,
+        sourcePassageIds: ["unknown", "unverified"],
+      });
+      assert.isTrue(input.ok);
+      const context = {
+        runId: `note-original-${paper.parentItemId}`,
+        readTurnCitations: () => evidence.quoteCitations,
+        request,
+        item,
+        modelName: "workflow",
+        currentAnswerText: "",
+      };
+      const bad = tool.validate({
+        mode: "edit",
+        targetNoteId: note.id,
+        content: `Unconfirmed [[cite:${original.id},unknown]].`,
+      });
+      assert.isTrue(bad.ok);
+      let failure = "";
+      try {
+        await tool.planInvocation(bad.value, context);
+      } catch (error) {
+        failure = String(error);
+      }
+      assert.include(failure, "could not be matched");
+      await tool.planInvocation(input.value, context);
+      const action = await tool.createPendingAction(input.value, context);
+      assert.include(action.sourcePassageIds, original.id);
+      const panel = await api.renderPanelForItem(item.id);
+      const decision = api.renderPendingActionForPanel(panel.panelId, {
+        requestId: "note-original",
+        action,
+        quoteCitations: [
+          original,
+          {
+            ...original,
+            id: "unverified",
+            quoteText: "This statement is absent from the supplied paper.",
+            sourceMatchText:
+              "This statement is absent from the supplied paper.",
+            sourceFingerprint: undefined,
+          },
+        ],
+      });
+      const card = win.document.querySelector<HTMLElement>(
+        '[data-request-id="note-original"]',
+      )!;
+      for (
+        let i = 0;
+        i < 150 && !card.querySelector(".llm-note-review-sources");
+        i++
+      )
+        await Zotero.Promise.delay(30);
+      const sources = card.querySelector<HTMLElement>(
+        ".llm-note-review-sources",
+      )!;
+      assert.isOk(
+        sources,
+        "The paper's text should resolve to one original passage.",
+      );
+      assert.lengthOf(sources.querySelectorAll("button"), 1);
+      const preview = card.querySelector(".llm-note-review-preview")!;
+      assert.include(preview.textContent!, "Lin");
+      assert.notInclude(preview.textContent!, "[[cite:");
+      assert.notInclude(preview.textContent!, original.id);
+      const link = sources.querySelector("button")!;
+      assert.include(link.textContent!, "Lin");
+      link.click();
+      const popover = win.document.querySelector<HTMLElement>(
+        ".llm-paper-source-popover.llm-web-source-popover-visible",
+      )!;
+      assert.include(popover.textContent!, passage);
+      assert.isOk(popover.querySelector(".llm-citation-icon"));
+      // Keyboard edits may occur without an outside mousedown to close the source.
+      card.querySelector<HTMLButtonElement>(".llm-note-review-edit")!.click();
+      const editor = card.querySelector("textarea")!;
+      const proposed = editor.value;
+      const revised = proposed.replace(
+        proposal,
+        "The original weights were tested again.",
+      );
+      assert.notEqual(proposed, revised);
+      for (const text of [revised, proposed, revised]) {
+        editor.value = text;
+        editor.dispatchEvent(new win.Event("input", { bubbles: true }));
+        await Zotero.Promise.delay(0);
+        assert.isFalse(popover.isConnected, "Edited text has no open source");
+        assert.equal(sources.isConnected, text === proposed);
+      }
+      card.querySelector<HTMLButtonElement>('[data-kind="save"]')!.click();
+      const resolution = await decision;
+      assert.isTrue(resolution.approved);
+      assert.deepEqual(resolution.data, { content: revised });
+      const approved = await tool.applyConfirmation(
+        input.value,
+        resolution.data,
+        context,
+      );
+      assert.isTrue(approved.ok);
+      assert.equal(approved.value.content, revised);
+      assert.isUndefined(approved.value.sourcePassageIds);
+      assert.include(
+        note.getNote(),
+        "Stable activity.",
+        "Only the authorized executor can write.",
+      );
+      await tool.execute(approved.value, context);
+      await note.reload(["note"], true);
+      const saved = note.getNote();
+      assert.include(saved, "The original weights were tested again.");
+      assert.notInclude(saved, "[[cite:");
+      assert.notInclude(saved, original.id);
+      const chips = [...saved.matchAll(/data-citation="([^"]+)"/g)];
+      assert.lengthOf(chips, 1);
+      const native = JSON.parse(decodeURIComponent(chips[0][1]));
+      assert.lengthOf(native.citationItems, 1);
+      assert.deepEqual(native.citationItems[0].uris, [
+        Zotero.URI.getItemURI(item),
+      ]);
+    } finally {
+      await api.reset();
+      await note.eraseTx();
+      await api.cleanupFixture(paper);
+    }
+  });
 
   it("previews the real HTML note-edit payload without displaying markup or changing the saved format", async function () {
     const api = (Zotero as any).LLMForZotero.api

@@ -207,8 +207,9 @@ export function createSourcePopover(
     }, 0);
   };
   const handleEscape = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || !popover.isConnected) return;
     event.preventDefault();
+    event.stopPropagation();
     pinned = false;
     chip.focus();
     close();
@@ -261,6 +262,8 @@ export function createSourcePopover(
       close();
       return;
     }
+    // Clicking a button on macOS does not necessarily give it keyboard focus.
+    if (options.activation === "click") chip.focus({ preventScroll: true });
     open();
   });
 

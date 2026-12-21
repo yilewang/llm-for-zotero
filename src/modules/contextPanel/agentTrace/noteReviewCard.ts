@@ -11,6 +11,10 @@ import {
 } from "../renderedMarkdown";
 import { normalizeNoteSourceText } from "../../../services/notes/noteRendering";
 import { decorateNoteEmbedBadges } from "./noteEmbedBadges";
+import type { QuoteCitation } from "../../../shared/types";
+import { createNoteReviewSourceLink } from "../assistantCitationLinks";
+import { locateReviewPassages } from "../quoteValidation/gate";
+import { appLogger } from "../../../core/logging";
 
 type ContentField = Extract<AgentPendingField, { type: "textarea" }>;
 type DiffField = Extract<AgentPendingField, { type: "diff_preview" }>;
@@ -34,6 +38,7 @@ export function getNoteReviewContent(
 export function renderNoteReviewCard(params: {
   doc: Document;
   pending: { requestId: string; action: AgentPendingAction };
+  quoteCitations?: readonly QuoteCitation[];
   field: ContentField;
   confirmActionId: string;
   cancelActionId: string;
@@ -110,6 +115,32 @@ export function renderNoteReviewCard(params: {
   }
   const footer = doc.createElement("div");
   footer.className = "llm-plan-actions llm-note-review-actions";
+  let settled = false;
+  const references = pending.action.sourcePassageIds;
+  if (references?.length && params.quoteCitations?.length) {
+    const sources = doc.createElement("div");
+    sources.className = "llm-note-review-sources";
+    const proposed = editor.value;
+    const active = () =>
+      card.isConnected && !settled && card.dataset.readOnly !== "true";
+    const syncSources = () => {
+      // Detaching also dismisses any pinned source, including on keyboard edits.
+      if (editor.value !== proposed) sources.remove();
+      else if (sources.childElementCount && !sources.parentNode)
+        footer.before(sources);
+    };
+    editor.addEventListener("input", syncSources);
+    void locateReviewPassages(references, params.quoteCitations, active)
+      .then((citations) => {
+        if (!active()) return;
+        for (const citation of citations) {
+          const link = createNoteReviewSourceLink(card, citation);
+          if (link) sources.append(link);
+        }
+        syncSources();
+      })
+      .catch(() => appLogger.debug("Note review passages unavailable"));
+  }
   const cancel = doc.createElement("button");
   cancel.type = "button";
   cancel.className = "llm-plan-action";
@@ -122,7 +153,6 @@ export function renderNoteReviewCard(params: {
   approve.textContent = pending.action.confirmLabel || "Approve";
   footer.append(cancel, approve);
   card.appendChild(footer);
-  let settled = false;
   const refresh = () => {
     if (field.contentFormat === "html") {
       preview.replaceChildren(parseSanitizedRenderedHtml(editor.value, doc));

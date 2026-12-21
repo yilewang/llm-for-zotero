@@ -1,6 +1,7 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import type { AgentRunEventRecord } from "../src/agent/types";
+import type { FigurePanel } from "../src/shared/answerFigureRecipes";
 import {
   answerFigureTokenIds,
   collectAnswerFigures,
@@ -18,10 +19,13 @@ const getApi = () =>
 async function writePng(dir: string, name: string): Promise<string> {
   const doc = Zotero.getMainWindow().document;
   const canvas = doc.createElement("canvas");
-  canvas.width = canvas.height = 4;
+  canvas.width = 600;
+  canvas.height = 300;
   const context = canvas.getContext("2d")!;
   context.fillStyle = "rgb(30, 120, 200)";
-  context.fillRect(0, 0, 4, 4);
+  context.fillRect(0, 0, 240, 300);
+  context.fillStyle = "rgb(200, 90, 30)";
+  context.fillRect(240, 0, 360, 300);
   const base64 = canvas.toDataURL("image/png").split(",")[1];
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   const path = PathUtils.join(dir, name);
@@ -34,6 +38,7 @@ function figureResult(
   storedPath: string,
   figureId: string,
   label = "Figure 2",
+  panels?: FigurePanel[],
 ): AgentRunEventRecord {
   return {
     runId: "answer-figures",
@@ -56,6 +61,16 @@ function figureResult(
           title: label,
           pageIndex: 3,
           pageLabel: "4",
+          ...(panels
+            ? {
+                crop: {
+                  rect: { left: 10, top: 20, width: 600, height: 300 },
+                  pageSize: { width: 900, height: 1200 },
+                  dpi: 160,
+                  panels,
+                },
+              }
+            : {}),
         },
       ],
     },
@@ -143,9 +158,18 @@ describe("workflow: Answer figures", function () {
   });
 
   describe("chat rendering", function () {
+    const panels = [
+      { label: "A", left: 0, top: 0, width: 0.4, height: 1 },
+      { label: "B", left: 0.4, top: 0, width: 0.6, height: 1 },
+    ];
     async function renderAnswer(
       answer: string,
-      options: { streaming?: boolean; missingCrop?: boolean } = {},
+      options: {
+        streaming?: boolean;
+        missingCrop?: boolean;
+        panels?: FigurePanel[];
+        inspect?: (root: HTMLElement) => Promise<void>;
+      } = {},
     ) {
       const api = getApi();
       const dir = PathUtils.join(
@@ -169,7 +193,9 @@ describe("workflow: Answer figures", function () {
           {
             runMode: "agent",
             streaming: options.streaming,
-            pendingAgentTraceEvents: [figureResult(crop, "F_fig2")],
+            pendingAgentTraceEvents: [
+              figureResult(crop, "F_fig2", "Figure 2", options.panels),
+            ],
           },
         );
         const root = Zotero.getMainWindow().document.querySelector<HTMLElement>(
@@ -185,7 +211,14 @@ describe("workflow: Answer figures", function () {
             await Zotero.Promise.delay(50);
         }
         const answerFigures = root.querySelectorAll(".llm-answer-figure img");
+        if (options.inspect) await options.inspect(root);
         return {
+          panelCount: root.querySelectorAll(
+            ".llm-answer-figure .llm-figure-panel",
+          ).length,
+          selection: root.querySelector(
+            '.llm-answer-figure .llm-figure-panel[aria-pressed="true"]',
+          )?.textContent,
           answerFigures: answerFigures.length,
           stripImages: root.querySelectorAll(".llm-agent-figure-strip img")
             .length,
@@ -211,6 +244,115 @@ describe("workflow: Answer figures", function () {
         await IOUtils.remove(dir, { recursive: true, ignoreAbsent: true });
       }
     }
+
+    it("focuses only printed panel bounds, with one original image and a whole-figure viewer", async function () {
+      const shown = await renderAnswer(
+        "See the readout.\n\n[[figure:F_fig2:B]]",
+        {
+          panels,
+          async inspect(root) {
+            const host = root.closest<HTMLElement>("[data-workflow-panel-id]")!;
+            Object.assign(host.style, {
+              position: "fixed",
+              left: "0",
+              top: "0",
+              width: "350px",
+              height: "700px",
+            });
+            const block =
+              root.querySelector<HTMLElement>(".llm-answer-figure")!;
+            const img = block.querySelector("img")!;
+            for (let i = 0; i < 100 && !img.naturalWidth; i++)
+              await Zotero.Promise.delay(30);
+            assert.equal(img.naturalWidth, 600);
+            const viewport =
+              block.querySelector<HTMLElement>(".llm-figure-region")!;
+            const buttons = Array.from(
+              block.querySelectorAll(".llm-figure-panel"),
+            ) as HTMLButtonElement[];
+            assert.deepEqual(
+              buttons.map((button) => button.textContent),
+              ["Whole figure", "A", "B"],
+            );
+            const original = img.src;
+            assert.equal(buttons[2].getAttribute("aria-pressed"), "true");
+            for (const index of [2, 0, 1, 2]) {
+              buttons[index].click();
+              assert.equal(buttons[index].getAttribute("aria-pressed"), "true");
+              assert.equal(img.src, original);
+              const region = viewport.getBoundingClientRect();
+              const image = img.getBoundingClientRect();
+              assert.isAbove(region.width, 100);
+              assert.closeTo(
+                region.width / image.width,
+                [1, 0.4, 0.6][index],
+                0.005,
+              );
+              assert.closeTo(
+                (region.left - image.left) / image.width,
+                index === 2 ? 0.4 : 0,
+                0.005,
+              );
+              assert.closeTo(region.height, image.height, 1);
+            }
+            img.click();
+            let viewer: Window | undefined;
+            for (let i = 0; i < 100 && !viewer; i++) {
+              const windows = (Services as any).wm.getEnumerator(null);
+              while (windows.hasMoreElements()) {
+                const candidate = windows.getNext() as Window;
+                if (
+                  !candidate.closed &&
+                  candidate.document.querySelector(
+                    ".llm-mermaid-window-viewport .llm-figure-panels",
+                  )
+                )
+                  viewer = candidate;
+              }
+              if (!viewer) await Zotero.Promise.delay(30);
+            }
+            assert.exists(viewer);
+            try {
+              const doc = viewer!.document;
+              const full = doc.querySelector<HTMLImageElement>(
+                "img.llm-mermaid-window-media",
+              )!;
+              const toggles =
+                doc.querySelectorAll<HTMLButtonElement>(".llm-figure-panel");
+              assert.equal(toggles[0].getAttribute("aria-pressed"), "true");
+              assert.equal(full.src, original);
+              toggles[1].click();
+              assert.include(full.style.clipPath, "60%");
+              toggles[0].click();
+              assert.equal(full.style.clipPath, "");
+            } finally {
+              viewer?.close();
+            }
+          },
+        },
+      );
+      assert.equal(shown.answerFigures, 1);
+      assert.equal(shown.stripImages, 0);
+      assert.equal(shown.selection, "B");
+    });
+
+    it("falls back to the whole crop for absent, overlapping or unrecognized panels", async function () {
+      for (const source of [
+        undefined,
+        [panels[0], { ...panels[1], left: 0.1 }],
+        [panels[0], panels[0]],
+      ]) {
+        const shown = await renderAnswer("[[figure:F_fig2:A]]", {
+          panels: source,
+        });
+        assert.equal(shown.panelCount, 0);
+        assert.equal(shown.answerFigures, 1);
+      }
+      const known = await renderAnswer("[[figure:F_fig2:Z]]", { panels });
+      assert.equal(known.selection, "Whole figure");
+      assert.equal(known.answerFigures, 1);
+      assert.notInclude(known.text, "[[figure:");
+    });
 
     it("shows a placed figure inline once and leaves it out of the strip", async function () {
       const shown = await renderAnswer(
@@ -280,7 +422,7 @@ describe("workflow: Answer figures", function () {
             kind: "item",
             item: Zotero.Items.get(fixture.parentItemId)!,
           },
-          contentText: "Intro.\n\n[[figure:F_fig2]]\n\nEnd.",
+          contentText: "Intro.\n\n[[figure:F_fig2:B]]\n\nEnd.",
           modelName: "test-model",
           answerFigures: indexAnswerFigures(
             collectAnswerFigures([figureResult(crop, "F_fig2")]),

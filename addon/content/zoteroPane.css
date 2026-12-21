@@ -8549,6 +8549,54 @@
   container-type: inline-size;
 }
 
+.llm-figure-panels {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 6px auto;
+  font-size: var(--llm-fs-12, 12px);
+}
+
+.llm-figure-panel {
+  padding: 4px 9px;
+  background: transparent;
+  color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.llm-figure-panel[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: currentColor;
+}
+
+.llm-answer-figure
+  .llm-content-flat
+  .llm-flat-figure:has(> .llm-figure-region) {
+  width: min(100%, 560px);
+}
+
+.llm-figure-region {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.llm-answer-figure .llm-figure-region > .llm-assistant-generated-image {
+  position: absolute;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  height: auto;
+  border-radius: 0;
+}
+
 .llm-answer-figure-unavailable {
   padding: 8px 2px;
   color: var(--fill-secondary);
@@ -10914,6 +10962,16 @@ label.llm-search-results-item:hover {
   min-width: 0;
 }
 
+.llm-tag-assignment-change {
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-11);
+  overflow-wrap: anywhere;
+}
+
+.llm-tag-assignment-change[data-changed="true"] {
+  color: var(--color-green, var(--fill-primary));
+}
+
 .llm-agent-hitl-tag-chip-list {
   display: flex;
   flex-wrap: wrap;
@@ -12750,6 +12808,126 @@ label.llm-search-results-item:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* One cited matrix. A narrow answer groups its values under the measure
+ * headings and repeats the study label beside each value. */
+.llm-content-flat .llm-paper-comparison {
+  container: llm-comparison / inline-size;
+}
+
+@container llm-comparison (max-width: 420px) {
+  .llm-content-flat .llm-paper-comparison table {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .llm-paper-comparison :is(thead, tbody, tr) {
+    display: contents;
+  }
+
+  .llm-paper-comparison :is(th, td):not(.llm-measure-heading, [data-study]) {
+    display: none;
+  }
+
+  .llm-content-flat .llm-paper-comparison .llm-measure-heading {
+    max-width: none;
+    margin-top: 8px;
+    padding: 8px 0 2px;
+    border: 0;
+    border-top: 1px solid
+      color-mix(in srgb, var(--fill-primary) 20%, transparent);
+    text-align: start;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .llm-content-flat .llm-paper-comparison td[data-study] {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    max-width: none;
+    gap: 8px;
+    border: 0;
+    border-radius: 5px;
+    padding: 5px 0;
+    text-align: end;
+    font-weight: 500;
+    line-height: 1.35;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The existing passage button owns the entire row, including a second
+   * click to close. No duplicate buttons or resize handlers. */
+  .llm-paper-comparison td[data-study] .llm-paper-cite-mark {
+    position: static;
+  }
+
+  .llm-paper-comparison td[data-study] .llm-web-source-chip::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .llm-paper-comparison td[data-study]::before {
+    content: attr(data-study);
+    flex: none;
+    max-width: 40%;
+    color: var(--fill-secondary);
+    font-weight: 400;
+    text-align: start;
+  }
+
+  .llm-paper-comparison td[data-study]:is(:hover, :focus-within) {
+    background: color-mix(in srgb, var(--fill-primary) 7%, transparent);
+  }
+
+  .llm-paper-comparison td[data-study]:has(.llm-paper-cite-mark.expanded) {
+    background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  }
+
+  .llm-content-flat .llm-paper-comparison > .llm-content-bar {
+    position: static;
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 6px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    opacity: 1;
+    pointer-events: auto;
+    transition: none;
+  }
+
+  .llm-paper-comparison:not(:hover, :focus-within)
+    > .llm-content-bar
+    > :not(.llm-content-bar-fullview) {
+    opacity: 0;
+    transition: none;
+  }
+
+  .llm-content-flat
+    .llm-paper-comparison
+    > .llm-content-bar
+    > .llm-content-bar-fullview {
+    order: 1;
+    width: auto;
+    gap: 6px;
+    flex-direction: row-reverse;
+    color: color-mix(in srgb, var(--color-accent) 55%, var(--fill-primary));
+    font-size: var(--llm-fs-12);
+    font-weight: 500;
+  }
+
+  .llm-paper-comparison > .llm-content-bar > .llm-content-bar-fullview::after {
+    content: none;
+  }
+}
+
 /* Display equations: centered, no tinted box. The bar floats at the block's
  * top-right corner and shows on hover only, so nothing moves; it can cover a
  * far-right equation number while the pointer is over the equation. */
@@ -13138,6 +13316,20 @@ label.llm-search-results-item:hover {
   bottom: 36px;
 }
 
+.llm-mermaid-window-viewport:has(> .llm-figure-panels) {
+  display: flex;
+  flex-direction: column;
+  padding: 56px 0 36px;
+  color: var(--llm-mermaid-button-text);
+}
+
+.llm-figure-panels + .llm-mermaid-window-stage {
+  position: relative;
+  inset: auto;
+  min-height: 0;
+  flex: 1;
+}
+
 .llm-mermaid-window-media {
   position: absolute;
   top: 0;
@@ -13415,6 +13607,41 @@ label.llm-search-results-item:hover {
   padding-left: 12px;
   color: var(--fill-secondary);
   font-style: italic;
+}
+
+.llm-passage-comparison {
+  container: llm-passages / inline-size;
+  margin: 10px 0;
+}
+
+.llm-passage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 6px 14px;
+  align-items: start;
+}
+
+.llm-passage-grid > .llm-quote-card {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.llm-passage-comparison > button {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--stroke-secondary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fill-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+@container llm-passages (min-width: 514px) {
+  .llm-passage-comparison > button {
+    display: none;
+  }
 }
 
 .llm-quote-card {
@@ -14490,6 +14717,27 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 .llm-note-review-changes > summary {
   cursor: pointer;
   color: var(--fill-secondary);
+}
+
+.llm-note-review-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.llm-note-review-source.llm-web-source-indicator {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+.llm-note-review-source .llm-web-source-chip {
+  width: auto;
+  height: auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: var(--llm-fs-11);
+  overflow-wrap: anywhere;
 }
 
 .llm-note-review-actions {

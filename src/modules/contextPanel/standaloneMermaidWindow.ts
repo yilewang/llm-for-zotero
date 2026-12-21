@@ -1,3 +1,5 @@
+import { getPreviewThemeKey } from "../../utils/previewTheme";
+import { installSourceTheme } from "./standaloneDocumentWindow";
 import { markStandaloneFlatScope } from "./contentChrome";
 import { config } from "../../../package.json";
 import { installStandaloneWindowTitlebar } from "./standaloneWindowTitlebar";
@@ -7,6 +9,7 @@ import { createInlineSvgElement } from "./mermaidSvg";
 import { createSandboxedHtmlFrame } from "./htmlPreviewFrame";
 import { ZOOM_BUTTON_STEP } from "./wheelZoom";
 import { attachFigurePanZoom, inlineSvgNaturalSize } from "./figureViewer";
+import type { FigurePanel } from "../../shared/answerFigureRecipes";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "../../utils/i18n";
 import {
@@ -43,6 +46,7 @@ export type StandaloneViewerPayload =
   | {
       kind: "image";
       src: string;
+      panels?: FigurePanel[];
       title?: string;
       alt?: string;
       /** Shown as the window title and as a line under the picture. */
@@ -118,50 +122,6 @@ function createButton(
   return button;
 }
 
-function syncThemeVariables(sourceDoc: Document, targetDoc: Document): void {
-  const sourceWin = sourceDoc.defaultView;
-  if (!sourceWin) return;
-  const computed = sourceWin.getComputedStyle(sourceDoc.documentElement);
-  if (!computed) return;
-  const vars = [
-    "--fill-primary",
-    "--fill-secondary",
-    "--fill-tertiary",
-    "--stroke-secondary",
-    "--material-background",
-    "--material-sidepane",
-    "--color-accent",
-  ];
-  const decls = vars
-    .map((name) => {
-      const value = computed.getPropertyValue(name).trim();
-      return value ? `${name}: ${value};` : "";
-    })
-    .filter(Boolean)
-    .join("\n  ");
-  if (!decls) return;
-  const style = targetDoc.createElementNS(HTML_NS, "style") as HTMLStyleElement;
-  style.textContent = `:root {\n  ${decls}\n}`;
-  targetDoc.documentElement?.prepend(style);
-}
-
-/** The chat's own theme, for a viewer kind that carries no theme key. */
-function detectThemeKey(sourceDoc: Document): MermaidThemeKey {
-  // The chat window records the theme it copied from Zotero on its root.
-  const standaloneTheme = sourceDoc
-    .getElementById("llmforzotero-standalone-chat-root")
-    ?.getAttribute("data-standalone-theme");
-  if (standaloneTheme === "dark" || standaloneTheme === "light") {
-    return standaloneTheme;
-  }
-  const root = sourceDoc.documentElement;
-  const dark =
-    root?.hasAttribute("lwtheme-brighttext") ||
-    root?.classList.contains("window-is-dark") ||
-    Boolean(sourceDoc.querySelector(".window-is-dark"));
-  return dark ? "dark" : "light";
-}
-
 /**
  * Pan and zoom for the svg and image kinds, the same as the old figure view:
  * wheel or pinch zooms around the pointer, a drag moves, a double click fits.
@@ -173,7 +133,11 @@ function buildZoomContent(
   root: HTMLElement,
   media: HTMLElement | SVGElement,
   zoomTargetLabel: string,
-  extras: { caption?: string; actions?: HTMLElement[] } = {},
+  extras: {
+    caption?: string;
+    actions?: HTMLElement[];
+    panels?: FigurePanel[];
+  } = {},
 ): ViewerContent {
   const zoomOut = createButton(doc, "−", `Zoom out ${zoomTargetLabel}`);
   const zoomIn = createButton(doc, "+", `Zoom in ${zoomTargetLabel}`);
@@ -199,6 +163,7 @@ function buildZoomContent(
   const panZoom = attachFigurePanZoom({
     stage,
     image: media,
+    panels: extras.panels,
     naturalSize: isImage
       ? undefined
       : () => inlineSvgNaturalSize(media as SVGElement),
@@ -380,6 +345,7 @@ function buildViewerContent(
     return {
       content: buildZoomContent(doc, targetWin, root, img, "picture", {
         caption: payload.caption,
+        panels: payload.panels,
         actions: Array.from(actionHost.children) as HTMLElement[],
       }),
       label: "picture",
@@ -415,8 +381,7 @@ function initializeStandaloneViewerWindow(
   const root = doc.getElementById(MERMAID_WINDOW_ROOT_ID) as HTMLElement | null;
   if (!root) return false;
 
-  const themeKey =
-    ("themeKey" in payload && payload.themeKey) || detectThemeKey(sourceDoc);
+  const themeKey = payload.themeKey || getPreviewThemeKey(sourceDoc);
   doc.title =
     payload.title ||
     (payload.kind === "image" && payload.caption) ||
@@ -429,7 +394,7 @@ function initializeStandaloneViewerWindow(
     "minheight",
     `${MERMAID_WINDOW_MIN_HEIGHT_PX}`,
   );
-  syncThemeVariables(sourceDoc, doc);
+  installSourceTheme(sourceDoc, doc);
 
   const css = doc.createElementNS(HTML_NS, "link") as HTMLLinkElement;
   css.rel = "stylesheet";

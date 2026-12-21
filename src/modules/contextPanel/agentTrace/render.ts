@@ -155,7 +155,8 @@ import {
   scanAgentTraceEvents,
   type AgentTraceEventScan,
 } from "./traceEventScan";
-import { isRecord } from "../../../core/values";
+import { collapseWhitespace, isRecord } from "../../../core/values";
+import { t } from "../../../utils/i18n";
 import { compactCodexNativePathBasename } from "../../../codexAppServer/nativeActivityStages";
 
 type AgentTraceSummaryKind = "plan" | "tool" | "ok" | "skip" | "done";
@@ -1012,6 +1013,7 @@ function renderTagAssignmentTableField(
   const rows: Array<{
     buttons: HTMLButtonElement[];
     getTags: () => string[];
+    hasAdditions: () => boolean;
     setDisabled: (disabled: boolean) => void;
     id: string;
   }> = [];
@@ -1074,6 +1076,32 @@ function renderTagAssignmentTableField(
     editor.appendChild(addButton);
 
     const chipInputs: HTMLInputElement[] = [];
+    const existing = item.existingTags && new Set(item.existingTags);
+    const getTags = () => [
+      ...new Set(
+        chipInputs
+          .map((input) => collapseWhitespace(input.value))
+          .filter(Boolean),
+      ),
+    ];
+    const additions = () => getTags().filter((tag) => !existing?.has(tag));
+    const change = existing ? doc.createElement("div") : null;
+    const updateChange = () => {
+      if (!change) return;
+      const added = additions();
+      change.dataset.changed = String(added.length > 0);
+      change.textContent = added.length
+        ? t("Add {tags}").replace("{tags}", () =>
+            added.map((tag) => `“${tag}”`).join(", "),
+          )
+        : getTags().length
+          ? t("Already tagged")
+          : t("No change");
+    };
+    const onTagsChanged = () => {
+      updateChange();
+      emitValidityChange();
+    };
     const chipButtons: HTMLButtonElement[] = [addButton];
 
     const updateChipInputSize = (input: HTMLInputElement) => {
@@ -1103,7 +1131,7 @@ function renderTagAssignmentTableField(
         chipInputs.splice(index, 1);
       }
       chip.remove();
-      emitValidityChange();
+      onTagsChanged();
     };
 
     const addChip = (initialValue = "") => {
@@ -1125,11 +1153,11 @@ function renderTagAssignmentTableField(
       updateChipInputSize(input);
       input.addEventListener("input", () => {
         updateChipInputSize(input);
-        emitValidityChange();
+        onTagsChanged();
       });
       input.addEventListener("blur", () => {
         normalizeChipInput(input);
-        emitValidityChange();
+        onTagsChanged();
       });
       input.addEventListener("keydown", (event) => {
         const keyboardEvent = event as KeyboardEvent;
@@ -1138,7 +1166,7 @@ function renderTagAssignmentTableField(
           normalizeChipInput(input);
           const nextChip = addChip();
           nextChip.focus();
-          emitValidityChange();
+          onTagsChanged();
           return;
         }
         if (
@@ -1179,15 +1207,21 @@ function renderTagAssignmentTableField(
     addButton.addEventListener("click", () => {
       const input = addChip();
       input.focus();
-      emitValidityChange();
+      onTagsChanged();
     });
 
     control.appendChild(editor);
 
+    if (change) {
+      change.className = "llm-tag-assignment-change";
+      change.setAttribute("aria-live", "polite");
+      updateChange();
+      control.append(change);
+    }
     rows.push({
       buttons: chipButtons,
-      getTags: () =>
-        chipInputs.map((input) => input.value.trim()).filter(Boolean),
+      getTags,
+      hasAdditions: () => additions().length > 0,
       setDisabled: (disabled) => {
         addButton.disabled = disabled;
         for (const input of chipInputs) {
@@ -1214,7 +1248,7 @@ function renderTagAssignmentTableField(
           row.setDisabled(disabled);
         }
       },
-      isValid: () => getAssignments().some((entry) => entry.value.length > 0),
+      isValid: () => rows.some((row) => row.hasAdditions()),
       bindValidity: (callback) => {
         listeners.push(callback);
       },
@@ -2278,7 +2312,11 @@ function renderPlanningQuestionCard(
 
 export function renderPendingActionCard(
   doc: Document,
-  pending: { requestId: string; action: AgentPendingAction },
+  pending: {
+    requestId: string;
+    action: AgentPendingAction;
+    quoteCitations?: Message["quoteCitations"];
+  },
   resolveConfirmation: (
     requestId: string,
     resolution: AgentConfirmationResolution,
@@ -2296,6 +2334,7 @@ export function renderPendingActionCard(
       doc,
       pending,
       field: noteContent,
+      quoteCitations: pending.quoteCitations,
       confirmActionId: actions.defaultActionId,
       cancelActionId: actions.cancelActionId,
       resolve: (resolution) => {
@@ -3071,7 +3110,10 @@ export function renderPendingActionCard(
       "confirm",
       "llm-agent-hitl-btn llm-agent-hitl-paged-confirm-btn",
     );
-    if (confirmButton) center.appendChild(confirmButton);
+    if (confirmButton) {
+      footerButtons.set("confirm", confirmButton);
+      center.appendChild(confirmButton);
+    }
     const pageLabel = getPagedActionPageLabel(pending.action.title);
     if (pageLabel) {
       const pageIndicator = doc.createElement("span");
@@ -7104,7 +7146,10 @@ export function renderAgentTrace({
   const renderPendingCard = (
     pendingAction: Parameters<typeof renderPendingActionCard>[1],
   ): HTMLDivElement => {
-    const card = renderPendingActionCard(doc, pendingAction);
+    const card = renderPendingActionCard(doc, {
+      ...pendingAction,
+      quoteCitations: message.quoteCitations,
+    });
     return readOnly ? lockPendingActionCard(card) : card;
   };
   const runId = message.agentRunId?.trim() || "pending";

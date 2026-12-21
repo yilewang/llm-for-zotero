@@ -43,7 +43,7 @@ DEFAULT_POPPLER_BIN_VALUE = os.environ.get("LLM_FOR_ZOTERO_POPPLER_BIN") or (
 DEFAULT_POPPLER_BIN = Path(DEFAULT_POPPLER_BIN_VALUE).expanduser()
 MIN_ACCEPTED_CONFIDENCE = 0.40
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
-DIRECT_EXTRACTOR_VERSION = "raw-pdf-evaluator-v8"
+DIRECT_EXTRACTOR_VERSION = "raw-pdf-evaluator-v9"
 
 # A dot after the number ends the label, unless a digit follows: a thesis
 # numbers figures by chapter ("Figure 3.2"), and that is not Figure 3.
@@ -2341,6 +2341,122 @@ def resolve_candidate_on_page(
     return candidate, image
 
 
+def figure_panel_rows(
+    page: dict[str, Any], target: Target, rect: Rect, targets: list[Target]
+) -> tuple[Rect, list[list[TextBox]], str]:
+    """Keep detached headings only when the caption and printed panel labels agree."""
+    original = (rect, [], target.caption_text)
+    caption = caption_paragraph_extent(page, target)
+    if not caption or intersect_area(rect, caption):
+        return original
+    caption_text = " ".join(
+        box.text for box in sorted(page["texts"], key=lambda box: (box.rect.top, box.rect.left))
+        if intersect_area(box.rect, caption) > box.rect.area * 0.8
+    )
+    labels = list(dict.fromkeys(re.findall(r"\(([a-zA-Z])\)", caption_text)))
+    if len(labels) < 2:
+        return original
+
+    # The nearest ink cluster may only contain the last row. Search back to
+    # the same prose and caption boundaries as the original cropper.
+    top = rect.top
+    if rect.bottom <= caption.top:
+        top, _ = caption_y_window(
+            page, target, [t for t in targets if t.page_number == target.page_number],
+            (rect.left, rect.right),
+        )
+    boxes: list[TextBox] = []
+    for box in page["texts"]:
+        b = box.rect
+        if not (rect.left - rect.width * 0.15 <= b.left < rect.right and
+                top <= b.top < rect.bottom):
+            continue
+        match = re.fullmatch(r"(?:\(([a-zA-Z])\)|([a-zA-Z])\.?)", box.text)
+        if match and not intersect_area(b, caption):
+            boxes.append(TextBox(b, match[1] or match[2]))
+    if len(boxes) != len(labels):
+        return original
+    height = max(box.rect.height for box in boxes)
+    if not height or any(box.rect.height < height * 0.75 for box in boxes):
+        return original
+
+    rows: list[list[TextBox]] = []
+    for box in sorted(boxes, key=lambda box: box.rect.top):
+        if not rows or box.rect.top - rows[-1][0].rect.top > height * 0.5:
+            rows.append([])
+        rows[-1].append(box)
+    for row in rows:
+        row.sort(key=lambda box: box.rect.left)
+    if [box.text for row in rows for box in row] != labels:
+        return original
+    if any(abs(row[0].rect.left - rect.left) > 2 * height for row in rows):
+        return original
+    expanded = rect_union([rect, *(box.rect for box in boxes)])
+    if intersect_area(expanded, caption):
+        return original
+    for box in page["texts"]:
+        if (intersect_area(box.rect, expanded) and not intersect_area(box.rect, rect)
+                and is_paragraph_like_box(box, expanded)):
+            return original
+    return expanded, rows, caption_text
+
+
+def figure_panel_regions(
+    crop: Image.Image, bbox: tuple[int, int, int, int],
+    rows: list[list[TextBox]], sx: float, sy: float,
+) -> list[dict[str, Any]]:
+    """Separate panels only along clear gutters next to their printed labels.
+
+    Coordinates are fractions of the final, padded image. Connected plots,
+    missing labels and ambiguous layouts keep the complete figure.
+    """
+    if not rows:
+        return []
+    ink = np.any(np.asarray(crop) < 240, axis=2)
+    def gutter(blank: np.ndarray, edge: float, size: float) -> int | None:
+        gaps = [
+            (start + min(end, round(edge))) // 2
+            for start, end in boolean_intervals(blank)
+            if edge - size * 0.5 <= end <= edge + size * 0.5
+            and min(end, edge) - start >= max(3, size * 0.18)
+        ]
+        return gaps[0] if len(gaps) == 1 else None
+
+    tops = [0]
+    for row in rows[1:]:
+        head = row[0].rect
+        cut = gutter(~ink.any(axis=1), head.top * sy - bbox[1], head.height * sy)
+        if cut is None or cut <= tops[-1]:
+            return []
+        tops.append(cut)
+    tops.append(crop.height)
+    regions: list[dict[str, Any]] = []
+    for row, top, bottom in zip(rows, tops, tops[1:]):
+        blank = ~ink[top:bottom].any(axis=0)
+        lefts = [0]
+        for box in row[1:]:
+            head = box.rect
+            cut = gutter(blank, head.left * sx - bbox[0], head.height * sx)
+            if cut is None or cut <= lefts[-1]:
+                return []
+            lefts.append(cut)
+        lefts.append(crop.width)
+        for box, left, right in zip(row, lefts, lefts[1:]):
+            x, y, x2, y2 = scale_rect(box.rect, sx, sy)
+            if not (left <= x - bbox[0] < x2 - bbox[0] <= right and
+                    top <= y - bbox[1] < y2 - bbox[1] < bottom):
+                return []
+            body = ink[y2 - bbox[1]:bottom, left:right]
+            if (body.any(axis=1).sum() < y2 - y or
+                    body.any(axis=0).sum() < 2 * (x2 - x)):
+                return []
+            regions.append({
+                "label": box.text, "left": left / crop.width, "top": top / crop.height,
+                "width": (right - left) / crop.width, "height": (bottom - top) / crop.height,
+            })
+    return regions
+
+
 def crop_image(
     image: Image.Image,
     rect: Rect,
@@ -2529,6 +2645,7 @@ def direct_output_figures(
                         "cropRect": figure["cropRect"],
                         "pageSize": figure.get("pageSize") or {},
                         "renderDpi": figure.get("renderDpi"),
+                        **({"panels": figure["panels"]} if figure.get("panels") else {}),
                     }
                     if figure.get("cropRect")
                     else {}
@@ -2830,9 +2947,12 @@ def evaluate_case(
         if image is None:
             image = render_page(case.pdf_path, selected_page_number, dpi, poppler_bin)
             render_cache[selected_page_number] = image
+        rect, rows, caption_text = candidate.rect, [], target.caption_text
+        if selected_page_number == target.page_number:
+            rect, rows, caption_text = figure_panel_rows(page, target, rect, targets)
         crop, bbox = crop_image(
             image,
-            candidate.rect,
+            rect,
             page,
             margin_px=figure_crop_margin_pixels(dpi),
         )
@@ -2841,6 +2961,7 @@ def evaluate_case(
         # cut the same region from the same PDF.
         crop_sx = image.width / page["width"]
         crop_sy = image.height / page["height"]
+        panels = figure_panel_regions(crop, bbox, rows, crop_sx, crop_sy)
         crop_rect = {
             "left": round(bbox[0] / crop_sx, 3),
             "top": round(bbox[1] / crop_sy, 3),
@@ -2868,10 +2989,11 @@ def evaluate_case(
                 "captionPageNumber": target.page_number,
                 "pageRelation": relation,
                 "captionSource": target.source,
-                "captionText": target.caption_text,
+                "captionText": caption_text,
                 "source": candidate.source,
                 "confidence": round(candidate.confidence, 3),
-                "rect": candidate.rect.to_json(),
+                "rect": rect.to_json(),
+                **({"panels": panels} if panels else {}),
                 "cropRect": crop_rect,
                 "pageSize": {
                     "width": round(page["width"], 3),

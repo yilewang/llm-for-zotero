@@ -148,6 +148,7 @@ function showNativeMcpActionCard(
   action: AgentPendingAction,
   signal?: AbortSignal,
   traceOwnsCard = false,
+  quoteCitations?: Message["quoteCitations"],
 ): Promise<AgentConfirmationResolution> {
   return new Promise((resolve) => {
     const cancel = () => {
@@ -223,7 +224,7 @@ function showNativeMcpActionCard(
     wrapper.className = "llm-action-inline-card llm-action-inline-card-review";
     wrapper.dataset.requestId = requestId;
     wrapper.appendChild(
-      renderPendingActionCard(ownerDoc, { requestId, action }),
+      renderPendingActionCard(ownerDoc, { requestId, action, quoteCitations }),
     );
     ui.chatBox.appendChild(wrapper);
     scheduleChatContentScroll(ui.chatBox);
@@ -251,6 +252,7 @@ type CodexNativeApprovalTrace = {
 export async function resolveCodexNativeHostInteractionWithTrace(params: {
   body: Element;
   action: AgentPendingAction;
+  quoteCitations?: Message["quoteCitations"];
   trace?: CodexNativeApprovalTrace | null;
   showActionCard?: typeof showNativeMcpActionCard;
   nextRequestId?: () => string;
@@ -269,6 +271,7 @@ export async function resolveCodexNativeHostInteractionWithTrace(params: {
       params.action,
       undefined,
       Boolean(params.trace?.noteMcpConfirmationRequired),
+      params.quoteCitations,
     );
   } catch (error) {
     params.trace?.noteMcpConfirmationResolved?.(requestId, {
@@ -286,18 +289,13 @@ export async function resolveCodexNativeHostInteractionWithTrace(params: {
 export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
   body: Element;
   request: CodexNativeApprovalRequest;
+  quoteCitations?: Message["quoteCitations"];
   trace?: CodexNativeApprovalTrace | null;
   setStatusSafely: (
     text: string,
     kind: Parameters<typeof setStatus>[2],
   ) => void;
-  showActionCard?: (
-    body: Element,
-    requestId: string,
-    action: AgentPendingAction,
-    signal?: AbortSignal,
-    traceOwnsCard?: boolean,
-  ) => Promise<AgentConfirmationResolution>;
+  showActionCard?: typeof showNativeMcpActionCard;
   nextRequestId?: () => string;
   isCurrent?: () => boolean;
   /** The turn's conversation: its built-in approval cards are withdrawable. */
@@ -383,6 +381,7 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
           action,
           params.request.signal,
           Boolean(params.trace?.noteMcpConfirmationRequired),
+          params.quoteCitations,
         );
       } finally {
         untrackOpenCard();
@@ -765,6 +764,7 @@ function buildCodexNativeTurnCallbacks(ctx: {
       return resolveCodexNativeHostInteractionWithTrace({
         body,
         action,
+        quoteCitations: assistantMessage.quoteCitations,
         trace: codexActivityTrace,
         isCurrent: isLive,
       });
@@ -776,6 +776,7 @@ function buildCodexNativeTurnCallbacks(ctx: {
       return resolveCodexNativeApprovalWithOptionalReviewCard({
         body,
         request,
+        quoteCitations: assistantMessage.quoteCitations,
         trace: codexActivityTrace,
         setStatusSafely,
         isCurrent: () =>

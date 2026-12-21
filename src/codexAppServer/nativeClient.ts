@@ -4213,6 +4213,10 @@ async function runRegisteredCodexAppServerNativeTurn(
             })
           : null;
         if (preloadedPaperContext?.quoteCitations.length) {
+          if (scopedMcp)
+            updateScopedZoteroMcpScope(scopedMcp.token, {
+              turnQuoteCitations: preloadedPaperContext.quoteCitations,
+            });
           params.onPreloadedQuoteCitations?.(
             preloadedPaperContext.quoteCitations,
           );

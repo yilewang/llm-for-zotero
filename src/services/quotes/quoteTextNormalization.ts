@@ -78,6 +78,7 @@ const SEMANTIC_NUMERIC_SUFFIX_WORDS = new Set([
   "ref",
   "refs",
   "sample",
+  "sentence",
   "session",
   "stage",
   "subject",
@@ -726,6 +727,15 @@ function hasPlainWhitespaceTokenBoundaries(
     token.sourceEnd,
     next?.sourceStart ?? index.sourceText.length,
   );
+  // Flattened manuscript line numbers can form a sequence. So can the
+  // recording days in "day 10 ... day 11 ... day 12". Retain identifiers
+  // attached to a scientific label, just as we do for citation suffixes.
+  if (
+    previous &&
+    /^[ \t]+$/.test(before) &&
+    isSemanticNumericStem(previous.text)
+  )
+    return false;
   const flattenedLineBoundary = /^[\s\u0003.,;:!?()[\]{}。！？、，；：]+$/u;
   return (
     flattenedLineBoundary.test(before) && flattenedLineBoundary.test(after)

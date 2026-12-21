@@ -22,6 +22,7 @@ import type { ZoteroGateway } from "../../services/zoteroGateway";
 import { DirectDocumentFinalizer } from "../../documents/directFinalization";
 import { documentNoteParts } from "../../documents/actions";
 import type { PlanDocument } from "../../documents/types";
+import { resolveNotePassageReferences } from "../../../services/notes/noteCitations";
 import { composeNoteAppend } from "./preparedNoteChange";
 import { canonicalNoteHtml } from "../../../utils/noteHtml";
 import { loadPlanDocument } from "../../documents/store";
@@ -318,6 +319,9 @@ export function createNoteWriteBatchTool(
     const now = Date.now();
     const operation = resolvedOperation(input);
     const append = operation.mode === "append";
+    const citations = context.readTurnCitations?.() || [];
+    for (const note of operation.notes)
+      note.content = resolveNotePassageReferences(note.content, citations);
     const allKeys = batchItemKeys(operation.notes);
     // A paper an earlier unfinished batch already wrote is left out before
     // anything is finalized for it: this call neither shows nor writes it.

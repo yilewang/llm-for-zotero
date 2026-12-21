@@ -141,6 +141,9 @@ export const BUILTIN_BOOTSTRAP_RAW_HASHES: Partial<
     "1nc3wl1",
   ],
   "analyze-figures.md": [
+    // v13 before panel tokens, as shipped and with the native name.
+    "2ncavf",
+    "e3caw6",
     "msvqtf",
     "17o1bpl",
     "gdr4uu",
@@ -301,6 +304,9 @@ export const BUILTIN_BOOTSTRAP_RAW_HASHES: Partial<
     "93c98c",
   ],
   "write-note.md": [
+    // v19 before review passages, as shipped and with the native name.
+    "jxrg3n",
+    "lfqnsm",
     "172xn8t",
     "nvca0f",
     "17lvl1z",
@@ -715,6 +721,7 @@ export const BUILTIN_BOOTSTRAP_BODY_HASHES: Partial<
     "1ajv9md",
   ],
   "analyze-figures.md": [
+    "1jwk2mc", // v13 before panel tokens.
     // Every shipped body but the current one, from
     // scripts/compute_obsolete_hashes.mjs (every text in the history of a
     // release tag or HEAD).
@@ -914,6 +921,7 @@ export const BUILTIN_BOOTSTRAP_BODY_HASHES: Partial<
     "1xoq9g0",
   ],
   "write-note.md": [
+    "30jzcz", // v19 before review passages.
     // Every shipped body but the current one, from
     // scripts/compute_obsolete_hashes.mjs (every text in the history of a
     // release tag or HEAD).

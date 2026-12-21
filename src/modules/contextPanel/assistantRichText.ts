@@ -7,19 +7,26 @@ import { stripReceiptStatusForDisplay } from "../../agent/contracts/actionEvalua
 import {
   buildQuoteExpandedMarkdown,
   buildQuoteRenderPlan,
+  expandParagraphCitations,
   getAssistantRenderDisplay,
   type QuoteRenderOccurrence,
 } from "./quoteRenderPlan";
 import { stripPartialTrailingCitationToken } from "../../services/quotes/paragraphCitations";
+import type { QuoteCitation } from "../../shared/types";
 import {
   decorateAssistantCitationLinks,
   renderQuoteCitationPlaceholders,
 } from "./assistantCitationLinks";
 import {
   decorateWebSourceIndicators,
+  expandWebSourceAnchorTokens,
   injectWebSourceAnchorTokens,
 } from "./webSourceIndicators";
-import { renderRenderedMarkdownInto } from "./renderedMarkdown";
+import {
+  preparePaperComparison,
+  renderRenderedMarkdownInto,
+} from "./renderedMarkdown";
+import { registerSideItemRequest } from "./sidePanelItems";
 import {
   stripAnswerFigureTokens,
   type AnswerFigureIndex,
@@ -90,19 +97,84 @@ export function buildAssistantDisplayRenderPlan(
   return { markdown: plan.displayMarkdown, occurrences: plan.occurrences };
 }
 
+type CompletedAnswer = AssistantCitationContext & {
+  body: Element;
+  bubble: HTMLDivElement;
+  webSourceAnchors?: readonly WebSourceAnchor[];
+};
+
+/**
+ * A table's Markdown still has the placeholders made for the whole answer.
+ * Copy expands them to labels. Both reading surfaces need the original text
+ * and the containing answer's numbering, even when this is the second table.
+ */
+function bindCitedTables(
+  {
+    bubble,
+    panelItem,
+    assistantMessage,
+    pairedUserMessage,
+    webSourceAnchors = [],
+  }: CompletedAnswer,
+  byId: ReadonlyMap<string, QuoteCitation> = new Map(),
+): void {
+  const blocks = Array.from(
+    bubble.querySelectorAll(".llm-copyable-table"),
+  ) as HTMLElement[];
+  for (const block of blocks) {
+    const source = block.dataset.llmCopySource;
+    if (!source || !block.querySelector(".llm-web-source-indicator")) continue;
+    const copy = expandWebSourceAnchorTokens(
+      expandParagraphCitations(source, byId, "inline-labels"),
+      webSourceAnchors,
+    );
+    // The whole-bubble pass can revisit an already decorated answer.
+    if (copy === source) continue;
+    block.dataset.llmCopySource = copy;
+    if (
+      !block.classList.contains("llm-copyable-flat-table") ||
+      block.closest(".llm-block-larger-view")
+    )
+      continue;
+    registerSideItemRequest(block, () => ({
+      kind: "table",
+      source: copy,
+      element: block,
+      renderBody(doc, target) {
+        renderRenderedMarkdownInto(target, source, doc);
+        decorateWebSourceIndicators(
+          target,
+          doc,
+          webSourceAnchors,
+          assistantMessage.agentRunId,
+        );
+        decorateCompletedAssistantCitationLinks({
+          body: target,
+          bubble: target as HTMLDivElement,
+          panelItem,
+          assistantMessage,
+          pairedUserMessage,
+          webSourceAnchors,
+        });
+      },
+    }));
+    preparePaperComparison(block, byId);
+  }
+}
+
 export function decorateCompletedAssistantCitationLinks(
-  params: AssistantCitationContext & {
-    body: Element;
-    bubble: HTMLDivElement;
-    webSourceAnchors?: readonly WebSourceAnchor[];
-  },
+  params: CompletedAnswer,
 ): void {
   const { assistantMessage, bubble } = params;
   if (assistantMessage.streaming || assistantMessage.compactMarker) return;
   if (!sanitizeText(bubble.textContent || assistantMessage.text || "").trim())
     return;
   try {
-    renderQuoteCitationPlaceholders(params);
+    const sources = renderQuoteCitationPlaceholders(params);
+    // Capture the author's spelling before library linking rewrites labels
+    // such as "Lin (2024)" and adds its own navigation controls.
+    if (sources || params.webSourceAnchors?.length)
+      bindCitedTables(params, sources);
     // Library citations keep their chips beside the web and paper markers.
     decorateAssistantCitationLinks(params);
   } catch (error) {

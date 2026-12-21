@@ -65,6 +65,8 @@ const P2_ABSTRACT =
   "We ask whether representational drift in hippocampal place cells impairs the decoding of position.";
 const P2_RESULTS =
   "Population vectors rotated slowly while the decoder kept its accuracy across sessions.";
+const P2_DAYS =
+  "Accuracy rose from 75% on day 10 to 78% on day 11 and 82% on day 12.";
 const P3_TEXT =
   "Representational drift was measured over ten days in hippocampal recordings of freely moving mice.";
 
@@ -115,7 +117,7 @@ describe("workflow: paper_digest reads what the read scope names", function () {
       title: `Drift with a PDF abstract ${stamp}`,
       pages: [
         `Abstract. ${P2_ABSTRACT} ${filler("abstract")}`,
-        `Results. ${P2_RESULTS} ${filler("results")}`,
+        `Results. ${P2_RESULTS} ${P2_DAYS} ${filler("results")}`,
       ],
     });
     noHeadings = await api.createPaperWithPdfFixture({
@@ -727,6 +729,7 @@ describe("workflow: paper_digest reads what the read scope names", function () {
     );
     assert.exists(resultsChunk, JSON.stringify(evidence));
     const citation = citations.get(resultsChunk.quoteCitationId)!;
+    assert.include(citation.quoteText, P2_DAYS);
 
     const papers = [
       {
@@ -736,6 +739,11 @@ describe("workflow: paper_digest reads what the read scope names", function () {
       },
     ];
     const kept = await finalizeQuote(citation, papers);
+    assert.include(
+      kept.quoteCitations?.[0].quoteText || "",
+      P2_DAYS,
+      "a series of recording days survives PDF verification intact",
+    );
     assert.include(
       (kept.quoteCitations || []).map((entry) => entry.id),
       citation.id,

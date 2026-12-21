@@ -1,3 +1,22 @@
+# Answer presentation
+
+Run in the disposable scaffold profile with no provider credentials or model calls.
+
+```sh
+LLM_FOR_ZOTERO_ANSWER_BENCH=1 LLM_FOR_ZOTERO_TEST_ENTRIES=test-isolated/perf/answerPresentation npm run test:workflow
+```
+
+Save `.scaffold/test/data/answer-presentation.json` before starting the next workflow. Require a passing test and 30 samples for each of the five answers. Repeat on separate launches with the same Zotero build and answer width. Compare the median and 95th percentile for each case separately.
+
+The workflow loads two fictional PDFs and prepares the native sidebar before timing. It rotates five completed answers, discards three warm-up rounds, and checks the rendered elements. The interactive answer uses the same prose with an added example. The workflow changes the example input and checks its output on every replay.
+
+- `layoutMs` includes synchronous answer rendering and a forced layout read.
+- Both fictional passages must be located on their source PDF pages before timing. Check `paired` in the JSON to distinguish separate cards (0) from a verified comparison on every replay (30).
+- `readyMs` measures from the same start through the first subsequent animation callback with the answer present. For HTML it also waits for frame fitting and the example's initial computed output. This is a frame-based observation, not a display paint timestamp.
+- For comparable token counts, encode each raw `examples[].text` and the separate `formatGuidance` string with the same identified tokenizer outside Zotero. The synthetic passage IDs can vary across runs. Report the range when they do.
+
+These measurements exclude model generation, retrieval, streaming and network time. Use provider-reported usage and an actual turn trace for end-to-end cost and latency.
+
 # Startup and opening chat
 
 Run these measurements separately in a disposable scaffold profile. Save each JSON file from `.scaffold/test/data/` before launching the next workflow. Use the same Zotero version, initial data, and window size for both builds.

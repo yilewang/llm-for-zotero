@@ -760,13 +760,19 @@ describe("workflow: inline writing popup in the note editor", function () {
   it("Replace succeeds in an open note whose link Zotero's editor re-saves in its own form", async function () {
     const note = Zotero.Items.get(fixture.noteItemId);
     // A link as the agent writes it. Zotero's editor stores links without
-    // target and with its own rel, and re-saves an open note that way.
+    // target and with its own rel. A link made by selecting a whole line can
+    // also have a final space that the editor drops when it reloads the note.
     note.setNote(
       '<h1>Linked note</h1><p>Based on <a href="https://doi.org/10.1038/nature14539" target="_blank" rel="noopener">Deep learning</a>.</p>' +
-        `<p>${SOURCE}</p>`,
+        '<p><a href="https://example.org/fixture">https://example.org/fixture </a></p>' +
+        `<p>${SOURCE}</p><p>Keep this paragraph.</p>`,
     );
     await note.saveTx();
     const editor = await openEditor(note.id);
+    await until(
+      () => editor.text().includes("https://example.org/fixture"),
+      "the linked paragraph in the editor",
+    );
     editor.select(SOURCE);
     const card = await rewriteTo(
       editor,
@@ -788,10 +794,10 @@ describe("workflow: inline writing popup in the note editor", function () {
       "Replace to finish",
     );
     assert.equal(outcome, "replaced");
-    assert.include(
-      await storedNote(),
-      "The decoder was trained on session one only.",
-    );
+    const saved = await storedNote();
+    assert.include(saved, "The decoder was trained on session one only.");
+    assert.include(saved, 'href="https://example.org/fixture"');
+    assert.include(saved, 'href="https://doi.org/10.1038/nature14539"');
   });
 
   it("Insert below adds the answer after the selected paragraph", async function () {

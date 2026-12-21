@@ -813,7 +813,7 @@ describe("workflow: note embeds survive AI note edits", function () {
       notes: [
         {
           targetItemId: paper.id,
-          content: `Batch summary cites {{cite item=${paper.id} page=2}}.`,
+          content: `Batch summary cites {{cite item=${paper.id} page=2}}. Another claim [[cite:Q_batch]].`,
         },
       ],
     });
@@ -821,6 +821,14 @@ describe("workflow: note embeds survive AI note edits", function () {
     conversationKeys.push(paper.id);
     const context = {
       runId: `note-embeds-batch:${paper.key}`,
+      readTurnCitations: () => [
+        {
+          id: "Q_batch",
+          itemId: paper.id,
+          quoteText: "Supporting evidence.",
+          citationLabel: "Moreau, 2021",
+        },
+      ],
       request: {
         conversationKey: paper.id,
         mode: "agent" as const,
@@ -844,9 +852,11 @@ describe("workflow: note embeds survive AI note edits", function () {
     const html = await nativeHtml(created[0]);
     assert.notInclude(html, "{{cite");
     const chips = chipCitations(html);
-    assert.lengthOf(chips, 1, html);
+    assert.notInclude(html, "[[cite:");
+    assert.lengthOf(chips, 2, html);
     assert.equal(chips[0].locator, "2");
     assert.deepEqual(chips[0].uris, [Zotero.URI.getItemURI(paper)]);
+    assert.deepEqual(chips[1].uris, [Zotero.URI.getItemURI(paper)]);
     assert.deepEqual(
       registeredItems(html).map((entry) => entry.uris),
       [[Zotero.URI.getItemURI(paper)]],

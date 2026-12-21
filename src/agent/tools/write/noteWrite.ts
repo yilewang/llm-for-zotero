@@ -48,6 +48,7 @@ import {
 } from "../../../utils/noteCitations";
 import {
   expandNewCitationTokens,
+  resolveNotePassageReferences,
   type CitationItemLookup,
 } from "../../../services/notes/noteCitations";
 import { stateChangeInvocationPlan } from "../../authorization/invocationPlan";
@@ -73,6 +74,7 @@ import {
   fail,
   normalizePositiveInt,
   normalizePositiveIntArray,
+  normalizeStringArray,
   ok,
   validateObject,
 } from "../shared";
@@ -317,6 +319,7 @@ function rangeReplacement(
 }
 
 type NoteWriteInput = {
+  sourcePassageIds?: string[];
   documentId?: string;
   sourceMessageId?: string;
   /** The exact material this proposal is frozen to, resolved once in preparation. */
@@ -624,6 +627,18 @@ function prepareNoteWriteInput(
     delete input._rawHtmlContent;
   }
   const lookup = citationLookup(zoteroGateway, context.request.libraryID);
+  if (!input.documentId && !input.sourceNoteId) {
+    const sources = new Set(input.sourcePassageIds);
+    const citations = context.readTurnCitations?.() || [];
+    const resolve = (text: string) =>
+      resolveNotePassageReferences(text, citations, sources);
+    if (input.content) input.content = resolve(input.content);
+    for (const patch of input._patches || [])
+      patch.replace = resolve(patch.replace);
+    if (input._selection)
+      input._selection.replacement = resolve(input._selection.replacement);
+    if (sources.size) input.sourcePassageIds = [...sources];
+  }
   // A finalized document is saved exactly as stored; its citation requests
   // are turned into chips where its note HTML is built.
   if (!input.documentId && input.content) {
@@ -858,6 +873,12 @@ export function createNoteWriteTool(
         type: "object",
         additionalProperties: false,
         properties: {
+          sourcePassageIds: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "For research claims, supply their supporting quoteCitationIds from this turn for review. In the note text use {{cite item=<regular itemId>}} for a native Zotero citation. Keep chat markers out of the note.",
+          },
           documentId: {
             type: "string",
             description:
@@ -1176,6 +1197,8 @@ export function createNoteWriteTool(
 
       return ok<NoteWriteInput>({
         mode,
+        sourcePassageIds:
+          normalizeStringArray(args.sourcePassageIds) || undefined,
         documentId,
         sourceMessageId,
         content,
@@ -1242,6 +1265,7 @@ export function createNoteWriteTool(
           toolName: "note_write",
           mode: "review",
           title: "Review new note",
+          sourcePassageIds: input.sourcePassageIds,
           description: `${description}${describeNewCitations(input)}`,
           confirmLabel: "Create note",
           cancelLabel: "Cancel",
@@ -1276,6 +1300,7 @@ export function createNoteWriteTool(
           toolName: "note_write",
           mode: "review",
           title: "Review note append",
+          sourcePassageIds: input.sourcePassageIds,
           description: `Review the proposed content before appending it to "${input.noteTitle}".${describeNewCitations(input)}`,
           confirmLabel: "Append",
           cancelLabel: "Cancel",
@@ -1330,6 +1355,7 @@ export function createNoteWriteTool(
         toolName: "note_write",
         mode: "review",
         title: `Review note update`,
+        sourcePassageIds: input.sourcePassageIds,
         description: `Review the proposed note changes for "${input.noteTitle}" before applying them.${describeNewCitations(input)}${
           removed.length
             ? ` This edit deletes ${removed.length} embedded item${removed.length === 1 ? "" : "s"}: ${describeEmbeds(removed)}.`
@@ -1370,12 +1396,12 @@ export function createNoteWriteTool(
           : input.content;
       // If the user modified the textarea, discard the pre-patched HTML
       // so execute() falls back to full-note rendering from the user's text.
-      const patchedHtml =
-        userEditedContent !== input.content ? undefined : input._patchedHtml;
+      const changed = userEditedContent !== input.content;
       return ok({
         ...input,
         content: userEditedContent,
-        _patchedHtml: patchedHtml,
+        sourcePassageIds: changed ? undefined : input.sourcePassageIds,
+        _patchedHtml: changed ? undefined : input._patchedHtml,
       });
     },
     async planInvocation(input, context) {

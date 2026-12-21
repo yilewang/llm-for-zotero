@@ -47,11 +47,6 @@ function registeredWorks(value: string): string {
 }
 
 /**
- * Compare HTML meaning without erasing structure, assets, or citation metadata.
- * With `registryWorksOnly`, the root registry counts only by the works it
- * registers; every chip and its own citation data still count in full.
- */
-/**
  * A list item's content, with the one plain paragraph Zotero's editor wraps
  * an item's text in read through: `<li><p>Item</p></li>` and `<li>Item</li>`
  * are the same item, and the editor saves the first for a note written as
@@ -82,30 +77,54 @@ function isEditorOwnedLinkAttribute(
   return node.tagName === "a" && (name === "rel" || name === "target");
 }
 
+// Zotero drops collapsible spaces at a paragraph boundary even when the
+// first or last text lies inside ordinary formatting. An inline mark by
+// itself is never a boundary: the space in <a>Study </a>results matters.
+const inlineMarks = new Set([
+  "a",
+  "b",
+  "em",
+  "i",
+  "s",
+  "span",
+  "strong",
+  "sub",
+  "sup",
+  "u",
+]);
+
+/**
+ * Preserve the representation used for stored checksums and action IDs.
+ * When both sides of a read-back are available, compare their block edges
+ * through formatting as the editor does. Citation and asset data still count.
+ */
 export function canonicalNoteHtml(
   html: string,
-  options: { registryWorksOnly?: boolean } = {},
+  options: { registryWorksOnly?: boolean; editorReadback?: boolean } = {},
 ): string {
   const cmpCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   function children(
     rawNodes: Node[],
     preserve: boolean,
-    block: boolean,
+    startsBlock: boolean,
+    endsBlock = startsBlock,
   ): unknown[] {
     // Drop #comment nodes BEFORE computing adjacent siblings so
     // `<p><!-- c --> hello</p>` canonicalizes identically to `<p>hello</p>`.
     const nodes = rawNodes.filter((n) => n.nodeName !== "#comment");
     return nodes.flatMap((node, index): unknown[] => {
+      const start =
+        index === 0 ? startsBlock : blocks.has(nodes[index - 1].nodeName);
+      const end =
+        index === nodes.length - 1
+          ? endsBlock
+          : blocks.has(nodes[index + 1].nodeName);
       if (node.nodeName === "#text") {
         let value = (node as DefaultTreeAdapterTypes.TextNode).value;
         if (!preserve) {
           value = value.replace(/[\t\n\r\f ]+/g, " ");
-          const before = nodes[index - 1];
-          const after = nodes[index + 1];
-          if ((!before && block) || (before && blocks.has(before.nodeName)))
-            value = value.replace(/^ /, "");
-          if ((!after && block) || (after && blocks.has(after.nodeName)))
-            value = value.replace(/ $/, "");
+          if (start) value = value.replace(/^ /, "");
+          if (end) value = value.replace(/ $/, "");
         }
         return value ? [["text", value]] : [];
       }
@@ -121,11 +140,23 @@ export function canonicalNoteHtml(
         node.attrs.some(
           (a) => a.name === "class" && a.value.split(/\s+/).includes("math"),
         );
+      const block = blocks.has(node.tagName);
+      const throughMark =
+        options.editorReadback &&
+        inlineMarks.has(node.tagName) &&
+        !node.attrs.some(
+          (a) => a.name === "style" || a.name.startsWith("data-"),
+        );
       return [
         [
           node.tagName,
           attrs,
-          children(listItemContent(node), verbatim, blocks.has(node.tagName)),
+          children(
+            listItemContent(node),
+            verbatim,
+            block || Boolean(throughMark && start),
+            block || Boolean(throughMark && end),
+          ),
         ],
       ];
     });
@@ -170,5 +201,8 @@ export function canonicalNoteHtml(
 }
 
 export function noteHtmlMatches(actual: string, expected: string): boolean {
-  return canonicalNoteHtml(actual) === canonicalNoteHtml(expected);
+  const options = { editorReadback: true };
+  return (
+    canonicalNoteHtml(actual, options) === canonicalNoteHtml(expected, options)
+  );
 }

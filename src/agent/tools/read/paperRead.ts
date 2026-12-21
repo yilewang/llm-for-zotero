@@ -62,6 +62,7 @@ import {
   QUOTE_ANCHOR_MIN_CHARS,
 } from "../../../services/quotes/claimAnchoring";
 import {
+  passageQuoteTexts,
   splitBodyBlocks,
   splitSentences,
 } from "../../../services/quotes/sentenceSplit";
@@ -385,12 +386,6 @@ export type PaperReadFigureExtractionService = {
 const MAX_TARGETED_TARGETS = 10;
 const MAX_FULL_TARGETS = Number.MAX_SAFE_INTEGER;
 const MAX_OVERVIEW_QUOTES_PER_RESULT = 3;
-/**
- * A targeted passage is one piece of evidence, so it gets one anchor. Three
- * anchors per passage produced 8–29 anchors per reply of which the model used
- * 0–2, which buried the ones it did use.
- */
-const MAX_TARGETED_QUOTES_PER_PASSAGE = 1;
 /** Overview anchors obey the shared quote-anchor length bounds. */
 const MIN_OVERVIEW_QUOTE_CHARS = QUOTE_ANCHOR_MIN_CHARS;
 const MAX_OVERVIEW_QUOTE_CHARS = QUOTE_ANCHOR_MAX_CHARS;
@@ -1218,11 +1213,6 @@ function splitSectionPassages(text: string): SectionPassage[] {
   return passages;
 }
 
-/** The text a passage's quote is cut from: no leading heading lines. */
-function passageQuoteText(text: string): string {
-  return text.replace(/^(?:\s*#{1,6}\s+[^\n]*(?:\n+|$))+/, "").trim();
-}
-
 /**
  * `text` cut to `budget` characters, at the last paragraph break past half
  * of it when there is one, else at a word.
@@ -1485,7 +1475,7 @@ async function readWholeSections(params: {
             : {}),
         };
         // One id per passage with body text, as a targeted passage has.
-        const [citation] = buildChunkQuoteCitations(result, passage.text);
+        const citation = buildPassageQuoteCitation(result);
         if (citation) quoteCitations.push(citation);
         row.passages.push({
           text: passage.text,
@@ -1753,22 +1743,19 @@ function readOutlineSections(params: {
               pageEnd: piece.pageEnd ?? piece.pageStart,
             }
           : {};
-      const [citation] = buildChunkQuoteCitations(
-        {
-          paperContext,
-          text,
-          sectionLabel,
-          chunkKind: meta?.chunkKind || "body",
-          citationLabel,
-          sourceLabel,
-          chunkIndex,
-          ...(meta?.sourceFingerprint
-            ? { sourceFingerprint: meta.sourceFingerprint }
-            : {}),
-          ...pages,
-        },
+      const citation = buildPassageQuoteCitation({
+        paperContext,
         text,
-      );
+        sectionLabel,
+        chunkKind: meta?.chunkKind || "body",
+        citationLabel,
+        sourceLabel,
+        chunkIndex,
+        ...(meta?.sourceFingerprint
+          ? { sourceFingerprint: meta.sourceFingerprint }
+          : {}),
+        ...pages,
+      });
       if (citation) sectionCitations.push(citation);
       sectionPassages.push({
         text,
@@ -2103,17 +2090,14 @@ function withFullReadQuoteCitations(
   collector: QuoteCitation[],
 ): (ExhaustiveSourceChunk & { quoteCitationId?: string })[] {
   return paper.exactEvidence.map((chunk) => {
-    const [citation] = buildQuoteCitationsFromResult(
-      {
-        paperContext: paper.paperContext,
-        text: chunk.text,
-        chunkIndex: chunk.chunkIndex,
-        sectionLabel: chunk.sectionLabel,
-        citationLabel: formatPaperCitationLabel(paper.paperContext),
-        sourceLabel: formatPaperSourceLabel(paper.paperContext),
-      },
-      MAX_TARGETED_QUOTES_PER_PASSAGE,
-    );
+    const citation = buildPassageQuoteCitation({
+      paperContext: paper.paperContext,
+      text: chunk.text,
+      chunkIndex: chunk.chunkIndex,
+      sectionLabel: chunk.sectionLabel,
+      citationLabel: formatPaperCitationLabel(paper.paperContext),
+      sourceLabel: formatPaperSourceLabel(paper.paperContext),
+    });
     if (!citation) return chunk;
     collector.push(citation);
     return { ...chunk, quoteCitationId: citation.id };
@@ -2352,19 +2336,12 @@ function buildTargetedPaperGroups(
       result.sourceFingerprint,
     );
     if (sourceFingerprint) passage.sourceFingerprint = sourceFingerprint;
-    const quoteCitations = buildQuoteCitationsFromResult(
-      result,
-      MAX_TARGETED_QUOTES_PER_PASSAGE,
-    );
-    quoteCitationCollector?.push(...quoteCitations);
-    if (quoteCitations.length) {
-      if (quoteCitations.length === 1) {
-        passage.quoteCitationId = quoteCitations[0].id;
-      }
-      passage.quoteCitationIds = quoteCitations.map((citation) => citation.id);
-      passage.quoteAnchors = quoteCitations.map(
-        (citation) => `[[quote:${citation.id}]]`,
-      );
+    const citation = buildPassageQuoteCitation(result);
+    if (citation) {
+      quoteCitationCollector?.push(citation);
+      passage.quoteCitationId = citation.id;
+      passage.quoteCitationIds = [citation.id];
+      passage.quoteAnchors = [`[[quote:${citation.id}]]`];
     }
     const entries = groups.get(key) || [];
     entries.push(passage);
@@ -2746,45 +2723,30 @@ function buildRegisteredQuoteCitations(
   );
 }
 
-function buildQuoteCitationsFromResult(
-  result: Record<string, unknown>,
-  maxQuotes: number,
-): QuoteCitation[] {
-  return buildChunkQuoteCitations(
-    result,
-    trimmedStringOrUndefined(result.text) || "",
-  ).slice(0, Math.max(1, Math.floor(maxQuotes)));
-}
-
 const QUOTE_METADATA_LINE =
   /^(?:title|authors?|date|publication|doi|abstract):/i;
+const CHUNK_MARKERS = /^\s*\[chunk\s+\d+\]\s*$/gim;
 
 /**
- * The texts a chunk's one id may be cut from, in text order: the first
- * eligible sentence run of the first block that has one comes first. The id
- * names the chunk, so the order only picks the text it shows and locates by
- * default.
+ * A read gives the model one id for a passage. A table may cite that id
+ * for several observations, including ones after the first sentence. Keep
+ * the contiguous body, using the same boundaries as a preloaded paper.
+ * If front matter disqualifies a run, try its individual body blocks.
  */
-function chunkQuoteTexts(text: string): string[] {
-  return splitOverviewQuoteCandidates(text, Number.MAX_SAFE_INTEGER);
-}
-
-/**
- * The citations a chunk's text yields. A chunk with no quotable sentence, or
- * whose sentences all fail to build, falls back to its text below its
- * headings; a chunk that is only headings yields nothing.
- */
-function buildChunkQuoteCitations(
+function buildPassageQuoteCitation(
   result: Record<string, unknown>,
-  text: string,
-): QuoteCitation[] {
-  const candidates = chunkQuoteTexts(text);
-  const built = buildRegisteredQuoteCitations(result, candidates);
-  if (built.length) return built;
-  const fallback = passageQuoteText(text);
-  return fallback && !candidates.includes(fallback)
-    ? buildRegisteredQuoteCitations(result, [fallback])
-    : [];
+): QuoteCitation | undefined {
+  const text = trimmedStringOrUndefined(result.text) || "";
+  const bodies = text
+    .split(CHUNK_MARKERS)
+    .flatMap((part) => passageQuoteTexts(part.trim()))
+    .filter((body) => !QUOTE_METADATA_LINE.test(body));
+  const [citation] = buildRegisteredQuoteCitations(result, bodies);
+  if (citation) return citation;
+  const blocks = quotableBlocks(text).filter(
+    (block) => !QUOTE_METADATA_LINE.test(block) && !bodies.includes(block),
+  );
+  return buildRegisteredQuoteCitations(result, blocks)[0];
 }
 
 /**
@@ -2793,7 +2755,7 @@ function buildChunkQuoteCitations(
  * joins the text on both sides of it.
  */
 function quotableBlocks(text: string): string[] {
-  return splitBodyBlocks(text.replace(/^\s*\[chunk\s+\d+\]\s*$/gim, ""));
+  return splitBodyBlocks(text.replace(CHUNK_MARKERS, ""));
 }
 
 /**
@@ -2828,25 +2790,25 @@ function blockQuoteRuns(block: string): string[] {
 }
 
 /**
- * One quote text per block, up to `limit`: the block's first sentence run.
- * A front-matter block yields none.
+ * Overviews have bounded anchors. Keep the complete block when it fits,
+ * otherwise use its first eligible sentence run. Skip front matter.
  */
-function splitOverviewQuoteCandidates(
-  text: string,
-  limit = MAX_OVERVIEW_QUOTES_PER_RESULT,
-): string[] {
+function splitOverviewQuoteCandidates(text: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const block of quotableBlocks(text)) {
     if (QUOTE_METADATA_LINE.test(block)) continue;
-    const runs = blockQuoteRuns(block);
-    const candidate = runs[0];
+    const candidate =
+      block.length >= MIN_OVERVIEW_QUOTE_CHARS &&
+      block.length <= MAX_OVERVIEW_QUOTE_CHARS
+        ? block
+        : blockQuoteRuns(block)[0];
     if (!candidate) continue;
     const key = candidate.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(candidate);
-    if (out.length >= limit) break;
+    if (out.length >= MAX_OVERVIEW_QUOTES_PER_RESULT) break;
   }
   return out;
 }

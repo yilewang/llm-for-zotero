@@ -8,7 +8,10 @@ import {
 } from "../src/agent/store/changeJournal";
 import { canonicalNoteHtml, noteHtmlMatches } from "../src/utils/noteHtml";
 import { renderRawNoteHtml } from "../src/services/notes/noteRendering";
-import { persistVerifiedNoteHtml } from "../src/services/notePersistence";
+import {
+  persistVerifiedNoteHtml,
+  verifyNativeNoteHtml,
+} from "../src/services/notePersistence";
 
 describe("workflow: verified note writing pipeline", function () {
   this.timeout(60000);
@@ -108,6 +111,50 @@ describe("workflow: verified note writing pipeline", function () {
       assert.isTrue(noteHtmlMatches(note.getNote(), html));
     } finally {
       note.saveTx = save;
+      if (note.id) await note.eraseTx();
+    }
+  });
+
+  it("verifies the editor's trimmed link without accepting changes to the link, word boundaries or literal text", async function () {
+    const note = new Zotero.Item("note");
+    note.libraryID = Zotero.Libraries.userLibraryID;
+    // Recorded after Rewrite and Replace in the open Zotero editor. The
+    // dropped space was inside a different paragraph's final link.
+    const link =
+      '<a href="https://example.org/fixture" rel="noopener noreferrer nofollow">';
+    const stored =
+      '<div data-schema-version="9"><p>Decoder validation fixture</p>\n' +
+      `<p>${link}https://example.org/fixture</a></p>\n` +
+      "<p>On day 14, the decoder was fitted again.</p>\n" +
+      `<p><strong>${link}Study</a></strong></p>` +
+      `<p>${link}Study </a>results</p><p><code>literal </code></p>` +
+      '<p><span class="math">$x$ </span></p><p><i>fixed&nbsp;</i></p></div>';
+    try {
+      note.setNote(stored);
+      await note.saveTx();
+      const proposed = stored
+        .replace("fixture</a>", "fixture </a>")
+        .replace(">Study</a>", "> Study </a>");
+      assert.isTrue((await verifyNativeNoteHtml(note, proposed)).matches);
+      for (const [original, change] of [
+        [
+          'href="https://example.org/fixture"',
+          'href="https://example.org/other"',
+        ],
+        ["fixture</a>", "other</a>"],
+        ["Study </a>results", "Study</a>results"],
+        ["day 14", "day 15"],
+        ["literal ", "literal"],
+        ["$x$ ", "$x$"],
+        ["fixed&nbsp;", "fixed"],
+      ]) {
+        const changed = stored.replace(original, change);
+        assert.isFalse(
+          (await verifyNativeNoteHtml(note, changed)).matches,
+          original,
+        );
+      }
+    } finally {
       if (note.id) await note.eraseTx();
     }
   });

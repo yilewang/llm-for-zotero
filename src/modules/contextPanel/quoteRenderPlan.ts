@@ -79,6 +79,8 @@ export type QuoteRenderDiagnostic = {
 
 export type QuoteRenderOccurrence = {
   occurrenceId: string;
+  /** The first occurrence of a run of original passages from distinct papers. */
+  passageGroup?: string;
   quoteCitationId?: string;
   quoteCitation?: QuoteCitation;
   displayText: string;
@@ -550,10 +552,25 @@ export function buildQuoteRenderPlan(
   );
   const lines = markdown.split("\n");
   const out: string[] = [];
+  // Group the visible originals only. Validation can already have removed
+  // missing IDs on reload, so an omitted marker never counts as a passage.
+  const passages: QuoteRenderOccurrence[] = [];
+  const finishPassages = () => {
+    if (
+      passages.length > 1 &&
+      new Set(passages.map((passage) => passage.itemId)).size ===
+        passages.length
+    ) {
+      for (const passage of passages)
+        passage.passageGroup = passages[0].occurrenceId;
+    }
+    passages.length = 0;
+  };
   let inFence = false;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (FENCED_CODE_PATTERN.test(line)) {
+      finishPassages();
       inFence = !inFence;
       out.push(line);
       continue;
@@ -565,10 +582,21 @@ export function buildQuoteRenderPlan(
     }
 
     if (!/^[ \t]*>/.test(line)) {
-      out.push(replaceStructuredAnchors(line));
+      const before = occurrences.length;
+      const rendered = replaceStructuredAnchors(line);
+      out.push(rendered);
+      const passage = occurrences[before];
+      if (
+        passage?.trust === "trusted-anchor" &&
+        passage.itemId &&
+        line.trim() === `[[quote:${passage.quoteCitationId}]]`
+      ) {
+        passages.push(passage);
+      } else if (rendered.trim()) finishPassages();
       continue;
     }
 
+    finishPassages();
     const blockStart = index;
     const quoteLines: string[] = [];
     while (index < lines.length && /^[ \t]*>/.test(lines[index])) {
@@ -771,6 +799,7 @@ export function buildQuoteRenderPlan(
     index -= 1;
   }
 
+  finishPassages();
   return {
     ...normalizeQuoteRenderOccurrences(out.join("\n"), occurrences),
     diagnostics,
@@ -840,14 +869,12 @@ export function createCitationNumberer(
   };
 }
 
-function expandParagraphCitations(
+/** Resolve marks against the containing answer, even for a single table. */
+export function expandParagraphCitations(
   markdown: string,
-  plan: QuoteRenderPlan,
+  byId: ReadonlyMap<string, QuoteCitation>,
   mode: ParagraphCitationExpansion,
 ): string {
-  const byId = new Map(
-    plan.paragraphCitations.flat().map((citation) => [citation.id, citation]),
-  );
   const citationsAt = (hex: string) =>
     paragraphCitationPlaceholderIds(hex).flatMap((id) =>
       byId.has(id) ? [byId.get(id)!] : [],
@@ -905,7 +932,9 @@ export function expandQuoteRenderPlanToMarkdown(
   );
   const withCitations = expandParagraphCitations(
     plan.displayMarkdown,
-    plan,
+    new Map(
+      plan.paragraphCitations.flat().map((citation) => [citation.id, citation]),
+    ),
     options.paragraphCitations || "inline-labels",
   );
   QUOTE_RENDER_OCCURRENCE_PATTERN.lastIndex = 0;

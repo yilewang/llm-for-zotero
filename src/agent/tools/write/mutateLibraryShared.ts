@@ -83,7 +83,13 @@ export function buildTagAssignmentField(
     id: getTagAssignmentFieldId(operation),
     label: "Suggested tags to add",
     rows: assignments.map((assignment) => {
-      const target = summaryByRequestedItemId.get(assignment.itemId);
+      // The bibliographic summary can belong to an attachment's parent.
+      // TagCapability applies to the requested item itself.
+      const item = zoteroGateway.getItem(assignment.itemId);
+      const summary = summaryByRequestedItemId.get(assignment.itemId);
+      const target =
+        summary?.itemId === assignment.itemId ? summary : undefined;
+      const existingTags = item?.getTags().map(({ tag }) => tag);
       const itemTypeLabel = formatItemTypeLabel(target?.itemType);
       const details = [
         target?.firstCreator || target?.year ? "" : itemTypeLabel,
@@ -92,8 +98,12 @@ export function buildTagAssignmentField(
       ].filter(Boolean);
       return {
         id: `${assignment.itemId}`,
-        label: target?.title || `Item ${assignment.itemId}`,
+        label:
+          target?.title ||
+          item?.getDisplayTitle() ||
+          `Item ${assignment.itemId}`,
         description: details.join(" | ") || undefined,
+        ...(existingTags ? { existingTags } : {}),
         value: assignment.tags,
         placeholder: "tag-one, tag-two",
       };

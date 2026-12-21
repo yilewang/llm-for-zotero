@@ -5,8 +5,7 @@ import { PdfService } from "../services/pdfService";
 import { buildQuoteCitation } from "../../services/quotes/quoteCitations";
 import {
   findMathSpans,
-  flattenText,
-  windowBodyRanges,
+  passageQuoteTexts,
 } from "../../services/quotes/sentenceSplit";
 import { formatPaperSourceLabel } from "../../services/paperContent/paperAttribution";
 import {
@@ -211,25 +210,6 @@ function splitLongPassage(text: string): string[] {
   }
   pieces.push(text.slice(start));
   return pieces.map((piece) => piece.trim()).filter(Boolean);
-}
-
-/**
- * The texts a passage's ID may be cut from, in text order. `source` is the
- * paragraph a long-passage cut took the passage from. The quote is the
- * passage's body text (the shared window rule: never a heading, never a cut
- * formula); a passage that keeps all of it is its own quote.
- */
-function passageQuoteTexts(passage: string, source: string): string[] {
-  const flatSource = flattenText(source);
-  const flatPassage = flattenText(passage);
-  const start = flatSource.indexOf(flatPassage);
-  if (!flatPassage || start < 0) return [];
-  const window = { start, end: start + flatPassage.length };
-  return windowBodyRanges(source, window).map((range) =>
-    range.start === window.start && range.end === window.end
-      ? passage
-      : flatSource.slice(range.start, range.end).trim(),
-  );
 }
 
 type BuiltPaperChunk = {

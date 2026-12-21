@@ -1,3 +1,4 @@
+import { getPreviewThemeKey } from "../../utils/previewTheme";
 import { didConversationTitleJustArrive } from "./conversationAutoTitle";
 import { applyStandaloneChatWidth } from "./standaloneChatWidth";
 import { attachChatWidthHandles } from "./standaloneChatWidthHandles";
@@ -1301,71 +1302,6 @@ function openChatWindowInstance(
       const mainDocEl = mainWin.document.documentElement;
       let styleEl: HTMLStyleElement | null = null;
 
-      function parseCssRgbChannel(channel: string): number | null {
-        const trimmed = channel.trim();
-        if (!trimmed) return null;
-        const value = Number.parseFloat(trimmed);
-        if (!Number.isFinite(value)) return null;
-        if (trimmed.endsWith("%")) {
-          return Math.max(0, Math.min(255, (value / 100) * 255));
-        }
-        return Math.max(0, Math.min(255, value));
-      }
-
-      function parseCssRgbColor(
-        value: string,
-      ): [number, number, number] | null {
-        const trimmed = value.trim();
-        if (!trimmed) return null;
-        const hex = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
-        if (hex) {
-          const full =
-            hex.length === 3
-              ? hex
-                  .split("")
-                  .map((part) => `${part}${part}`)
-                  .join("")
-              : hex;
-          return [
-            Number.parseInt(full.slice(0, 2), 16),
-            Number.parseInt(full.slice(2, 4), 16),
-            Number.parseInt(full.slice(4, 6), 16),
-          ];
-        }
-        const rgb = trimmed.match(/^rgba?\(([^)]+)\)$/i)?.[1];
-        if (!rgb) return null;
-        const parts = rgb
-          .replace(/\s*\/\s*[^, ]+$/, "")
-          .split(/[,\s]+/)
-          .filter(Boolean);
-        if (parts.length < 3) return null;
-        const channels = parts.slice(0, 3).map(parseCssRgbChannel);
-        if (channels.some((channel) => channel === null)) return null;
-        return channels as [number, number, number];
-      }
-
-      function getCssRgbLuminance(color: [number, number, number]): number {
-        const [r, g, b] = color.map((channel) => {
-          const value = channel / 255;
-          return value <= 0.03928
-            ? value / 12.92
-            : ((value + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      }
-
-      function isLightStandaloneTheme(
-        style: CSSStyleDeclaration | null,
-      ): boolean {
-        const background =
-          style?.getPropertyValue("--material-background").trim() ||
-          style?.getPropertyValue("--material-sidepane").trim() ||
-          "";
-        const color = parseCssRgbColor(background);
-        if (color) return getCssRgbLuminance(color) > 0.5;
-        return !mainWin.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
-      }
-
       const syncZoteroVarsToStandalone = () => {
         if (cancelled || newWin.closed) return;
         const freshStyle = mainDocEl
@@ -1375,9 +1311,7 @@ function openChatWindowInstance(
           "llmforzotero-standalone-chat-root",
         ) as HTMLElement | null;
         if (rootEl) {
-          rootEl.dataset.standaloneTheme = isLightStandaloneTheme(freshStyle)
-            ? "light"
-            : "dark";
+          rootEl.dataset.standaloneTheme = getPreviewThemeKey(mainWin.document);
         }
         const decls = zoteroVars
           .map((v) => {

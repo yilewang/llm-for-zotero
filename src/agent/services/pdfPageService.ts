@@ -848,6 +848,7 @@ function normalizeRawFigureExtractionResult(
       rect: figure.cropRect,
       pageSize: figure.pageSize,
       dpi: figure.renderDpi,
+      panels: figure.panels,
     });
     figures.push({
       id,

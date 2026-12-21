@@ -36,7 +36,7 @@ const FIGURE_EXTRACTION_RENDER_SCALE = 1.8;
 
 /** How a chat answer shows a returned figure, carried on every result with crops. */
 const ANSWER_FIGURE_GUIDANCE =
-  "To show a figure in the chat answer, put its answerToken on its own line where the reader should look; the host draws the crop with its caption. Never write crop paths or Markdown image links in a chat answer.";
+  "To show a figure, put its answerToken on its own line in the chat answer. If one panel best answers the question, use its supplied panelTokens entry instead. Never write crop paths, coordinates or Markdown image links in a chat answer.";
 
 type FigureExtractionInput = {
   query?: string;
@@ -600,6 +600,7 @@ export class PdfFigureExtractionService {
         /** Places this crop in a chat answer: `answerToken` on its own line. */
         figureId: string;
         answerToken: string;
+        panelTokens?: Record<string, string>;
         paperContext: NonNullable<PdfTarget["paperContext"]>;
         pageIndex: number;
         sourceFingerprint: string;
@@ -695,6 +696,16 @@ export class PdfFigureExtractionService {
             ...figure,
             figureId,
             answerToken: answerFigureToken(figureId),
+            ...(figure.crop?.panels
+              ? {
+                  panelTokens: Object.fromEntries(
+                    figure.crop.panels.map(({ label }) => [
+                      label,
+                      answerFigureToken(figureId, label),
+                    ]),
+                  ),
+                }
+              : {}),
             paperContext,
             pageIndex: figure.pageNumber - 1,
             sourceFingerprint,

@@ -4,6 +4,7 @@ import {
   answerFigureTokenPattern,
   collectAnswerFigures,
   indexAnswerFigures,
+  parseAnswerFigurePlacement,
   type AnswerFigure,
   type AnswerFigureIndex,
 } from "../../agent/figures/answerFigures";
@@ -12,6 +13,7 @@ import type { GeneratedChatImage } from "../../shared/types";
 import { t } from "../../utils/i18n";
 import { setStatus } from "./textUtils";
 import { imageArtifactsToGeneratedImages } from "./agentTrace/imageArtifacts";
+import { createFigurePanelControls } from "./figureViewer";
 import {
   renderAssistantGeneratedImagesInto,
   type GeneratedImageRenderOptions,
@@ -47,7 +49,7 @@ export function answerFigureIndexKey(figures: AnswerFigureIndex | undefined) {
   return [...figures.values()]
     .map(
       (figure) =>
-        `${figure.figureId}=${figure.storedPath || figure.unresolved || ""}`,
+        `${figure.figureId}=${figure.storedPath || figure.unresolved || ""}:${figure.cropHash || ""}:${figure.crop?.panels ? JSON.stringify(figure.crop.panels) : ""}`,
     )
     .join("|");
 }
@@ -143,6 +145,7 @@ function renderAnswerFigureBlock(
   figure: AnswerFigure,
   doc: Document,
   options: GeneratedImageRenderOptions,
+  focus?: string,
 ): HTMLElement | null {
   const holder = doc.createElement("div");
   holder.className = `llm-agent-image-artifacts ${ANSWER_FIGURE_CLASS}`;
@@ -156,11 +159,34 @@ function renderAnswerFigureBlock(
   const drawn = renderAssistantGeneratedImagesInto(holder, [image], doc, {
     onImageActionStatus: figureActionStatusReporter(doc, holder),
     ...options,
+    panels: figure.crop?.panels,
     flatChrome: true,
     wrapClassName: "llm-agent-image-artifacts-grid",
     frameClassName: "llm-agent-image-artifact-frame",
   });
   if (!drawn) return null;
+  const crop = figure.crop;
+  const img = holder.querySelector<HTMLImageElement>("img");
+  if (img && crop?.panels?.length) {
+    const viewport = doc.createElement("div");
+    viewport.className = "llm-figure-region";
+    img.replaceWith(viewport);
+    viewport.append(img);
+    holder.prepend(
+      createFigurePanelControls(img, crop.panels, focus, (panel) => {
+        const { left, top, width, height } = panel || {
+          left: 0,
+          top: 0,
+          width: 1,
+          height: 1,
+        };
+        viewport.style.aspectRatio = `${crop.rect.width * width} / ${crop.rect.height * height}`;
+        img.style.width = `${100 / width}%`;
+        img.style.left = `${(-100 * left) / width}%`;
+        img.style.top = `${(-100 * top) / height}%`;
+      }),
+    );
+  }
   // A crop can be gone when an old conversation is reopened (its cache was
   // cleared). Ask the disk rather than wait for the picture to fail: a lazy
   // picture outside the viewport never loads, so it never reports an error.
@@ -226,9 +252,10 @@ export function renderAnswerFigureTokens(
     const closest = parent.closest(BLOCK_ANCESTORS);
     const block = closest && root.contains(closest) ? closest : parent;
     for (const id of ids) {
-      const figure = figures?.get(id);
+      const { figureId, panel } = parseAnswerFigurePlacement(id);
+      const figure = figures?.get(figureId);
       if (!figure) continue;
-      const node = renderAnswerFigureBlock(figure, doc, options);
+      const node = renderAnswerFigureBlock(figure, doc, options, panel);
       if (!node) continue;
       if (!placements.has(block)) {
         placements.set(block, []);

@@ -10,12 +10,22 @@
  * matches; it never searches the paper for the figure again.
  */
 
+/** Printed panel bounds as fractions of the original, padded crop. */
+export type FigurePanel = {
+  label: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
 /** A crop's region of its PDF page, in the page geometry's own coordinates. */
 export type FigureCropRegion = {
   rect: { left: number; top: number; width: number; height: number };
   pageSize: { width: number; height: number };
   /** The resolution the crop was rendered at. */
   dpi: number;
+  panels?: FigurePanel[];
 };
 
 export type AnswerFigureRecipe = {
@@ -49,6 +59,41 @@ function finite(value: unknown): number {
     : Number.NaN;
 }
 
+/** Incomplete or overlapping partitions can still show the original crop. */
+function normalizePanels(value: unknown): FigurePanel[] | undefined {
+  if (!Array.isArray(value) || value.length < 2) return;
+  const panels: FigurePanel[] = [];
+  const tolerance = 1e-8;
+  let area = 0;
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") return;
+    const { label, left, top, width, height } = entry;
+    if (
+      typeof label !== "string" ||
+      !/^[a-z]$/i.test(label) ||
+      ![left, top, width, height].every(Number.isFinite) ||
+      left < 0 ||
+      top < 0 ||
+      width <= 0 ||
+      height <= 0 ||
+      left + width > 1 + tolerance ||
+      top + height > 1 + tolerance ||
+      panels.some(
+        (panel) =>
+          panel.label.toLowerCase() === label.toLowerCase() ||
+          (panel.left + panel.width > left + tolerance &&
+            left + width > panel.left + tolerance &&
+            panel.top + panel.height > top + tolerance &&
+            top + height > panel.top + tolerance),
+      )
+    )
+      return;
+    panels.push({ label, left, top, width, height });
+    area += width * height;
+  }
+  return Math.abs(area - 1) < tolerance ? panels : undefined;
+}
+
 /** A crop region from untrusted JSON, or undefined. */
 export function normalizeFigureCropRegion(
   value: unknown,
@@ -58,6 +103,7 @@ export function normalizeFigureCropRegion(
     rect?: Record<string, unknown>;
     pageSize?: Record<string, unknown>;
     dpi?: unknown;
+    panels?: unknown;
   };
   const rect = {
     left: finite(record.rect?.left),
@@ -80,7 +126,8 @@ export function normalizeFigureCropRegion(
   ) {
     return undefined;
   }
-  return { rect, pageSize, dpi };
+  const panels = normalizePanels(record.panels);
+  return { rect, pageSize, dpi, ...(panels ? { panels } : {}) };
 }
 
 function normalizeRecipe(value: unknown): AnswerFigureRecipe | null {

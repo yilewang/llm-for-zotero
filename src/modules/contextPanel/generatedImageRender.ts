@@ -20,6 +20,7 @@ import { toFileUrl } from "../../utils/localPath";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { copyTextToClipboard } from "./clipboard";
 import { mountFigureTabZoom, openFigureViewer } from "./figureViewer";
+import type { FigurePanel } from "../../shared/answerFigureRecipes";
 import { openStandaloneViewerWindow } from "./standaloneMermaidWindow";
 import { openReaderForItem } from "./quoteNavigator";
 import {
@@ -334,6 +335,7 @@ export async function pickGeneratedImageSavePath(
 }
 
 export type GeneratedImageRenderOptions = {
+  panels?: FigurePanel[];
   onImageLoaded?: () => void;
   onImageActionStatus?: (
     message: string,
@@ -796,7 +798,8 @@ export function createGeneratedImageFrame(
     const opened = openStandaloneViewerWindow(doc, {
       kind: "image",
       src,
-      alt: img.alt,
+      alt: image.label || img.alt,
+      panels: options.panels,
       caption: viewerCaption,
       appendActions: (parent, targetDoc) => {
         appendGeneratedImageActions(
@@ -812,7 +815,8 @@ export function createGeneratedImageFrame(
     if (opened) return;
     openFigureViewer(figure, {
       src,
-      alt: img.alt,
+      alt: image.label || img.alt,
+      panels: options.panels,
       caption: viewerCaption,
       appendActions: (parent) => {
         appendGeneratedImageActions(
@@ -891,7 +895,7 @@ export function buildFigureSidePanelRequest(
       if (!frame) return;
       root.appendChild(frame);
       const img = frame.querySelector("img") as HTMLImageElement | null;
-      if (img) mountFigureTabZoom(frame, img);
+      if (img) mountFigureTabZoom(frame, img, options.panels);
     },
   };
 }

@@ -14,6 +14,23 @@ import {
 export const WEB_SOURCE_MARKER_MAX_ICONS = 3;
 
 const ANCHOR_TOKEN_PREFIX = "LLMWEBSOURCEANCHOR";
+const anchorTokenPattern = () =>
+  new RegExp(`${ANCHOR_TOKEN_PREFIX}(\\d+)END`, "g");
+
+/** A copied table has no popovers. Keep the public links in their cells. */
+export function expandWebSourceAnchorTokens(
+  text: string,
+  anchors: readonly WebSourceAnchor[],
+): string {
+  return text.replace(anchorTokenPattern(), (_, index: string) => {
+    const anchor = anchors[Number(index)];
+    return anchor
+      ? normalizeWebSourcePopoverRows(anchor)
+          .map(({ url }) => ` <${url.replace(/\|/g, "%7C")}>`)
+          .join("")
+      : "";
+  });
+}
 
 export type WebSourcePopoverRow = {
   organization: string;
@@ -350,7 +367,7 @@ export function decorateWebSourceIndicators(
   runId?: string,
 ): void {
   if (!anchors.length) return;
-  const tokenPattern = new RegExp(`${ANCHOR_TOKEN_PREFIX}(\\d+)END`, "g");
+  const tokenPattern = anchorTokenPattern();
   const walker = doc.createTreeWalker(root, 4);
   const textNodes: Text[] = [];
   while (walker.nextNode()) textNodes.push(walker.currentNode as Text);

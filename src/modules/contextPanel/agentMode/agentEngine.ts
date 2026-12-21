@@ -528,11 +528,23 @@ export function createAgentTurnEventHandler(
       case "confirmation_required":
         // The run waits on the user's decision until the card resolves.
         applyTaskProgress(event);
-        showInlineConfirmationCard(body, ui, event.requestId, event.action);
+        showInlineConfirmationCard(
+          body,
+          ui,
+          event.requestId,
+          event.action,
+          assistantMessage.quoteCitations,
+        );
         queueRefresh();
         body.ownerDocument?.defaultView?.setTimeout(() => {
           if (settledConfirmationIds.has(event.requestId)) return;
-          showInlineConfirmationCard(body, ui, event.requestId, event.action);
+          showInlineConfirmationCard(
+            body,
+            ui,
+            event.requestId,
+            event.action,
+            assistantMessage.quoteCitations,
+          );
         }, 90);
         setStatusSafely("Approval required", "sending");
         return;
@@ -1084,6 +1096,7 @@ function showInlineConfirmationCard(
   ui: PanelRequestUIShape,
   requestId: string,
   action: AgentPendingAction,
+  quoteCitations?: QuoteCitation[],
 ): void {
   const chatBox = ui.chatBox;
   const ownerDoc = body.ownerDocument;
@@ -1098,7 +1111,9 @@ function showInlineConfirmationCard(
   const wrapper = ownerDoc.createElement("div");
   wrapper.className = "llm-action-inline-card llm-action-inline-card-review";
   wrapper.dataset.requestId = requestId;
-  wrapper.appendChild(renderPendingActionCard(ownerDoc, { requestId, action }));
+  wrapper.appendChild(
+    renderPendingActionCard(ownerDoc, { requestId, action, quoteCitations }),
+  );
   chatBox.appendChild(wrapper);
   scheduleChatContentScroll(chatBox);
   syncInlineActionCardState(body, ui);

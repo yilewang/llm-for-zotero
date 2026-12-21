@@ -17,7 +17,7 @@ import { positiveIntOrZero } from "../../core/values";
 import type { FigureCropRegion } from "../../shared/answerFigureRecipes";
 
 export const PDF_FIGURE_CROP_CACHE_VERSION = 2;
-export const PDF_FIGURE_CROP_ALGORITHM_VERSION = 14;
+export const PDF_FIGURE_CROP_ALGORITHM_VERSION = 15;
 export const PDF_FIGURE_CROP_DIR = "figure_crops";
 export const PDF_FIGURE_CROP_METADATA_FILE = "figure_geometry.json";
 export const PDF_FIGURE_CROP_STANDALONE_ROOT_DIR =

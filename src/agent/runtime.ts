@@ -1303,6 +1303,7 @@ export class AgentRuntime {
         modelName: request.model || "unknown",
         modelProviderLabel: request.modelProviderLabel,
         signal: params.signal,
+        readTurnCitations: () => passageCitations.quoteCitations,
         readCurrentTurnActions: () =>
           toolExecutionRecords
             .slice(-8)

@@ -1,3 +1,5 @@
+import type { QuoteCitation } from "../../shared/types";
+import { transformParagraphCitations } from "../quotes/paragraphCitations";
 import {
   buildCitationChipHtml,
   findMalformedCitationRequests,
@@ -14,6 +16,33 @@ import { stripNoteHtml } from "../../utils/noteText";
 export type CitationItemLookup = (
   itemRef: string,
 ) => Zotero.Item | null | undefined;
+
+/**
+ * Resolve chat marks in newly authored prose before review or finalization.
+ * Only the host can bind a passage to a work. The usual note citation writer
+ * then resolves that work in Zotero and builds the native chip and registry.
+ */
+export function resolveNotePassageReferences(
+  text: string,
+  citations: readonly QuoteCitation[],
+  sources?: Set<string>,
+): string {
+  if (!text.includes("[[cite:")) return text;
+  const byId = new Map(citations.map((entry) => [entry.id, entry.itemId]));
+  return transformParagraphCitations(text, (ids, malformed) => {
+    const works = new Set(ids.map((id) => byId.get(id)));
+    if (
+      !works.size ||
+      malformed.length ||
+      [...works].some((id) => !id || !Number.isSafeInteger(id))
+    )
+      throw new Error(
+        "A passage could not be matched to a paper from this turn. Retrieve it again or use {{cite item=<regular itemId>}}. No note was changed.",
+      );
+    for (const id of ids) sources?.add(id);
+    return `{{cite ${Array.from(works, (id) => `item=${id}`).join("; ")}}}`;
+  });
+}
 
 export type ExpandedNewCitations = {
   /** The text with each `{{cite …}}` replaced by its chip's placeholder. */
