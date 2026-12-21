@@ -78,18 +78,30 @@ function describe(reader: ResolvedReader) {
  * Without a choice this is exactly the main reader and never falls back.
  * If the chosen reader cannot be built, the main reader is used from the
  * start and the note says so.
+ *
+ * `limit` puts each reader behind its own call limit (`limitReaderCalls`)
+ * before the two are joined, so a call that falls back waits on the main
+ * model's limit, not on the chosen reader's.
  */
 export function resolveReaderWithFallback(params: {
   request: ReaderRequest;
   choice?: ReaderChoice;
   llmCall?: Parameters<typeof resolveReaderCompletion>[0]["llmCall"];
   factories?: Parameters<typeof resolveReaderCompletion>[0]["factories"];
+  limit?: (reader: ResolvedReader) => ResolvedReader;
 }): ReaderWithFallback {
-  const main = resolveReaderCompletion({ ...params, choice: undefined });
+  const { limit, ...resolveParams } = params;
+  const resolve = (choice: ReaderChoice | undefined): ReaderResolution => {
+    const resolution = resolveReaderCompletion({ ...resolveParams, choice });
+    return resolution.ok && limit
+      ? { ok: true, reader: limit(resolution.reader) }
+      : resolution;
+  };
+  const main = resolve(undefined);
   if (!params.choice) {
     return { resolution: main, fallbackNote: () => undefined };
   }
-  const chosen = resolveReaderCompletion(params);
+  const chosen = resolve(params.choice);
   if (!main.ok) {
     // No main model to fall back to: the chosen reader stands alone.
     return { resolution: chosen, fallbackNote: () => undefined };
@@ -119,6 +131,9 @@ export function resolveReaderWithFallback(params: {
     windowTokens: Math.min(primary.windowTokens, fallback.windowTokens),
     get maxOutputTokens() {
       return readFrom().maxOutputTokens;
+    },
+    get apiKeyed() {
+      return readFrom().apiKeyed;
     },
     complete: async (prompt, options: ReaderCompletionOptions) => {
       const through = (reader: ResolvedReader) => ({

@@ -27,23 +27,22 @@
  * `alreadyReturned`, never read again and never recorded again), the failed
  * papers' retries, at most two, and the failures already reported (flagged
  * `alreadyReported`, so a repeat call adds no second ledger row). All reader calls of
- * the MCP host share one limit (`HOST_READER_CALL_LIMIT`), however
- * many calls and papers run at once.
+ * the MCP host share their reader's one limit (`readerCallLimiterFor`),
+ * however many calls and papers run at once.
  */
 import type { AgentToolContext, AgentToolDefinition } from "../../types";
 import type { PaperContextRef } from "../../../shared/types";
 import { fail, ok, validateObject } from "../shared";
 import { readOnlyInvocationPlan } from "../../authorization/invocationPlan";
 import { fnv1a32Raw } from "../../../utils/fnv1a";
+import type { ReaderCallLimiter } from "../../../shared/readerCompletion";
 import {
-  limitReaderCompletion,
-  type ReaderCallLimiter,
-} from "../../../shared/readerCompletion";
-import { hostReaderCallLimiter } from "../../reader/readerLimiter";
-import {
-  mapReaderCompletion,
-  type ReaderAdapterFactories,
-  type ReaderChoice,
+  limitReaderCalls,
+  readerCallLimiterFor,
+} from "../../reader/readerLimiter";
+import type {
+  ReaderAdapterFactories,
+  ReaderChoice,
 } from "../../reader/resolveReader";
 import {
   readerChoiceFromSelection,
@@ -105,9 +104,6 @@ export const PAPER_DIGEST_MAX_ABSTRACTS_PER_CALL = 50;
 
 /** The most papers one call may name, as a digest part. */
 export const PAPER_DIGEST_MAX_TARGETS = 200;
-
-/** Papers of one call read at once (bounded again by the shared limit). */
-const PAPER_DIGEST_CONCURRENCY = 4;
 
 /** Runs whose bounds are kept; the oldest is dropped past this. */
 const MAX_TRACKED_RUNS = 32;
@@ -382,6 +378,7 @@ export async function executePaperDigest(
           lookupEntry: deps.lookupReaderEntry,
         }),
     factories: deps.readerFactories,
+    limit: (resolved) => limitReaderCalls(resolved, deps.limiter),
   });
   // Abstracts are returned as written: a call that reads nothing else
   // needs no reader model.
@@ -389,13 +386,10 @@ export async function executePaperDigest(
     (target) => !readsAbstractOnly(input, target),
   );
   if (!resolution.ok && needsModel) throw new Error(resolution.detail);
-  const limiter = deps.limiter || hostReaderCallLimiter;
   // The reader keeps its model live: a fallback to the main model shows on
   // the digests it reads.
   const reader = resolution.ok
-    ? mapReaderCompletion(resolution.reader, (complete) =>
-        limitReaderCompletion(complete, limiter),
-      )
+    ? resolution.reader
     : {
         route: "turn_model" as const,
         model: "",
@@ -580,7 +574,8 @@ export async function executePaperDigest(
         },
         reader,
         inputCapTokens: reader.windowTokens,
-        concurrency: PAPER_DIGEST_CONCURRENCY,
+        // As many papers at once as the reader's limit lets through.
+        concurrency: (deps.limiter || readerCallLimiterFor(reader)).size,
         signal: context.signal,
         cache,
         ...(deps.wait ? { wait: deps.wait } : {}),

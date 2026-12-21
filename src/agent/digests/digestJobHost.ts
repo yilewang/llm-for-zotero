@@ -33,11 +33,10 @@
  * failure is final.
  */
 import type { UtilityLLMParams } from "../../utils/utilityLLM";
-import {
-  mapReaderCompletion,
-  type ReaderAdapterFactories,
-  type ReaderChoice,
-  type ResolvedReader,
+import type {
+  ReaderAdapterFactories,
+  ReaderChoice,
+  ResolvedReader,
 } from "../reader/resolveReader";
 import {
   readerChoiceFromSelection,
@@ -65,10 +64,12 @@ import { applyOutcomeEvidence } from "../loop/outcomes";
 import type { PdfService } from "../services/pdfService";
 import {
   ReaderCompletionError,
-  limitReaderCompletion,
   type ReaderCallLimiter,
 } from "../../shared/readerCompletion";
-import { hostReaderCallLimiter } from "../reader/readerLimiter";
+import {
+  limitReaderCalls,
+  readerCallLimiterFor,
+} from "../reader/readerLimiter";
 import type { ZoteroGateway } from "../services/zoteroGateway";
 import {
   createAgentToolResultHandleRecord,
@@ -103,9 +104,6 @@ import {
 
 /** The tool name the digest cache's handle records are stored under. */
 export const PAPER_DIGEST_HANDLE_TOOL = "paper_digest";
-
-/** Parallel model calls per digest part. */
-const DIGEST_CONCURRENCY = 4;
 
 /** The most papers one `task_update` call digests; the rest stay pending. */
 export const DIGEST_MAX_PAPERS_PER_CALL = 30;
@@ -659,7 +657,7 @@ export async function runDigestParts(params: {
   localTaskId: (taskId: string) => string;
   /** An explicit reader; by default the main model of the runtime. */
   readerChoice?: ReaderChoice;
-  /** Test seam; defaults to the process-wide reader limit. */
+  /** Test seam; defaults to the reader's own process-wide call limit. */
   limiter?: ReaderCallLimiter;
 }): Promise<DigestRunResult> {
   const { context, deps } = params;
@@ -672,14 +670,18 @@ export async function runDigestParts(params: {
       request,
       lookupEntry: deps.lookupReaderEntry,
     });
+  // Every digest call waits on its reader's one call limit, as
+  // paper_digest's do, so parts, chats and windows never read with more than
+  // that at once.
   const { resolution, fallbackNote } = resolveReaderWithFallback({
     request,
     choice: readerChoice,
     llmCall: deps.llmCall,
     factories: deps.readerFactories,
+    limit: (resolved) => limitReaderCalls(resolved, params.limiter),
   });
   // No reader: every paper fails as unconfigured, without a model call.
-  const unlimited: ResolvedReader = resolution.ok
+  const reader: ResolvedReader = resolution.ok
     ? resolution.reader
     : {
         route: "turn_model",
@@ -692,11 +694,8 @@ export async function runDigestParts(params: {
         },
         windowTokens: 0,
       };
-  // Every digest call waits on the host's one reader limit, as paper_digest's
-  // do, so parts, chats and windows never read with more than that at once.
-  const reader = mapReaderCompletion(unlimited, (complete) =>
-    limitReaderCompletion(complete, params.limiter || hostReaderCallLimiter),
-  );
+  // A part reads as many papers at once as its reader's limit lets through.
+  const concurrency = (params.limiter || readerCallLimiterFor(reader)).size;
   const inputCapTokens = reader.windowTokens;
   const cache =
     deps.createCache?.(context) ||
@@ -917,7 +916,7 @@ export async function runDigestParts(params: {
       },
       reader,
       inputCapTokens,
-      concurrency: DIGEST_CONCURRENCY,
+      concurrency,
       signal,
       cache,
       onDigest: async (digest, target) => {

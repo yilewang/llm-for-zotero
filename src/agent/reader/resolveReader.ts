@@ -50,6 +50,7 @@ import {
   createAntigravityReaderCompletion,
 } from "../../antigravity/readerCompletion";
 import { resolveModelInputTokenLimit } from "../../utils/modelInputCap";
+import { isLocalModelApiBase } from "../../utils/providerPresets";
 import { DEFAULT_INPUT_TOKEN_CAP } from "../../utils/llmDefaults";
 import type { AgentRuntimeRequest } from "../types";
 
@@ -92,6 +93,16 @@ export type ResolvedReader = {
    * output budget (the turn model); undefined otherwise.
    */
   maxOutputTokens?: number;
+  /**
+   * True when each call is one request to a remote provider on the user's
+   * own API key, so only that provider's rate limit bounds how many run at
+   * once. Unset for every other reader: a query in the Claude bridge
+   * process, an agy session, a request on a subscription login (Codex,
+   * Copilot), a model server on this computer or network, or a connection
+   * the request does not name. The reader call limit reads it
+   * (`readerLimiter.ts`).
+   */
+  apiKeyed?: boolean;
 };
 
 export type ReaderResolution =
@@ -160,6 +171,22 @@ function requestIdentity(request: ReaderRequest): RegistryIdentity {
     authMode: request.authMode,
     profileOverride: request.advanced?.profileOverride,
   };
+}
+
+/**
+ * Whether a turn-model connection is a remote provider reached with the
+ * user's own API key: it names its API URL and its key, signs in with
+ * neither Codex nor Copilot, and is not a model server on this computer or
+ * network.
+ */
+function isApiKeyedConnection(config: UtilityReaderConfig): boolean {
+  const apiBase = `${config.apiBase || ""}`.trim();
+  return (
+    (config.authMode === undefined || config.authMode === "api_key") &&
+    Boolean(apiBase) &&
+    Boolean(`${config.apiKey || ""}`.trim()) &&
+    !isLocalModelApiBase(apiBase)
+  );
 }
 
 /**
@@ -351,6 +378,7 @@ export function resolveReaderCompletion(params: {
         : turnComplete,
       windowTokens,
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      ...(isApiKeyedConnection(config) ? { apiKeyed: true } : {}),
     },
   };
 }

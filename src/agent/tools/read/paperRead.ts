@@ -97,15 +97,11 @@ import {
   type PaperReadFullResult,
 } from "./fullReadModelView";
 import { modelViewRoomTokens } from "./modelViewRoom";
-import {
-  ReaderCompletionError,
-  limitReaderCompletion,
-} from "../../../shared/readerCompletion";
-import { hostReaderCallLimiter } from "../../reader/readerLimiter";
-import {
-  mapReaderCompletion,
-  type ReaderAdapterFactories,
-  type ReaderChoice,
+import { ReaderCompletionError } from "../../../shared/readerCompletion";
+import { limitReaderCalls } from "../../reader/readerLimiter";
+import type {
+  ReaderAdapterFactories,
+  ReaderChoice,
 } from "../../reader/resolveReader";
 import {
   readerChoiceFromSelection,
@@ -255,6 +251,7 @@ function paperReadSectionPicker(
         }),
     llmCall: readerOptions.llmCall,
     factories: readerOptions.readerFactories,
+    limit: (resolved) => limitReaderCalls(resolved),
   });
   if (!resolution.ok) {
     const detail = resolution.detail;
@@ -271,9 +268,7 @@ function paperReadSectionPicker(
   const question = `${request.userText || ""}`.trim() || query?.trim();
   return {
     picker: createSectionPicker({
-      reader: mapReaderCompletion(resolution.reader, (complete) =>
-        limitReaderCompletion(complete, hostReaderCallLimiter),
-      ),
+      reader: resolution.reader,
       ...(question ? { question } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }),
@@ -554,11 +549,12 @@ async function tryReadMineruOverview(
  * text (each chunk under its `[chunk N]` marker). A paper longer than one
  * model call is read in batches by the digest worker.
  * `maxChars` is the digest text limit (`DIGEST_TEXT_MAX_CHARS`). Over it, the
- * read is the v3.9.15 overview selection with that limit: the introduction
- * and the tail from the last discussion or conclusion heading for MinerU
- * text, and a PDF excerpt sampled across chunks for PDF text. Its
- * `totalCharacters` then exceeds the text, so the digest reports it as
- * partial. `null` when neither source yields text.
+ * read is the overview selection with that limit: the introduction and the
+ * tail from the last discussion or conclusion heading for MinerU text, and
+ * for PDF text the chunks from the start up to the limit, with the
+ * conclusion or last chunk (`getOverviewExcerpt`). Its `totalCharacters`
+ * then exceeds the text, so the digest reports it as partial. `null` when
+ * neither source yields text.
  */
 export async function readPaperTextForDigest(params: {
   paperContext: NonNullable<PdfTarget["paperContext"]>;
@@ -600,7 +596,7 @@ export async function readPaperTextForDigest(params: {
   }
   try {
     // At or under the limit the excerpt is the whole text; over it, the
-    // excerpt samples chunks, as the v3.9.15 digest read did.
+    // excerpt is the chunks from the start up to the limit.
     const overview = await params.pdfService.getOverviewExcerpt({
       paperContext: params.paperContext,
       maxChars: ceiling,
@@ -3803,6 +3799,8 @@ export function createPaperReadTool(
           context.request.authMode === "codex_app_server" ||
           context.request.exhaustiveReadBackend === "claude_bridge" ||
           context.request.exhaustiveReadBackend === "antigravity_session";
+        // Native reader calls wait on their reader's call limit, as
+        // paper_digest's do.
         const resolvedReader = fullReadAnalyzer
           ? null
           : resolveReaderWithFallback({
@@ -3810,6 +3808,9 @@ export function createPaperReadTool(
               choice: readerChoice,
               llmCall: readerOptions.llmCall,
               factories: readerOptions.readerFactories,
+              ...(isNativeRuntime
+                ? { limit: (resolved) => limitReaderCalls(resolved) }
+                : {}),
             });
         if (resolvedReader && !resolvedReader.resolution.ok) {
           throw new Error(
@@ -3838,16 +3839,8 @@ export function createPaperReadTool(
               ).limitTokens;
         const batchTokenBudget =
           resolveFullReadBatchTokenBudget(readerWindowTokens);
-        // Native reader calls share the host's one reader limit with
-        // paper_digest.
         const resolverAnalyzer = resolverReader
-          ? createReaderBatchAnalyzer(
-              isNativeRuntime
-                ? mapReaderCompletion(resolverReader, (complete) =>
-                    limitReaderCompletion(complete, hostReaderCallLimiter),
-                  )
-                : resolverReader,
-            )
+          ? createReaderBatchAnalyzer(resolverReader)
           : null;
         const result = await readDocumentsExhaustively({
           papers: paperInputs,
