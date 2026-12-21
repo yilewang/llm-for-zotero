@@ -96,7 +96,7 @@ export const NOTE_WRITE_GUIDANCE: AgentToolGuidance = {
       request.forcedSkillIds?.includes(WRITE_NOTE_SKILL_ID),
     ),
   instruction:
-    "Use note_write mode:'edit' against the exact note target. For a bound Selected text passage, pass selection:{index:<1-based Selected text number>,replacement:<final Markdown>}. The host binds its owning note, replaces the selected structure, preserves surrounding content and embedded assets, and saves and verifies in one action. Preserve headings and list structure unless the user requests changing them. For precise edits without a bound selection, use patches with plain replacement text; findFormat:'markdown' interprets Markdown copied from library_read. Use mode:'append' to append and mode:'create' for a new note. Keep every {{kind:id}} placeholder of an embedded citation, highlight or image where its item belongs; to delete one the user names, list its id in removeEmbeds and omit its placeholder. To add a clickable Zotero citation, write {{cite item=<regular item's itemId> page=<pageLabel from paper_read>}}, or {{cite item=1 page=4; item=2 page=9}} for several works; omit page to cite a whole work. Resolve a named parent or collection before proposing the write. Pass finalized material by documentId so retries reuse exact content. Safe reviews every note write, including creation; Auto may apply routine same-library note changes directly. After verified success, do not claim that a diff is still awaiting review. " +
+    "Use note_write mode:'edit' against the exact note target. For a bound Selected text passage, pass selection:{index:<1-based Selected text number>,replacement:<final Markdown>}. The host binds its owning note, replaces the selected structure, preserves surrounding content and embedded assets, and saves and verifies in one action. Preserve headings and list structure unless the user requests changing them. For precise edits without a bound selection, use patches. A patch's replace is plain text; with findFormat:'markdown' both find and replace are Markdown as library_read shows the note, so the replacement can add list items or formatting. Use mode:'append' to append and mode:'create' for a new note. Keep every {{kind:id}} placeholder of an embedded citation, highlight or image where its item belongs; to delete one the user names, list its id in removeEmbeds and omit its placeholder. To add a clickable Zotero citation, write {{cite item=<regular item's itemId> page=<pageLabel from paper_read>}}, or {{cite item=1 page=4; item=2 page=9}} for several works; omit page to cite a whole work. Resolve a named parent or collection before proposing the write. Pass finalized material by documentId so retries reuse exact content. Safe reviews every note write, including creation; Auto may apply routine same-library note changes directly. After verified success, do not claim that a diff is still awaiting review. " +
     SOURCE_NOTE_COPY_GUIDANCE,
 };
 
@@ -436,26 +436,40 @@ function applyPatchesToNoteHtml(
         return embed ? stripNoteHtml(embed.html) : token;
       },
     );
-    // A label of a replaced item retyped as plain text means the item itself.
-    const replace = rangeReplacement(
-      requested,
-      (adopted) => {
-        const restored = restoreNoteEmbedTokensInHtml(
-          escapeNoteHtml(adopted),
-          registry,
-        );
-        assertKnownEmbedTokens(restored.unknown);
-        return restored.html;
-      },
-      input.removeEmbeds,
-    );
     const asShown = stripNoteHtml(renderRawNoteHtml(find));
+    const current = result;
+    // A label of a replaced item retyped as plain text means the item itself.
+    const plain = () =>
+      rangeReplacement(
+        requested,
+        (adopted) => {
+          const restored = restoreNoteEmbedTokensInHtml(
+            escapeNoteHtml(adopted),
+            registry,
+          );
+          assertKnownEmbedTokens(restored.unknown);
+          return restored.html;
+        },
+        input.removeEmbeds,
+      );
+    // A Markdown patch is Markdown on both sides: its replacement brings its
+    // own structure (a new list item, a heading), as a selection's does.
     const applied =
       patch.findFormat === "markdown"
-        ? replaceTextContentInHtml(result, asShown, replace)
-        : (replaceTextContentInHtml(result, find, replace) ??
+        ? replaceNoteSelectionHtml(
+            current,
+            asShown,
+            rangeReplacement(
+              patch.replace,
+              (adopted) =>
+                renderContentWithEmbeds(adopted, false, current, input, lookup),
+              input.removeEmbeds,
+            ),
+            "first",
+          )
+        : (replaceTextContentInHtml(current, find, plain()) ??
           (asShown !== find
-            ? replaceTextContentInHtml(result, asShown, replace)
+            ? replaceTextContentInHtml(current, asShown, plain())
             : null));
     if (applied === null) return { failedPatch: index };
     result = applied;
@@ -904,12 +918,12 @@ export function createNoteWriteTool(
                   type: "string",
                   enum: ["text", "markdown"],
                   description:
-                    "Representation of find: text for the selected editor text (default), markdown when copying formatted noteText from library_read. This only interprets find; replace is plain visible text.",
+                    "Representation of the patch: text for the selected editor text with a plain-text replace (default); markdown when copying formatted noteText from library_read, where find and replace are both Markdown.",
                 },
                 replace: {
                   type: "string",
                   description:
-                    "The replacement visible text (plain text, without Markdown formatting markers). A {{kind:id}} placeholder puts that item there.",
+                    "The replacement: plain visible text without Markdown markers, or Markdown when findFormat is markdown (for example two list items to add an item after the found one). A {{kind:id}} placeholder puts that item there.",
                 },
               },
               required: ["find", "replace"],

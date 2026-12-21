@@ -138,4 +138,63 @@ describe("workflow: multiline note patch review and undo", function () {
       await api.cleanupFixture(fixture);
     }
   });
+
+  it("adds a list item when a Markdown patch replaces one item with two", async function () {
+    const api = (Zotero as any).LLMForZotero.api
+      .workflowTest as WorkflowTestApi;
+    await api.reset();
+    const fixture = await api.createItemNoteFixture({
+      title: "Markdown patch parent",
+      pdfTitle: "Markdown patch source",
+      noteHtml:
+        "<h1>List note</h1><ul><li>First point.</li><li>Second point.</li></ul>",
+    });
+    const note = Zotero.Items.get(fixture.noteItemId);
+    try {
+      await initAgentChangeJournal();
+      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+        "note_write",
+      );
+      // What a model sends after reading the note as Markdown.
+      const input = tool.validate({
+        mode: "edit",
+        targetNoteId: note.id,
+        patches: [
+          {
+            findFormat: "markdown",
+            find: "- Second point.",
+            replace: "- Second point.\n- Third point.",
+          },
+        ],
+      });
+      assert.isTrue(input.ok);
+      const context = {
+        request: {
+          conversationKey: fixture.parentItemId,
+          mode: "agent" as const,
+          libraryID: note.libraryID,
+          userText: "Add a third point",
+          activeItemId: note.id,
+        },
+        runId: `markdown-patch:${note.key}`,
+        item: note,
+        modelName: "workflow",
+        currentAnswerText: "",
+      };
+      await tool.planInvocation(input.value, context);
+      await tool.createPendingAction(input.value, context);
+      await tool.execute(input.value, context);
+      await note.reload(["note"], true);
+      const html = note.getNote();
+      assert.match(
+        html,
+        /<ul>\s*<li>\s*(<p>)?First point\.(<\/p>)?\s*<\/li>\s*<li>\s*(<p>)?Second point\.(<\/p>)?\s*<\/li>\s*<li>\s*(<p>)?Third point\.(<\/p>)?\s*<\/li>\s*<\/ul>/,
+        html,
+      );
+      assert.notInclude(html, "- Third", "no list marker is written as text");
+    } finally {
+      await api.reset();
+      await api.cleanupFixture(fixture);
+    }
+  });
 });

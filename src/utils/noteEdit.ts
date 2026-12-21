@@ -221,12 +221,12 @@ function splitRangeAroundEmbeds(
  * are replaced as blocks; partial inline selections stay inside their block.
  * Source slices preserve every untouched element and attachment attribute.
  * The text must occur once, or be the `occurrence` its selection was counted
- * as. */
+ * as; a patch, which names text and not a place, takes the "first". */
 export function replaceNoteSelectionHtml(
   html: string,
   find: string,
   replacement: string | NoteRangeReplacement,
-  occurrence?: NoteTextOccurrence,
+  occurrence?: NoteTextOccurrence | "first",
 ): string | null {
   const range = locateText(html, find, occurrence || "only");
   if (!range) return null;
@@ -403,10 +403,10 @@ export function replaceNoteSelectionHtml(
   );
 }
 
-/** Precise patches preserve the first matching text's native markup and
- * remove fully consumed blocks. A selection replacement instead supplies its
- * own block structure through replaceNoteSelectionHtml. A string replacement
- * is plain text; a builder returns serialized HTML. */
+/** Plain-text patches preserve the first matching text's native markup and
+ * remove fully consumed blocks. A selection replacement or a Markdown patch
+ * instead supplies its own block structure through replaceNoteSelectionHtml.
+ * A string replacement is plain text; a builder returns serialized HTML. */
 export function replaceTextContentInHtml(
   html: string,
   find: string,
