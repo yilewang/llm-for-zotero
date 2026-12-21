@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 9,
+  "revision": 10,
   "models": [
     {
       "match": {
@@ -470,6 +470,9 @@
         "contextWindowTokens": 1000000,
         "inputTokens": 1000000,
         "outputTokens": 128000
+      },
+      "sampling": {
+        "temperature": "unsupported"
       }
     },
     {
@@ -480,6 +483,9 @@
         "contextWindowTokens": 1000000,
         "inputTokens": 1000000,
         "outputTokens": 128000
+      },
+      "sampling": {
+        "temperature": "unsupported"
       }
     },
     {
@@ -490,6 +496,9 @@
         "contextWindowTokens": 1000000,
         "inputTokens": 1000000,
         "outputTokens": 128000
+      },
+      "sampling": {
+        "temperature": "unsupported"
       }
     },
     {
@@ -500,6 +509,9 @@
         "contextWindowTokens": 1000000,
         "inputTokens": 1000000,
         "outputTokens": 128000
+      },
+      "sampling": {
+        "temperature": "unsupported"
       }
     },
     {
@@ -510,6 +522,9 @@
         "contextWindowTokens": 1000000,
         "inputTokens": 1000000,
         "outputTokens": 128000
+      },
+      "sampling": {
+        "temperature": "unsupported"
       }
     },
     {
@@ -520,6 +535,9 @@
         "contextWindowTokens": 1000000,
         "inputTokens": 1000000,
         "outputTokens": 128000
+      },
+      "sampling": {
+        "temperature": "unsupported"
       }
     },
     {
