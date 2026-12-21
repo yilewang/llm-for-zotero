@@ -70,6 +70,18 @@ function listItemContent(node: DefaultTreeAdapterTypes.Element): Node[] {
     : node.childNodes;
 }
 
+/**
+ * A link's `rel` and `target` belong to Zotero's editor: it stores every link
+ * without `target` and with its own `rel`, and re-saves an open note that way
+ * after another writer saved it. The link is its `href`.
+ */
+function isEditorOwnedLinkAttribute(
+  node: DefaultTreeAdapterTypes.Element,
+  name: string,
+): boolean {
+  return node.tagName === "a" && (name === "rel" || name === "target");
+}
+
 export function canonicalNoteHtml(
   html: string,
   options: { registryWorksOnly?: boolean } = {},
@@ -99,6 +111,7 @@ export function canonicalNoteHtml(
       }
       if (!("tagName" in node)) return [];
       const attrs = node.attrs
+        .filter((attr) => !isEditorOwnedLinkAttribute(node, attr.name))
         .map(({ name, value, namespace }) => [namespace || "", name, value])
         .sort((a, b) => cmpCodeUnits(JSON.stringify(a), JSON.stringify(b)));
       const verbatim =

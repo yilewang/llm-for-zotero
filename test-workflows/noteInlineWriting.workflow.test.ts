@@ -757,6 +757,43 @@ describe("workflow: inline writing popup in the note editor", function () {
     assert.isNull(editor.card(), "selecting the change opens no popup");
   });
 
+  it("Replace succeeds in an open note whose link Zotero's editor re-saves in its own form", async function () {
+    const note = Zotero.Items.get(fixture.noteItemId);
+    // A link as the agent writes it. Zotero's editor stores links without
+    // target and with its own rel, and re-saves an open note that way.
+    note.setNote(
+      '<h1>Linked note</h1><p>Based on <a href="https://doi.org/10.1038/nature14539" target="_blank" rel="noopener">Deep learning</a>.</p>' +
+        `<p>${SOURCE}</p>`,
+    );
+    await note.saveTx();
+    const editor = await openEditor(note.id);
+    editor.select(SOURCE);
+    const card = await rewriteTo(
+      editor,
+      "The decoder was trained on session one only.",
+    );
+    (
+      card.querySelector(
+        "[data-llm-note-inline-action='replace']",
+      ) as HTMLElement
+    ).click();
+    const outcome = await until(
+      () =>
+        editor.card()
+          ? editor
+              .card()!
+              .querySelector("[data-llm-note-inline-error]")
+              ?.textContent?.trim()
+          : "replaced",
+      "Replace to finish",
+    );
+    assert.equal(outcome, "replaced");
+    assert.include(
+      await storedNote(),
+      "The decoder was trained on session one only.",
+    );
+  });
+
   it("Insert below adds the answer after the selected paragraph", async function () {
     const editor = await openEditor(fixture.noteItemId);
     editor.select(SOURCE);
