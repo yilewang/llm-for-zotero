@@ -43,7 +43,6 @@ import {
   updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
   type ZoteroMcpToolActivityEvent,
-  zoteroMcpToolNamesOfferedToConversation,
 } from "../agent/mcp/server";
 import { CONNECTED_RUNTIME_EFFECT_WORK_CATEGORY } from "../agent/workCategory";
 import {
@@ -105,7 +104,6 @@ import {
   buildDisabledUserLevelZoteroMcpServer,
   preflightCodexZoteroMcpServer,
   REQUIRED_CODEX_RAW_PDF_MCP_TOOL_NAMES,
-  REQUIRED_CODEX_ZOTERO_MCP_TOOL_NAMES,
   type CodexNativeMcpSetupStatus,
 } from "./mcpSetup";
 import {
@@ -3391,7 +3389,7 @@ async function runRegisteredCodexAppServerNativeTurn(
         hooks: params.hooks,
       });
       const storedThreadId = storedSession.threadId;
-      // A temporary side chat: read-only, on a thread Codex does not keep.
+      // A temporary side chat runs on a thread Codex does not keep.
       const temporaryChat = isEphemeralConversationKey(
         params.scope.conversationKey,
       );
@@ -3404,7 +3402,6 @@ async function runRegisteredCodexAppServerNativeTurn(
         fresh: true,
         hasExistingThread: Boolean(storedThreadId) && !currentTurnHasLocalPdfs,
         appliedState: storedSession.appliedPermissionState,
-        readOnly: temporaryChat,
       });
       const assertApprovalTurnStillLive = () => {
         if (params.signal?.aborted) throw createNativeClientAbortError();
@@ -3806,17 +3803,15 @@ async function runRegisteredCodexAppServerNativeTurn(
                     proc.sendRequest("turn/steer", request),
                   publish: publishHost,
                 });
-                // A side chat's turn keeps its read-only mode.
-                if (!temporaryChat)
-                  liveMode = openCodexLivePermissionMode({
-                    conversationKey: params.scope.conversationKey,
-                    threadId: args.thread.threadId,
-                    turnId,
-                    appliedState: permissionExecution.state,
-                    capabilities: permissionExecution.capabilities,
-                    sendRequest: (method, request) =>
-                      proc.sendRequest(method, request),
-                  });
+                liveMode = openCodexLivePermissionMode({
+                  conversationKey: params.scope.conversationKey,
+                  threadId: args.thread.threadId,
+                  turnId,
+                  appliedState: permissionExecution.state,
+                  capabilities: permissionExecution.capabilities,
+                  sendRequest: (method, request) =>
+                    proc.sendRequest(method, request),
+                });
                 await publishHost({
                   type: "provider_event",
                   providerType: "provider_run_binding",
@@ -4080,12 +4075,7 @@ async function runRegisteredCodexAppServerNativeTurn(
             });
             assertRequiredCodexZoteroMcpToolsReady(
               mcpStatus,
-              zoteroMcpToolNamesOfferedToConversation(
-                rawPdfMode
-                  ? REQUIRED_CODEX_RAW_PDF_MCP_TOOL_NAMES
-                  : REQUIRED_CODEX_ZOTERO_MCP_TOOL_NAMES,
-                params.scope.conversationKey,
-              ),
+              rawPdfMode ? REQUIRED_CODEX_RAW_PDF_MCP_TOOL_NAMES : undefined,
             );
             mcpReady = true;
           } catch (error) {

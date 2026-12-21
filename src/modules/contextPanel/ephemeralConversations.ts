@@ -12,6 +12,11 @@ import {
 } from "../../shared/conversationKeySpace";
 import { removeAgyConversationProfile } from "../../antigravity/agyProfile";
 import {
+  deleteTemporaryConversationRecords,
+  moveTemporaryConversationRecords,
+} from "../../agent/store/temporaryConversationRecords";
+import { clearTaskProgress } from "./taskProgress/store";
+import {
   clearEphemeralBackgroundContextProvider,
   moveEphemeralBackgroundContextProvider,
 } from "../../shared/ephemeralBackgroundContext";
@@ -107,6 +112,8 @@ export function moveEphemeralConversation(
   clearComposerCaches(oldKey);
   clearInMemoryAgentToolResultHandles(oldKey);
   releaseRuntimeFiles(oldKey);
+  // The changes it made keep their Undo under the new key.
+  void moveTemporaryConversationRecords(oldKey, newKey);
   // A message's write-generation stamp belongs to the old key.
   chatHistory.set(
     newKey,
@@ -133,6 +140,10 @@ export function discardEphemeralConversation(conversationKey: number): void {
   clearComposerCaches(conversationKey);
   clearInMemoryAgentToolResultHandles(conversationKey);
   releaseRuntimeFiles(conversationKey);
+  // Its change records go as a deleted chat's do; the changes stay.
+  void deleteTemporaryConversationRecords(conversationKey, {
+    clearTaskProgress,
+  });
 }
 
 /**

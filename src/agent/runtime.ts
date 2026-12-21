@@ -220,10 +220,7 @@ import {
   type AgentTranscriptWriteResult,
 } from "./store/transcriptStore";
 import { resolveAgentToolCallWorkCategory } from "./workCategory";
-import {
-  AgentToolRegistry,
-  isToolWithheldForEphemeralRequest,
-} from "./tools/registry";
+import { AgentToolRegistry } from "./tools/registry";
 import {
   createEmptyExecutionCheckpoint,
   latestExecutionCheckpoint,
@@ -3124,8 +3121,7 @@ export class AgentRuntime {
           tool.spec.executionClass === "control" ||
           name === "zotero_script" ||
           tool.spec.exposure === "internal" ||
-          tool.isAvailable?.(request) === false ||
-          isToolWithheldForEphemeralRequest(tool, request)
+          tool.isAvailable?.(request) === false
         )
           throw new Error("Unknown or unavailable registered operation.");
         const outcome = await toolExecution.executeToolWorkflow(

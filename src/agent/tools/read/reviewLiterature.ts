@@ -1,4 +1,3 @@
-import { isEphemeralConversationKey } from "../../../shared/conversationKeySpace";
 import { readOnlyInvocationPlan } from "../../authorization/invocationPlan";
 import {
   createSearchLiteratureReviewAction,
@@ -101,13 +100,11 @@ const LITERATURE_REVIEW_SPEC: ToolSpec = {
 
 /**
  * Whether this caller can show the paper selection card. MCP never offers
- * literature_review, so its clients present candidates themselves; a
- * temporary side chat is read-only, so it never gets the card either.
+ * literature_review, so its clients present candidates themselves.
  */
 export function canShowLiteratureReview(context: AgentToolContext): boolean {
   return (
-    !isEphemeralConversationKey(context.request.conversationKey) &&
-    (!context.isToolVisible || context.isToolVisible(LITERATURE_REVIEW_SPEC))
+    !context.isToolVisible || context.isToolVisible(LITERATURE_REVIEW_SPEC)
   );
 }
 

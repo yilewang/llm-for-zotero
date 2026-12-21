@@ -44,7 +44,9 @@ import {
   sweepInterruptedBatchJobs,
 } from "./store/batchJobStore";
 import { initAgentBatchItemStore } from "./store/batchItemStore";
+import { appLogger } from "../core/logging";
 import { initAgentChangeJournal } from "./store/changeJournal";
+import { sweepTemporaryConversationRecords } from "./store/temporaryConversationRecords";
 import { initConversationMemoryStore } from "./store/conversationMemory";
 import { initAgentToolResultHandleStore } from "./store/toolResultHandles";
 import { getAgentRunTrace, initAgentTraceStore } from "./store/traceStore";
@@ -156,6 +158,11 @@ async function createAgentSubsystemRuntime(
   // can race with a newly started job and misclassify live work as failed.
   await sweepInterruptedBatchJobs({ now: Date.now() });
   await initAgentChangeJournal();
+  // A side chat's change records last only while it is open; what a quit or
+  // crash left goes before a new side chat can reuse the key.
+  await sweepTemporaryConversationRecords().catch((error) =>
+    appLogger.warn("LLM Agent: side chat change record sweep failed", error),
+  );
 
   assertAgentInitCurrent(generation);
   registerMcpServer({

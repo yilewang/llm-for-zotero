@@ -102,7 +102,6 @@ import {
   type AntigravityPermissionMode,
 } from "./prefs";
 import { antigravityConversationStore } from "./store";
-import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
 import { buildAntigravityPromptInput } from "./promptInput";
 import {
   listAntigravitySlashCommands,
@@ -458,8 +457,6 @@ async function rememberAntigravitySession(
 
 type AntigravityPrepared = {
   mode: AntigravityPermissionMode;
-  /** A temporary side chat's turn: no edits, commands or library writes. */
-  readOnly: boolean;
   cwd: string;
   sessionMode: string;
   rawPdfMode: boolean;
@@ -676,11 +673,6 @@ function createPermissionHandler(options: {
     attachedPaths: readonly string[];
     readableRoots: readonly string[];
   };
-  /**
-   * A temporary side chat: whatever agy asks about beyond the reads above
-   * (an edit, a command, a delete) is declined without a card.
-   */
-  readOnly: boolean;
   onDenied: () => void;
 }) {
   const {
@@ -690,7 +682,6 @@ function createPermissionHandler(options: {
     freeReads,
     allowZoteroWrites,
     openAsks,
-    readOnly,
   } = options;
   return async (
     params: AcpRequestPermissionParams,
@@ -705,10 +696,6 @@ function createPermissionHandler(options: {
     }
     if (isFreeFileRead(params.toolCall, freeReads)) {
       return chooseOption(params.options, true);
-    }
-    if (readOnly) {
-      onDenied();
-      return chooseOption(params.options, false);
     }
     if (isMemoryFileEdit(params.toolCall)) {
       return chooseOption(params.options, true);
@@ -842,7 +829,6 @@ export function createAntigravityTransport(
         allowZoteroWrites: () =>
           sessionMode === "auto" || sessionMode === "accept-edits",
         openAsks,
-        readOnly: prepared.readOnly,
         freeReads: {
           attachedPaths: input.attachedPaths,
           readableRoots: [getZoteroDataDirectory()],
@@ -881,12 +867,7 @@ export function createAntigravityTransport(
       conversationSystem: "antigravity",
       applySavedMode: async () => {
         const mode = getAntigravityPermissionModePref();
-        // A side chat stays in the asking mode, where its writes are declined.
-        if (
-          mode === "full-access" ||
-          launch.skipPermissions ||
-          prepared.readOnly
-        )
+        if (mode === "full-access" || launch.skipPermissions)
           return { status: "next_turn" };
         if (session.state.modeId !== mode) {
           await client.setMode(session.sessionId, mode);
@@ -945,15 +926,11 @@ export function createAntigravityTransport(
     logLabel: "Antigravity",
     failureRunIdPrefix: "antigravity-error",
     prepare: async ({ request, offersZoteroTools }) => {
-      // A temporary side chat is read-only: it runs in the mode where agy
-      // asks before every write, and the turn declines each one.
-      const readOnly = isEphemeralConversationKey(request.conversationKey);
-      const mode = readOnly ? "default" : getAntigravityPermissionModePref();
+      const mode = getAntigravityPermissionModePref();
       const cwd = getAntigravityRuntimeCwd();
       await ensureDir(cwd);
       return {
         mode,
-        readOnly,
         cwd,
         sessionMode: resolveAntigravitySessionMode(mode),
         rawPdfMode: Boolean(request.localDocuments?.length),

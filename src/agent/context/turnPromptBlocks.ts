@@ -36,11 +36,6 @@ import type { AgentSkill } from "../skills";
 import { getSkillCustomizationNotice } from "../skills/managedBlock";
 import { SKILL_SCOPE_GUARD } from "../skills/scopeGuard";
 import { skillBodyForRuntime } from "../skills/runtimeSections";
-import {
-  isSkillWithheldForEphemeralRequest,
-  SIDE_CHAT_READ_ONLY_INSTRUCTION,
-} from "../skills/sideChatScope";
-import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { buildEphemeralBackgroundContextBlock } from "../../shared/ephemeralBackgroundContext";
 import { renderToolGuidanceLines } from "../tools/guidance";
 import { buildNotesDirectoryConfigSection } from "../../utils/notesDirectoryConfig";
@@ -70,7 +65,6 @@ export const TEXT_PROMPT_BLOCK_IDS = [
   "notesFolder",
   "agentFiles",
   "rawPdfPolicy",
-  "sideChatReadOnly",
   "skillInventory",
   "runtimePlatform",
   "modelLimitations",
@@ -167,7 +161,6 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
   notesFolder: standing,
   agentFiles: standing,
   rawPdfPolicy: standing,
-  sideChatReadOnly: standing,
   skillInventory: standing,
   runtimePlatform: {
     kind: "replaced",
@@ -254,7 +247,6 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
   // Empty on normal turns; stays per-turn so attaching a raw PDF mid-chat
   // still delivers the raw-PDF policy on an existing session.
   rawPdfPolicy: turn,
-  sideChatReadOnly: standing,
   skillInventory: standing,
   runtimePlatform: {
     kind: "replaced",
@@ -347,8 +339,6 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
   notesFolder: { kind: "replaced", by: CODEX_MANIFEST },
   agentFiles: { kind: "replaced", by: CODEX_MANIFEST },
   rawPdfPolicy: { kind: "replaced", by: CODEX_MANIFEST },
-  // Codex keeps no standing text from this module: it goes with the turn.
-  sideChatReadOnly: turn,
   skillInventory: {
     kind: "replaced",
     by: "Codex's native skills (skills/list over the projected skill copies)",
@@ -440,11 +430,7 @@ export function renderSkillInventoryBlock(
   return `Installed skill inventory (workflow playbooks for multi-step tasks: notes, comparisons, reviews, imports, figure work; ordinary paper questions need no skill. When one matches and its guidance is not already active, call load_skill with its id): ${JSON.stringify(
     // Manual skills apply only when the user selects them.
     buildSkillInventory(getAllSkills())
-      .filter(
-        (skill) =>
-          skill.activation !== "manual" &&
-          !isSkillWithheldForEphemeralRequest(skill.id, request),
-      )
+      .filter((skill) => skill.activation !== "manual")
       .map(({ id, description }) => ({ id, description })),
   )}`;
 }
@@ -486,7 +472,6 @@ export function renderActiveSkillInstructions(
   const forcedSkillIds = new Set(request.forcedSkillIds || []);
   for (const skill of getAllSkills()) {
     if (!activeSkillIds.has(skill.id)) continue;
-    if (isSkillWithheldForEphemeralRequest(skill.id, request)) continue;
     const body = skillBodyForRuntime(skill.instruction, runtime).trim();
     if (!body) continue;
     blocks.push(
@@ -743,10 +728,6 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
       rawPdfMode ? "" : agentFilesInstruction,
     rawPdfPolicy: (_system, { rawPdfMode }) =>
       rawPdfMode ? RAW_PDF_TRANSPORT_POLICY_BLOCK : "",
-    sideChatReadOnly: (_system, { request }) =>
-      isEphemeralConversationKey(request.conversationKey)
-        ? SIDE_CHAT_READ_ONLY_INSTRUCTION
-        : "",
     // Skills are loaded with load_skill, a Zotero tool.
     skillInventory: (_system, { request, zoteroTools }) =>
       zoteroTools ? renderSkillInventoryBlock(request) : "",

@@ -81,7 +81,7 @@ import {
   getWebAccessProvider,
   isWebAccessConfigured,
 } from "../../../src/webAccess/prefs";
-import { allocateEphemeralPaperConversationKey } from "../../../src/shared/conversationKeySpace";
+import { allocateEphemeralConversationKey } from "../../../src/shared/conversationKeySpace";
 import type { WorkflowTestApi } from "../../../src/modules/contextPanel/workflowTestTypes";
 import {
   liveModelName,
@@ -900,7 +900,8 @@ describe("live: search routing and the evidence ladder", function () {
   }
 
   function newConversationKey(scope: Scope): number {
-    if (scope === "side") return allocateEphemeralPaperConversationKey();
+    if (scope === "side")
+      return allocateEphemeralConversationKey("upstream", "paper");
     const base = scope === "paper" ? 3_100_000 : 3_300_000;
     return base + Math.floor(Math.random() * 100_000);
   }

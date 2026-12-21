@@ -1,4 +1,3 @@
-import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { defaultInvocationPlan } from "../authorization/invocationPlan";
 import { RETIRED_TOOL_HINTS } from "../context/toolNames";
 import type { ActionContractService } from "../contracts/actionContract";
@@ -197,24 +196,6 @@ function modelToolSpec(spec: ToolSpec): ToolSpec {
   };
 }
 
-/**
- * A temporary side chat (an ephemeral conversation key) never writes durable
- * rows. Every tool that can change the library or reach past it
- * (external_effect: library writes, note writes, batches, undo, scripts,
- * commands) is withheld from such a request, and so is the paper selection
- * card (literature_review): it reads, but its Import button writes.
- */
-export function isToolWithheldForEphemeralRequest(
-  tool: Pick<AgentToolDefinition<any, any>, "spec">,
-  request: Pick<AgentRuntimeRequest, "conversationKey">,
-): boolean {
-  return (
-    (tool.spec.executionClass === "external_effect" ||
-      tool.spec.name === "literature_review") &&
-    isEphemeralConversationKey(request.conversationKey)
-  );
-}
-
 export class AgentToolRegistry {
   private readonly tools = new Map<string, AgentToolDefinition<any, any>>();
 
@@ -229,9 +210,7 @@ export class AgentToolRegistry {
   ): AgentToolDefinition<any, any>[] {
     return Array.from(this.tools.values()).filter(
       (tool) =>
-        this.isModelVisibleTool(tool) &&
-        tool.isAvailable?.(request) !== false &&
-        !isToolWithheldForEphemeralRequest(tool, request),
+        this.isModelVisibleTool(tool) && tool.isAvailable?.(request) !== false,
     );
   }
 
@@ -303,10 +282,7 @@ export class AgentToolRegistry {
           : `Unknown tool: ${call.name}`,
       );
     }
-    if (
-      tool.isAvailable?.(context.request) === false ||
-      isToolWithheldForEphemeralRequest(tool, context.request)
-    ) {
+    if (tool.isAvailable?.(context.request) === false) {
       return createSyntheticErrorResult(
         call,
         `${call.name} is not available for this request`,

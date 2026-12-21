@@ -33,7 +33,6 @@ import { replaceOwnerAttachmentRefs } from "../src/utils/attachmentRefStore";
 import { createAgentRun } from "../src/agent/store/traceStore";
 import { recordAgentTurn } from "../src/agent/store/conversationMemory";
 import { addPlanDocumentOwner } from "../src/agent/documents/store";
-import { createBatchJob } from "../src/agent/store/batchJobStore";
 import {
   EPHEMERAL_GLOBAL_CONVERSATION_KEY_BASE,
   EPHEMERAL_PAPER_CONVERSATION_KEY_BASE,
@@ -135,14 +134,6 @@ function writes(
         documentId: `doc-${key}`,
         conversationKey: key,
         sourceMessageTimestamp: 5,
-      }),
-    createBatchJob: () =>
-      createBatchJob({
-        jobId: `job-${key}`,
-        conversationKey: key,
-        action: "x",
-        input: {},
-        now: 5,
       }),
   };
 }

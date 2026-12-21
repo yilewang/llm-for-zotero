@@ -589,33 +589,6 @@ function getClaudeSettingSourcesByPref(): Array<"user" | "project" | "local"> {
   return ["user", "project", "local"];
 }
 
-/**
- * Claude Code's own tools that change files or run commands. A temporary
- * side chat is read-only, so its turns run without them whatever the
- * permission mode is.
- */
-const CLAUDE_CODE_WRITE_TOOLS = [
-  "Bash",
-  "Edit",
-  "Write",
-  "NotebookEdit",
-  // A subagent has tools of its own, a shell among them.
-  "Agent",
-  "Task",
-  "Workflow",
-];
-/**
- * Claude Code's own tools a side chat may still use: they read the web.
- * Its file readers (Read, Grep, Glob) never ask.
- */
-const CLAUDE_CODE_SIDE_CHAT_READ_TOOLS = ["WebSearch", "WebFetch"];
-/**
- * A side chat's turn runs in the mode that refuses, without asking, every
- * tool it is not given by name: the user's own MCP servers and anything
- * Claude Code adds later stay out, whatever permission mode is saved.
- */
-const CLAUDE_CODE_SIDE_CHAT_PERMISSION_MODE: ClaudePermissionMode = "dontAsk";
-
 function buildAgentPermissionMetadata(): {
   permissionMode: ClaudePermissionMode;
   allowDangerouslySkipPermissions?: true;
@@ -1166,15 +1139,11 @@ async function runExternalBridgeTurn(
     params.request.conversationKey,
     params.scope,
   );
-  // A temporary side chat: read-only, on a session Claude Code does not keep.
-  const sideChat = isEphemeralConversationKey(params.request.conversationKey);
   const payload = {
     conversationKey: params.request.conversationKey,
     userText: userTextForBridge,
     providerSessionId: providerSessionIdHint,
-    allowedTools: sideChat
-      ? [...(params.allowedTools || []), ...CLAUDE_CODE_SIDE_CHAT_READ_TOOLS]
-      : params.allowedTools,
+    allowedTools: params.allowedTools,
     scopeType: params.scope?.scopeType,
     scopeId: params.scope?.scopeId,
     scopeLabel: params.scope?.scopeLabel,
@@ -1186,13 +1155,11 @@ async function runExternalBridgeTurn(
       claudeConfigSource: getClaudeConfigSourcePref(),
       claudeSettingSources: getClaudeSettingSourcesByPref(),
       settingSources: getClaudeSettingSourcesCsvByPref(),
-      ...(sideChat
-        ? {
-            permissionMode: CLAUDE_CODE_SIDE_CHAT_PERMISSION_MODE,
-            unsavedSession: true,
-            disallowedTools: CLAUDE_CODE_WRITE_TOOLS,
-          }
-        : buildAgentPermissionMetadata()),
+      ...buildAgentPermissionMetadata(),
+      // A temporary side chat runs on a session Claude Code does not keep.
+      ...(isEphemeralConversationKey(params.request.conversationKey)
+        ? { unsavedSession: true }
+        : {}),
       customInstruction: params.standingInstructions,
       providerIdentity,
       providerIdentityStack,
@@ -1255,9 +1222,6 @@ async function runExternalBridgeTurn(
       params.openLivePermissionMode?.({
         conversationSystem: "claude_code",
         applySavedMode: async () => {
-          // A side chat's turn keeps its read-only mode.
-          if (isEphemeralConversationKey(params.request.conversationKey))
-            return { status: "next_turn" };
           const mode = getClaudePermissionModePref();
           const result = await setExternalBridgePermissionMode({
             baseUrl,

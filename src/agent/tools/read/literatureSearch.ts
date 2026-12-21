@@ -1,4 +1,3 @@
-import { isEphemeralConversationKey } from "../../../shared/conversationKeySpace";
 import type { PaperContextRef } from "../../../shared/types";
 import type {
   AgentToolContext,
@@ -559,12 +558,8 @@ export function createLiteratureSearchTool(
         input.forLiteratureReview,
       );
     },
-    // A temporary side chat is read-only: its Apply would be refused, so it
-    // shows no metadata card and the proposed changes reach the model as text.
     createResultReviewAction: (input, result, context) =>
-      input.mode === "metadata" &&
-      input.workflow === "review" &&
-      !isEphemeralConversationKey(context.request.conversationKey)
+      input.mode === "metadata" && input.workflow === "review"
         ? createSearchLiteratureReviewAction(
             result,
             context,

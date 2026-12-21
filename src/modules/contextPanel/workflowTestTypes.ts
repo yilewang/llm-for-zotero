@@ -760,6 +760,11 @@ export type WorkflowTestEphemeralConversationRowCounts = {
   /** Chat rows in the Claude Code, Codex and Antigravity stores. */
   runtimeCatalogs: number;
   runtimeMessages: number;
+  /**
+   * The change journal's actions and the batch jobs: a side chat keeps them
+   * while it is open (they make Undo work) and loses them when it closes.
+   */
+  changeRecords: number;
 };
 
 /** A runtime's entry in the composer's runtime menu. */
@@ -1551,7 +1556,13 @@ export type WorkflowTestApi = {
     system?: import("../../shared/types").ConversationSystem;
   }) => Promise<WorkflowTestSidePanel>;
   /** Drops a side chat's in-memory state. */
-  discardSidePanelConversation: (conversationKey: number) => void;
+  /**
+   * The startup sweep: deletes the change records side chats of an earlier
+   * session left behind. Resolves with how many side chats had some.
+   */
+  sweepSideChatChangeRecords: () => Promise<number>;
+  /** Resolves once the side chat's change records are deleted too. */
+  discardSidePanelConversation: (conversationKey: number) => Promise<void>;
   /** Rows every store holds for one conversation key. */
   getEphemeralConversationRowCounts: (
     conversationKey: number,

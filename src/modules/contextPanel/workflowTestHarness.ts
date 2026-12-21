@@ -291,6 +291,12 @@ import {
   surfaceChoices,
 } from "./surfaceChoices";
 import { getClaudeProfileSignature } from "../../claudeCode/projectSkills";
+import { JOURNAL_ACTIONS_TABLE } from "../../agent/store/changeJournal";
+import { BATCH_JOBS_TABLE } from "../../agent/store/batchJobStore";
+import {
+  sweepTemporaryConversationRecords,
+  whenTemporaryConversationRecordsSettle,
+} from "../../agent/store/temporaryConversationRecords";
 import { classifyConversationKey } from "../../shared/conversationKeySpace";
 import {
   createRuntimeGlobalPortalItem,
@@ -1507,9 +1513,12 @@ async function renderSidePanelForItem(input: {
 }
 
 /** Drops a side chat's in-memory state (what closing the side chat does). */
-function discardSidePanelConversation(conversationKey: number): void {
+async function discardSidePanelConversation(
+  conversationKey: number,
+): Promise<void> {
   assertWorkflowTestEnabled();
   discardEphemeralConversation(conversationKey);
+  await whenTemporaryConversationRecordsSettle();
 }
 
 /**
@@ -1597,6 +1606,8 @@ async function getEphemeralConversationRowCounts(
       (await byKey("llm_for_zotero_claude_messages")) +
       (await byKey("llm_for_zotero_codex_messages")) +
       (await byKey("llm_for_zotero_antigravity_messages")),
+    changeRecords:
+      (await byKey(JOURNAL_ACTIONS_TABLE)) + (await byKey(BATCH_JOBS_TABLE)),
   };
 }
 
@@ -13799,6 +13810,10 @@ export function installWorkflowTestHarness(targetAddon: {
     renderPanelForItem,
     renderSidePanelForItem,
     discardSidePanelConversation,
+    sweepSideChatChangeRecords: async () => {
+      assertWorkflowTestEnabled();
+      return sweepTemporaryConversationRecords();
+    },
     getEphemeralConversationRowCounts,
     refreshActiveConversationPanels,
     exerciseBackgroundAgentPublication,

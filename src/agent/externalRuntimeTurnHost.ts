@@ -55,7 +55,6 @@ import {
   registerScopedZoteroMcpScope,
   updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
-  zoteroMcpToolNamesOfferedToConversation,
 } from "./mcp/server";
 import type { ZoteroMcpToolActivityEvent } from "./mcp/activityTypes";
 import {
@@ -186,21 +185,20 @@ export async function buildExternalRuntimePromptInput(
   options: { zoteroTools: boolean },
 ): Promise<RuntimePromptInput> {
   const rawPdfMode = requestLocalDocuments(request).length > 0;
-  // A raw-PDF turn saves no files, and a side chat is read-only.
-  const agentFilesInstruction =
-    rawPdfMode || isEphemeralConversationKey(request.conversationKey)
-      ? ""
-      : await buildAgentFilesInstructionForScope({
-          conversationKind:
-            request.turnPaperScope.conversationKind === "paper"
-              ? "paper"
-              : "global",
-          libraryID: request.libraryID || request.turnPaperScope.libraryID,
-          paperItemId: (
-            getActiveTurnPaper(request.turnPaperScope) ||
-            request.turnPaperScope.papers[0]?.paper
-          )?.itemId,
-        });
+  // A raw-PDF turn saves no files.
+  const agentFilesInstruction = rawPdfMode
+    ? ""
+    : await buildAgentFilesInstructionForScope({
+        conversationKind:
+          request.turnPaperScope.conversationKind === "paper"
+            ? "paper"
+            : "global",
+        libraryID: request.libraryID || request.turnPaperScope.libraryID,
+        paperItemId: (
+          getActiveTurnPaper(request.turnPaperScope) ||
+          request.turnPaperScope.papers[0]?.paper
+        )?.itemId,
+      });
   return {
     request,
     rawPdfMode,
@@ -744,10 +742,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         });
         assertRequiredCodexZoteroMcpToolsReady(
           mcpStatus,
-          zoteroMcpToolNamesOfferedToConversation(
-            mcp.requiredToolNames(rawPdfMode),
-            params.request.conversationKey,
-          ),
+          mcp.requiredToolNames(rawPdfMode),
         );
         zoteroMcp = {
           servers: mcpConfig.servers,

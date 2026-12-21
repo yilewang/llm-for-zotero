@@ -83,6 +83,7 @@ import {
 } from "../../services/context/runtimePortalItems";
 import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import { getClaudeProfileSignature } from "../../claudeCode/projectSkills";
+import { moveTemporaryConversationRecords } from "../../agent/store/temporaryConversationRecords";
 import {
   applyPanelFontScale,
   getSideReaderTextSizePref,
@@ -1979,6 +1980,12 @@ export function createStandaloneSidePanel(
       syncContinueButton(view);
       return;
     }
+    // The saved chat takes over the side chat's change records, so the
+    // changes it made can still be undone there.
+    void moveTemporaryConversationRecords(
+      view.conversationKey,
+      result.conversationKey,
+    );
     const index = tabsState.tabs.findIndex((tab) => tab.id === view.id);
     closeTabNow(view.id);
     if (result.conversationKey !== previousKey) {

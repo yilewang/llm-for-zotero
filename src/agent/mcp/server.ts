@@ -40,10 +40,7 @@ import {
   extractQuoteCitationsFromToolContent,
   mergeQuoteCitations,
 } from "../../services/quotes/quoteCitations";
-import {
-  isToolWithheldForEphemeralRequest,
-  type AgentToolRegistry,
-} from "../tools/registry";
+import type { AgentToolRegistry } from "../tools/registry";
 import type { AgentActionReceipt } from "../contracts/types";
 import type { ZoteroGateway } from "../services/zoteroGateway";
 import {
@@ -857,23 +854,6 @@ export function getZoteroMcpAllowedToolNames(): string[] {
     ...Array.from(CURATED_READ_TOOL_NAMES),
     ...Array.from(CURATED_WRITE_TOOL_NAMES),
   ];
-}
-
-/**
- * The tools of `toolNames` a turn of the conversation is offered: a
- * temporary side chat has none that write (isToolWithheldForEphemeralRequest).
- */
-export function zoteroMcpToolNamesOfferedToConversation(
-  toolNames: readonly string[],
-  conversationKey: number,
-): string[] {
-  const registry = registeredMcpDeps?.toolRegistry;
-  return toolNames.filter((name) => {
-    const tool = registry?.getTool(name);
-    return (
-      !tool || !isToolWithheldForEphemeralRequest(tool, { conversationKey })
-    );
-  });
 }
 
 /**
@@ -1973,14 +1953,6 @@ function isMcpToolVisibleInScope(
   scope: ZoteroMcpActiveScope | null,
 ): boolean {
   if (!isMcpExposedTool(tool)) return false;
-  // A temporary side chat is read-only on every runtime.
-  if (
-    isToolWithheldForEphemeralRequest(
-      { spec: tool },
-      { conversationKey: scope?.conversationKey || 0 },
-    )
-  )
-    return false;
   if (tool.name === "request_user_input")
     return Boolean(scope?.requestInteraction);
   if (tool.name === "context_read") return mcpScopeStoresToolResults(scope);

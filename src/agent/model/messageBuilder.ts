@@ -22,11 +22,6 @@ import {
   type AgentTurnMemory,
 } from "../store/conversationMemory";
 import { getAllSkills } from "../skills";
-import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
-import {
-  SIDE_CHAT_READ_ONLY_INSTRUCTION,
-  isSkillWithheldForEphemeralRequest,
-} from "../skills/sideChatScope";
 import { getOriginalAgentPermissionMode } from "../originalAgentPermissionMode";
 import { buildPermissionModeGuidance } from "./permissionModeGuidance";
 
@@ -440,16 +435,11 @@ export async function renderAgentPromptEnvelope(
   } = {},
 ): Promise<RenderedAgentPromptEnvelope> {
   const continuityNotes = await loadAgentTurnMemory(request.conversationKey);
-  // A side chat is read-only, so it saves no files.
-  const agentFilesInstruction = isEphemeralConversationKey(
-    request.conversationKey,
-  )
-    ? ""
-    : await buildAgentFilesInstructionForScope({
-        conversationKind: request.turnPaperScope.conversationKind,
-        libraryID: request.libraryID || request.turnPaperScope.libraryID,
-        paperItemId: getActiveTurnPaper(request.turnPaperScope)?.itemId,
-      });
+  const agentFilesInstruction = await buildAgentFilesInstructionForScope({
+    conversationKind: request.turnPaperScope.conversationKind,
+    libraryID: request.libraryID || request.turnPaperScope.libraryID,
+    paperItemId: getActiveTurnPaper(request.turnPaperScope)?.itemId,
+  });
   const toolGuidanceInstructions = collectMatchingToolGuidance(
     request,
     tools,
@@ -503,14 +493,6 @@ export async function renderAgentPromptEnvelope(
           "Natural-language restrictions in the current request and clarifications remain binding. Tool calls do not grant their own permission; the host validates each concrete proposal, applies permission policy, journals effects, and verifies native state.",
           "Resolve named targets from supplied identities or bounded search results. If several candidates remain, use request_user_input rather than guessing.",
         ].join("\n"),
-      ],
-    },
-    {
-      id: "sideChatReadOnly",
-      lines: [
-        isEphemeralConversationKey(request.conversationKey)
-          ? SIDE_CHAT_READ_ONLY_INSTRUCTION
-          : "",
       ],
     },
     {

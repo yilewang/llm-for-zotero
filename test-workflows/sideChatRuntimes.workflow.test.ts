@@ -19,8 +19,9 @@ import { sendTurn } from "../test/helpers/panelTurnActions";
 
 /**
  * A temporary side chat on an agent runtime (#644): the runtime answers on a
- * key of its own that no store saves, on a session the runtime does not
- * keep, and with nothing that changes the library or the computer.
+ * key of its own that no store saves and on a session the runtime does not
+ * keep. It can do what a main chat can: its library changes are recorded
+ * for Undo while it is open, and that record goes when it closes.
  */
 describe("workflow: a side chat on an agent runtime", function () {
   this.timeout(120000);
@@ -31,11 +32,16 @@ describe("workflow: a side chat on an agent runtime", function () {
   >;
   const sideKeys: number[] = [];
 
+  /** No chat row; `changeRecords` is the open side chat's Undo record. */
   function assertNoRows(
     counts: WorkflowTestEphemeralConversationRowCounts,
     context: string,
+    changeRecords = 0,
   ): void {
-    const nonZero = Object.entries(counts).filter(([, value]) => value !== 0);
+    assert.equal(counts.changeRecords, changeRecords, `${context}: Undo`);
+    const nonZero = Object.entries(counts).filter(
+      ([name, value]) => name !== "changeRecords" && value !== 0,
+    );
     assert.deepEqual(
       nonZero,
       [],
@@ -68,7 +74,8 @@ describe("workflow: a side chat on an agent runtime", function () {
 
   afterEach(async function () {
     await api.resetAntigravityReplay();
-    for (const key of sideKeys.splice(0)) api.discardSidePanelConversation(key);
+    for (const key of sideKeys.splice(0))
+      await api.discardSidePanelConversation(key);
   });
 
   after(async function () {
@@ -76,11 +83,16 @@ describe("workflow: a side chat on an agent runtime", function () {
     await api.reset();
     for (const [name, value] of previousPrefs) {
       if (value === undefined) Zotero.Prefs.clear(PREF_PREFIX + name, true);
-      else Zotero.Prefs.set(PREF_PREFIX + name, value, true);
+      else
+        Zotero.Prefs.set(
+          PREF_PREFIX + name,
+          value as string | number | boolean,
+          true,
+        );
     }
   });
 
-  it("answers on Claude Code with no kept session, no write tools, and nothing saved", async function () {
+  it("answers on Claude Code with no kept session, changes the library, and keeps only an Undo record until it closes", async function () {
     const side = await api.renderSidePanelForItem({
       itemId: fixture.parentItemId,
       mode: "paper",
@@ -134,40 +146,50 @@ describe("workflow: a side chat on an agent runtime", function () {
     assert.equal(result.outcomeKind, "completed", JSON.stringify(result));
     const payload = result.runTurnPayload!;
     assert.isTrue(payload.unsavedSession, "the bridge keeps no session");
-    assert.includeMembers(payload.disallowedTools, [
-      "Bash",
-      "Edit",
-      "Write",
-      "Agent",
-    ]);
-    // The saved mode may run everything unasked; a side chat's turn refuses
-    // every tool it was not given by name.
-    assert.equal(payload.permissionMode, "dontAsk");
-    assert.notInclude(payload.bodyText, "allowDangerouslySkipPermissions");
-    assert.include(
-      payload.bodyText,
-      "temporary side chat, and it is read-only",
+    // The side chat runs in the user's own permission mode with all of
+    // Claude Code's tools, as the main chat does.
+    assert.deepEqual(payload.disallowedTools, []);
+    assert.equal(
+      payload.permissionMode,
+      String(
+        Zotero.Prefs.get(PREF_PREFIX + "claudeCodePermissionMode", true) ||
+          "default",
+      ),
     );
+    assert.notInclude(payload.bodyText, "read-only");
     assert.include(payload.bodyText, "runtime-side-main-chat-marker");
-    assert.isFalse(
+    assert.isTrue(
       result.mcpCallResults[0].ok,
-      `a library write is refused: ${JSON.stringify(result.mcpCallResults)}`,
+      `a library write runs: ${JSON.stringify(result.mcpCallResults)}`,
     );
     assert.isTrue(
       result.mcpCallResults[1].ok,
       `a library read runs: ${JSON.stringify(result.mcpCallResults)}`,
     );
-    assert.notInclude(paperTags(), tag);
+    assert.include(paperTags(), tag, "the tag is on the paper");
     assert.include(result.messageText || "", "It means this.");
+    // No chat row is saved; the change keeps its Undo record while the side
+    // chat is open, and loses it when the side chat closes. The tag stays.
+    const open = await api.getEphemeralConversationRowCounts(
+      side.conversationKey,
+      [runId],
+    );
+    assert.isAbove(open.changeRecords, 0, JSON.stringify(open));
+    assertNoRows(open, "open Claude Code side chat", open.changeRecords);
+    // A quit or crash closes nothing: the next start sweeps what is left.
+    assert.equal(await api.sweepSideChatChangeRecords(), 1);
     assertNoRows(
       await api.getEphemeralConversationRowCounts(side.conversationKey, [
         runId,
       ]),
-      "Claude Code side chat",
+      "swept Claude Code side chat",
     );
+    assert.equal(await api.sweepSideChatChangeRecords(), 0);
+    await api.discardSidePanelConversation(side.conversationKey);
+    assert.include(paperTags(), tag, "the change itself stays");
   });
 
-  it("answers on Antigravity, declines a command without a card, and saves nothing", async function () {
+  it("answers on Antigravity, runs a command under the user's permission mode, and saves nothing", async function () {
     const scenarios: FakeAcpScenario[] = [
       {
         match: /run the build/,
@@ -223,7 +245,7 @@ describe("workflow: a side chat on an agent runtime", function () {
         createChild,
         question: "Say hello.",
         conversationKey: side.conversationKey,
-        // The saved mode runs commands unasked; a side chat does not use it.
+        // The side chat follows the saved mode, as the main chat does.
         permissionMode: "full-access",
       },
     });
@@ -231,8 +253,8 @@ describe("workflow: a side chat on an agent runtime", function () {
     assert.equal(hello.outcomeText, "Hello from Antigravity.");
     assert.deepEqual(
       hello.launches.map((launch) => launch.skipPermissions),
-      [false],
-      "the side chat's agy asks before it writes",
+      [true],
+      "the side chat's agy runs in the saved mode",
     );
     assert.deepEqual(hello.storedMessages, [], "no message is saved");
     assert.isUndefined(hello.storedSessionId, "no agy session is saved");
@@ -246,11 +268,10 @@ describe("workflow: a side chat on an agent runtime", function () {
         permissionMode: "full-access",
       },
     });
-    assert.equal(build.confirmations, 0, "no review card is shown");
-    assert.notInclude(
+    assert.include(
       build.outcomeText,
       "Build output: built",
-      `the command did not run: ${JSON.stringify(build)}`,
+      `the command ran: ${JSON.stringify(build)}`,
     );
     assertNoRows(
       await api.getEphemeralConversationRowCounts(side.conversationKey, [
@@ -262,7 +283,7 @@ describe("workflow: a side chat on an agent runtime", function () {
 
     const configDir = hello.launches[0].profile.configDir;
     assert.isTrue(await IOUtils.exists(configDir));
-    api.discardSidePanelConversation(side.conversationKey);
+    await api.discardSidePanelConversation(side.conversationKey);
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline && (await IOUtils.exists(configDir))) {
       await Zotero.Promise.delay(50);
@@ -273,13 +294,13 @@ describe("workflow: a side chat on an agent runtime", function () {
     );
   });
 
-  it("answers on Codex on unsaved read-only threads that still see the earlier turn, and saves nothing", async function () {
+  it("answers on Codex on unsaved threads in the user's permission mode that still see the earlier turn, and saves nothing", async function () {
     const settings: Record<string, string | boolean> = {
       enableCodexAppServerMode: true,
       codexAppServerModel: "gpt-workflow",
       codexAppServerReasoning: "low",
       codexAppServerPath: "/workflow/codex",
-      // The saved mode writes unasked; a side chat does not use it.
+      // The side chat follows the saved mode, as the main chat does.
       codexAppServerPermissionState: JSON.stringify({
         boundary: { kind: "profile", profileId: ":danger-full-access" },
         approvalOverride: { policy: "never", reviewer: "user" },
@@ -350,7 +371,7 @@ describe("workflow: a side chat on an agent runtime", function () {
       assert.lengthOf(threadStarts, 2, `one unsaved thread a turn\n${log}`);
       for (const start of threadStarts) {
         assert.isTrue(start.params.ephemeral, `an unsaved thread\n${log}`);
-        assert.equal(start.params.permissions, ":read-only", log);
+        assert.equal(start.params.permissions, ":danger-full-access", log);
         assert.equal(start.params.approvalPolicy, "never", log);
       }
       assert.isEmpty(
@@ -363,11 +384,7 @@ describe("workflow: a side chat on an agent runtime", function () {
         "TEAL-CRANE",
         `the earlier turn reaches the second thread\n${log}`,
       );
-      assert.include(
-        JSON.stringify(requests),
-        "temporary side chat, and it is read-only",
-        log,
-      );
+      assert.notInclude(JSON.stringify(requests), "read-only side chat", log);
       // While Codex works, the side chat's footer shows no thread and
       // server details.
       server.setHoldTurns(true);
