@@ -1,4 +1,5 @@
 import type { RuntimeAccountQuota } from "../runtime.js";
+import { openControlOnlyPrompt } from "./control-only-prompt.js";
 
 type UsageQuery = {
   usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: () => Promise<unknown>;
@@ -54,14 +55,7 @@ export async function probeAccountQuota(
 ): Promise<RuntimeAccountQuota | null> {
   let session: UsageQuery | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let stopInput!: () => void;
-  const stopped = new Promise<void>((resolve) => {
-    stopInput = resolve;
-  });
-  // Keep the control channel open without ever submitting a user message.
-  const prompt = (async function* (): AsyncGenerator<never> {
-    await stopped;
-  })();
+  const { prompt, stop: stopInput } = openControlOnlyPrompt();
   try {
     session = createQuery(prompt);
     const read =

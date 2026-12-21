@@ -59,6 +59,10 @@ import {
   type HotTurnSteerResult,
 } from "./hotTurnSteering.js";
 import { probeAccountQuota } from "./account-quota.js";
+import {
+  closeControlOnlyQuery,
+  openControlOnlyPrompt,
+} from "./control-only-prompt.js";
 
 type QueryFunction = (args: {
   prompt: string | AsyncIterable<SDKUserMessage>;
@@ -2845,10 +2849,12 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       Array.isArray(requestedSources) && requestedSources.length > 0
         ? requestedSources
         : (this.options.settingSources ?? ["user", "project", "local"]);
+    const control = openControlOnlyPrompt();
+    let session: QueryWithMcpStatus | undefined;
     try {
       const query = this.options.queryImpl ?? (await this.loadQuery());
-      const session = query({
-        prompt: "",
+      session = query({
+        prompt: control.prompt,
         options: {
           cwd: this.options.cwd ? resolve(this.options.cwd) : process.cwd(),
           settingSources,
@@ -2857,22 +2863,8 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
           persistSession: false,
         },
       }) as QueryWithMcpStatus;
-      if (typeof session.mcpServerStatus !== "function") {
-        try {
-          await session.return(undefined);
-        } catch {}
-        try {
-          session.close();
-        } catch {}
-        return [];
-      }
+      if (typeof session.mcpServerStatus !== "function") return [];
       const statusesRaw = await session.mcpServerStatus();
-      try {
-        await session.return(undefined);
-      } catch {}
-      try {
-        session.close();
-      } catch {}
       return Array.isArray(statusesRaw)
         ? statusesRaw
             .map((entry) => this.normalizeMcpServerStatus(entry))
@@ -2880,6 +2872,8 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         : [];
     } catch {
       return [];
+    } finally {
+      closeControlOnlyQuery(session, control.stop);
     }
   }
 
@@ -3551,10 +3545,11 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     generation: number;
   }): Promise<ClaudeModelDiscovery> {
     let session: Query | undefined;
+    const control = openControlOnlyPrompt();
     try {
       const query = this.options.queryImpl ?? (await this.loadQuery());
       session = query({
-        prompt: "",
+        prompt: control.prompt,
         options: {
           cwd: input.cwd,
           settingSources: input.settingSources,
@@ -3604,6 +3599,7 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       try {
         session?.close();
       } catch {}
+      control.stop();
       try {
         if (session) {
           const teardownTimeoutMs =
@@ -3637,10 +3633,12 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
     const cacheKey = `${options?.providerKey || "default"}::${settingSources.join(",")}`;
     const cached = this.commandInfoCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) return cached.commands;
+    const control = openControlOnlyPrompt();
+    let session: Query | undefined;
     try {
       const query = this.options.queryImpl ?? (await this.loadQuery());
-      const session = query({
-        prompt: "",
+      session = query({
+        prompt: control.prompt,
         options: {
           cwd: this.options.cwd ? resolve(this.options.cwd) : process.cwd(),
           settingSources,
@@ -3650,12 +3648,6 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
         },
       }) as Query;
       const commandsRaw = await session.supportedCommands();
-      try {
-        await session.return(undefined);
-      } catch {}
-      try {
-        session.close();
-      } catch {}
       const commands = Array.isArray(commandsRaw) ? commandsRaw : [];
       this.commandInfoCache.set(cacheKey, {
         commands,
@@ -3664,6 +3656,8 @@ export class ClaudeAgentSdkRuntimeClient implements ClaudeCodeRuntimeClient {
       return commands;
     } catch {
       return [];
+    } finally {
+      closeControlOnlyQuery(session, control.stop);
     }
   }
 

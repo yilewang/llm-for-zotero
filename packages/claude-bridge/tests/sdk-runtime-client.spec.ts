@@ -27,6 +27,19 @@ function makeFailingStream(error: Error): any {
   };
 }
 
+/**
+ * A query that only reads metadata (the model list, the slash commands):
+ * its prompt is a stream that never sends a message, and it has no
+ * permission callback. A string prompt, even an empty one, would be sent to
+ * the model as a message.
+ */
+function isMetadataRead(args: {
+  prompt: unknown;
+  options?: Record<string, unknown>;
+}): boolean {
+  return typeof args.prompt !== "string" && !args.options?.canUseTool;
+}
+
 function makeModelProbe(models: unknown[] = []): any {
   return {
     async supportedModels() {
@@ -130,6 +143,80 @@ async function captureSdkStartup(
     new Promise((resolve) => setTimeout(resolve, 2_000)),
   ]);
   return { args, initialize: request };
+}
+
+/**
+ * What a query writes to the Claude Code process in its first moments: the
+ * types of the messages on stdin and the command-line arguments. A fake
+ * process stands in for Claude Code and never answers.
+ */
+async function captureSdkInput(
+  run: (
+    query: (args: { prompt: unknown; options?: any }) => any,
+  ) => Promise<unknown>,
+): Promise<{ args: string[]; messageTypes: string[] }> {
+  const { query: sdkQuery } = await import("@anthropic-ai/claude-agent-sdk");
+  const { PassThrough } = await import("node:stream");
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let args: string[] = [];
+  const messageTypes: string[] = [];
+  let pending = "";
+  stdin.on("data", (chunk) => {
+    pending += String(chunk);
+    let newline: number;
+    while ((newline = pending.indexOf("\n")) >= 0) {
+      const line = pending.slice(0, newline);
+      pending = pending.slice(newline + 1);
+      try {
+        messageTypes.push(String(JSON.parse(line)?.type));
+      } catch {
+        messageTypes.push("unparsed");
+      }
+    }
+  });
+  const exitListeners: Array<(code: number | null, signal: null) => void> = [];
+  const fakeProcess = {
+    stdin,
+    stdout,
+    killed: false,
+    exitCode: null as number | null,
+    kill() {
+      if (this.killed) return true;
+      this.killed = true;
+      this.exitCode = 0;
+      stdout.end();
+      for (const listener of exitListeners) listener(0, null);
+      return true;
+    },
+    on(event: string, listener: (code: number | null, signal: null) => void) {
+      if (event === "exit") exitListeners.push(listener);
+    },
+    once(event: string, listener: (code: number | null, signal: null) => void) {
+      if (event === "exit") exitListeners.push(listener);
+    },
+    off() {},
+  };
+  const work = run((queryArgs) =>
+    (sdkQuery as any)({
+      prompt: queryArgs.prompt,
+      options: {
+        ...queryArgs.options,
+        pathToClaudeCodeExecutable: process.execPath,
+        spawnClaudeCodeProcess(spawnOptions: { args: string[] }) {
+          args = spawnOptions.args;
+          return fakeProcess;
+        },
+      },
+    }),
+  ).catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  fakeProcess.kill();
+  await Promise.race([
+    work,
+    new Promise((resolve) => setTimeout(resolve, 2_000)),
+  ]);
+  return { args, messageTypes };
 }
 
 const temporaryDirectories = new Set<string>();
@@ -1534,7 +1621,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
       cwd: directory,
       forwardFrontendModel: true,
       queryImpl(args) {
-        if (args.prompt === "") {
+        if (isMetadataRead(args)) {
           const cwd = String(args.options.cwd);
           probeCwds.push(cwd);
           return makeModelProbe([
@@ -1851,7 +1938,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     const runtime = new ClaudeAgentSdkRuntimeClient({
       forwardFrontendModel: true,
       queryImpl(args) {
-        if (args.prompt === "") {
+        if (isMetadataRead(args)) {
           return makeModelProbe([
             {
               value: "haiku",
@@ -1892,7 +1979,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     const runtime = new ClaudeAgentSdkRuntimeClient({
       forwardFrontendModel: true,
       queryImpl(args) {
-        if (args.prompt === "") return makeModelProbe([]);
+        if (isMetadataRead(args)) return makeModelProbe([]);
         seenEfforts.push(args.options.effort);
         if (args.options.effort === "xhigh") {
           return makeFailingStream(new Error("unsupported effort"));
@@ -1937,7 +2024,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     const runtime = new ClaudeAgentSdkRuntimeClient({
       forwardFrontendModel: true,
       queryImpl(args) {
-        if (args.prompt === "") return makeModelProbe([]);
+        if (isMetadataRead(args)) return makeModelProbe([]);
         seenEfforts.push(args.options.effort);
         if (seenEfforts.length === 1 && args.options.effort === "xhigh") {
           return makeFailingStream(new Error("unsupported effort"));
@@ -2027,6 +2114,46 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     });
     // The SDK reads no top-level appendSystemPrompt option.
     expect(seenOptions).not.toHaveProperty("appendSystemPrompt");
+  });
+
+  it("reads the model, command and MCP lists through the real SDK without sending the model a message", async () => {
+    // The old way: a string prompt, even an empty one, is a message. Claude
+    // answered it, which spent tokens every time a Claude chat opened.
+    const asMessage = await captureSdkInput(async (query) => {
+      const session = query({ prompt: "", options: {} });
+      await Promise.race([
+        session.supportedModels(),
+        new Promise((resolve) => setTimeout(resolve, 400)),
+      ]);
+      session.close();
+    });
+    expect(
+      asMessage.messageTypes.includes("user") || asMessage.args.includes(""),
+    ).toBe(true);
+
+    for (const read of ["models", "commands", "mcp"] as const) {
+      const sent = await captureSdkInput(async (query) => {
+        const runtime = new ClaudeAgentSdkRuntimeClient({
+          queryImpl: query as any,
+          modelProbeTimeoutMs: 300,
+          modelProbeTeardownTimeoutMs: 100,
+        });
+        const pending =
+          read === "models"
+            ? runtime.listModels({ forceRefresh: true })
+            : read === "commands"
+              ? runtime.listCommands()
+              : runtime.listMcpServers();
+        await Promise.race([
+          pending,
+          new Promise((resolve) => setTimeout(resolve, 500)),
+        ]);
+      });
+      expect(sent.messageTypes, read).toContain("control_request");
+      expect(sent.messageTypes, read).not.toContain("user");
+      expect(sent.args, read).not.toContain("");
+      expect(sent.args, read).toContain("--no-session-persistence");
+    }
   });
 
   it("delivers the standing instructions to the Claude Code process through the real SDK", async () => {
@@ -3023,7 +3150,7 @@ describe("ClaudeAgentSdkRuntimeClient", () => {
     const runtime = new ClaudeAgentSdkRuntimeClient({
       forwardFrontendModel: true,
       queryImpl(args) {
-        if (args.prompt === "") return makeModelProbe([]);
+        if (isMetadataRead(args)) return makeModelProbe([]);
         const options = args.options as Record<string, unknown>;
         seenEfforts.push(options.effort);
         const prompt = args.prompt as AsyncIterable<unknown>;
