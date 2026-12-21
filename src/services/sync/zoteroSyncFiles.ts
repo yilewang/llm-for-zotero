@@ -117,13 +117,25 @@ export function getZoteroSyncReadiness(): ZoteroSyncReadiness {
   };
 }
 
-/** Opens Zotero's own Sync settings. */
+/**
+ * Opens Zotero's own Sync settings. Zotero 7 names that pane "sync"; later
+ * versions name it "account".
+ */
 export function openZoteroSyncSettings(): void {
+  const panes = (
+    Zotero as unknown as {
+      PreferencePanes: { builtInPanes: readonly { id: string }[] };
+    }
+  ).PreferencePanes.builtInPanes;
+  const paneID =
+    ["zotero-prefpane-account", "zotero-prefpane-sync"].find((id) =>
+      panes.some((pane) => pane.id === id),
+    ) || "zotero-prefpane-sync";
   (
     Zotero.Utilities.Internal as unknown as {
       openPreferences: (paneID: string, options?: object) => void;
     }
-  ).openPreferences("zotero-prefpane-sync");
+  ).openPreferences(paneID);
 }
 
 // ---------------------------------------------------------------------------
