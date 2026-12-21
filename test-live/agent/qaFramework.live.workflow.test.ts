@@ -25,6 +25,7 @@ import {
   realCases,
   type RealCase,
 } from "../../test/fixtures/qaEvaluation/realLibrary";
+import { libraryChatCases } from "../../test/fixtures/qaEvaluation/libraryChat";
 import {
   getMineruItemDir,
   writeMineruCacheFiles,
@@ -43,11 +44,14 @@ const acquisitionOnly = suite === "acquisition";
 // The real-library suite answers from a snapshot of the user's own data
 // directory: it creates no fixture item, writes no PDF and no MinerU cache,
 // and erases nothing when it finishes.
-const realLibrary = suite === "real";
+const libraryChat = suite === "librarychat";
+const realLibrary = suite === "real" || libraryChat;
 const realPaper = env("LLM_FOR_ZOTERO_QA_REAL_PAPER") === "1" && !realLibrary;
 type EvaluationCase = QaCase | AcquisitionCase | RealCase;
 const evaluationCases: EvaluationCase[] = realLibrary
-  ? realCases
+  ? libraryChat
+    ? libraryChatCases
+    : realCases
   : realPaper
     ? acquisitionOnly
       ? acquisitionRealCases
@@ -237,7 +241,7 @@ async function resolveRealScope(entry: RealCase): Promise<RealScope> {
 }
 
 describe("adaptive QA framework native evaluation", function () {
-  this.timeout(360000);
+  this.timeout(Number(env("LLM_FOR_ZOTERO_QA_CASE_TIMEOUT_MS")) || 360000);
   const refs: any[] = [];
   const created: number[] = [];
   // Collection ids are a separate sequence from item ids, so they are tracked
@@ -472,6 +476,8 @@ describe("adaptive QA framework native evaluation", function () {
                   .then((text: string) => {
                     record.elapsedMs = Date.now() - start - record.startedMs;
                     record.usage = usageFromResponse(text);
+                    if (response.status >= 400)
+                      record.errorBody = text.slice(0, 2000);
                   })
                   .catch(() => {
                     record.usage = null;
