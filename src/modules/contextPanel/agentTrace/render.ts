@@ -352,15 +352,16 @@ function resolveAgentActivityDurationMs(
     (Number.isFinite(messageTimestamp) && messageTimestamp > 0
       ? messageTimestamp
       : Date.now());
+  // A finished run ended at its last step. The answer's own time says so only
+  // when no step was recorded: a forked copy's answer is stamped when the copy
+  // was made, while its run's steps keep their times.
   const end = message.streaming
     ? Date.now()
-    : Math.max(
-        start,
-        Number.isFinite(messageTimestamp) && messageTimestamp > 0
-          ? messageTimestamp
-          : 0,
-        eventTimes.last > 0 ? eventTimes.last : 0,
-      );
+    : eventTimes.last > 0
+      ? eventTimes.last
+      : Number.isFinite(messageTimestamp) && messageTimestamp > 0
+        ? messageTimestamp
+        : 0;
   return Math.max(0, end - start);
 }
 

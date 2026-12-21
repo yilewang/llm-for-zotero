@@ -36,11 +36,11 @@ describe("workflow: activity disclosure after history reload", function () {
         ]
       : []),
   ];
-  const mount = (working = false) => {
+  const mount = (working = false, timestamp = 1000) => {
     // History reload constructs a fresh Message and does not restore streaming.
     const message: Message = {
       role: "assistant",
-      timestamp: 1000,
+      timestamp,
       text,
       runMode: "agent",
       modelProviderLabel: "Codex",
@@ -137,5 +137,13 @@ describe("workflow: activity disclosure after history reload", function () {
     await delay();
     assert.isFalse(disclosure(fixture).open);
     assert.match(summary(fixture).textContent || "", /^Worked for /);
+  });
+
+  it("times a forked copy's work by its run, not by when the copy was made", async function () {
+    // A fork gives the copied answer a new time; its run's steps keep theirs.
+    const fixture = mount(false, 90_000);
+    fixture.render(events(true));
+    await delay();
+    assert.equal(summary(fixture).textContent, "Worked for 2s");
   });
 });
