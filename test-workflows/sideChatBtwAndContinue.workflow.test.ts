@@ -4,7 +4,10 @@ import {
   setModelProviderGroups,
 } from "../src/utils/modelProviders";
 import { getConversationForkLink } from "../src/shared/conversationForkLinks";
-import { classifyConversationKey } from "../src/shared/conversationKeySpace";
+import {
+  classifyConversationKey,
+  isEphemeralConversationKey,
+} from "../src/shared/conversationKeySpace";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
@@ -176,25 +179,45 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
     assert.isAbove(mainKey, 0);
     await markListed("paper", mainKey, "Btw main chat");
 
-    // Typing "/btw" opens the "/" menu with "/btw" selected; Enter picks it
-    // and the composer shows a "/btw" chip.
+    // Typing "/btw" opens the "/" menu with "/btw" selected; Enter opens a
+    // new side chat at once, holding the composer's context, with the caret
+    // in its composer. The main composer keeps no chip.
     let side = await api.getStandaloneSidePanelDiagnostics();
     assert.isFalse(side.open, "the side panel starts closed");
+    const CONTEXT = "btw-composer-context-marker";
+    assert.isTrue(await api.addStandaloneMainTextContext(CONTEXT));
     const menu = await api.typeStandaloneMainComposer("/btw");
     assert.isTrue(menu.open, JSON.stringify(menu));
     assert.include(menu.visibleItemIds, "llm-slash-btw-option");
     assert.equal(menu.activeItemId, "llm-slash-btw-option");
-    side = await api.pressStandaloneMainComposerKey("Enter");
-    assert.equal(side.main.commandChip, "/btw");
+    await api.pressStandaloneMainComposerKey("Enter");
+    side = await waitForSide(
+      (state) =>
+        state.open &&
+        state.view === "sidechat" &&
+        Boolean(state.sideChat?.conversationKey) &&
+        Boolean(state.sideChat?.composerFocused) &&
+        Boolean(state.sideChat?.selectedContextTexts.includes(CONTEXT)),
+      "a new side chat opens with the context, ready to type in",
+    );
+    assert.deepEqual(
+      side.tabs.map((tab) => tab.kind),
+      ["sidechat"],
+    );
+    assert.deepEqual(side.sideChat!.messageTexts, [], "nothing is sent yet");
+    assert.equal(side.main.conversationKey, mainKey, "the main chat stays");
+    assert.equal(side.main.commandChip, "", "the main composer has no chip");
     assert.equal(side.main.inputValue, "", "the typed command is consumed");
+    assert.notInclude(
+      side.main.selectedContextTexts,
+      CONTEXT,
+      "the context left the main composer, as after a send",
+    );
 
-    // The question goes to a new side chat with the composer's context.
-    const CONTEXT = "btw-composer-context-marker";
-    assert.isTrue(await api.addStandaloneMainTextContext(CONTEXT));
+    // The question typed in the side chat carries that context.
     const QUESTION = "btw-side-question-marker";
     const ANSWER = "btw-side-answer-marker";
-    await api.typeStandaloneMainComposer(QUESTION);
-    await api.clickStandaloneMainSend();
+    await api.sendStandaloneSideChat(QUESTION);
     const stream = await provider.waitForStream(QUESTION, 20_000);
     assert.include(
       stream.requestBody,
@@ -202,23 +225,8 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
       "the side chat's request carries the main composer's context",
     );
     side = await waitForSide(
-      (state) =>
-        state.open &&
-        state.view === "sidechat" &&
-        Boolean(state.sideChat?.conversationKey),
-      "a new side chat opens in the side panel",
-    );
-    assert.deepEqual(
-      side.tabs.map((tab) => tab.kind),
-      ["sidechat"],
-    );
-    assert.equal(side.main.conversationKey, mainKey, "the main chat stays");
-    assert.equal(side.main.commandChip, "", "the /btw chip is gone");
-    assert.equal(side.main.inputValue, "", "the main composer is cleared");
-    assert.notInclude(
-      side.main.selectedContextTexts,
-      CONTEXT,
-      "the context left the main composer, as after a send",
+      (state) => Boolean(state.sideChat?.continueDisabled),
+      "the side chat is answering",
     );
     assert.isTrue(
       side.sideChat!.continueDisabled,
@@ -399,6 +407,74 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
     assert.deepEqual(await storedTexts(promotedKey), [QUESTION, ANSWER]);
     const link = await getConversationForkLink(promotedKey);
     assert.equal(link?.sourceConversationKey, mainKey);
+  });
+
+  it("moves a side chat to another runtime from its own badge, keeping its turns and the main chat's runtime (#644)", async function () {
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Side chat runtime switch",
+      pdfTitle: "Side chat runtime switch PDF",
+      pages: ["Side chat runtime switch: one short page of text."],
+    });
+    fixtures.push(fixture);
+    Zotero.Prefs.set(PREF_PREFIX + "enableClaudeCodeMode", true, true);
+    try {
+      await api.openStandaloneForItem(fixture.parentItemId);
+      await api.startNewStandaloneConversation();
+      await api.clickStandaloneSidePanelControl("toggle");
+      let side = await api.clickStandaloneSidePanelControl("new-sidechat");
+      const firstKey = side.sideChat!.conversationKey;
+      assert.equal(classifyConversationKey(firstKey)?.system, "upstream");
+      assert.isTrue(isEphemeralConversationKey(firstKey));
+
+      const QUESTION = "runtime-switch-side-question";
+      const ANSWER = "runtime-switch-side-answer";
+      await api.sendStandaloneSideChat(QUESTION);
+      const stream = await provider.waitForStream(QUESTION, 20_000);
+      stream.push(ANSWER);
+      stream.finish();
+      await waitForSide(
+        (state) =>
+          Boolean(
+            state.sideChat?.messageTexts.some((text) =>
+              text.includes(ANSWER),
+            ) && !state.sideChat.continueDisabled,
+          ),
+        "the side answer arrives",
+        30_000,
+      );
+
+      side = await api.pickStandaloneSideChatRuntime("claude_code");
+      const claudeKey = side.sideChat!.conversationKey;
+      assert.equal(classifyConversationKey(claudeKey)?.system, "claude_code");
+      assert.equal(classifyConversationKey(claudeKey)?.kind, "paper");
+      assert.isTrue(
+        isEphemeralConversationKey(claudeKey),
+        "the side chat stays temporary on Claude Code",
+      );
+      assert.isTrue(
+        side.sideChat!.messageTexts.some((text) => text.includes(QUESTION)) &&
+          side.sideChat!.messageTexts.some((text) => text.includes(ANSWER)),
+        `the side chat keeps its turns: ${JSON.stringify(side.sideChat!.messageTexts)}`,
+      );
+      assert.equal(
+        classifyConversationKey(side.main.conversationKey)?.system,
+        "upstream",
+        "the main chat keeps its own runtime",
+      );
+      assert.deepEqual(await storedTexts(firstKey), []);
+      assert.deepEqual(await storedTexts(claudeKey), []);
+
+      // A second side chat starts on the runtime the side chats last used.
+      await api.clickStandaloneSidePanelControl("new-tab");
+      side = await api.clickStandaloneSidePanelControl("new-sidechat");
+      assert.equal(
+        classifyConversationKey(side.sideChat!.conversationKey)?.system,
+        "claude_code",
+      );
+      assert.notEqual(side.sideChat!.conversationKey, claudeKey);
+    } finally {
+      Zotero.Prefs.set(PREF_PREFIX + "enableClaudeCodeMode", false, true);
+    }
   });
 
   it("shows an old main chat read-only after Continue, behind more than a hundred newer chats", async function () {

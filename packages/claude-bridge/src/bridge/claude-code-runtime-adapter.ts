@@ -35,7 +35,19 @@ type ResumeSource =
   | "none"
   | "force_fresh"
   | "history_gap"
-  | "local_pdf";
+  | "local_pdf"
+  | "unsaved_session";
+
+/**
+ * True for a chat the plugin never saves (a temporary side chat). Its Claude
+ * session is not written to disk and not mapped, so every turn starts a new
+ * session and reads the chat's earlier turns from the plugin's history.
+ */
+function isUnsavedSessionRequest(request: {
+  metadata?: Record<string, unknown>;
+}): boolean {
+  return request.metadata?.unsavedSession === true;
+}
 
 /**
  * True when the plugin sent chat history this turn can be given: messages,
@@ -507,6 +519,7 @@ export class ClaudeCodeRuntimeAdapter {
     const signal = hooks.signal ?? request.signal;
     const localPdfs = collectLocalPdfs(request.runtimeRequest);
     const isLocalPdfTurn = localPdfs.length > 0;
+    const isUnsavedSession = isUnsavedSessionRequest(request);
     if (hooks.onEvent) {
       await hooks.onEvent({
         type: "provider_event",
@@ -534,17 +547,23 @@ export class ClaudeCodeRuntimeAdapter {
     const hasHistoryGap =
       !forceFreshSession &&
       !isLocalPdfTurn &&
+      !isUnsavedSession &&
       Boolean(await this.sessionMapper.get(historyGapKey));
     const resolvedResume = forceFreshSession
       ? { providerSessionId: undefined, source: "force_fresh" as ResumeSource }
       : isLocalPdfTurn
         ? { providerSessionId: undefined, source: "local_pdf" as ResumeSource }
-        : hasHistoryGap
+        : isUnsavedSession
           ? {
               providerSessionId: undefined,
-              source: "history_gap" as ResumeSource,
+              source: "unsaved_session" as ResumeSource,
             }
-          : await this.resolveProviderSessionId(request);
+          : hasHistoryGap
+            ? {
+                providerSessionId: undefined,
+                source: "history_gap" as ResumeSource,
+              }
+            : await this.resolveProviderSessionId(request);
     const initialSessionId = resolvedResume.providerSessionId;
     if (hooks.onEvent) {
       await hooks.onEvent({
@@ -572,7 +591,10 @@ export class ClaudeCodeRuntimeAdapter {
       hasReplayableHistory(request) &&
       !/^\/compact(?:\s|$)/i.test(request.userMessage.trim());
     const effectiveRequest =
-      isLocalPdfTurn || hasHistoryGap || startsWithoutHistory
+      isLocalPdfTurn ||
+      isUnsavedSession ||
+      hasHistoryGap ||
+      startsWithoutHistory
         ? this.withResumeFallbackHistory(request)
         : request;
 
@@ -694,7 +716,8 @@ export class ClaudeCodeRuntimeAdapter {
   ): Promise<RunTurnOutcome> {
     const sessionMapKey = this.buildSessionMapKey(request);
     const localPdfs = collectLocalPdfs(request.runtimeRequest);
-    const persistProviderSession = localPdfs.length === 0;
+    const persistProviderSession =
+      localPdfs.length === 0 && !isUnsavedSessionRequest(request);
     const outputStreamSanitizer = new LocalPdfOutputStreamSanitizer(localPdfs);
     const stream = await this.runtimeClient.startTurn({
       conversationKey: request.conversationKey,

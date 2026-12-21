@@ -6,10 +6,11 @@
  * key's kind must follow) and dropping it.
  */
 import {
+  classifyConversationKey,
   isEphemeralConversationKey,
-  allocateEphemeralGlobalConversationKey,
-  allocateEphemeralPaperConversationKey,
+  allocateEphemeralConversationKey,
 } from "../../shared/conversationKeySpace";
+import { removeAgyConversationProfile } from "../../antigravity/agyProfile";
 import {
   clearEphemeralBackgroundContextProvider,
   moveEphemeralBackgroundContextProvider,
@@ -56,10 +57,7 @@ function clearComposerCaches(conversationKey: number): void {
   selectedImagePreviewActiveIndexCache.delete(conversationKey);
 }
 
-export {
-  allocateEphemeralGlobalConversationKey,
-  allocateEphemeralPaperConversationKey,
-};
+export { allocateEphemeralConversationKey };
 export {
   clearEphemeralBackgroundContextProvider,
   setEphemeralBackgroundContextProvider,
@@ -108,6 +106,7 @@ export function moveEphemeralConversation(
   selectedTextCache.delete(oldKey);
   clearComposerCaches(oldKey);
   clearInMemoryAgentToolResultHandles(oldKey);
+  releaseRuntimeFiles(oldKey);
   // A message's write-generation stamp belongs to the old key.
   chatHistory.set(
     newKey,
@@ -133,4 +132,16 @@ export function discardEphemeralConversation(conversationKey: number): void {
   selectedTextCache.delete(conversationKey);
   clearComposerCaches(conversationKey);
   clearInMemoryAgentToolResultHandles(conversationKey);
+  releaseRuntimeFiles(conversationKey);
+}
+
+/**
+ * Removes what a runtime wrote to disk for a side chat's key. Claude Code
+ * and Codex run a side chat on unsaved sessions and write nothing;
+ * Antigravity writes a config folder for each chat it serves.
+ */
+function releaseRuntimeFiles(conversationKey: number): void {
+  if (classifyConversationKey(conversationKey)?.system !== "antigravity")
+    return;
+  void removeAgyConversationProfile(conversationKey);
 }

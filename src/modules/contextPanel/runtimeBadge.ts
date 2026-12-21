@@ -33,8 +33,6 @@ export type RuntimeBadgeStateInput = {
   /** Which runtimes are on (in Preferences, and available on this surface). */
   runtimeEnabled: Record<RuntimeConversationSystem, boolean>;
   isWebChat: boolean;
-  /** The window's temporary side chat: the built-in runtime only. */
-  isSideChat: boolean;
   /**
    * A torn-off (follower) window: it keeps the runtime of the chat it holds,
    * so the badge names it and switches nothing.
@@ -54,8 +52,8 @@ export type RuntimeBadgeState = {
   /** Menu entries, in display order; the built-in runtime comes first. */
   items: RuntimeBadgeItem[];
   /**
-   * The menu ends with "Add runtime…", which opens Settings; a side chat or
-   * torn-off window, which cannot change runtime, has none.
+   * The menu ends with "Add runtime…", which opens Settings; a torn-off
+   * window, which cannot change runtime, has none.
    */
   showAddRuntime: boolean;
   /**
@@ -96,7 +94,7 @@ export function resolveRuntimeBadgeState(
             label: getRuntimeBadgeLabel("upstream", input.agentEnabled),
           },
         ];
-  if (!input.isSideChat && !input.isTornWindow) {
+  if (!input.isTornWindow) {
     for (const system of RUNTIME_SYSTEM_DISPLAY_ORDER) {
       if (runtimeEnabled[system]) {
         items.push({
@@ -114,7 +112,7 @@ export function resolveRuntimeBadgeState(
     input.system !== "upstream";
   // The runtime menu is the only way between runtimes, WebChat included.
   const visible = anyRuntimeOn;
-  const showAddRuntime = !input.isSideChat && !input.isTornWindow;
+  const showAddRuntime = !input.isTornWindow;
   return {
     visible,
     label,

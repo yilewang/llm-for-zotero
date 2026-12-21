@@ -281,12 +281,21 @@ import {
 } from "./noteEditing/openNoteContext";
 import { buildNoteEditingSelectedTextContext } from "./noteEditing/selectionController";
 import {
-  allocateEphemeralGlobalConversationKey,
-  allocateEphemeralPaperConversationKey,
+  allocateEphemeralConversationKey,
   discardEphemeralConversation,
+  clearEphemeralBackgroundContextProvider,
   setEphemeralBackgroundContextProvider,
 } from "./ephemeralConversations";
-import { startSideSurfaceChoicesFromStandalone } from "./surfaceChoices";
+import {
+  startSideSurfaceChoicesFromStandalone,
+  surfaceChoices,
+} from "./surfaceChoices";
+import { getClaudeProfileSignature } from "../../claudeCode/projectSkills";
+import { classifyConversationKey } from "../../shared/conversationKeySpace";
+import {
+  createRuntimeGlobalPortalItem,
+  createRuntimePaperPortalItem,
+} from "../../services/context/runtimePortalItems";
 import {
   decorateAssistantCitationLinks,
   renderQuoteCitationPlaceholders,
@@ -1440,17 +1449,24 @@ async function renderSidePanelForItem(input: {
   mode: "paper" | "global";
   /** Background text the side chat's model reads (the main chat). */
   backgroundContext?: string;
+  /** The runtime the side chat runs on; the built-in one when unset. */
+  system?: ConversationSystem;
 }): Promise<WorkflowTestSidePanel> {
   assertWorkflowTestEnabled();
   const item = Zotero.Items.get(input.itemId);
   if (!item) throw new Error(`Unable to find Zotero item ${input.itemId}`);
   const basePaper = resolveConversationBaseItem(item) || item;
-  const conversationKey =
-    input.mode === "global"
-      ? allocateEphemeralGlobalConversationKey()
-      : allocateEphemeralPaperConversationKey();
-  const sideItem =
-    input.mode === "global"
+  const system = input.system || "upstream";
+  const conversationKey = allocateEphemeralConversationKey(
+    system,
+    input.mode === "global" ? "global" : "paper",
+    getClaudeProfileSignature(),
+  );
+  const sideItem = isRuntimeConversationSystem(system)
+    ? input.mode === "global"
+      ? createRuntimeGlobalPortalItem(system, item.libraryID, conversationKey)
+      : createRuntimePaperPortalItem(system, basePaper, conversationKey)
+    : input.mode === "global"
       ? createGlobalPortalItem(item.libraryID, conversationKey)
       : createPaperPortalItem(basePaper, conversationKey, 1);
   if (input.backgroundContext !== undefined) {
@@ -1458,6 +1474,7 @@ async function renderSidePanelForItem(input: {
     setEphemeralBackgroundContextProvider(conversationKey, () => text);
   }
   startSideSurfaceChoicesFromStandalone();
+  if (input.system) surfaceChoices.conversationSystem.set(system, "side");
   const doc = getWorkflowDocument();
   const body = appendHost(doc);
   const panelId = `workflow-side-panel-${++panelCounter}`;
@@ -1572,6 +1589,14 @@ async function getEphemeralConversationRowCounts(
       [key],
     ),
     usageEvents: await byKey("llm_for_zotero_usage_events"),
+    runtimeCatalogs:
+      (await byKey("llm_for_zotero_claude_conversations")) +
+      (await byKey("llm_for_zotero_codex_conversations")) +
+      (await byKey("llm_for_zotero_antigravity_conversations")),
+    runtimeMessages:
+      (await byKey("llm_for_zotero_claude_messages")) +
+      (await byKey("llm_for_zotero_codex_messages")) +
+      (await byKey("llm_for_zotero_antigravity_messages")),
   };
 }
 
@@ -5454,6 +5479,9 @@ function readStandaloneSidePanelDiagnostics(): WorkflowTestStandaloneSidePanelDi
             messageTexts: assistantMessageTexts(sideBody),
             pill: textOf(query(sideRoot, ".llm-standalone-side-panel-pill")),
             placeholder: sideInput?.placeholder || "",
+            composerFocused:
+              Boolean(sideInput) &&
+              sideInput?.ownerDocument?.activeElement === sideInput,
             statusText: textOf(query(sideBody, "#llm-status")),
             inputHeightPx: sideInput?.getBoundingClientRect().height || 0,
             sendMainButtons: countIn(sideBody, ".llm-message-action-send-main"),
@@ -5806,6 +5834,31 @@ async function sendStandaloneSideChat(text: string): Promise<void> {
     await Zotero.Promise.delay(25);
   }
   send.click();
+}
+
+/**
+ * Picks a runtime from the side chat's own badge menu and waits until the
+ * side chat is on a key of that runtime.
+ */
+async function pickStandaloneSideChatRuntime(
+  system: ConversationSystem,
+): Promise<WorkflowTestStandaloneSidePanelDiagnostics> {
+  assertWorkflowTestEnabled();
+  const doc = await waitForStandaloneReady();
+  const body = resolveStandaloneChatScopeBody(doc, "sidechat");
+  if (!body) throw new Error("The side chat was not rendered");
+  await clickRuntimeMenuOptionIn(body, "Side chat", system);
+  const deadline = Date.now() + 15000;
+  let diagnostics = await readStandaloneSidePanelDiagnostics();
+  while (Date.now() < deadline) {
+    const key = diagnostics.sideChat?.conversationKey || 0;
+    if (classifyConversationKey(key)?.system === system) return diagnostics;
+    await Zotero.Promise.delay(25);
+    diagnostics = await readStandaloneSidePanelDiagnostics();
+  }
+  throw new Error(
+    `Timed out waiting for the side chat to run ${system}: ${JSON.stringify(diagnostics.sideChat)}`,
+  );
 }
 
 async function openStandaloneSlashSideChatItem(): Promise<{
@@ -13441,7 +13494,7 @@ export function installWorkflowTestHarness(targetAddon: {
         { buildAntigravityPromptInput },
         { buildCodexTurnUserText, buildCodexRuntimePromptInput },
         { RUNTIME_CONVERSATION_SYSTEMS },
-        { allocateEphemeralPaperConversationKey },
+        { allocateEphemeralConversationKey },
         notesDirectory,
         { getMatchedSkillIds },
       ] = await Promise.all([
@@ -13460,12 +13513,19 @@ export function installWorkflowTestHarness(targetAddon: {
       if (input.notesDirectoryPath !== undefined) {
         notesDirectory.setNotesDirectoryPath(input.notesDirectoryPath);
       }
+      const sideChatKey = input.sideChat
+        ? allocateEphemeralConversationKey("upstream", "paper")
+        : 0;
       try {
         const localPdf = input.localPdf;
+        // A side chat reads its window's main chat as background.
+        if (sideChatKey)
+          setEphemeralBackgroundContextProvider(
+            sideChatKey,
+            () => "User: parity main chat question",
+          );
         const request = resolveAgentRuntimeRequest({
-          conversationKey: input.sideChat
-            ? allocateEphemeralPaperConversationKey()
-            : 9_000_000_000_001,
+          conversationKey: sideChatKey || 9_000_000_000_001,
           localDocuments: localPdf
             ? [
                 {
@@ -13605,6 +13665,7 @@ export function installWorkflowTestHarness(targetAddon: {
           runtimes,
         };
       } finally {
+        if (sideChatKey) clearEphemeralBackgroundContextProvider(sideChatKey);
         notesDirectory.setNotesDirectoryPath(savedNotesPath);
       }
     },
@@ -14514,6 +14575,7 @@ export function installWorkflowTestHarness(targetAddon: {
     evictStandaloneConversationFromMemory,
     probeStandaloneReadOnlyBorrowedLoad,
     sendStandaloneSideChat,
+    pickStandaloneSideChatRuntime,
     openStandaloneSlashSideChatItem,
     clickStandaloneSlashSideChatItem,
     typeStandaloneMainComposer,

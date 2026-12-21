@@ -374,6 +374,8 @@ export type WorkflowTestStandaloneSidePanelDiagnostics = {
     messageTexts: string[];
     pill: string;
     placeholder: string;
+    /** The caret is in the side chat's composer. */
+    composerFocused: boolean;
     statusText: string;
     inputHeightPx: number;
     sendMainButtons: number;
@@ -755,6 +757,9 @@ export type WorkflowTestEphemeralConversationRowCounts = {
   planDocumentOwners: number;
   attachmentRefs: number;
   usageEvents: number;
+  /** Chat rows in the Claude Code, Codex and Antigravity stores. */
+  runtimeCatalogs: number;
+  runtimeMessages: number;
 };
 
 /** A runtime's entry in the composer's runtime menu. */
@@ -1542,6 +1547,8 @@ export type WorkflowTestApi = {
     itemId: number;
     mode: "paper" | "global";
     backgroundContext?: string;
+    /** The runtime the side chat runs on; the built-in one when unset. */
+    system?: import("../../shared/types").ConversationSystem;
   }) => Promise<WorkflowTestSidePanel>;
   /** Drops a side chat's in-memory state. */
   discardSidePanelConversation: (conversationKey: number) => void;
@@ -2398,6 +2405,10 @@ export type WorkflowTestApi = {
   }>;
   /** Types into the shown side chat's composer and presses Send. */
   sendStandaloneSideChat: (text: string) => Promise<void>;
+  /** Picks a runtime from the side chat's own runtime badge menu. */
+  pickStandaloneSideChatRuntime: (
+    system: ConversationSystem,
+  ) => Promise<WorkflowTestStandaloneSidePanelDiagnostics>;
   /** Opens the main chat's "/" menu and reads its "Add side chat" item. */
   openStandaloneSlashSideChatItem: () => Promise<{
     visible: boolean;

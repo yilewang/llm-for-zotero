@@ -173,6 +173,14 @@ export type ExternalTurnResult = {
     turnContext: string;
     /** Whether the turn asked the bridge for fast mode (`metadata.fastMode`). */
     fastMode: boolean;
+    /** Whether the bridge was told to keep no session for the turn. */
+    unsavedSession: boolean;
+    /** The permission mode the turn asked the bridge for. */
+    permissionMode: string;
+    /** Claude Code's own tools the turn asked the bridge to withhold. */
+    disallowedTools: string[];
+    /** The whole request body, as text. */
+    bodyText: string;
   } | null;
   /** Answers the plugin sent to `/resolve-confirmation`. */
   confirmationAnswers: Array<{
@@ -1014,6 +1022,21 @@ export async function exerciseClaudeBridgeTurn(
             fastMode:
               (state.payload.metadata as { fastMode?: unknown } | undefined)
                 ?.fastMode === true,
+            unsavedSession:
+              (state.payload.metadata as { unsavedSession?: unknown })
+                ?.unsavedSession === true,
+            permissionMode: String(
+              (state.payload.metadata as { permissionMode?: unknown })
+                ?.permissionMode ?? "",
+            ),
+            disallowedTools: Array.isArray(
+              (state.payload.metadata as { disallowedTools?: unknown })
+                ?.disallowedTools,
+            )
+              ? (state.payload.metadata as { disallowedTools: string[] })
+                  .disallowedTools
+              : [],
+            bodyText: JSON.stringify(state.payload),
           }
         : null,
       confirmationAnswers: state.confirmationAnswers,

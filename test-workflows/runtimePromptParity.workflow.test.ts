@@ -401,8 +401,16 @@ describe("workflow: runtime prompt parity", function () {
       conversationKind: "paper",
       sideChat: true,
     });
-    for (const system of ["claude_code", "antigravity"] as const) {
+    for (const system of RUNTIMES) {
       assert.isNotEmpty(side.runtimes[system].blocks.sideChatReadOnly, system);
+    }
+    // Codex reads the main chat from the panel's system message instead.
+    for (const system of ["claude_code", "antigravity"] as const) {
+      assert.include(
+        side.runtimes[system].blocks.sideChatBackground,
+        "parity main chat question",
+        system,
+      );
     }
     assertDeclaredBlocksSent(side);
   });

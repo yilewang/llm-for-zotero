@@ -41,6 +41,7 @@ import {
   SIDE_CHAT_READ_ONLY_INSTRUCTION,
 } from "../skills/sideChatScope";
 import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
+import { buildEphemeralBackgroundContextBlock } from "../../shared/ephemeralBackgroundContext";
 import { renderToolGuidanceLines } from "../tools/guidance";
 import { buildNotesDirectoryConfigSection } from "../../utils/notesDirectoryConfig";
 import { RAW_PDF_TRANSPORT_POLICY_BLOCK } from "./rawPdfTransportPolicy";
@@ -79,6 +80,7 @@ export const TEXT_PROMPT_BLOCK_IDS = [
   "customInstructions",
   "userMemory",
   // Per-turn context.
+  "sideChatBackground",
   "libraryOverview",
   "visibleTurnContext",
   "paperFiles",
@@ -105,7 +107,6 @@ export const TEXT_PROMPT_BLOCK_IDS = [
 export const TRANSPORT_PROMPT_BLOCK_IDS = [
   "paperContext",
   "stableResources",
-  "sideChatBackground",
   "continuityNotes",
   "history",
   "pastChats",
@@ -211,10 +212,8 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
     kind: "replaced",
     by: "visibleTurnContext and scopeRules, rendered for each turn",
   },
-  sideChatBackground: {
-    kind: "notApplicable",
-    reason: "side chats run on the original agent only",
-  },
+  // The main chat so far changes between a side chat's turns.
+  sideChatBackground: turn,
   continuityNotes: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   history: {
     kind: "transport",
@@ -300,10 +299,8 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
     kind: "replaced",
     by: "visibleTurnContext and scopeRules, rendered for each turn",
   },
-  sideChatBackground: {
-    kind: "notApplicable",
-    reason: "side chats run on the original agent only",
-  },
+  // The main chat so far changes between a side chat's turns.
+  sideChatBackground: turn,
   continuityNotes: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   history: {
     kind: "transport",
@@ -350,10 +347,8 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
   notesFolder: { kind: "replaced", by: CODEX_MANIFEST },
   agentFiles: { kind: "replaced", by: CODEX_MANIFEST },
   rawPdfPolicy: { kind: "replaced", by: CODEX_MANIFEST },
-  sideChatReadOnly: {
-    kind: "notApplicable",
-    reason: "side chats run on the original agent only",
-  },
+  // Codex keeps no standing text from this module: it goes with the turn.
+  sideChatReadOnly: turn,
   skillInventory: {
     kind: "replaced",
     by: "Codex's native skills (skills/list over the projected skill copies)",
@@ -406,8 +401,8 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
     by: "visibleTurnContext and scopeRules, rendered for each turn",
   },
   sideChatBackground: {
-    kind: "notApplicable",
-    reason: "side chats run on the original agent only",
+    kind: "replaced",
+    by: "the panel's system message, sent as developer instructions",
   },
   continuityNotes: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   history: {
@@ -757,6 +752,8 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
       zoteroTools ? renderSkillInventoryBlock(request) : "",
     runtimePlatform: unrendered,
     modelLimitations: unrendered,
+    sideChatBackground: (_system, { request }) =>
+      buildEphemeralBackgroundContextBlock(request.conversationKey),
     libraryOverview: unrendered,
     visibleTurnContext: (_system, { request, zoteroTools }) =>
       buildVisibleTurnContextBlock(request, { libraryTools: zoteroTools }),

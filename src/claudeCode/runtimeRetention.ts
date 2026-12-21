@@ -11,6 +11,7 @@ import {
   resolveDisplayConversationKind,
 } from "../modules/contextPanel/portalScope";
 import { getConversationKey } from "../modules/contextPanel/conversationIdentity";
+import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
 import {
   areConversationWritesFrozen,
   getConversationWriteGeneration,
@@ -171,6 +172,9 @@ function resolveRetentionTarget(
     !isClaudeConversationKey(conversationKey)
   )
     return null;
+  // A temporary side chat's turns each run on a session of their own that
+  // is not kept, so there is no warm process to hold for it.
+  if (isEphemeralConversationKey(conversationKey)) return null;
   const kind = resolveDisplayConversationKind(item);
   if (!kind) return null;
   const baseItem = resolveConversationBaseItem(item);

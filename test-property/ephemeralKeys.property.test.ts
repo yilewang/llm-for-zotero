@@ -39,8 +39,13 @@ import {
   EPHEMERAL_PAPER_CONVERSATION_KEY_BASE,
   UPSTREAM_GLOBAL_CONVERSATION_KEY_BASE,
   UPSTREAM_RUNTIME_CONVERSATION_KEY_END,
+  getEphemeralConversationKeyBand,
   isEphemeralConversationKey,
 } from "../src/shared/conversationKeySpace";
+import {
+  RUNTIME_CONVERSATION_SYSTEMS,
+  type ConversationSystem,
+} from "../src/core/conversations/conversationSystems";
 
 const RUNS = Number(process.env.PROPERTY_RUNS) || 150;
 
@@ -56,6 +61,7 @@ function writes(
   key: number,
   kind: "global" | "paper",
   other: number,
+  system: ConversationSystem = "upstream",
 ): Record<string, () => Promise<unknown>> {
   const message = { role: "user" as const, text: "hello", timestamp: 5 };
   const scope = { conversationKey: key, kind, libraryID: 1 };
@@ -71,11 +77,11 @@ function writes(
       ensureGlobalConversationExists(1, key),
     setGlobalConversationTitle: () => setGlobalConversationTitle(key, "title"),
     registerConversationScope: () =>
-      registerConversationScope({ ...scope, system: "upstream" }),
+      registerConversationScope({ ...scope, system }),
     forkLinkAsTarget: () =>
       recordConversationForkLink({
         targetConversationKey: key,
-        targetSystem: "upstream",
+        targetSystem: system,
         targetKind: kind,
         sourceConversationKey: other,
         sourceSystem: "upstream",
@@ -90,7 +96,7 @@ function writes(
         targetSystem: "upstream",
         targetKind: "global",
         sourceConversationKey: key,
-        sourceSystem: "upstream",
+        sourceSystem: system,
         sourceKind: kind,
         sourceLibraryID: 1,
         sourceAssistantTimestamp: 5,
@@ -98,7 +104,7 @@ function writes(
       } as never),
     refreshSearchIndex: () =>
       refreshConversationSearchIndexForConversation({
-        system: "upstream",
+        system,
         conversationKey: key,
       }),
     recordUsageEvent: () =>
@@ -214,15 +220,44 @@ test("a temporary side-chat number is never stored", async () => {
     min: EPHEMERAL_GLOBAL_CONVERSATION_KEY_BASE,
     max: UPSTREAM_RUNTIME_CONVERSATION_KEY_END - 1,
   });
+  // A runtime's band, in the window of any profile.
+  const runtimeBands = RUNTIME_CONVERSATION_SYSTEMS.flatMap((system) =>
+    (["paper", "global"] as const).map((kind) =>
+      fc
+        .tuple(
+          fc.integer({ min: 0, max: 0xffffffff }),
+          fc.integer({ min: 0, max: 99_999_999 }),
+        )
+        .map(([profile, offset]) => ({
+          key:
+            getEphemeralConversationKeyBand(
+              system,
+              kind,
+              `profile-${profile.toString(16)}`,
+            ).start + offset,
+          kind,
+          system: system as ConversationSystem,
+        })),
+    ),
+  );
   await fc.assert(
     fc.asyncProperty(
       fc.oneof(
-        paperBand.map((key) => ({ key, kind: "paper" as const })),
-        globalBand.map((key) => ({ key, kind: "global" as const })),
+        paperBand.map((key) => ({
+          key,
+          kind: "paper" as const,
+          system: "upstream" as ConversationSystem,
+        })),
+        globalBand.map((key) => ({
+          key,
+          kind: "global" as const,
+          system: "upstream" as ConversationSystem,
+        })),
+        ...runtimeBands,
       ),
-      async ({ key, kind }) => {
+      async ({ key, kind, system }) => {
         assert.ok(isEphemeralConversationKey(key));
-        const calls = writes(key, kind, other.conversationKey);
+        const calls = writes(key, kind, other.conversationKey, system);
         for (const [name, call] of Object.entries(calls)) {
           try {
             await call();

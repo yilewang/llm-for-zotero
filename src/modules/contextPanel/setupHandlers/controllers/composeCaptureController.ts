@@ -54,9 +54,9 @@ type ComposeCaptureControllerDeps = {
   slashPdfPageOption: HTMLButtonElement | null;
   slashPdfMultiplePagesOption: HTMLButtonElement | null;
   slashSideChatOption?: HTMLButtonElement | null;
-  /** "/btw": puts the side question chip in the composer. */
+  /** "/btw": opens a new side chat ready to type in. */
   slashSideQuestionOption?: HTMLButtonElement | null;
-  activateSideQuestion?: () => void;
+  openSideChatFromComposer?: () => void;
   modelMenu: HTMLDivElement | null;
   retryModelMenu: HTMLDivElement | null;
   getItem: () => Zotero.Item | null;
@@ -428,7 +428,7 @@ export function attachComposeCaptureController(
       event.stopPropagation();
       deps.consumeActiveActionToken();
       deps.closeSlashMenu();
-      deps.activateSideQuestion?.();
+      deps.openSideChatFromComposer?.();
     });
   }
 

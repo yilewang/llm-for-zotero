@@ -55,6 +55,7 @@ import {
   registerScopedZoteroMcpScope,
   updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
+  zoteroMcpToolNamesOfferedToConversation,
 } from "./mcp/server";
 import type { ZoteroMcpToolActivityEvent } from "./mcp/activityTypes";
 import {
@@ -446,12 +447,19 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
           params.request.conversationKey,
           params.request.conversationGeneration,
         ));
+    // writeAllowed() gates delivery to the panel; persistAllowed() gates the
+    // durable stores. A temporary side chat (an ephemeral key) receives
+    // every event but writes no run or event row, as in the plugin's own
+    // runtime.
+    const persistAllowed = () =>
+      writeAllowed() &&
+      !isEphemeralConversationKey(params.request.conversationKey);
     const persistIfLive = async <T>(task: () => Promise<T>) => {
-      if (!writeAllowed()) return undefined;
+      if (!persistAllowed()) return undefined;
       return withConversationWriteLock(
         params.request.conversationKey,
         async () => {
-          if (!writeAllowed()) return undefined;
+          if (!persistAllowed()) return undefined;
           return task();
         },
       );
@@ -736,7 +744,10 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         });
         assertRequiredCodexZoteroMcpToolsReady(
           mcpStatus,
-          mcp.requiredToolNames(rawPdfMode),
+          zoteroMcpToolNamesOfferedToConversation(
+            mcp.requiredToolNames(rawPdfMode),
+            params.request.conversationKey,
+          ),
         );
         zoteroMcp = {
           servers: mcpConfig.servers,

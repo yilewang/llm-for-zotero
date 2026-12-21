@@ -1031,6 +1031,9 @@ export function createAgentRunEventJournal(params: {
   model?: string;
 }): AgentRunEventJournal {
   const runId = `native-host:${params.conversationKey}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  // A temporary side chat's turn is checked against the same write fence,
+  // but its key is never persisted: it writes no run and no event.
+  const kept = !isEphemeralConversationKey(params.conversationKey);
   let started = false;
   let closed = false;
   let seq = 0;
@@ -1048,6 +1051,7 @@ export function createAgentRunEventJournal(params: {
           throw new Error(
             "The conversation changed; native execution authority is no longer current.",
           );
+        if (!kept) return;
         if (!started) {
           await createAgentRun({
             runId,

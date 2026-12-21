@@ -61,8 +61,7 @@ import {
   type SavedChatScrollState,
 } from "./chatScrollSnapshots";
 import {
-  allocateEphemeralGlobalConversationKey,
-  allocateEphemeralPaperConversationKey,
+  allocateEphemeralConversationKey,
   clearEphemeralBackgroundContextProvider,
   discardEphemeralConversation,
   isEphemeralConversationBusy,
@@ -73,7 +72,17 @@ import { releaseInlineEdit } from "./inlineEditState";
 import { getPanelHandle } from "./panelHandle";
 import { clearPanelHostBinding, markSidePanelBody } from "./panelHostOwnership";
 import { mountPanelShell } from "./panelMount";
-import { createGlobalPortalItem, createPaperPortalItem } from "./portalScope";
+import {
+  createGlobalPortalItem,
+  createPaperPortalItem,
+  resolvePreferredConversationSystem,
+} from "./portalScope";
+import {
+  createRuntimeGlobalPortalItem,
+  createRuntimePaperPortalItem,
+} from "../../services/context/runtimePortalItems";
+import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import { getClaudeProfileSignature } from "../../claudeCode/projectSkills";
 import {
   applyPanelFontScale,
   getSideReaderTextSizePref,
@@ -158,6 +167,7 @@ import {
 import {
   resetSideSurfaceChoices,
   startSideSurfaceChoicesFromStandalone,
+  surfaceChoices,
 } from "./surfaceChoices";
 import { setNeutralStatus, setStatus } from "./textUtils";
 import {
@@ -376,6 +386,8 @@ type SideChatTabView = TabViewBase & {
   /** A Continue as main chat is saving this side chat. */
   continuing: boolean;
   clearButton: HTMLButtonElement;
+  /** The runtime that answers this side chat; its key and item are its own. */
+  system: ConversationSystem;
   conversationKey: number;
   context: SideChatContext;
   basePaperItem: Zotero.Item | null;
@@ -1738,10 +1750,7 @@ export function createStandaloneSidePanel(
       disposeMountedPanelBody(body);
       body.replaceChildren();
     }
-    const item =
-      context.kind === "paper" && view.basePaperItem
-        ? createPaperPortalItem(view.basePaperItem, conversationKey, 1)
-        : createGlobalPortalItem(context.libraryID, conversationKey);
+    const item = createSideChatPortalItem(view);
     view.item = item;
     markSidePanelBody(body);
     const panelRoot = mountPanelShell({
@@ -1754,6 +1763,7 @@ export function createStandaloneSidePanel(
     });
     setChatPanelExtensions(body, {
       sideChat: true,
+      switchSideChatRuntime: (system) => switchSideChatRuntime(view, system),
       extraAssistantActions: [
         {
           id: "send-main",
@@ -1801,6 +1811,35 @@ export function createStandaloneSidePanel(
       });
   };
 
+  /** A fresh never-saved key of the runtime, for a paper or library chat. */
+  const allocateSideChatKey = (
+    system: ConversationSystem,
+    context: SideChatContext,
+  ) =>
+    allocateEphemeralConversationKey(
+      system,
+      context.kind === "paper" ? "paper" : "global",
+      getClaudeProfileSignature(),
+    );
+
+  /** The stand-in item of the side chat's runtime, paper or library. */
+  const createSideChatPortalItem = (view: SideChatTabView): Zotero.Item => {
+    const { context, conversationKey, system } = view;
+    const paper = context.kind === "paper" ? view.basePaperItem : null;
+    if (isRuntimeConversationSystem(system)) {
+      return paper
+        ? createRuntimePaperPortalItem(system, paper, conversationKey)
+        : createRuntimeGlobalPortalItem(
+            system,
+            context.libraryID,
+            conversationKey,
+          );
+    }
+    return paper
+      ? createPaperPortalItem(paper, conversationKey, 1)
+      : createGlobalPortalItem(context.libraryID, conversationKey);
+  };
+
   const resolveCurrentSideChatContext = () => {
     const main = deps.getMainContext();
     return {
@@ -1815,10 +1854,14 @@ export function createStandaloneSidePanel(
 
   const buildSideChatView = (id: string): SideChatTabView => {
     const { context, basePaperItem } = resolveCurrentSideChatContext();
-    const conversationKey =
-      context.kind === "paper"
-        ? allocateEphemeralPaperConversationKey()
-        : allocateEphemeralGlobalConversationKey();
+    // The first side chat starts from the window's runtime, model and
+    // reasoning choices; later ones share the side chats' choices.
+    if (!sideChatViews().length) startSideSurfaceChoicesFromStandalone();
+    const system = resolvePreferredConversationSystem({
+      item: null,
+      surface: "side",
+    });
+    const conversationKey = allocateSideChatKey(system, context);
     const root = createElement(doc, "div", "llm-standalone-side-panel-chat");
     root.dataset.sideView = "sidechat";
     root.dataset.sideTabId = id;
@@ -1843,9 +1886,6 @@ export function createStandaloneSidePanel(
     body.dataset.standalone = "true";
     root.append(row, body);
     viewHost.appendChild(root);
-    // The first side chat starts from the window's model and reasoning
-    // choices; later ones share the side chats' choices.
-    if (!sideChatViews().length) startSideSurfaceChoicesFromStandalone();
     const { tab, tabTitle } = createTab(id, "sidechat", t("Side chat"));
     const view: SideChatTabView = {
       kind: "sidechat",
@@ -1859,6 +1899,7 @@ export function createStandaloneSidePanel(
       continueButton,
       continuing: false,
       clearButton,
+      system,
       conversationKey,
       context,
       basePaperItem: context.kind === "paper" ? basePaperItem : null,
@@ -2005,10 +2046,7 @@ export function createStandaloneSidePanel(
       }
       return;
     }
-    const nextKey =
-      context.kind === "paper"
-        ? allocateEphemeralPaperConversationKey()
-        : allocateEphemeralGlobalConversationKey();
+    const nextKey = allocateSideChatKey(view.system, context);
     if (!moveEphemeralConversation(view.conversationKey, nextKey)) {
       appLogger.warn("LLM: side chat context move refused", {
         from: view.conversationKey,
@@ -2033,6 +2071,26 @@ export function createStandaloneSidePanel(
     view.context = context;
     view.basePaperItem = context.kind === "paper" ? basePaperItem : null;
     mountSideChatBody(view);
+  };
+
+  /**
+   * Moves the side chat to another runtime: its turns stay on screen under a
+   * fresh key of that runtime, which reads them as history on its next turn.
+   * False, changing nothing, while the side chat is answering.
+   */
+  const switchSideChatRuntime = (
+    view: SideChatTabView,
+    system: ConversationSystem,
+  ): boolean => {
+    if (view.disposed || disposed) return false;
+    if (view.system === system) return true;
+    const nextKey = allocateSideChatKey(system, view.context);
+    if (!moveEphemeralConversation(view.conversationKey, nextKey)) return false;
+    surfaceChoices.conversationSystem.set(system, "side");
+    view.system = system;
+    view.conversationKey = nextKey;
+    mountSideChatBody(view);
+    return true;
   };
 
   /** Opens a new side chat tab; null in a read-only panel. */
@@ -3681,6 +3739,15 @@ export function createStandaloneSidePanel(
           if (!handle) return false;
           void handle.sendQuestion(question, context).catch((err) => {
             appLogger.warn("LLM: /btw side question failed", err);
+          });
+          return true;
+        },
+        openSideChat: (context) => {
+          const view = openNewSideChat();
+          const handle = view ? getPanelHandle(view.body) : undefined;
+          if (!handle) return false;
+          void handle.focusComposer(context).catch((err) => {
+            appLogger.warn("LLM: /btw side chat failed to open", err);
           });
           return true;
         },

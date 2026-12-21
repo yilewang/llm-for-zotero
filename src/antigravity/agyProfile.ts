@@ -189,6 +189,17 @@ export async function prepareAgyProfile(params: {
   });
 }
 
+/**
+ * Removes the config folder written for a conversation's agy. A temporary
+ * side chat leaves none behind when it closes or moves to another key.
+ */
+export async function removeAgyConversationProfile(
+  conversationKey: number,
+): Promise<void> {
+  if (!Number.isFinite(conversationKey) || conversationKey <= 0) return;
+  await removePathQuietly(getAgyConfigDir(conversationKey));
+}
+
 /** Whether this Zotero session already cleared the reader's data folder. */
 let readerDataCleared = false;
 

@@ -98,6 +98,12 @@ export type PanelHandle = {
     context?: ComposerContextHandoff | null,
   ): Promise<boolean>;
   /**
+   * Puts the caret in this panel's composer, with `context` added to the
+   * composer first as sendQuestion adds it. Sends nothing. Resolves false
+   * for a panel with no conversation.
+   */
+  focusComposer(context?: ComposerContextHandoff | null): Promise<boolean>;
+  /**
    * Deletes the panel's current chat the way its Delete button does, with
    * Undo. Resolves false when nothing was deleted.
    */

@@ -238,6 +238,7 @@ import {
   loadEarlierConversationMessages,
   loadWholeConversationHistory,
 } from "./chat";
+import { getChatPanelExtensions } from "./chatPanelExtensions";
 import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
   getWorkflowTestSendInterceptor,
@@ -281,10 +282,12 @@ import {
 import { createChatInputLock } from "./chatInputLock";
 import {
   addComposerContextHandoff,
+  type ComposerContextHandoff,
   readComposerContextHandoff,
 } from "./contexts/composerContextHandoff";
 import {
   askSideQuestionFromSlashItem,
+  openSideChatFromSlashItem,
   isSideQuestionAvailable,
   parseSideQuestionCommand,
 } from "./sideChatSlashItem";
@@ -724,8 +727,8 @@ export function setupHandlers(
   // The window and its side chat: neither takes nor releases the sidebar's
   // library lock. Only the sidebar (embedded) surface writes prefs.
   const isStandaloneSelectionSurface = () => selectionSurface() !== "embedded";
-  // The window's temporary side chat (markSidePanelBody): API runtime only,
-  // never saved, and never a Zotero "Add as context" target.
+  // The window's temporary side chat (markSidePanelBody): never saved, and
+  // never a Zotero "Add as context" target.
   const isSidePanel = isSidePanelBody(body);
   // WebChat drives one browser session that only the sidebar and the
   // standalone window use: a side chat is never saved, and a torn-off window
@@ -1078,10 +1081,8 @@ export function setupHandlers(
     });
   panelRoot.dataset.conversationSystem = currentConversationSystem;
   syncQueuedFollowUpRegistration();
-  // A side chat is never saved, so it cannot use a runtime that keeps
-  // provider-side state (Claude Code, Codex): their switches stay hidden.
   const isRuntimeModeAvailable = (system: RuntimeConversationSystem) =>
-    !isSidePanel && isRuntimeConversationSystemEnabled(system);
+    isRuntimeConversationSystemEnabled(system);
   let claudeModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
   let claudeModelCatalogError = "";
   let claudeModelCatalogModels: ClaudeModelCatalogEntry[] = [];
@@ -1594,7 +1595,6 @@ export function setupHandlers(
       agentEnabled: getAgentModeEnabled(),
       runtimeEnabled: mapRuntimeConversationSystems(isRuntimeModeAvailable),
       isWebChat: webChatActive,
-      isSideChat: isSidePanel,
       isTornWindow: isTornSurface(selectionSurface()),
       allRuntimesAdded: RUNTIME_CONVERSATION_SYSTEMS.every((system) =>
         isRuntimeListed(system),
@@ -1766,6 +1766,15 @@ export function setupHandlers(
       !requireCurrentPanelOwnership(body, item, "switch-provider-system")
     ) {
       return false;
+    }
+    // A side chat has no saved chat to open in the other runtime: its mount
+    // controller moves its turns there and mounts the panel again.
+    if (isSidePanel) {
+      persistDraftInputForCurrentConversation();
+      return (
+        getChatPanelExtensions(body)?.switchSideChatRuntime?.(nextSystem) ??
+        false
+      );
     }
     const ownershipLease = capturePanelOperationLease(body);
     if (!ownershipLease) return false;
@@ -7162,6 +7171,52 @@ export function setupHandlers(
       },
     });
   };
+  /**
+   * Adds another panel's handed-over composer context to this composer.
+   * False for a panel with no conversation.
+   */
+  const takeComposerContextHandoff = async (
+    context: ComposerContextHandoff | null | undefined,
+  ): Promise<boolean> => {
+    if (setupHandlersCleaned || !item) return false;
+    const currentItem = item;
+    // Load first: a first load restores the composer's chips and must not
+    // run over the handed-over ones.
+    await ensureConversationLoaded(currentItem, { body });
+    if (setupHandlersCleaned || item !== currentItem) return false;
+    const textKey = getTextContextConversationKey();
+    if (context && textKey) {
+      withScrollGuard(chatBox, conversationKey, () => {
+        addComposerContextHandoff({ itemId: currentItem.id, textKey }, context);
+        updateImagePreviewPreservingScroll();
+        updateFilePreviewPreservingScroll();
+        updatePaperPreviewPreservingScroll();
+        updateSelectedTextPreviewPreservingScroll();
+      });
+    }
+    return true;
+  };
+  /**
+   * "/btw" from this composer: a new side chat takes the composer's context
+   * and, with a `question`, asks it; without one it waits for typing.
+   */
+  const openSideChatFromComposer = (question: string): void => {
+    const takeContext = () => panelHandle.takeComposerContext();
+    const opened = question
+      ? askSideQuestionFromSlashItem(body, question, takeContext)
+      : openSideChatFromSlashItem(body, takeContext);
+    if (!opened) {
+      if (status)
+        setStatus(status, t("Side chats are not available here"), "error");
+      return;
+    }
+    inputBox.value = "";
+    const EvtCtor =
+      (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+    inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+    persistDraftInputForCurrentConversation();
+  };
+
   const panelHandle: PanelHandle = {
     addItemsAsDefaultContext: (zoteroItems) =>
       addItemsAsDefaultContextForHandle(zoteroItems),
@@ -7367,27 +7422,15 @@ export function setupHandlers(
       });
       return handoff;
     },
+    focusComposer: async (context) => {
+      if (!(await takeComposerContextHandoff(context))) return false;
+      inputBox.focus();
+      return true;
+    },
     sendQuestion: async (text, context) => {
       const question = String(text || "").trim();
-      if (setupHandlersCleaned || !item || !question) return false;
-      const currentItem = item;
-      // Load first: a first load restores the composer's chips and must not
-      // run over the handed-over ones.
-      await ensureConversationLoaded(currentItem, { body });
-      if (setupHandlersCleaned || item !== currentItem) return false;
-      const textKey = getTextContextConversationKey();
-      if (context && textKey) {
-        withScrollGuard(chatBox, conversationKey, () => {
-          addComposerContextHandoff(
-            { itemId: currentItem.id, textKey },
-            context,
-          );
-          updateImagePreviewPreservingScroll();
-          updateFilePreviewPreservingScroll();
-          updatePaperPreviewPreservingScroll();
-          updateSelectedTextPreviewPreservingScroll();
-        });
-      }
+      if (!question || !(await takeComposerContextHandoff(context)))
+        return false;
       inputBox.value = question;
       const EventCtor =
         (body.ownerDocument?.defaultView as any)?.Event ?? Event;
@@ -7935,8 +7978,6 @@ export function setupHandlers(
     clearCommandChip,
     clearCommandRowSelection,
     getActiveCommandAction,
-    activateSideQuestion,
-    isSideQuestionActive,
     consumeForcedSkillIds,
     handleInlineCommand,
     consumeActiveActionToken,
@@ -8746,43 +8787,16 @@ export function setupHandlers(
       }
       return;
     }
-    // "/btw": the question goes to a new side chat with the composer's
-    // context; the main chat sends nothing. An empty composer keeps the chip.
-    // Typed out in full ("/btw question") it does the same. Checked before
-    // the follow-up queue: a side question is for while the main chat works.
-    const askSideQuestion = (question: string) => {
-      const asked = askSideQuestionFromSlashItem(body, question, () =>
-        panelHandle.takeComposerContext(),
-      );
-      if (asked) {
-        clearCommandChip();
-        inputBox.value = "";
-        const EvtCtor =
-          (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
-        inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
-        persistDraftInputForCurrentConversation();
-      } else if (status) {
-        setStatus(status, t("Side chats are not available here"), "error");
-      }
-    };
-    if (isSideQuestionActive()) {
-      const question = inputBox?.value?.trim() ?? "";
-      if (question) askSideQuestion(question);
-      return;
-    }
+    // "/btw": a new side chat opens with the composer's context, ready to
+    // type in; "/btw question" also asks the question there. The main chat
+    // sends nothing. Checked before the follow-up queue: a side question is
+    // for while the main chat works.
     const typedSideQuestion = isSideQuestionAvailable(body)
       ? parseSideQuestionCommand(inputBox?.value ?? "")
       : null;
     if (typedSideQuestion !== null) {
       closeSlashMenu();
-      if (typedSideQuestion) {
-        askSideQuestion(typedSideQuestion);
-      } else {
-        // A bare "/btw" becomes the chip.
-        inputBox.value = "";
-        activateSideQuestion();
-        persistDraftInputForCurrentConversation();
-      }
+      openSideChatFromComposer(typedSideQuestion);
       return;
     }
     if (isQueuedFollowUpSendAvailable()) {
@@ -9243,7 +9257,7 @@ export function setupHandlers(
     slashPdfMultiplePagesOption,
     slashSideChatOption,
     slashSideQuestionOption,
-    activateSideQuestion,
+    openSideChatFromComposer: () => openSideChatFromComposer(""),
     modelMenu,
     retryModelMenu,
     getItem: () => item,

@@ -211,9 +211,12 @@ export function isRuntimeAllocatedConversationKeyForKind(
 // ---------------------------------------------------------------------------
 //
 // A temporary side chat needs a conversation key that every chat path accepts
-// (it classifies as an upstream paper or global key), but that no store ever
-// writes. The top of each upstream range is reserved for these keys: real
-// allocators stop below the band (capAllocationRangeEndBelowEphemeralBand),
+// (it classifies as its system's paper or global key), but that no store ever
+// writes. The top of each range is reserved for these keys:
+// - upstream: the top of the paper range and of the global range;
+// - a runtime: the top of every profile's window, in both of its bands, so a
+//   side chat's key belongs to the runtime and the profile that runs it.
+// Real allocators stop below the band (capAllocationRangeEndBelowEphemeralBand),
 // and isEphemeralConversationKey() is the stateless predicate every
 // persistence path checks. Allocation is an in-memory counter only: no ledger
 // row, no catalog row.
@@ -222,22 +225,66 @@ export function isRuntimeAllocatedConversationKeyForKind(
 export const EPHEMERAL_PAPER_CONVERSATION_KEY_BASE = 1_900_000_000;
 /** First key of the ephemeral global band (upstream global range top). */
 export const EPHEMERAL_GLOBAL_CONVERSATION_KEY_BASE = 2_900_000_000;
+/** Where a runtime profile's ephemeral band starts within its window. */
+export const RUNTIME_EPHEMERAL_CONVERSATION_KEY_OFFSET = 900_000_000;
 
-const EPHEMERAL_KEY_BANDS: ConversationKeyRange[] = [
-  {
+const UPSTREAM_EPHEMERAL_KEY_BANDS: Record<
+  ConversationKeyKind,
+  ConversationKeyRange
+> = {
+  paper: {
     start: EPHEMERAL_PAPER_CONVERSATION_KEY_BASE,
     endExclusive: UPSTREAM_GLOBAL_CONVERSATION_KEY_BASE,
   },
-  {
+  global: {
     start: EPHEMERAL_GLOBAL_CONVERSATION_KEY_BASE,
     endExclusive: UPSTREAM_RUNTIME_CONVERSATION_KEY_END,
   },
-];
+};
 
-/** True for a key from the reserved never-persisted band. */
+/** The ephemeral band of one system, kind and (for a runtime) profile. */
+export function getEphemeralConversationKeyBand(
+  system: ConversationSystem,
+  kind: ConversationKeyKind,
+  profileSignature?: string | null,
+): ConversationKeyRange {
+  if (system === "upstream") return UPSTREAM_EPHEMERAL_KEY_BANDS[kind];
+  const window = getConversationKeyRange(system, kind, profileSignature || "");
+  return {
+    start: window.start + RUNTIME_EPHEMERAL_CONVERSATION_KEY_OFFSET,
+    endExclusive: window.endExclusive,
+  };
+}
+
+/** The ephemeral band that holds `value`, or the first one above it. */
+function ephemeralBandAtOrAbove(value: number): ConversationKeyRange | null {
+  const upstream = Object.values(UPSTREAM_EPHEMERAL_KEY_BANDS)
+    .sort((a, b) => a.start - b.start)
+    .find((band) => value < band.endExclusive);
+  if (upstream) return upstream;
+  const classification = classifyConversationKey(value);
+  if (!classification || classification.system === "upstream") return null;
+  const base =
+    RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS[classification.system].keyBases[
+      classification.kind
+    ];
+  const windowStart =
+    base +
+    Math.floor((value - base) / RUNTIME_PROFILE_KEY_MULTIPLIER) *
+      RUNTIME_PROFILE_KEY_MULTIPLIER;
+  return {
+    start: windowStart + RUNTIME_EPHEMERAL_CONVERSATION_KEY_OFFSET,
+    endExclusive: windowStart + RUNTIME_PROFILE_KEY_MULTIPLIER,
+  };
+}
+
+/** True for a key from a reserved never-persisted band. */
 export function isEphemeralConversationKey(value: number): boolean {
   if (typeof value !== "number") return false;
-  return EPHEMERAL_KEY_BANDS.some((band) => containsKey(band, value));
+  const key = normalizeConversationKey(value);
+  if (!key) return false;
+  const band = ephemeralBandAtOrAbove(key);
+  return Boolean(band && containsKey(band, key));
 }
 
 /**
@@ -248,44 +295,31 @@ export function capAllocationRangeEndBelowEphemeralBand(
   start: number,
   endExclusive: number,
 ): number {
-  let end = endExclusive;
-  for (const band of EPHEMERAL_KEY_BANDS) {
-    if (start >= band.start && start < band.endExclusive) return start;
-    if (start < band.start && end > band.start) end = band.start;
-  }
-  return end;
+  const band = ephemeralBandAtOrAbove(start);
+  if (!band) return endExclusive;
+  if (start >= band.start) return start;
+  return Math.min(endExclusive, band.start);
 }
 
 // Each session starts at a random offset (well inside the band) so a key from
-// an earlier session is unlikely to repeat; the counters restart at launch.
+// an earlier session is unlikely to repeat; the counter restarts at launch.
 const EPHEMERAL_KEY_START_OFFSET_LIMIT = 50_000_000;
-function randomStartOffset(): number {
-  return Math.floor(Math.random() * EPHEMERAL_KEY_START_OFFSET_LIMIT);
-}
-let nextEphemeralPaperKeyOffset = randomStartOffset();
-let nextEphemeralGlobalKeyOffset = randomStartOffset();
+let nextEphemeralKeyOffset = Math.floor(
+  Math.random() * EPHEMERAL_KEY_START_OFFSET_LIMIT,
+);
 
-function allocateInBand(band: ConversationKeyRange, offset: number): number {
-  const size = band.endExclusive - band.start;
-  return band.start + (offset % size);
-}
-
-/** A fresh in-memory paper-kind key; nothing is written anywhere. */
-export function allocateEphemeralPaperConversationKey(): number {
-  const key = allocateInBand(
-    EPHEMERAL_KEY_BANDS[0],
-    nextEphemeralPaperKeyOffset,
-  );
-  nextEphemeralPaperKeyOffset += 1;
-  return key;
-}
-
-/** A fresh in-memory global-kind key; nothing is written anywhere. */
-export function allocateEphemeralGlobalConversationKey(): number {
-  const key = allocateInBand(
-    EPHEMERAL_KEY_BANDS[1],
-    nextEphemeralGlobalKeyOffset,
-  );
-  nextEphemeralGlobalKeyOffset += 1;
+/**
+ * A fresh in-memory key of `system` and `kind`; nothing is written anywhere.
+ * A runtime's key lies in the window of `profileSignature`.
+ */
+export function allocateEphemeralConversationKey(
+  system: ConversationSystem,
+  kind: ConversationKeyKind,
+  profileSignature?: string | null,
+): number {
+  const band = getEphemeralConversationKeyBand(system, kind, profileSignature);
+  const key =
+    band.start + (nextEphemeralKeyOffset % (band.endExclusive - band.start));
+  nextEphemeralKeyOffset += 1;
   return key;
 }

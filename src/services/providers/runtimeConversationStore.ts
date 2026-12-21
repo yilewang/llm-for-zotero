@@ -42,6 +42,7 @@ import {
   getConversationKeyRange,
   isConversationKeyFor,
   isConversationKeyForKind,
+  isEphemeralConversationKey,
 } from "../../shared/conversationKeySpace";
 import {
   AMBIGUOUS_PAPER_CONTEXT_INVALID_REASON,
@@ -466,15 +467,26 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     return extra;
   }
 
+  /**
+   * Whether this store owns rows for the key. A key from the runtime's
+   * reserved ephemeral band (a temporary side chat) never has rows: every
+   * read returns nothing and every write is skipped.
+   */
   function isStoreConversationKey(conversationKey: number): boolean {
-    return isConversationKeyFor(system, conversationKey);
+    return (
+      isConversationKeyFor(system, conversationKey) &&
+      !isEphemeralConversationKey(conversationKey)
+    );
   }
 
   function isStoreConversationKeyForKind(
     conversationKey: number,
     kind: RuntimeConversationKind,
   ): boolean {
-    return isConversationKeyForKind(system, kind, conversationKey);
+    return (
+      isConversationKeyForKind(system, kind, conversationKey) &&
+      !isEphemeralConversationKey(conversationKey)
+    );
   }
 
   function buildConversationID(params: {

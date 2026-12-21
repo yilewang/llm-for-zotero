@@ -86,6 +86,7 @@ import {
 import { mergeQuoteCitations } from "../../../services/quotes/quoteCitations";
 import { getAgentApi } from "../../../agent/index";
 import { createAgentRunEventJournal } from "../../../agent/store/traceStore";
+import { isEphemeralConversationKey } from "../../../shared/conversationKeySpace";
 import type {
   AgentConfirmationResolution,
   AgentEvent,
@@ -755,6 +756,8 @@ function buildCodexNativeTurnCallbacks(ctx: {
     onDiagnostics: (diagnostics) => {
       if (!isLive()) return;
       flushResponseStream("event");
+      // A side chat's narrow footer keeps the plain progress text.
+      if (isEphemeralConversationKey(ctx.conversationKey)) return;
       setStatusSafely(
         formatCodexNativeDiagnosticsStatus(diagnostics),
         "sending",

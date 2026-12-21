@@ -25,7 +25,7 @@ import {
  * network is scripted (a held fake provider).
  *
  * Under test:
- * - the side body resolves to the "side" surface on the API runtime and
+ * - the side body resolves to the "side" surface on the built-in runtime and
  *   shows its ephemeral key;
  * - its request carries the main chat as a labelled background block;
  * - after a completed turn (plain chat, then agent mode), no store holds a
@@ -294,11 +294,11 @@ describe("workflow: the side chat is never saved", function () {
       kind: "global",
     });
     assert.equal(side.surface, "side");
-    // The built-in runtime is Agent; a side chat never offers another one.
+    // The side chat has the composer's runtime badge and menu (#644).
     const diagnostics = await api.getDiagnostics(side.panelId);
-    assert.isFalse(
+    assert.isTrue(
       diagnostics.runtimeBadge?.clickable,
-      "the side chat's runtime badge is a static label",
+      "the side chat's runtime badge opens the runtime menu",
     );
     assert.equal(
       diagnostics.runtimeMode,

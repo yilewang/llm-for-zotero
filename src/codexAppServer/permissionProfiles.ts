@@ -602,7 +602,21 @@ export async function resolveCodexPermissionExecution(params: {
   fresh?: boolean;
   hasExistingThread?: boolean;
   appliedState?: CodexPermissionState | null;
+  /**
+   * A temporary side chat's turn: it runs in Codex's read-only sandbox and
+   * never asks to leave it, whatever permission mode is saved.
+   */
+  readOnly?: boolean;
 }): Promise<CodexPermissionExecution> {
+  if (params.readOnly) {
+    return buildCodexReadOnlyPermissionExecution(
+      await getCodexPermissionCapabilities({
+        proc: params.proc,
+        cwd: params.cwd,
+        fresh: params.fresh ?? true,
+      }),
+    );
+  }
   const savedPreference = readCodexPermissionStatePref();
   if (savedPreference.error) throw new Error(savedPreference.error);
   const capabilities = await getCodexPermissionCapabilities({
@@ -616,6 +630,35 @@ export async function resolveCodexPermissionExecution(params: {
     hasExistingThread: params.hasExistingThread,
     appliedState: params.appliedState,
   });
+}
+
+/** The read-only sandbox with no approval requests (a temporary side chat). */
+export function buildCodexReadOnlyPermissionExecution(
+  capabilities: CodexPermissionCapabilities,
+): CodexPermissionExecution {
+  const approval = {
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+  } as const;
+  if (capabilities.protocol === "legacy") {
+    return {
+      state: null,
+      capabilities,
+      thread: { sandbox: "read-only", ...approval },
+      turn: { sandboxPolicy: { type: "readOnly", networkAccess: false } },
+      requiresProviderThreadReplacement: false,
+    };
+  }
+  return {
+    state: {
+      boundary: { kind: "profile", profileId: ":read-only" },
+      approvalOverride: { policy: "never", reviewer: "user" },
+    },
+    capabilities,
+    thread: { permissions: ":read-only", ...approval },
+    turn: {},
+    requiresProviderThreadReplacement: false,
+  };
 }
 
 export function buildCodexPermissionExecution(params: {

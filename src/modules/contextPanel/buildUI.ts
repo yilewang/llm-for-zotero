@@ -726,8 +726,8 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   slashSideChatBtn.disabled = true;
   slashSideChatBtn.setAttribute("aria-disabled", "true");
   slashSideChatBtn.style.display = "none";
-  // "/btw" asks the next message in a new side chat; shown with "Add side
-  // chat" (syncSideChatSlashItem).
+  // "/btw" opens a new side chat to ask in; shown with "Add side chat"
+  // (syncSideChatSlashItem).
   const slashSideQuestionBtn = makeSlashItem(
     SIDE_QUESTION_SLASH_ITEM_ID,
     SIDE_QUESTION_COMMAND,

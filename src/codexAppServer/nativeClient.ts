@@ -43,6 +43,7 @@ import {
   updateScopedZoteroMcpScope,
   type ZoteroMcpActiveScope,
   type ZoteroMcpToolActivityEvent,
+  zoteroMcpToolNamesOfferedToConversation,
 } from "../agent/mcp/server";
 import { CONNECTED_RUNTIME_EFFECT_WORK_CATEGORY } from "../agent/workCategory";
 import {
@@ -97,12 +98,14 @@ import {
   type CodexPermissionState,
 } from "./permissionState";
 import { getCodexProfileSignature } from "./constants";
+import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
 import {
   assertRequiredCodexZoteroMcpToolsReady,
   buildCodexZoteroMcpThreadConfig,
   buildDisabledUserLevelZoteroMcpServer,
   preflightCodexZoteroMcpServer,
   REQUIRED_CODEX_RAW_PDF_MCP_TOOL_NAMES,
+  REQUIRED_CODEX_ZOTERO_MCP_TOOL_NAMES,
   type CodexNativeMcpSetupStatus,
 } from "./mcpSetup";
 import {
@@ -2645,6 +2648,8 @@ async function resolveNativeThread(params: {
         params.newThreadDeveloperInstructions ?? params.developerInstructions,
       config: params.config,
       cwd: params.cwd,
+      // A temporary side chat's thread is never written to Codex's history.
+      ephemeral: isEphemeralConversationKey(params.scope.conversationKey),
       permissionExecution: params.permissionExecution,
     });
   } catch (error) {
@@ -3386,6 +3391,10 @@ async function runRegisteredCodexAppServerNativeTurn(
         hooks: params.hooks,
       });
       const storedThreadId = storedSession.threadId;
+      // A temporary side chat: read-only, on a thread Codex does not keep.
+      const temporaryChat = isEphemeralConversationKey(
+        params.scope.conversationKey,
+      );
       const currentTurnHasLocalPdfs = Boolean(
         params.skillContext?.localDocuments?.length,
       );
@@ -3395,6 +3404,7 @@ async function runRegisteredCodexAppServerNativeTurn(
         fresh: true,
         hasExistingThread: Boolean(storedThreadId) && !currentTurnHasLocalPdfs,
         appliedState: storedSession.appliedPermissionState,
+        readOnly: temporaryChat,
       });
       const assertApprovalTurnStillLive = () => {
         if (params.signal?.aborted) throw createNativeClientAbortError();
@@ -3796,15 +3806,17 @@ async function runRegisteredCodexAppServerNativeTurn(
                     proc.sendRequest("turn/steer", request),
                   publish: publishHost,
                 });
-                liveMode = openCodexLivePermissionMode({
-                  conversationKey: params.scope.conversationKey,
-                  threadId: args.thread.threadId,
-                  turnId,
-                  appliedState: permissionExecution.state,
-                  capabilities: permissionExecution.capabilities,
-                  sendRequest: (method, request) =>
-                    proc.sendRequest(method, request),
-                });
+                // A side chat's turn keeps its read-only mode.
+                if (!temporaryChat)
+                  liveMode = openCodexLivePermissionMode({
+                    conversationKey: params.scope.conversationKey,
+                    threadId: args.thread.threadId,
+                    turnId,
+                    appliedState: permissionExecution.state,
+                    capabilities: permissionExecution.capabilities,
+                    sendRequest: (method, request) =>
+                      proc.sendRequest(method, request),
+                  });
                 await publishHost({
                   type: "provider_event",
                   providerType: "provider_run_binding",
@@ -3891,12 +3903,13 @@ async function runRegisteredCodexAppServerNativeTurn(
             unregisterMcpToolActivity();
             await Promise.all(Array.from(pendingMcpActivity));
           }
-          const historyVerified = currentTurnHasLocalPdfs
-            ? undefined
-            : await verifyCodexAppServerThreadHistoryIfDue({
-                proc,
-                threadId: args.thread.threadId,
-              });
+          const historyVerified =
+            currentTurnHasLocalPdfs || temporaryChat
+              ? undefined
+              : await verifyCodexAppServerThreadHistoryIfDue({
+                  proc,
+                  threadId: args.thread.threadId,
+                });
           const diagnostics = buildNativeDiagnostics({
             thread: args.thread,
             profileSignature,
@@ -4067,7 +4080,12 @@ async function runRegisteredCodexAppServerNativeTurn(
             });
             assertRequiredCodexZoteroMcpToolsReady(
               mcpStatus,
-              rawPdfMode ? REQUIRED_CODEX_RAW_PDF_MCP_TOOL_NAMES : undefined,
+              zoteroMcpToolNamesOfferedToConversation(
+                rawPdfMode
+                  ? REQUIRED_CODEX_RAW_PDF_MCP_TOOL_NAMES
+                  : REQUIRED_CODEX_ZOTERO_MCP_TOOL_NAMES,
+                params.scope.conversationKey,
+              ),
             );
             mcpReady = true;
           } catch (error) {
@@ -4155,7 +4173,8 @@ async function runRegisteredCodexAppServerNativeTurn(
             throw error;
           }
         }
-        if (!rawPdfMode && !thread.resumed) {
+        // An unsaved thread has no place in Codex's history to be named in.
+        if (!rawPdfMode && !temporaryChat && !thread.resumed) {
           await setNativeThreadName({
             proc,
             threadId: thread.threadId,

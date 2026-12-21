@@ -10,6 +10,7 @@
  */
 
 import type { ComposerContextHandoff } from "./contexts/composerContextHandoff";
+import type { ConversationSystem } from "../../shared/types";
 
 export type ChatPanelAssistantActionInfo = {
   contentText: string;
@@ -30,13 +31,19 @@ export type ChatPanelSideChatSlashItem = {
   getState(): { available: boolean; title?: string };
   attach(): void;
   /**
-   * "/btw": opens a new side chat and sends `question` from it, with the
-   * main composer's `context`. False when no side chat could open.
+   * "/btw question": opens a new side chat and sends `question` from it,
+   * with the main composer's `context`. False when no side chat could open.
    */
   askSideQuestion(
     question: string,
     context: ComposerContextHandoff | null,
   ): boolean;
+  /**
+   * "/btw" alone: opens a new side chat holding the main composer's
+   * `context`, with the caret in its composer. False when no side chat
+   * could open.
+   */
+  openSideChat(context: ComposerContextHandoff | null): boolean;
 };
 
 export type ChatPanelSideChatQuote = {
@@ -66,6 +73,11 @@ export type ChatPanelExtensions = {
    * copy, and the rest stay.
    */
   sideChat?: boolean;
+  /**
+   * The side chat's runtime switch: moves it to `system`, keeping its turns.
+   * False when it could not move (it is answering).
+   */
+  switchSideChatRuntime?: (system: ConversationSystem) => boolean;
   /** Extra footer buttons on finished assistant messages. */
   extraAssistantActions?: readonly ChatPanelAssistantAction[];
   /** Called at the end of every refreshChat for this body. */
