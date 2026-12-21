@@ -350,10 +350,11 @@ export const DIGEST_TIMEOUT_CAP_MS = 240_000;
 /**
  * The long-item setting: the most characters of one paper a digest reads,
  * in a digest part and in `paper_digest` alike: 250,000 (decided
- * 2026-10-30). A longer item, such as a book or a thesis, is read up to it,
- * as the v3.9.15 selection (introduction and tail, or a PDF excerpt sampled
- * across chunks); its digest is partial (`source.complete` false, an
- * excerpt on its text line) and the ledger records the paper as skimmed.
+ * 2026-10-30). A longer item, such as a book or a thesis, is read up to it
+ * (introduction and tail for MinerU text; for PDF text the chunks from the
+ * start, with the conclusion or last chunk); its digest is partial
+ * (`source.complete` false, an excerpt on its text line) and the ledger
+ * records the paper as skimmed.
  * `paper_read` mode `full` reads the whole text when the user asks. This is
  * not the per-call input cap (`DIGEST_MAX_INPUT_CHARS`): a paper longer than
  * one call is read in batches.

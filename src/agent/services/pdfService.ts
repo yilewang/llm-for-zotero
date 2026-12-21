@@ -99,6 +99,12 @@ export class PdfService {
         backend: pdfContext.sourceType === "mineru" ? "mineru" : "raw_pdf_text",
       };
     }
+    // Over the limit the read is an excerpt. The opening chunks and the
+    // conclusion (or, without one, the last chunk) are always in it; the
+    // chunks after the opening then fill what is left of `maxChars` in
+    // reading order, so the excerpt grows with the limit.
+    const labelled = (index: number) =>
+      `[chunk ${index}]\n${pdfContext.chunks[index].trim()}`;
     const selected = new Map<number, string>();
     pdfContext.chunks.slice(0, 3).forEach((chunk, index) => {
       selected.set(index, chunk);
@@ -120,12 +126,25 @@ export class PdfService {
         pdfContext.chunks[pdfContext.chunks.length - 1],
       );
     }
+    const separator = "\n\n";
+    let used = 0;
+    for (const index of selected.keys()) {
+      used += labelled(index).length + separator.length;
+    }
+    for (let index = 3; index < pdfContext.chunks.length; index += 1) {
+      if (selected.has(index)) continue;
+      const size = labelled(index).length + separator.length;
+      // Stop at the first chunk that does not fit: the run stays unbroken.
+      if (used + size > maxChars) break;
+      selected.set(index, pdfContext.chunks[index]);
+      used += size;
+    }
     const ordered = Array.from(selected.entries()).sort(
       (left, right) => left[0] - right[0],
     );
     const text = ordered
-      .map(([index, chunk]) => `[chunk ${index}]\n${chunk.trim()}`)
-      .join("\n\n")
+      .map(([index]) => labelled(index))
+      .join(separator)
       .slice(0, maxChars)
       .trim();
     return {
