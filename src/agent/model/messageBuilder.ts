@@ -50,6 +50,7 @@ import {
 import {
   renderActiveSkillInstructions,
   renderClarificationsBlock,
+  renderOpenSideChatsBlock,
   renderSkillInventoryBlock,
   SINGLE_PAPER_HINT,
   type TextPromptBlockId,
@@ -239,6 +240,7 @@ function buildFullUserMessage(
   push("coverage", options.coverageBlock);
   push("earlierSources", options.earlierSourcesBlock);
   push("clarifications", renderClarificationsBlock(request));
+  push("openSideChats", renderOpenSideChatsBlock(request));
   // One block that carries permissionMode, singlePaperHint,
   // workingDirectory, toolGuidance and activeSkills (renderAgentPromptEnvelope).
   push("toolGuidance", options.turnGuidanceBlock);

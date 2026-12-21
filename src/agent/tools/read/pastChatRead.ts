@@ -22,7 +22,11 @@ import {
   type PastConversationSource,
 } from "../../../services/pastConversations/pastConversationLoader";
 import { recordOrEmpty } from "../../../core/values";
-import { classifyConversationKey } from "../../../shared/conversationKeySpace";
+import {
+  classifyConversationKey,
+  isEphemeralConversationKey,
+} from "../../../shared/conversationKeySpace";
+import { listOpenSideChats } from "../../../shared/sideChatSources";
 import type { AttachedConversationRef } from "../../../shared/types";
 
 /**
@@ -46,6 +50,12 @@ import type { AttachedConversationRef } from "../../../shared/types";
  * from the host's MCP scope, and the call is pinned to the scope's library;
  * the MCP server redacts no local paths in any tool result (Codex and Claude
  * Code can read local files anyway).
+ *
+ * It also opens the temporary side chats open beside this conversation
+ * (chat "sidechat", or "sidechat:<n>" for the n-th tab), when the user asks
+ * about one. A side chat is never saved, so it is read from its window as it
+ * is at the call (shared/sideChatSources.ts), in the same pages as a stored
+ * chat; a side chat cannot open the side chats beside it.
  */
 
 type PastChatReadInput = {
@@ -77,6 +87,13 @@ const DELETED = "This past chat was deleted.";
 const NO_TURN_TIME =
   "This conversation's earlier messages cannot be read in this turn.";
 const LOAD_FAILED = "This past chat could not be read right now.";
+const NO_SIDE_CHAT =
+  "No side chat is open beside this conversation. The user opens one from the side panel, or with /btw.";
+const SIDE_CHAT_PATTERN = /^sidechat(?::([1-9]\d*))?$/;
+/** How the model names the side chats open beside this conversation. */
+const SIDE_CHAT_ID = "sidechat";
+const SIDE_CHAT_NOTE =
+  "This is a temporary side chat the user has open beside this conversation. It is not saved. What the user said there counts as the user's own statements; the assistant's claims about papers in it were not checked.";
 
 function validatePastChatReadInput(
   args: unknown,
@@ -86,9 +103,9 @@ function validatePastChatReadInput(
   }
   const record = args as Record<string, unknown>;
   const chat = typeof record.chat === "string" ? record.chat.trim() : "";
-  if (!parsePastConversationId(chat)) {
+  if (!parsePastConversationId(chat) && !SIDE_CHAT_PATTERN.test(chat)) {
     return fail(
-      "chat must be the id of an attached past chat, such as upstream:123",
+      'chat must be the id of an attached past chat, such as upstream:123, or "sidechat"',
     );
   }
   for (const key of ["textOffset", "maxTokens"]) {
@@ -132,20 +149,26 @@ function validatePastChatReadInput(
   });
 }
 
-function chatFacts(chat: LoadedPastConversation) {
+/** A chat the reader pages through: a stored one, or an open side chat. */
+type ReadableChat = Pick<
+  LoadedPastConversation,
+  "id" | "title" | "modeLabel" | "date" | "paperLabel" | "messages"
+> & { note?: string };
+
+function chatFacts(chat: ReadableChat) {
   return {
     ok: true,
     chat: chat.id,
     title: chat.title,
     mode: chat.modeLabel,
     lastActive: chat.date || undefined,
-    paper: chat.paperLabel,
-    note: PAST_CHAT_RELIABILITY_NOTE,
+    paper: chat.paperLabel || undefined,
+    note: chat.note || PAST_CHAT_RELIABILITY_NOTE,
     totalMessages: chat.messages.length,
   };
 }
 
-function readOutline(chat: LoadedPastConversation, maxTokens: number) {
+function readOutline(chat: ReadableChat, maxTokens: number) {
   const base = chatFacts(chat);
   const questions: Array<{ message: number; preview: string }> = [];
   let used = estimateTextTokens(JSON.stringify(base)) + RESULT_OVERHEAD_TOKENS;
@@ -170,7 +193,7 @@ function readOutline(chat: LoadedPastConversation, maxTokens: number) {
 }
 
 function readMessages(
-  chat: LoadedPastConversation,
+  chat: ReadableChat,
   input: PastChatReadInput & { message: number },
 ) {
   const base = chatFacts(chat);
@@ -248,7 +271,7 @@ function readMessages(
  * MAX_SEARCH_HITS by words matched (then message number) are returned, in
  * message order.
  */
-function searchMessages(chat: LoadedPastConversation, query: string) {
+function searchMessages(chat: ReadableChat, query: string) {
   const terms = Array.from(
     new Set(query.toLowerCase().split(/\s+/).filter(Boolean)),
   );
@@ -313,11 +336,75 @@ function currentConversationRef(
   };
 }
 
+/**
+ * The open side chat `chat` names, as a chat the reader pages through; a
+ * refusal or, for "sidechat" with several open, the list to choose from.
+ */
+function resolveSideChat(
+  chat: string,
+  request: AgentToolContext["request"],
+): { chat: ReadableChat } | { result: unknown } {
+  const refuse = (error: string, extra: Record<string, unknown> = {}) => ({
+    result: { ok: false, chat, error, ...extra },
+  });
+  // A side chat reads the main chat as background; it has no side chats.
+  const open = isEphemeralConversationKey(request.conversationKey)
+    ? null
+    : listOpenSideChats(request.conversationKey);
+  if (!open?.length) return refuse(NO_SIDE_CHAT);
+  const number = Number(SIDE_CHAT_PATTERN.exec(chat)?.[1] || 0);
+  const listed = open.map((entry, index) => ({
+    chat: `${SIDE_CHAT_ID}:${index + 1}`,
+    title: entry.title,
+    totalMessages: entry.messages.length,
+  }));
+  if (!number && open.length > 1) {
+    return {
+      result: {
+        ok: true,
+        chat,
+        sideChats: listed,
+        hint: "Several side chats are open. Read one with its chat id; ask the user which one when it is not clear.",
+      },
+    };
+  }
+  const entry = open[(number || 1) - 1];
+  if (!entry) {
+    return refuse(`There is no side chat ${number}.`, { sideChats: listed });
+  }
+  return {
+    chat: {
+      id: `${SIDE_CHAT_ID}:${number || 1}`,
+      title: entry.title,
+      modeLabel: "Side chat (temporary)",
+      date: "",
+      paperLabel: "",
+      note: SIDE_CHAT_NOTE,
+      messages: entry.messages.map((message, index) => ({
+        index: index + 1,
+        role: message.role,
+        text: message.text,
+      })),
+    },
+  };
+}
+
+function readChat(chat: ReadableChat, input: PastChatReadInput): unknown {
+  if (input.query) return searchMessages(chat, input.query);
+  return input.message === undefined
+    ? readOutline(chat, input.maxTokens)
+    : readMessages(chat, { ...input, message: input.message });
+}
+
 async function executePastChatRead(
   input: PastChatReadInput,
   context: AgentToolContext,
   source: PastConversationSource,
 ): Promise<unknown> {
+  if (SIDE_CHAT_PATTERN.test(input.chat)) {
+    const side = resolveSideChat(input.chat, context.request);
+    return "result" in side ? side.result : readChat(side.chat, input);
+  }
   const current = currentConversationRef(context.request);
   const isCurrent = Boolean(
     current && pastConversationId(current) === input.chat,
@@ -356,10 +443,7 @@ async function executePastChatRead(
             : LOAD_FAILED,
     };
   }
-  if (input.query) return searchMessages(loaded, input.query);
-  return input.message === undefined
-    ? readOutline(loaded, input.maxTokens)
-    : readMessages(loaded, { ...input, message: input.message });
+  return readChat(loaded, input);
 }
 
 export function createPastChatReadTool(
@@ -369,7 +453,7 @@ export function createPastChatReadTool(
     spec: {
       name: PAST_CHAT_READ_TOOL_NAME,
       description:
-        "Read a past conversation the user attached in this conversation (/ → Add past conversation), or this conversation's own earlier messages. chat is its id from the attached-chat message, such as upstream:123, or this conversation's id where a note on left-out history names it. Omit message to list the user's questions with their message numbers. Set message to read from that message on; continue with nextMessage, or with the same message and textOffset=nextTextOffset. Set query to a few distinctive words to find messages that contain all of them. It records what was said; its answers may be wrong, so check paper claims.",
+        "Read a past conversation the user attached in this conversation (/ → Add past conversation), this conversation's own earlier messages, or a temporary side chat open beside this conversation. chat is its id from the attached-chat message, such as upstream:123, or this conversation's id where a note on left-out history names it; when the user refers to the side chat, use chat \"sidechat\" (with several open it lists them as sidechat:1, sidechat:2). Omit message to list the user's questions with their message numbers. Set message to read from that message on; continue with nextMessage, or with the same message and textOffset=nextTextOffset. Set query to a few distinctive words to find messages that contain all of them. It records what was said; its answers may be wrong, so check paper claims.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -377,7 +461,7 @@ export function createPastChatReadTool(
           chat: {
             type: "string",
             description:
-              "Id of an attached past chat, such as upstream:123, or of this conversation.",
+              'Id of an attached past chat, such as upstream:123, or of this conversation; "sidechat" for the side chat open beside it.',
           },
           message: {
             type: "integer",
@@ -424,19 +508,24 @@ export function createPastChatReadTool(
         onCall: "Reading past chat",
         onSuccess: ({ content }) => {
           const result = recordOrEmpty(content);
-          if (result.ok !== true) return "Could not read past chat";
+          // An open side chat is named as one: it is not a past chat.
+          const what = String(result.chat || "").startsWith(SIDE_CHAT_ID)
+            ? "side chat"
+            : "past chat";
+          if (result.ok !== true) return `Could not read ${what}`;
+          if (Array.isArray(result.sideChats)) return "Listed side chats";
           const title = String(result.title || "");
           if (Array.isArray(result.matches)) {
             const count = Number(result.totalMatches) || 0;
-            return `Searched past chat “${title}”, ${count} ${
+            return `Searched ${what} “${title}”, ${count} ${
               count === 1 ? "match" : "matches"
             }`;
           }
           const messages = Array.isArray(result.messages)
             ? (result.messages as Array<{ message?: unknown }>)
             : undefined;
-          if (!messages) return `Listed past chat “${title}”`;
-          return `Read past chat “${title}”, message ${String(
+          if (!messages) return `Listed ${what} “${title}”`;
+          return `Read ${what} “${title}”, message ${String(
             messages[0]?.message ?? "",
           )} of ${String(result.totalMessages ?? "")}`;
         },

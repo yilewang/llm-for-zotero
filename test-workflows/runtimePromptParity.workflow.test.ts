@@ -410,6 +410,25 @@ describe("workflow: runtime prompt parity", function () {
       );
     }
     assertDeclaredBlocksSent(side);
+
+    // A main chat with a side chat open beside it: every runtime is told so
+    // in one line and how to read it; the side chat's text is not sent.
+    const beside = await render("sideChatOpenBeside", {
+      userText: "What did I say in the side chat?",
+      conversationKind: "global",
+      sideChatOpenBeside: true,
+    });
+    for (const system of RUNTIMES) {
+      const block = beside.runtimes[system].blocks.openSideChats;
+      assert.include(block, 'past_chat_read({ chat: "sidechat" })', system);
+      assert.notInclude(
+        `${beside.runtimes[system].standing}\n${beside.runtimes[system].turn}`,
+        "parity side question",
+        system,
+      );
+    }
+    assertDeclaredBlocksSent(beside);
+    assertSharedWithNative(beside, ["openSideChats"]);
   });
 
   it("a raw-PDF turn carries the raw-PDF policy and no paper_read hints", async function () {

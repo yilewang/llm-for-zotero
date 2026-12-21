@@ -37,6 +37,8 @@ import { getSkillCustomizationNotice } from "../skills/managedBlock";
 import { SKILL_SCOPE_GUARD } from "../skills/scopeGuard";
 import { skillBodyForRuntime } from "../skills/runtimeSections";
 import { buildEphemeralBackgroundContextBlock } from "../../shared/ephemeralBackgroundContext";
+import { listOpenSideChats } from "../../shared/sideChatSources";
+import { PAST_CHAT_READ_TOOL_NAME } from "../../services/pastConversations/pastConversationText";
 import { renderToolGuidanceLines } from "../tools/guidance";
 import { buildNotesDirectoryConfigSection } from "../../utils/notesDirectoryConfig";
 import { RAW_PDF_TRANSPORT_POLICY_BLOCK } from "./rawPdfTransportPolicy";
@@ -86,6 +88,7 @@ export const TEXT_PROMPT_BLOCK_IDS = [
   "coverage",
   "earlierSources",
   "clarifications",
+  "openSideChats",
   "permissionMode",
   "singlePaperHint",
   "workingDirectory",
@@ -184,6 +187,7 @@ const CLAUDE_CODE_DELIVERY: RuntimePromptDeliveryTable = {
   coverage: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   earlierSources: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   clarifications: turn,
+  openSideChats: turn,
   permissionMode: {
     kind: "replaced",
     by: "Claude Code's own permission mode (the panel's permission chip)",
@@ -270,6 +274,7 @@ const ANTIGRAVITY_DELIVERY: RuntimePromptDeliveryTable = {
   coverage: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   earlierSources: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   clarifications: turn,
+  openSideChats: turn,
   permissionMode: {
     kind: "replaced",
     by: "the agy session mode (the panel's permission chip)",
@@ -368,6 +373,7 @@ const CODEX_DELIVERY: RuntimePromptDeliveryTable = {
   coverage: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   earlierSources: { kind: "replaced", by: RUNTIME_SESSION_MEMORY },
   clarifications: turn,
+  openSideChats: turn,
   permissionMode: {
     kind: "replaced",
     by: "the Codex thread's permission profile (the panel's permission chip)",
@@ -510,6 +516,27 @@ const EXTERNAL_SINGLE_PAPER_HINT_WITHOUT_TOOLS =
  */
 export const ZOTERO_TOOLS_OFF_NOTICE =
   "Zotero tools are off for this turn: the user has turned off Zotero MCP (Settings > llm-for-zotero > Agent > Zotero MCP), so you have no Zotero tools. You cannot search the Zotero library, load skills, write Zotero notes, or change Zotero items. You can read the turn's papers from the local files listed in this turn's context. When a request needs a Zotero tool, say so and tell the user to turn on Zotero MCP in that setting.";
+
+/**
+ * One line that tells the model a side chat is open beside this chat and how
+ * to read it. The side chat's text is not sent: the model opens it with
+ * past_chat_read when the user refers to it. Without this line a model has
+ * no way to know the side chat exists, and answers from whatever else it
+ * remembers. "" when no side chat with a finished turn is open.
+ */
+export function renderOpenSideChatsBlock(
+  request: Pick<AgentRuntimeRequest, "conversationKey">,
+): string {
+  const open = (listOpenSideChats(request.conversationKey) || []).filter(
+    (chat) => chat.messages.length > 0,
+  );
+  if (!open.length) return "";
+  const subject =
+    open.length === 1
+      ? "A temporary side chat is open beside this chat"
+      : `${open.length} temporary side chats are open beside this chat`;
+  return `${subject}; ${open.length === 1 ? "it is" : "they are"} not part of this conversation. When the user refers to ${open.length === 1 ? "the side chat" : "a side chat"}, read it with ${PAST_CHAT_READ_TOOL_NAME}({ chat: "sidechat" }) before answering; do not answer about it from memory.`;
+}
 
 export function renderClarificationsBlock(
   request: Pick<AgentRuntimeRequest, "clarificationHistory">,
@@ -760,6 +787,9 @@ const TEXT_BLOCK_RENDERERS: Readonly<Record<TextPromptBlockId, BlockRenderer>> =
     earlierSources: unrendered,
     clarifications: (_system, { request }) =>
       renderClarificationsBlock(request),
+    // The reader is a Zotero tool: without the tools there is nothing to call.
+    openSideChats: (_system, { request, zoteroTools }) =>
+      zoteroTools ? renderOpenSideChatsBlock(request) : "",
     permissionMode: unrendered,
     singlePaperHint: (_system, { request, zoteroTools }) =>
       !isSinglePaperConversation(request)

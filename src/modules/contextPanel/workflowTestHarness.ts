@@ -293,6 +293,7 @@ import {
 import { getClaudeProfileSignature } from "../../claudeCode/projectSkills";
 import { JOURNAL_ACTIONS_TABLE } from "../../agent/store/changeJournal";
 import { BATCH_JOBS_TABLE } from "../../agent/store/batchJobStore";
+import { registerSideChatSource } from "../../shared/sideChatSources";
 import {
   sweepTemporaryConversationRecords,
   whenTemporaryConversationRecordsSettle,
@@ -13527,6 +13528,7 @@ export function installWorkflowTestHarness(targetAddon: {
       const sideChatKey = input.sideChat
         ? allocateEphemeralConversationKey("upstream", "paper")
         : 0;
+      let unregisterParitySideChat = () => {};
       try {
         const localPdf = input.localPdf;
         // A side chat reads its window's main chat as background.
@@ -13535,8 +13537,19 @@ export function installWorkflowTestHarness(targetAddon: {
             sideChatKey,
             () => "User: parity main chat question",
           );
+        const mainKey = 9_000_000_000_001;
+        if (input.sideChatOpenBeside)
+          unregisterParitySideChat = registerSideChatSource({
+            mainConversationKey: () => mainKey,
+            list: () => [
+              {
+                title: "Parity side chat",
+                messages: [{ role: "user", text: "parity side question" }],
+              },
+            ],
+          });
         const request = resolveAgentRuntimeRequest({
-          conversationKey: sideChatKey || 9_000_000_000_001,
+          conversationKey: sideChatKey || mainKey,
           localDocuments: localPdf
             ? [
                 {
@@ -13676,6 +13689,7 @@ export function installWorkflowTestHarness(targetAddon: {
           runtimes,
         };
       } finally {
+        unregisterParitySideChat();
         if (sideChatKey) clearEphemeralBackgroundContextProvider(sideChatKey);
         notesDirectory.setNotesDirectoryPath(savedNotesPath);
       }

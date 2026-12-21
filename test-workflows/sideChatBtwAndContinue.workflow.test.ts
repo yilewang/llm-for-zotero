@@ -5,6 +5,11 @@ import {
 } from "../src/utils/modelProviders";
 import { getConversationForkLink } from "../src/shared/conversationForkLinks";
 import {
+  getOrCreateZoteroMcpBearerToken,
+  ZOTERO_MCP_ENDPOINT_PATH,
+  ZOTERO_MCP_SCOPE_HEADER,
+} from "../src/agent/mcp/server";
+import {
   classifyConversationKey,
   isEphemeralConversationKey,
 } from "../src/shared/conversationKeySpace";
@@ -407,6 +412,120 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
     assert.deepEqual(await storedTexts(promotedKey), [QUESTION, ANSWER]);
     const link = await getConversationForkLink(promotedKey);
     assert.equal(link?.sourceConversationKey, mainKey);
+  });
+
+  it("lets the main chat's model read an open side chat in pages, to its last word", async function () {
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Side chat read by main",
+      pdfTitle: "Side chat read by main PDF",
+      pages: ["Side chat read by main: one short page of text."],
+    });
+    fixtures.push(fixture);
+    await api.openStandaloneForItem(fixture.parentItemId);
+    await api.startNewStandaloneConversation();
+    await api.clickStandaloneSidePanelControl("toggle");
+    let side = await api.clickStandaloneSidePanelControl("new-sidechat");
+    const mainKey = side.main.conversationKey;
+    const paper = Zotero.Items.get(fixture.parentItemId);
+    const callRead = async (
+      conversationKey: number,
+      args: Record<string, unknown>,
+    ): Promise<any> => {
+      const scope = api.registerScopedMcpScope({
+        conversationKey,
+        libraryID: paper.libraryID,
+        kind: "paper",
+        runId: `side-chat-read:${Date.now()}:${Math.random()}`,
+        runtimeAuthority: "claude",
+      });
+      try {
+        const EndpointClass = Zotero.Server.Endpoints[ZOTERO_MCP_ENDPOINT_PATH];
+        const [status, , body] = await new EndpointClass().init({
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${getOrCreateZoteroMcpBearerToken()}`,
+            [ZOTERO_MCP_SCOPE_HEADER]: scope.token,
+          },
+          data: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "past_chat_read", arguments: args },
+          },
+        });
+        assert.equal(status, 200);
+        return JSON.parse(JSON.parse(body).result.content[0].text).result;
+      } finally {
+        api.clearScopedMcpScope(scope.token);
+      }
+    };
+
+    // An empty side chat is open: it reads as a chat with no messages.
+    let read = await callRead(mainKey, { chat: "sidechat" });
+    assert.isTrue(read.ok, JSON.stringify(read));
+    assert.equal(read.totalMessages, 0);
+
+    // A side chat far longer than the old 24,000-character hand-over.
+    const QUESTION = "read-by-main-side-question";
+    const FIRST = "read-by-main-first-word";
+    const LAST = "read-by-main-last-word";
+    const ANSWER = `${FIRST} ${"filler sentence for a long answer. ".repeat(1200)}${LAST}`;
+    assert.isAbove(ANSWER.length, 40_000);
+    await api.sendStandaloneSideChat(QUESTION);
+    const stream = await provider.waitForStream(QUESTION, 20_000);
+    read = await callRead(mainKey, { chat: "sidechat" });
+    assert.equal(
+      read.totalMessages,
+      1,
+      "an answer still being written is not read",
+    );
+    stream.push(ANSWER);
+    stream.finish();
+    await waitForSide(
+      (state) => Boolean(state.sideChat && !state.sideChat.continueDisabled),
+      "the side answer arrives",
+      30_000,
+    );
+
+    read = await callRead(mainKey, { chat: "sidechat" });
+    assert.isTrue(read.ok, JSON.stringify(read));
+    assert.equal(read.chat, "sidechat:1");
+    assert.equal(read.totalMessages, 2);
+    assert.include(read.mode, "Side chat");
+    assert.include(JSON.stringify(read.questions), QUESTION);
+
+    // Page through the whole answer: nothing is cut off.
+    let text = "";
+    let next: { message?: number; textOffset?: number } = { message: 2 };
+    for (let page = 0; next.message !== undefined && page < 60; page += 1) {
+      read = await callRead(mainKey, { chat: "sidechat", ...next });
+      assert.isTrue(read.ok, JSON.stringify(read).slice(0, 400));
+      text += read.messages.map((entry: any) => entry.text).join("");
+      next =
+        read.nextMessage !== undefined
+          ? { message: read.nextMessage, textOffset: read.nextTextOffset }
+          : {};
+    }
+    assert.equal(text, ANSWER, "every page together is the whole answer");
+
+    read = await callRead(mainKey, { chat: "sidechat", query: LAST });
+    assert.equal(read.totalMatches, 1, JSON.stringify(read));
+
+    // With two side chats open, "sidechat" lists them by tab.
+    await api.clickStandaloneSidePanelControl("new-tab");
+    side = await api.clickStandaloneSidePanelControl("new-sidechat");
+    read = await callRead(mainKey, { chat: "sidechat" });
+    assert.lengthOf(read.sideChats, 2, JSON.stringify(read));
+    read = await callRead(mainKey, { chat: "sidechat:1", message: 1 });
+    assert.include(read.messages[0].text, QUESTION);
+    read = await callRead(mainKey, { chat: "sidechat:3" });
+    assert.isFalse(read.ok);
+
+    // Another chat, and a side chat itself, have no side chat to read.
+    read = await callRead(side.sideChat!.conversationKey, { chat: "sidechat" });
+    assert.isFalse(read.ok, JSON.stringify(read));
+    read = await callRead(mainKey + 1, { chat: "sidechat" });
+    assert.isFalse(read.ok, JSON.stringify(read));
   });
 
   it("moves a side chat to another runtime from its own badge, keeping its turns and the main chat's runtime (#644)", async function () {

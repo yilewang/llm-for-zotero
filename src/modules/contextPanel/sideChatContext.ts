@@ -28,18 +28,30 @@ export type TranscriptMessage = {
 export const SIDE_CHAT_OMITTED_MARKER = "[Earlier side chat turns omitted]";
 export const MAIN_CHAT_OMITTED_MARKER = "[Earlier main chat turns omitted]";
 
-function formatTurns(messages: readonly TranscriptMessage[]): string {
-  const blocks: string[] = [];
+/**
+ * The turns of a chat a reader gets: finished questions and answers with
+ * text, oldest first. An answer still streaming and a compaction marker are
+ * left out.
+ */
+export function finishedTurns(
+  messages: readonly TranscriptMessage[],
+): Array<{ role: "user" | "assistant"; text: string }> {
+  const turns: Array<{ role: "user" | "assistant"; text: string }> = [];
   for (const message of messages) {
     if (!message || message.streaming || message.compactMarker) continue;
     if (message.role !== "user" && message.role !== "assistant") continue;
     const text = (typeof message.text === "string" ? message.text : "")
       .replace(/\r\n?/g, "\n")
       .trim();
-    if (!text) continue;
-    blocks.push(`${message.role === "user" ? "Q" : "A"}: ${text}`);
+    if (text) turns.push({ role: message.role, text });
   }
-  return blocks.join("\n\n");
+  return turns;
+}
+
+function formatTurns(messages: readonly TranscriptMessage[]): string {
+  return finishedTurns(messages)
+    .map((turn) => `${turn.role === "user" ? "Q" : "A"}: ${turn.text}`)
+    .join("\n\n");
 }
 
 /** The newest part of `text` that fits in `maxChars` with the marker. */

@@ -3296,6 +3296,8 @@ export type RuntimePromptParityInput = {
   notesDirectoryPath?: string;
   /** Renders the turn in a temporary side chat. */
   sideChat?: boolean;
+  /** Renders the turn of a main chat that has a side chat open beside it. */
+  sideChatOpenBeside?: boolean;
   /** A raw-PDF turn on this PDF. */
   localPdf?: {
     itemId: number;

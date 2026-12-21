@@ -84,6 +84,7 @@ import {
 import { isRuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import { getClaudeProfileSignature } from "../../claudeCode/projectSkills";
 import { moveTemporaryConversationRecords } from "../../agent/store/temporaryConversationRecords";
+import { registerSideChatSource } from "../../shared/sideChatSources";
 import {
   applyPanelFontScale,
   getSideReaderTextSizePref,
@@ -107,6 +108,7 @@ import { renderShortcuts } from "./shortcuts";
 import {
   buildMainChatBackgroundContext,
   buildSideChatTranscriptContext,
+  finishedTurns,
 } from "./sideChatContext";
 import {
   CLOSED_SIDE_PANEL_TABS,
@@ -1662,6 +1664,25 @@ export function createStandaloneSidePanel(
     const view = id ? views.get(id) : undefined;
     return view?.kind === "sidechat" ? view : null;
   };
+
+  // The main chat's model reads these side chats when the user asks
+  // (past_chat_read, chat "sidechat"): as they are at the call, in tab order.
+  const unregisterSideChatSource = deps.readOnly
+    ? () => {}
+    : registerSideChatSource({
+        mainConversationKey: () => deps.getMainContext().conversationKey,
+        list: () =>
+          tabsState.tabs
+            .map((tab) => sideChatView(tab.id))
+            .filter((view): view is SideChatTabView => Boolean(view))
+            .map((view) => ({
+              title: resolveSideChatTabTitle(
+                sideChatMessages(view),
+                t("Side chat"),
+              ),
+              messages: finishedTurns(sideChatMessages(view)),
+            })),
+      });
 
   const registerBackgroundProvider = (conversationKey: number) => {
     setEphemeralBackgroundContextProvider(conversationKey, () => {
@@ -3823,6 +3844,7 @@ export function createStandaloneSidePanel(
       for (const key of [...stashedWorkspaces.keys()]) dropWorkspace(key);
       disposed = true;
       unsubscribeRequestActivity();
+      unregisterSideChatSource();
       unregisterTaskProgressDock();
       unregisterSidePanelItemHost(doc, itemHost);
       unregisterSidePanelWebHost(doc, webHost);
