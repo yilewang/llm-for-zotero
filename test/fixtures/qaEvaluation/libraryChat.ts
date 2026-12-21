@@ -140,4 +140,42 @@ export const libraryChatCases: RealCase[] = [
       "Sources of bias match each paper (e.g. prior over velocity / slow-speed prior, control dynamics, increased variability but intact integration in ASD)",
     ],
   },
+  // ---- detail: the answer is in the body of the papers, not in their
+  // abstracts, and the question never says "read every paper" ----
+  {
+    id: "lcD1",
+    category: "factual",
+    scope: { collectionName: "Brain Noise" },
+    question:
+      "Which of these papers used recordings from people or animals, and how many subjects did each one have?",
+    evidence: [],
+    rubric: [
+      "Subject counts come from the papers' methods, not from abstracts",
+      "Papers with no recordings are named as such, not left out",
+    ],
+  },
+  {
+    id: "lcD2",
+    category: "reasoning",
+    scope: { collectionName: "Hebbian_Learning" },
+    question:
+      "What limitations or open problems do the authors of these papers admit about their own learning rules?",
+    evidence: [],
+    rubric: [
+      "Limitations are the authors' own, from discussion or conclusion sections",
+      "Says which papers were not read in full",
+    ],
+  },
+  {
+    id: "lcD3",
+    category: "synthesis",
+    scope: { collectionName: "Drift is useful" },
+    question:
+      "What experiments or simulations do these papers use to back up their claims? Name the task or dataset and the brain area or model.",
+    evidence: [],
+    rubric: [
+      "Names concrete tasks, datasets, brain areas or model setups per paper",
+      "Says which papers were not read in full",
+    ],
+  },
 ];
