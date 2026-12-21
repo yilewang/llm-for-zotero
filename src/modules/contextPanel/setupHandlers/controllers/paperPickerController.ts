@@ -716,7 +716,12 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
     const selectedGroup = getPaperPickerGroupByItemId(itemId);
     if (!selectedGroup) return false;
     const selectedAttachment = selectedGroup.attachments[attachmentIndex];
-    if (!selectedAttachment) return false;
+    if (!selectedAttachment) {
+      // A paper with no attachment has nothing to add: say so.
+      if (!selectedGroup.attachments.length)
+        setStatus(t("This paper has no file to read"), "warning");
+      return false;
+    }
     const kind = resolvePickerAttachmentKind(selectedAttachment);
     deps.log("LLM: Picker selection", {
       selectionKind,
@@ -2178,6 +2183,13 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
           const group = getPaperPickerGroupByItemId(row.itemId);
           if (!group) return;
           const isMultiAttachment = group.attachments.length > 1;
+          // A paper with no attachment has nothing to add: its row is greyed
+          // and has no action button; choosing it still says why.
+          const hasNoFile = group.attachments.length === 0;
+          if (hasNoFile) {
+            option.classList.add("llm-paper-chip-menu-row-disabled");
+            option.setAttribute("aria-disabled", "true");
+          }
           const expanded = isPaperPickerGroupExpanded(row.itemId);
           if (isMultiAttachment)
             option.setAttribute("aria-expanded", expanded ? "true" : "false");
@@ -2210,37 +2222,38 @@ export function createPaperPickerController(deps: PaperPickerControllerDeps): {
             createPaperPickerMetaLine(group.firstCreator, group.year),
           );
           option.append(rowMain);
-          appendActionCell(
-            option,
-            rowIndex,
-            rowSelected,
-            getPaperPickerAttachmentSelectionTitle(rowSelectionState),
-            () => {
-              const noJumpOptions: PaperPickerRenderOptions = {
-                preserveReferenceScroll: true,
-                skipActiveScroll: true,
-              };
-              if (isReferenceSelectorDirectSelection(rowSelectionState)) {
-                return removePaperPickerGroupContexts(group, noJumpOptions);
-              }
-              if (isReferenceSelectorSelected(rowSelectionState)) {
-                setStatus(
-                  getPaperPickerAttachmentSelectionTitle(rowSelectionState),
-                  "warning",
+          if (hasNoFile) {
+            option.title = t("This paper has no file to read");
+          } else {
+            appendActionCell(
+              option,
+              rowIndex,
+              rowSelected,
+              getPaperPickerAttachmentSelectionTitle(rowSelectionState),
+              () => {
+                const noJumpOptions: PaperPickerRenderOptions = {
+                  preserveReferenceScroll: true,
+                  skipActiveScroll: true,
+                };
+                if (isReferenceSelectorDirectSelection(rowSelectionState)) {
+                  return removePaperPickerGroupContexts(group, noJumpOptions);
+                }
+                if (isReferenceSelectorSelected(rowSelectionState)) {
+                  setStatus(
+                    getPaperPickerAttachmentSelectionTitle(rowSelectionState),
+                    "warning",
+                  );
+                  return false;
+                }
+                return selectPaperPickerAttachment(
+                  row.itemId,
+                  getDefaultPaperPickerAttachmentIndex(group),
+                  "paper-single",
+                  noJumpOptions,
                 );
-                return false;
-              }
-              const defaultAttachmentIndex =
-                getDefaultPaperPickerAttachmentIndex(group);
-              if (defaultAttachmentIndex < 0) return false;
-              return selectPaperPickerAttachment(
-                row.itemId,
-                defaultAttachmentIndex,
-                "paper-single",
-                noJumpOptions,
-              );
-            },
-          );
+              },
+            );
+          }
         } else {
           const group = getPaperPickerGroupByItemId(row.itemId);
           if (!group) return;

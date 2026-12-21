@@ -229,6 +229,51 @@ describe("workflow: @ picker open tabs", function () {
     );
   });
 
+  it("greys out a paper with no file and says why it cannot be added", async function () {
+    const gamma = await createPaper("Gamma", "Bernardi");
+    const bare = new Zotero.Item("journalArticle");
+    bare.libraryID = Zotero.Libraries.userLibraryID;
+    bare.setField("title", titleOf("Bare"));
+    await bare.saveTx();
+    try {
+      const panel = await api.renderPanelForItem(gamma.parentItemId);
+      const { before } = await api.openAtPickerInPanel(panel.panelId, {
+        query: markerOf("Bare"),
+      });
+      const doc = Zotero.getMainWindow().document;
+      const composer = Array.from(
+        doc.querySelectorAll<HTMLTextAreaElement>("#llm-input"),
+      ).find((input) => input.value === `@${markerOf("Bare")}`);
+      assert.isOk(composer, diagnosticsMessage(before));
+      const bareRow = Array.from(
+        doc.querySelectorAll<HTMLElement>(".llm-paper-picker-group-row"),
+      ).find((row) => row.textContent?.includes(titleOf("Bare")));
+      assert.equal(bareRow?.getAttribute("aria-disabled"), "true");
+      assert.isNull(bareRow!.querySelector(".llm-paper-picker-row-action"));
+      composer!.dispatchEvent(
+        new (doc.defaultView as any).KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Zotero.Promise.delay(100);
+      const diagnostics = await api.getDiagnostics(panel.panelId);
+      assert.equal(
+        diagnostics.statusText,
+        "This paper has no file to read",
+        diagnosticsMessage(before),
+      );
+      assert.isFalse(
+        diagnostics.composerPaperContextKeys.some((key) =>
+          key.startsWith(`${bare.id}:`),
+        ),
+      );
+    } finally {
+      await bare.eraseTx();
+    }
+  });
+
   it("collapsing the section takes its rows out of keyboard order", async function () {
     const alpha = await createPaper("Alpha", "Kriegeskorte");
     const gamma = await createPaper("Gamma", "Bernardi");

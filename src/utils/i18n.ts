@@ -1911,6 +1911,7 @@ const zhCN: Record<string, string> = {
     "在 PDF 中找不到这段内容；已打开论文",
   "Opened page {page}": "已打开第 {page} 页",
   "No PDF for this paper": "这篇论文没有 PDF",
+  "This paper has no file to read": "这篇论文没有可读取的文件",
   "Could not open the paper.": "无法打开论文。",
   "Opened the paper": "已打开论文",
   "Couldn't find that sentence in the answer; showing the answer":
