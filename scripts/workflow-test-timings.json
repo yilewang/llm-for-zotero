@@ -52,6 +52,7 @@
   "literatureDiscovery.workflow.test.ts": 2,
   "longChatProgressiveRender.workflow.test.ts": 5,
   "longJobResume.workflow.test.ts": 60,
+  "menuEdgeAudit.workflow.test.ts": 34,
   "mineruCacheUpgrade.workflow.test.ts": 0,
   "mineruLocalV1.workflow.test.ts": 0,
   "mineruPageLimit.workflow.test.ts": 1,

@@ -9,6 +9,7 @@ import {
 } from "./prefHelpers";
 import { createShortcutRowView, type ShortcutRowView } from "./shortcutEditing";
 import { setShortcutRowList } from "./shortcutRow";
+import { positionMenuAtPointer } from "./menuPositioning";
 import {
   recordShortcutEditsClearedByUser,
   recordShortcutsDeletedByUser,
@@ -385,7 +386,7 @@ function bindShortcutButtons(body: Element, container: HTMLElement) {
       menuItem(name).style.display = id ? "flex" : "none";
     for (const name of ["add", "reset"]) menuItem(name).style.display = "flex";
     menuItem("add").disabled = row.shortcuts.length >= MAX_EDITABLE_SHORTCUTS;
-    placeShortcutMenu(menu, event.clientX + 4, event.clientY + 4);
+    positionMenuAtPointer(body, menu, event.clientX + 4, event.clientY + 4);
   };
 
   if (menu) {
@@ -429,32 +430,6 @@ function bindShortcutButtons(body: Element, container: HTMLElement) {
     generation: 0,
   };
   return row;
-}
-
-function placeShortcutMenu(menu: HTMLDivElement, x: number, y: number): void {
-  const win = menu.ownerDocument?.defaultView;
-  if (!win) return;
-  const viewportMargin = 8;
-  menu.style.position = "fixed";
-  menu.style.display = "grid";
-  menu.style.visibility = "hidden";
-  menu.style.maxHeight = `${Math.max(120, win.innerHeight - viewportMargin * 2)}px`;
-  menu.style.overflowY = "auto";
-
-  const menuRect = menu.getBoundingClientRect();
-  const maxLeft = win.innerWidth - menuRect.width - viewportMargin;
-  const maxTop = win.innerHeight - menuRect.height - viewportMargin;
-  const left = Math.min(
-    Math.max(viewportMargin, x),
-    Math.max(viewportMargin, maxLeft),
-  );
-  const top = Math.min(
-    Math.max(viewportMargin, y),
-    Math.max(viewportMargin, maxTop),
-  );
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.top = `${Math.round(top)}px`;
-  menu.style.visibility = "visible";
 }
 
 export async function renderShortcuts(
