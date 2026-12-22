@@ -35,11 +35,12 @@ describe("workflow: multiline note patch review and undo", function () {
         blob: new win.Blob([pixels], { type: "image/png" }),
         parentItemID: note.id,
       });
-      // Start in the editor's native form so its initial HTML normalization
-      // cannot race the exact before/after and undo comparisons.
+      // Start in the editor's native form, image size included, so nothing the
+      // editor saves on opening can race the exact before/after and undo
+      // comparisons.
       note.setNote(
         '<div data-schema-version="9"><h2>Keep heading</h2>\n' +
-          `<p><strong>First paragraph</strong><img alt="" data-attachment-key="${image.key}"></p>\n` +
+          `<p><strong>First paragraph</strong><img alt="" width="1" height="1" data-attachment-key="${image.key}"></p>\n` +
           "<p>Second paragraph</p>\n<p>Keep trailing paragraph.</p>\n</div>",
       );
       await note.saveTx();
