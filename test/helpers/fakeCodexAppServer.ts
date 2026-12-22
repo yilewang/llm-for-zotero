@@ -56,6 +56,8 @@ export type FakeCodexAppServer = {
    * and then waits for `releaseTurns`; null streams whole answers again.
    */
   setPartialTurnChars: (chars: number | null) => void;
+  /** Streams `part` as more text of every turn held partway through. */
+  streamMore: (part: string) => void;
   /** Ends every launched app-server child, as when the connection drops. */
   disconnect: () => void;
 };
@@ -92,6 +94,7 @@ export function createFakeCodexAppServer(script: {
   const withheld = new Set<string>();
   let partialTurnChars: number | null = null;
   const children: FakeStdioProcess[] = [];
+  const partialTurns: Array<(part: string) => void> = [];
   const heldTurns: Array<{ threadId: string; finish: () => void }> = [];
 
   const answerFor = (index: number) =>
@@ -201,9 +204,11 @@ export function createFakeCodexAppServer(script: {
             begin();
             delta(shown);
           }, 20);
+          partialTurns.push(delta);
           heldTurns.push({
             threadId,
             finish: () => {
+              partialTurns.splice(partialTurns.indexOf(delta), 1);
               delta(text.slice(shown.length));
               child.emit({
                 method: "item/completed",
@@ -348,6 +353,9 @@ export function createFakeCodexAppServer(script: {
     },
     setPartialTurnChars: (chars) => {
       partialTurnChars = chars;
+    },
+    streamMore: (part) => {
+      for (const delta of [...partialTurns]) delta(part);
     },
     disconnect: () => {
       for (const child of children.splice(0)) void child.kill();

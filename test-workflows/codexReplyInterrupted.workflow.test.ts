@@ -133,6 +133,78 @@ describe("workflow: a Codex reply that is cut off", function () {
     assert.equal(server.launches(), 1, "the app server was not restarted");
   });
 
+  it("the setup status read asks Codex only for what it uses", async function () {
+    const server = createFakeCodexAppServer({ answers: [] });
+    await openCodexPanel(server);
+    const status = await api.readCodexMcpSetupStatus({ timeoutMs: 5_000 });
+    assert.deepEqual(status.errors, []);
+    const methods = server.requests().map((request) => request.method);
+    assert.includeMembers(methods, ["config/read", "mcpServerStatus/list"]);
+    // Codex can take about a minute to list its plugins and answers nothing
+    // else meanwhile; the plugin has no use for that list or the skills one.
+    assert.notInclude(methods, "plugin/list");
+    assert.notInclude(methods, "skills/list");
+  });
+
+  it("a request Codex is slow to answer fails alone while a reply is still streaming", async function () {
+    const SHOWN = "STILL-STREAMING-ANSWER part one.";
+    const server = createFakeCodexAppServer({
+      answers: [`${SHOWN} And part three.`],
+    });
+    const { panelId } = await openCodexPanel(server);
+    server.setPartialTurnChars(SHOWN.length);
+    const reply = sendTurn(panelId, "Write a long answer.", TIMEOUT_MS);
+    await until(
+      () => server.turnStarts().length === 1,
+      "the turn started on the app server",
+    );
+
+    // Another chat's setup request gets no answer in time, while Codex keeps
+    // writing this chat's reply.
+    server.withhold("workflow/neverAnswered");
+    const slow = api.sendCodexAppServerRequest({
+      method: "workflow/neverAnswered",
+      timeoutMs: 600,
+    });
+    await Zotero.Promise.delay(250);
+    server.streamMore(" Part two.");
+    assert.match(await slow, /Timed out waiting/, "the slow request failed");
+
+    server.setPartialTurnChars(null);
+    server.releaseTurns();
+    const answer = await reply;
+    assert.include(answer.text, SHOWN, JSON.stringify(answer.text));
+    assert.include(answer.text, "part three", "the reply finished");
+    assert.notInclude(answer.text, "Error:");
+    assert.equal(server.launches(), 1, "the app server was not restarted");
+  });
+
+  it("a request that times out while Codex says nothing still restarts Codex", async function () {
+    const server = createFakeCodexAppServer({ answers: ["AFTER-RESTART"] });
+    const { panelId } = await openCodexPanel(server);
+    // Warm the process, then let it fall silent on one request.
+    assert.equal(
+      await api.sendCodexAppServerRequest({
+        method: "model/list",
+        timeoutMs: 5_000,
+      }),
+      "",
+    );
+    const launches = server.launches();
+    server.withhold("workflow/neverAnswered");
+    assert.match(
+      await api.sendCodexAppServerRequest({
+        method: "workflow/neverAnswered",
+        timeoutMs: 400,
+      }),
+      /Timed out waiting/,
+    );
+    // The silent process was given up on: the next turn runs on a new one.
+    const answer = await sendTurn(panelId, "Hello again.", TIMEOUT_MS);
+    assert.include(answer.text, "AFTER-RESTART");
+    assert.equal(server.launches(), launches + 1, "Codex was restarted");
+  });
+
   it("keeps the text a reply had shown when the connection drops mid-answer", async function () {
     const SHOWN = "CUT-OFF-PARTIAL-ANSWER: the first findings are these.";
     const server = createFakeCodexAppServer({

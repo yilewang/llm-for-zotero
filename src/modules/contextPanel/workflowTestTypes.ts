@@ -2480,6 +2480,15 @@ export type WorkflowTestApi = {
     timeoutMs: number;
   }) => Promise<{ errors: string[] }>;
   /**
+   * Sends one ordinary request on the shared Codex app-server process, as a
+   * chat's setup does, waiting `timeoutMs` for the answer. Resolves with the
+   * error message, or "" when Codex answered.
+   */
+  sendCodexAppServerRequest: (input: {
+    method: string;
+    timeoutMs: number;
+  }) => Promise<string>;
+  /**
    * Sets the Antigravity model catalog the pickers read, so a test never
    * starts agy; null forgets it.
    */

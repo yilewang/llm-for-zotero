@@ -76,8 +76,6 @@ export type CodexNativeMcpSetupStatus = {
   toolNames: string[];
   config?: unknown;
   mcpStatus?: unknown;
-  skills?: unknown;
-  plugins?: unknown;
   errors: string[];
 };
 
@@ -526,30 +524,21 @@ export async function readCodexNativeMcpSetupStatus(
   const serverName = params.serverName || ZOTERO_MCP_SERVER_NAME;
   const serverUrl = params.serverUrl || getZoteroMcpServerUrl();
 
-  const [configResult, statusResult, skillsResult, pluginsResult] =
-    await Promise.all([
-      sendOptional(proc, "config/read", {}, params.requestTimeoutMs),
-      sendOptional(
-        proc,
-        "mcpServerStatus/list",
-        { detail: "toolsAndAuthOnly", limit: 100 },
-        params.requestTimeoutMs,
-      ),
-      sendOptional(proc, "skills/list", { cwds: [] }, params.requestTimeoutMs),
-      sendOptional(
-        proc,
-        "plugin/list",
-        { limit: 100 },
-        params.requestTimeoutMs,
-      ),
-    ]);
+  // Only what the status is built from. Codex answers its requests one at
+  // a time, and some are slow (listing plugins took about a minute against a
+  // user's catalog), so a request whose answer is not used here would hold
+  // up every chat on the shared process.
+  const [configResult, statusResult] = await Promise.all([
+    sendOptional(proc, "config/read", {}, params.requestTimeoutMs),
+    sendOptional(
+      proc,
+      "mcpServerStatus/list",
+      { detail: "toolsAndAuthOnly", limit: 100 },
+      params.requestTimeoutMs,
+    ),
+  ]);
 
-  for (const result of [
-    configResult,
-    statusResult,
-    skillsResult,
-    pluginsResult,
-  ]) {
+  for (const result of [configResult, statusResult]) {
     if (!result.ok) errors.push(result.error);
   }
 
@@ -568,8 +557,6 @@ export async function readCodexNativeMcpSetupStatus(
     ),
     config: configValue,
     mcpStatus,
-    skills: skillsResult.ok ? skillsResult.value : undefined,
-    plugins: pluginsResult.ok ? pluginsResult.value : undefined,
     errors,
   };
 }

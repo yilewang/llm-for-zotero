@@ -14669,6 +14669,28 @@ export function installWorkflowTestHarness(targetAddon: {
       });
       return { errors: status.errors };
     },
+    sendCodexAppServerRequest: async (input) => {
+      assertWorkflowTestEnabled();
+      const [
+        { getOrCreateCodexAppServerProcess },
+        { CODEX_APP_SERVER_NATIVE_PROCESS_KEY },
+        { getConfiguredCodexAppServerBinaryPath },
+      ] = await Promise.all([
+        import("../../utils/codexAppServerProcess"),
+        import("../../codexAppServer/runtimeCwd"),
+        import("../../codexAppServer/binaryPath"),
+      ]);
+      const proc = await getOrCreateCodexAppServerProcess(
+        CODEX_APP_SERVER_NATIVE_PROCESS_KEY,
+        { codexPath: getConfiguredCodexAppServerBinaryPath() },
+      );
+      try {
+        await proc.sendRequest(input.method, {}, input.timeoutMs);
+        return "";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    },
     useCodexAppServerChildForTests: async (launch) => {
       assertWorkflowTestEnabled();
       const appServer = await import("../../utils/codexAppServerProcess");
