@@ -832,19 +832,30 @@ export function readAnswerSelection(
   let last: Piece | undefined;
   let contiguous = true;
   for (const [root, element] of passageRoots(bubble).entries()) {
+    // Preserve the root index stored in the mark, even when skipping a root.
+    if (!ranges.some((range) => range.intersectsNode(element))) continue;
     const { text, map } = compactTextMap(element, true);
+    let lastNode: Text | undefined;
+    let spans: { start: number; end: number }[] = [];
     for (let at = 0; at < map.length; at++) {
       const { node, start, end, atom } = map[at];
-      if (
-        !ranges.some((range) =>
-          atom
-            ? range.intersectsNode(atom)
-            : range.comparePoint(node, start) >= 0 &&
-              range.comparePoint(node, end) <= 0,
-        )
-      )
-        continue;
-      if (!atom) answerWords += text[at];
+      if (atom) {
+        if (!ranges.some((range) => range.intersectsNode(atom))) continue;
+      } else {
+        // Consecutive characters share a text node. Ask the DOM once per range.
+        if (node !== lastNode) {
+          lastNode = node;
+          spans = ranges
+            .filter((range) => range.intersectsNode(node))
+            .map((range) => ({
+              start: range.startContainer === node ? range.startOffset : 0,
+              end: range.endContainer === node ? range.endOffset : node.length,
+            }));
+        }
+        if (!spans.some((span) => start >= span.start && end <= span.end))
+          continue;
+        answerWords += text[at];
+      }
       first ??= map[at];
       last = map[at];
       if (!passage) passage = { root, start: at, words: "" };
