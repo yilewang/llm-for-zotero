@@ -32,7 +32,7 @@ describe("workflow: holding a shortcut edits the row", function () {
   const wait = (ms: number) => Zotero.Promise.delay(ms);
   const rect = (node: Element) => node.getBoundingClientRect();
   const chips = () =>
-    Array.from(row.querySelectorAll<HTMLElement>(".llm-shortcut-chip"));
+    Array.from(row.querySelectorAll(".llm-shortcut-chip")) as HTMLElement[];
   const labels = () =>
     chips().map((chip) =>
       chip.querySelector(".llm-shortcut-label")!.textContent!.trim(),

@@ -233,9 +233,9 @@ describe("workflow: composer card and prompt shortcuts", function () {
           status.clientWidth + 1,
           "the status line fits",
         );
-        const tops = Array.from(row.querySelectorAll(".llm-shortcut-btn")).map(
-          (chip) => Math.round(rect(chip).top),
-        );
+        const tops = (
+          Array.from(row.querySelectorAll(".llm-shortcut-btn")) as HTMLElement[]
+        ).map((chip) => Math.round(rect(chip).top));
         assert.lengthOf(new Set(tops), 1, "the shortcuts stay on one line");
         const line = row.querySelector(".llm-shortcut-line")!;
         assert.isTrue(
@@ -286,7 +286,7 @@ describe("workflow: composer card and prompt shortcuts", function () {
     const max = chat.scrollHeight - chat.clientHeight;
     chat.scrollTop = Math.round(max / 2);
     await settle();
-    const paragraphs = Array.from(chat.querySelectorAll("p"));
+    const paragraphs = Array.from(chat.querySelectorAll("p")) as HTMLElement[];
     const lowest = () => {
       const floor = shows(row) ? rect(row).top : rect(composer).top;
       return paragraphs.filter((p) => rect(p).top < floor - 20).pop()!;
@@ -557,7 +557,7 @@ describe("workflow: composer card and prompt shortcuts", function () {
     assert.isTrue(items.get("library-shortcut-hidden:library-compare")?.data);
     assert.isFalse(items.has("shortcut:custom-shortcut-x"));
     for (const [id, { data }] of items) {
-      assert.isTrue(shortcutsSyncSection.isKnownRecord!(id), id);
+      assert.isTrue(shortcutsSyncSection.isKnownRecord!(id, data), id);
       assert.isTrue(shortcutsSyncSection.isValidData(id, data), id);
     }
     await shortcutsSyncSection.apply(

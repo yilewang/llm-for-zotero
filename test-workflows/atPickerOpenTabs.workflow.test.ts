@@ -241,12 +241,14 @@ describe("workflow: @ picker open tabs", function () {
         query: markerOf("Bare"),
       });
       const doc = Zotero.getMainWindow().document;
-      const composer = Array.from(
-        doc.querySelectorAll<HTMLTextAreaElement>("#llm-input"),
+      const composer = (
+        Array.from(doc.querySelectorAll("#llm-input")) as HTMLTextAreaElement[]
       ).find((input) => input.value === `@${markerOf("Bare")}`);
       assert.isOk(composer, diagnosticsMessage(before));
-      const bareRow = Array.from(
-        doc.querySelectorAll<HTMLElement>(".llm-paper-picker-group-row"),
+      const bareRow = (
+        Array.from(
+          doc.querySelectorAll(".llm-paper-picker-group-row"),
+        ) as HTMLElement[]
       ).find((row) => row.textContent?.includes(titleOf("Bare")));
       assert.equal(bareRow?.getAttribute("aria-disabled"), "true");
       assert.isNull(bareRow!.querySelector(".llm-paper-picker-row-action"));
