@@ -68,11 +68,7 @@ export function createCodexDirectModelReasoningController(params: {
     params.setServiceTierChoice || setCodexDirectServiceTierPref;
 
   const hasConfiguredProvider = () =>
-    getModelProviderGroups().some(
-      (group) =>
-        group.authMode === "codex_auth" &&
-        group.models.some((model) => model.model.trim()),
-    );
+    getModelProviderGroups().some((group) => group.authMode === "codex_auth");
 
   const getSelectedEntry = (): RuntimeModelEntry | null => {
     if (params.isRuntimeConversationSystem()) return null;
@@ -193,10 +189,8 @@ export function createCodexDirectModelReasoningController(params: {
   ensureCatalog();
 
   return {
-    hasConfiguredProvider,
     getSelectedEntry,
     resolveReasoningSelection,
-    ensureCatalog,
     appendCatalogStatus,
     selectReasoning,
     getServiceTiers,

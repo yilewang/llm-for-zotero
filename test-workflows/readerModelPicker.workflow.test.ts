@@ -271,69 +271,30 @@ describe("workflow: subagent model picker in the model menu", function () {
     const check = (width: number) => {
       const popup = menu(root).getBoundingClientRect();
       assert.closeTo(popup.width, width, 1, "compact width at this text size");
-      assert.isAtMost(popup.height, 440, "long lists stay compact");
-      const trigger = modelButton(root).getBoundingClientRect();
+      const chatBox = modelButton(root)
+        .closest(".llm-input-section")!
+        .getBoundingClientRect();
       assert.closeTo(
         popup.bottom,
-        trigger.top - 6,
+        chatBox.bottom,
         1,
-        "the card meets its button",
+        "the card lies on the chat box",
       );
-      const outline = menu(root).querySelector<SVGPathElement>(
-        ".llm-model-outline path",
-      )!;
-      assert.isAbove(
-        outline.getBoundingClientRect().bottom,
-        trigger.top + trigger.height / 2,
-        "the outline wraps around the gauge",
-      );
-      const headings = all<HTMLElement>(menu(root), ".llm-model-menu-section");
-      assert.deepEqual(
-        headings.map((h) => h.textContent),
-        PROVIDER_PRESETS.map((p) => p.label),
-      );
-      for (const [i, heading] of headings.entries()) {
-        const id = PROVIDER_PRESETS[i].id;
+      for (const { id, label } of PROVIDER_PRESETS) {
+        const button = menu(root).querySelector<HTMLElement>(
+          `[data-picker-provider="picker-${id}"]`,
+        )!;
+        assert.isOk(button, `${id} is in the provider column`);
+        assert.equal(button.title, label);
+        const icon = button.querySelector<HTMLElement>(
+          ".llm-model-provider-icon",
+        )!;
         const asset =
           id === "local_openai"
             ? "custom-api.svg"
             : `providers/${id === "opencode_go" ? "opencode" : id}.svg`;
-        const icon = heading.querySelector<HTMLElement>(
-          ".llm-model-provider-icon",
-        );
-        assert.isOk(icon, id);
-        const models = heading.nextElementSibling!;
-        assert.equal(models.getAttribute("aria-label"), heading.textContent);
-        const label = models
-          .querySelector(".llm-model-picker-name")!
-          .getBoundingClientRect();
-        const header = heading
-          .querySelector(".llm-model-picker-name")!
-          .getBoundingClientRect();
-        assert.closeTo(
-          label.left,
-          header.left,
-          1,
-          "the names align with their provider",
-        );
-        const guide = heading.ownerDocument.defaultView!.getComputedStyle(
-          models,
-          "::before",
-        )!;
-        assert.notEqual(guide.content, "none", id);
-        assert.equal(guide.width, "1px", id);
-        assert.equal(guide.pointerEvents, "none", id);
-        const mark = icon!.getBoundingClientRect();
-        assert.closeTo(
-          models.getBoundingClientRect().left + parseFloat(guide.left) + 0.5,
-          mark.left + mark.width / 2,
-          1,
-          "the group guide runs below the provider icon",
-        );
-        const style = heading.ownerDocument.defaultView!.getComputedStyle(
-          icon!,
-        )!;
-        assert.isAbove(icon!.getBoundingClientRect().width, 0, id);
+        const style = icon.ownerDocument.defaultView!.getComputedStyle(icon)!;
+        assert.isAbove(icon.getBoundingClientRect().width, 0, id);
         assert.include(
           style.backgroundImage + " " + style.maskImage,
           asset,
@@ -348,24 +309,18 @@ describe("workflow: subagent model picker in the model menu", function () {
           assert.equal(style.backgroundSize, "85%");
         }
       }
-    };
-    check(272);
-    const popup = menu(root);
-    const readout = popup.querySelector(".llm-model-picker-readout")!;
-    assert.equal(readout.childElementCount, 0, "the level uses just text");
-    assert.isNotEmpty(readout.textContent);
-    const subagent = subagentCard(root);
-    for (const pseudo of ["::before", "::after"]) {
-      assert.equal(
-        subagent.ownerDocument.defaultView!.getComputedStyle(subagent, pseudo)!
-          .content,
-        "none",
-        "the subagent row has no extra icons",
+      assert.lengthOf(
+        menu(root).querySelectorAll(
+          ".llm-model-menu-list [data-entry-id], .llm-model-menu-list [data-reader-entry-id]",
+        ),
+        PROVIDER_PRESETS.length,
+        "every model is listed once",
       );
-    }
+    };
+    check(150 + 146 * 1.3);
     menu(root).style.setProperty("--llm-font-scale", "1");
     showSubagentPage(root);
-    check(248);
+    check(296);
   });
 
   for (const surface of ["panel", "standalone"] as const) {
@@ -626,7 +581,7 @@ describe("workflow: subagent model picker in the model menu", function () {
       () => menu(root).style.display === "none",
       "the closed card leaves the screen",
     );
-    assert.isNull(menu(root).querySelector(".llm-model-outline"));
+    assert.isFalse(menu(root).classList.contains("llm-model-morph"));
     assert.equal(pref("claudeCodeReasoning"), "high");
     assert.equal(pref("claudeCodeModel"), "sonnet");
   });
@@ -691,7 +646,9 @@ describe("workflow: subagent model picker in the model menu", function () {
       .querySelector<HTMLButtonElement>(`[data-reader-entry-id="${BETA.id}"]`)!
       .click();
     assert.lengthOf(effortStops(menu(reopened)), 0);
-    assert.isNull(menu(reopened).querySelector(".llm-model-picker-levels"));
+    assert.isNull(
+      menu(reopened).querySelector(".llm-model-picker-levels:not([hidden])"),
+    );
     backRow(reopened).click();
     assert.notInclude(subagentCard(reopened).textContent, "· High");
   });

@@ -1,4 +1,8 @@
-import type { RuntimeModelEntry } from "../../../../utils/modelProviders";
+import {
+  getDefaultModelEntry,
+  getModelEntryById,
+  type RuntimeModelEntry,
+} from "../../../../utils/modelProviders";
 import {
   clearConversationOwnedRuntimeState,
   webChatIsolatedConversationKeys,
@@ -24,7 +28,6 @@ export type WebChatModeControllerDeps = {
   getItem: () => Zotero.Item | null;
   isWebChatMode: () => boolean;
   getConversationKey: (item: Zotero.Item) => number;
-  getAvailableModelEntries: () => RuntimeModelEntry[];
   getSelectedModelEntryId: () => string | null;
   setSelectedModelEntry: (entryId: string) => void;
   abortPreload: () => void;
@@ -54,18 +57,13 @@ export type LeaveWebChatModeOptions = {
 export function resolveWebChatExitModelEntryId(input: {
   previousEntryId: string | null;
   targetEntryId?: string | null;
-  entries: RuntimeModelEntry[];
 }): string | null {
-  const isRestorable = (entryId: string | null | undefined) =>
-    !!entryId &&
-    input.entries.some(
-      (entry) => entry.entryId === entryId && entry.authMode !== "webchat",
-    );
-  if (isRestorable(input.targetEntryId)) return input.targetEntryId!;
-  if (isRestorable(input.previousEntryId)) return input.previousEntryId;
-  return (
-    input.entries.find((entry) => entry.authMode !== "webchat")?.entryId || null
-  );
+  const isApiEntry = (entry: RuntimeModelEntry | null) =>
+    Boolean(entry) && entry!.authMode !== "webchat";
+  for (const entryId of [input.targetEntryId, input.previousEntryId]) {
+    if (entryId && isApiEntry(getModelEntryById(entryId))) return entryId;
+  }
+  return getDefaultModelEntry(isApiEntry)?.entryId || null;
 }
 
 export function createWebChatModeController(deps: WebChatModeControllerDeps): {
@@ -93,7 +91,6 @@ export function createWebChatModeController(deps: WebChatModeControllerDeps): {
     const restoreEntryId = resolveWebChatExitModelEntryId({
       previousEntryId: previousNonWebChatEntryId,
       targetEntryId: options.targetEntryId,
-      entries: deps.getAvailableModelEntries(),
     });
     if (restoreEntryId) deps.setSelectedModelEntry(restoreEntryId);
     previousNonWebChatEntryId = null;

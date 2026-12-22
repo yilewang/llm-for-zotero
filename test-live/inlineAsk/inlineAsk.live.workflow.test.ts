@@ -228,6 +228,7 @@ describe("live: Inline Ask answered by Codex Direct", function () {
       conversationSystem: "upstream",
       sidebarEntry: entry,
       entries: [entry],
+      lookupEntry: (id) => (id === ENTRY_ID ? entry : null),
       codexDirect: {
         configured: true,
         runtimeModel: "",

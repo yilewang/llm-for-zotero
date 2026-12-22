@@ -5,15 +5,20 @@ import {
   positionModelPicker,
 } from "../setupHandlers/controllers/modelPickerSurface";
 import {
-  appendModelLevels,
-  appendModelRow,
   modelButtonLabelFits,
+  pickerProviders,
   renderModelButtonLabel,
   renderModelPicker,
   setupModelPickerTrigger,
   type ModelButtonLabel,
 } from "../setupHandlers/controllers/modelPickerCard";
-import type { InlineAskModelMenuGroup } from "./inlineAskModel";
+import {
+  getRecentModelEntryIds,
+  groupModelChoices,
+  type RuntimeModelEntry,
+} from "../../../utils/modelProviders";
+import { openPluginPreferencesTab } from "../../../utils/preferencesStartTab";
+import { PREFERENCES_PANE_ID } from "../constants";
 import type { InlineAskPalette } from "./inlineAskPalette";
 import { createReaderOverlayElementFactory } from "./readerOverlayShared";
 
@@ -24,8 +29,12 @@ export type InlineAskModelLine = Omit<ModelButtonLabel, "fast">;
 export type InlineAskModelPicker = {
   /** The line now; read again after each pick. */
   line(): InlineAskModelLine | null;
-  /** A short note shown first (or null), then the models by provider. */
-  modelMenu(): { note: string | null; groups: InlineAskModelMenuGroup[] };
+  /** A short note shown first (or null), then the models to choose from. */
+  modelMenu(): {
+    note: string | null;
+    entries: RuntimeModelEntry[];
+    selected?: RuntimeModelEntry;
+  };
   pickModel(entryId: string): void;
   effortLevels(): Array<{ value: string; label: string; selected: boolean }>;
   pickEffort(value: string): void;
@@ -203,6 +212,8 @@ export function createInlineAskModelButton(
 
 export function showInlineAskModelMenu(params: {
   root: HTMLElement;
+  /** The side of the pop-up that does not hold the selected passage. */
+  away: () => "above" | "below";
   trigger: ReturnType<typeof createInlineAskModelButton>;
   palette: InlineAskPalette;
   picker: InlineAskModelPicker;
@@ -212,6 +223,7 @@ export function showInlineAskModelMenu(params: {
 }): HTMLElement | null {
   const {
     root,
+    away,
     trigger,
     palette,
     picker,
@@ -232,47 +244,43 @@ export function showInlineAskModelMenu(params: {
     `--color-accent:${palette.accent}`,
   ]);
   menu.setAttribute("data-llm-inline-ask-model-menu", "model");
-  const draw = () =>
+  const recent = getRecentModelEntryIds(picker.modelMenu().selected?.entryId);
+  const draw = () => {
+    const { note, entries, selected } = picker.modelMenu();
+    const levels = picker.effortLevels();
+    const auto = levels.find((level) => level.value === "auto") || null;
     renderModelPicker({
       menu,
+      trigger: trigger.button,
       page: "inline",
       position: () =>
-        positionModelPicker(menu, trigger.button, { overlay: root }),
+        positionModelPicker(menu, trigger.button, { overlay: root, away }),
       escape: onClose,
       preserveEditorFocus,
-      populate(stack, list, appendProvider) {
-        const { note, groups } = picker.modelMenu();
-        if (note) {
-          const explain = el("div", []);
-          explain.className = "llm-model-menu-explain";
-          explain.setAttribute("data-llm-inline-ask-model-note", "true");
-          explain.textContent = note;
-          list.before(explain);
-        }
-        let modelKey = "";
-        for (const group of groups) {
-          const models = appendProvider(group);
-          for (const option of group.options) {
-            if (option.selected) modelKey = option.entryId;
-            appendModelRow(models, {
-              name: option.label,
-              title: option.title,
-              selected: option.selected,
-              data: { llmInlineAskModelOption: option.entryId },
-              pick: () => {
-                if (option.selected) return;
-                picker.pickModel(option.entryId);
-                onChange();
-                draw();
-              },
-            });
-          }
-        }
-        const levels = picker.effortLevels();
-        const auto = levels.find((level) => level.value === "auto") || null;
-        appendModelLevels(
-          stack,
-          {
+      content: {
+        ...(note ? { note } : {}),
+        providers: pickerProviders(groupModelChoices(entries), (entry) => ({
+          selected: entry.entryId === selected?.entryId,
+          disabled: entry.catalogAvailability === "saved-unavailable",
+          data: { llmInlineAskModelOption: entry.entryId },
+          pick: () => {
+            if (entry.entryId === selected?.entryId) return;
+            picker.pickModel(entry.entryId);
+            onChange();
+            draw();
+          },
+        })),
+        recent,
+        addProvider: () => {
+          onClose();
+          openPluginPreferencesTab(
+            PREFERENCES_PANE_ID,
+            "models",
+            "add-provider",
+          );
+        },
+        effort: {
+          control: {
             auto,
             autoHint: t("The model decides how hard to think"),
             levels: levels.filter((level) => level !== auto),
@@ -280,14 +288,18 @@ export function showInlineAskModelMenu(params: {
             speeds: null,
             select: (value) => picker.pickEffort(value),
           },
-          { trigger: trigger.button, modelKey, onEnter: onClose, onChange },
-        );
+          model: selected?.model || "",
+          modelKey: selected?.entryId || "",
+          onChange,
+        },
       },
     });
+  };
   root.append(menu);
   try {
     draw();
-  } catch {
+  } catch (error) {
+    ztoolkit.log("LLM: The Inline Ask model menu could not open", error);
     trigger.close(menu);
     return null;
   }

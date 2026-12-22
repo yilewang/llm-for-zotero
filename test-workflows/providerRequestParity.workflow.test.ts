@@ -496,6 +496,10 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
       const row = win!.document.querySelector(
         '[data-llm-provider-row="workflow-relay-cache"]',
       )!;
+      // Test is with the model's other settings, behind its gear.
+      row
+        .querySelector<HTMLButtonElement>(".llm-pref-icon-button--settings")!
+        .click();
       const button = (
         Array.from(
           row.querySelectorAll<HTMLButtonElement>("button"),

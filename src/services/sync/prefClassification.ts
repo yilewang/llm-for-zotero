@@ -52,6 +52,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   modelProviderGroups: "secret",
   modelProviderGroupsMigrationVersion: "never",
   lastUsedModelEntryId: "synced",
+  recentModelEntryIds: "synced",
 
   readerChoiceAgent: "synced",
   readerChoiceCodex: "synced",
@@ -131,6 +132,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   claudeCodeBridgeExtraArgs: "device",
   agentClaudeConfigSource: "device",
   claudeCodeLegacyDaemonNoticeShown: "never",
+  modelPickerDoubleClickUsed: "never",
   claudeCodeLegacyDaemonCheck: "never",
   claudeCodeModel: "synced",
   claudeCodeReasoning: "synced",

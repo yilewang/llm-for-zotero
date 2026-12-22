@@ -19294,22 +19294,23 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 .llm-actions .llm-model-btn {
   display: inline-flex;
   position: relative;
-  padding: 4px 7px;
+  padding: 4px 0;
   column-gap: 5px;
   border-radius: 7px;
 }
 
-/* A faster speed (Codex Fast, Claude Code fast mode) is on: an accent bolt
- * before the effort. */
-.llm-model-btn-bolt,
-.llm-model-picker-speed-name::before {
-  flex: none;
-  display: inline-block;
-  width: calc(12px * var(--llm-font-scale, 1));
-  height: calc(12px * var(--llm-font-scale, 1));
-  background-color: var(--color-accent, #3584e4);
-  mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
-  -webkit-mask: url("icons/action-speed-bolt.svg") center / contain no-repeat;
+/* 7px beside the label, which both sides give up evenly in a tight row. */
+.llm-actions .llm-model-btn:not(.llm-model-btn-collapsed)::before,
+.llm-actions .llm-model-btn:not(.llm-model-btn-collapsed)::after {
+  content: "";
+  flex: 0 1 auto;
+  width: 7px;
+  min-width: 3px;
+  margin-right: -5px;
+}
+
+.llm-actions .llm-model-btn:not(.llm-model-btn-collapsed)::after {
+  margin: 0 0 0 -5px;
 }
 
 /* The gauge alone: an icon button as wide as the other icon buttons. */
@@ -19323,7 +19324,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
 }
 
 /* While a faster speed serves the chat, the lone gauge carries a small
- * accent bolt at its corner. */
+ * bolt at its corner. */
 .llm-model-btn-collapsed .llm-model-btn-bolt {
   position: absolute;
   top: calc(50% - 11px);
@@ -19392,7 +19393,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   overflow: visible !important;
 }
 
-.llm-model-picker-switch,
 .llm-standalone-beta-switch {
   position: relative;
   flex: 0 0 auto;
@@ -19402,7 +19402,6 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: var(--fill-quaternary, rgba(120, 120, 120, 0.35));
 }
 
-.llm-model-picker-switch::after,
 .llm-standalone-beta-switch::after {
   content: "";
   position: absolute;
@@ -19414,175 +19413,12 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   background: #fff;
 }
 
-.llm-model-picker-switch {
-  width: 24px;
-  height: 14px;
-}
-
-.llm-model-picker-switch::after {
-  width: 10px;
-  height: 10px;
-}
-
-.llm-model-picker-switch-on {
-  background: var(--ink);
-}
-
-.llm-model-picker-switch-on::after {
-  background: var(--surface);
-  left: 12px;
-}
-
 .llm-standalone-beta-switch-on {
   background: var(--color-accent, #3584e4);
 }
 
 .llm-standalone-beta-switch-on::after {
   left: 13px;
-}
-
-.llm-model-menu-back::before {
-  flex: none;
-  background-color: currentColor;
-  mask-repeat: no-repeat;
-  mask-position: center;
-  mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-  -webkit-mask-size: contain;
-}
-
-.llm-model-menu-page-head,
-.llm-model-picker-footer {
-  padding: 4px 5px;
-}
-
-#llm-model-menu .llm-model-menu-back {
-  appearance: none;
-  -moz-appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: calc(19px + 8px * var(--scale));
-  max-height: none;
-  margin: 0;
-  padding: 4px 8px;
-  border: none;
-  border-radius: 6px;
-  background: none;
-  color: var(--fill-primary);
-  font: inherit;
-  font-size: var(--llm-fs-11);
-  font-weight: 600;
-  line-height: 1.25;
-  text-align: left;
-  cursor: pointer;
-}
-
-#llm-model-menu .llm-model-menu-back:hover {
-  background: var(--fill-quinary);
-}
-
-.llm-model-menu-back::before {
-  content: "";
-  width: calc(10px * var(--llm-font-scale, 1));
-  height: calc(10px * var(--llm-font-scale, 1));
-  color: var(--fill-secondary);
-  mask-image: url("icons/model-menu-chevron-left.svg");
-  -webkit-mask-image: url("icons/model-menu-chevron-left.svg");
-}
-
-#llm-model-menu .llm-model-picker-model-row,
-#llm-model-menu .llm-model-picker-speed {
-  font-size: calc(10px * var(--scale));
-  font-weight: 450;
-  color: var(--quiet);
-}
-#llm-model-menu .llm-model-picker-model-row[data-wrap] {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-.llm-model-picker-model-row[data-wrap] .llm-model-picker-model-runtime {
-  max-width: 100%;
-  margin: 0;
-}
-.llm-model-picker-model-name {
-  flex: none;
-}
-.llm-model-picker-reader-level {
-  flex: none;
-  white-space: pre;
-}
-.llm-model-picker-model-runtime {
-  display: flex;
-  flex: 0 1 auto;
-  min-width: 0;
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-weight: 400;
-}
-
-.llm-model-picker-footer:has(.llm-model-picker-speed) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2px;
-  padding: 1px 6px 5px;
-}
-
-#llm-model-menu .llm-model-picker-speed,
-#llm-model-menu .llm-model-picker-speed ~ .llm-model-picker-model-row {
-  width: auto;
-}
-
-#llm-model-menu .llm-model-picker-speed {
-  gap: 7px;
-  min-height: 30px;
-  white-space: normal;
-}
-
-#llm-model-menu .llm-model-picker-speed ~ .llm-model-picker-model-row {
-  gap: 4px;
-  margin-inline-start: auto;
-}
-
-.llm-model-picker-speed ~ .llm-model-picker-model-row .llm-model-picker-name {
-  display: none;
-}
-
-.llm-model-picker-speed[aria-checked="false"]
-  .llm-model-picker-speed-name::before {
-  background-color: currentColor;
-}
-
-.llm-model-picker-speed:disabled .llm-model-picker-switch {
-  opacity: 0.55;
-}
-
-.llm-model-picker-speed-name {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.llm-model-picker-speed-name::before {
-  content: "";
-}
-
-/* Claude Code can report that a requested fast turn ran at standard speed. */
-.llm-model-picker-speed-notice {
-  order: 1;
-  flex-basis: 100%;
-  padding-inline: 8px;
-  font-size: var(--llm-fs-11);
-  color: var(--accent-orange, #b25000);
 }
 
 /* Image Preview */

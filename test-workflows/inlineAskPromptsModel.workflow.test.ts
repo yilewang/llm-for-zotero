@@ -1,6 +1,7 @@
 import { assert } from "chai";
 import {
   getModelEntryById,
+  getModelProviderGroups,
   setModelProviderGroups,
 } from "../src/utils/modelProviders";
 import type {
@@ -50,12 +51,14 @@ const SAVED_PREF_KEYS = [
   "inlineAskDeletedPrompts",
   "inlineAskModelEntryId",
   "inlineAskReasoning",
+  "recentModelEntryIds",
 ];
 const INLINE_ASK_PREF_KEYS = [
   "inlineAskPrompts",
   "inlineAskDeletedPrompts",
   "inlineAskModelEntryId",
   "inlineAskReasoning",
+  "recentModelEntryIds",
 ];
 
 const SELECTED_TEXT = "INLINE_ASK_PROMPTS_SELECTED_PASSAGE";
@@ -206,10 +209,13 @@ describe("workflow: Inline Ask prompts and model choice", function () {
     Zotero.Prefs.set(PREF_PREFIX + "lastUsedModelEntryId", ENTRY_A, true);
     Zotero.Prefs.set(PREF_PREFIX + "showPopupAddText", true, true);
     Zotero.Prefs.set(PREF_PREFIX + "showPopupInlineAsk", true, true);
+    // The moving light on the effort bar is part of what the page must allow.
+    Services.prefs.setIntPref("ui.prefersReducedMotion", 0);
     fixture = await createFixture(this.currentTest?.title || "Inline Ask");
   });
 
   afterEach(async function () {
+    Services.prefs.clearUserPref("ui.prefersReducedMotion");
     providerA.failOpenStreams("workflow case ended");
     providerB.failOpenStreams("workflow case ended");
     await api.endReaderInlineAsk({ via: "discard" });
@@ -380,8 +386,13 @@ describe("workflow: Inline Ask prompts and model choice", function () {
 
     const menu = await api.openReaderInlineAskModelMenu();
     assert.equal(menu.kind, "model", JSON.stringify(menu));
+    assert.isAtMost(
+      Math.min(Math.abs(menu.edges!.top), Math.abs(menu.edges!.bottom)),
+      1,
+      `the picker lies on the card from one of its edges: ${JSON.stringify(menu.edges)}`,
+    );
     assert.equal(menu.note, "", "an API sidebar needs no note");
-    assert.lengthOf(menu.sections, 2, "one section per provider");
+    assert.deepEqual(menu.sections, ["Recent"], "both were set up by hand");
     assert.deepEqual(
       menu.options.map((option) => [option.value, option.selected]),
       [
@@ -392,6 +403,11 @@ describe("workflow: Inline Ask prompts and model choice", function () {
     const picked = await api.pickReaderInlineAskMenuOption(ENTRY_B);
     assert.equal(picked.modelLabel, MODEL_B, JSON.stringify(picked));
     assert.equal(readPref("inlineAskModelEntryId"), ENTRY_B);
+    assert.deepEqual(
+      readJsonPref("recentModelEntryIds"),
+      [ENTRY_B, ENTRY_A],
+      "Recent keeps the model that was replaced, though nobody picked it",
+    );
     assert.equal(
       readPref("lastUsedModelEntryId"),
       ENTRY_A,
@@ -488,5 +504,44 @@ describe("workflow: Inline Ask prompts and model choice", function () {
     const menu = await api.openReaderInlineAskModelMenu();
     assert.equal(menu.note, CLAUDE_CODE_NOTE, JSON.stringify(menu));
     assert.lengthOf(menu.options, 2);
+  });
+
+  it("lists hundreds of models in the reader, more as the list scrolls", async function () {
+    const groups = getModelProviderGroups();
+    const long = Array.from({ length: 400 }, (_, index) => ({
+      id: `workflow-inline-ask-long-${index}`,
+      model: `long-model-${index}`,
+    }));
+    setModelProviderGroups([
+      ...groups,
+      { ...groups[1], id: "workflow-inline-ask-group-long", models: long },
+    ] as any);
+    try {
+      await openCard();
+      let menu = await api.openReaderInlineAskModelMenu();
+      assert.equal(
+        menu.kind,
+        "model",
+        "a long list opens in the reader's page",
+      );
+      assert.isBelow(menu.options.length, 402, "it opens with a part of it");
+      const last = long.at(-1)!.id;
+      const deadline = Date.now() + 10_000;
+      while (
+        !menu.options.some((option) => option.value === last) &&
+        Date.now() < deadline
+      ) {
+        api.scrollReaderInlineAskModelMenu();
+        await Zotero.Promise.delay(25);
+        menu = await api.openReaderInlineAskModelMenu();
+      }
+      assert.include(
+        menu.options.map((option) => option.value),
+        last,
+        "scrolling reaches the last model",
+      );
+    } finally {
+      setModelProviderGroups(groups);
+    }
   });
 });

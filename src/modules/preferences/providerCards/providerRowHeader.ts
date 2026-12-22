@@ -1,18 +1,32 @@
 import { t } from "../../../utils/i18n";
-import type { ModelProviderGroup } from "../../../utils/modelProviders";
+import {
+  buildProviderCatalogIdentity,
+  canListProviderModels,
+  getProviderGroupLabel,
+  isModelShown,
+  listProviderModels,
+  type ModelProviderGroup,
+} from "../../../utils/modelProviders";
+import { getCodexDirectCatalogSnapshot } from "../../../codexAuth/modelCatalog";
 import {
   getProviderPreset,
+  providerPresetCatalogRequiresApiKey,
   providerPresetRequiresApiKey,
   resolveProviderPresetId,
   type SupportedProviderPresetId,
 } from "../../../utils/providerPresets";
 import { getWebChatTargetByModelName } from "../../../webchat/types";
+import {
+  getModelCatalogStatus,
+  MODEL_MAKERS,
+} from "../../../modelCapabilities";
+import { createElement } from "../../../utils/domHelpers";
 
 /**
- * A provider card is the same collapsible row the Agent tab uses for its
- * runtimes, so its collapsed head has to answer "is this set up, and as
- * what?" without being opened. This module is the single owner of that
- * answer: the icon, the right-hand tag, the summary line and the state dot.
+ * A provider is the same collapsible row the Agent tab uses for its runtimes,
+ * so its head has to say "does this work, and what does it hold?" without
+ * being opened. This module is the single owner of that answer, and of the
+ * providers' icons.
  */
 
 /** Suffix of the `.llm-pref-row-icon--*` class the row wears. */
@@ -22,18 +36,44 @@ export type ProviderRowIconModifier =
   | "webchat"
   | `preset-${Exclude<SupportedProviderPresetId, "local_openai">}`;
 
-export type ProviderRowDescription = {
-  iconModifier: ProviderRowIconModifier;
-  /** Short auth-family label shown at the right edge of the head. */
-  tag: string;
-  /** One line under the provider name: what it is, and what it holds. */
-  summary: string;
-  /** Whether the row's state dot is green — the provider can answer a turn. */
-  configured: boolean;
+/** The class that draws a provider's, or a runtime's, icon. */
+export const providerIconClass = (
+  icon: ProviderRowIconModifier | "claude" | "antigravity",
+) => `llm-pref-row-icon--${icon}`;
+
+const MAKER_ICONS: Record<string, ProviderRowIconModifier> = {
+  [MODEL_MAKERS.anthropic]: "preset-anthropic",
+  [MODEL_MAKERS.openai]: "preset-openai",
+  [MODEL_MAKERS.google]: "preset-gemini",
+  [MODEL_MAKERS.deepseek]: "preset-deepseek",
+  [MODEL_MAKERS.qwen]: "preset-qwen",
+  [MODEL_MAKERS.kimi]: "preset-kimi",
+  [MODEL_MAKERS.glm]: "preset-glm",
+  [MODEL_MAKERS.minimax]: "preset-minimax",
+  [MODEL_MAKERS.grok]: "preset-grok",
+  [MODEL_MAKERS.mimo]: "preset-mimo",
 };
+
+/** A model maker's icon, or its first letter when we have none. */
+export function createMakerMark(doc: Document, maker: string): HTMLElement {
+  const icon = MAKER_ICONS[maker];
+  const mark = createElement(
+    doc,
+    "span",
+    icon
+      ? `llm-model-provider-icon ${providerIconClass(icon)}`
+      : "llm-model-provider-icon llm-model-maker-letter",
+    icon
+      ? undefined
+      : { textContent: maker === MODEL_MAKERS.other ? "…" : maker[0] },
+  );
+  mark.setAttribute("aria-hidden", "true");
+  return mark;
+}
 
 type AuthFamily = {
   iconModifier: ProviderRowIconModifier;
+  /** Where the provider runs, at the right edge of its Settings row. */
   tag: string;
   name: string;
 };
@@ -61,7 +101,7 @@ export function describeAuthFamily(group: ModelProviderGroup): AuthFamily {
     case "copilot_auth":
       return {
         iconModifier: "preset-copilot",
-        tag: t("GitHub Copilot"),
+        tag: "",
         name: t("GitHub Copilot"),
       };
     case "webchat": {
@@ -93,7 +133,7 @@ export function describeAuthFamily(group: ModelProviderGroup): AuthFamily {
           presetId === "customized" || presetId === "local_openai"
             ? "provider"
             : `preset-${presetId}`,
-        tag: t("API Key"),
+        tag: "",
         name:
           presetId === "customized"
             ? t("Customized")
@@ -108,7 +148,7 @@ export function describeAuthFamily(group: ModelProviderGroup): AuthFamily {
  * runtimes serve unauthenticated, so an empty key is a complete setup there;
  * Copilot only counts once its device login has returned a `ghu_` token.
  */
-function hasCredentials(group: ModelProviderGroup): boolean {
+export function hasCredentials(group: ModelProviderGroup): boolean {
   switch (group.authMode) {
     // Codex and WebChat authenticate outside the plugin — through `codex
     // login` and through the browser extension's own session — so there is
@@ -129,76 +169,145 @@ function hasCredentials(group: ModelProviderGroup): boolean {
   }
 }
 
-/** True when nothing at all has been filled in — a freshly added provider. */
-function isUntouched(group: ModelProviderGroup): boolean {
-  if (group.authMode !== "api_key") return false;
+/** A provider entry with nothing to use or to lose: no address and no key. */
+export function isBlankProvider(group: ModelProviderGroup): boolean {
   return (
-    !group.apiBase.trim() && !group.apiKey.trim() && !namedModels(group).length
+    group.authMode === "api_key" &&
+    !group.presetIdOverride &&
+    !group.apiBase.trim() &&
+    !group.apiKey.trim() &&
+    // The first blank entry used to come with this model filled in.
+    namedModels(group).every((model) => model === "gpt-4o-mini")
   );
 }
 
-/**
- * How much of the summary line the model list may occupy. The summary sits in
- * the head's 1fr column at 10.5px, which holds roughly 75 characters before it
- * wraps and grows the row; 60 leaves room for the "+n more" suffix.
- */
-const MODEL_LIST_BUDGET = 60;
-
-/**
- * The names themselves, since the head has room for them and they say far
- * more than a count. Names are dropped from the end once the line would run
- * long, and what was dropped is stated rather than silently hidden — but at
- * least one name always survives, however long it is on its own.
- */
-function describeModelList(names: string[]): string {
-  if (!names.length) return t("no models yet");
-
-  const shown: string[] = [];
-  let width = 0;
-  for (const name of names) {
-    const cost = shown.length ? name.length + 2 : name.length;
-    if (shown.length && width + cost > MODEL_LIST_BUDGET) break;
-    shown.push(name);
-    width += cost;
-  }
-
-  const hidden = names.length - shown.length;
-  const list = shown.join(", ");
-  return hidden
-    ? `${list} ${t("+%n more").replace("%n", String(hidden))}`
-    : list;
+/** The provider's name in its Settings row. */
+export function describeProviderName(
+  group: ModelProviderGroup,
+  index: number,
+): string {
+  if (group.authMode === "webchat") return t("WebChat");
+  if (group.authMode !== "api_key") return describeAuthFamily(group).name;
+  return resolveProviderPresetId(group) === "customized" &&
+    !group.apiBase.trim()
+    ? t("Other provider")
+    : getProviderGroupLabel(group, index);
 }
 
-export function describeProviderRow(
+export type ProviderState = {
+  /** The line under the provider's name. */
+  summary: string;
+  /** What became of the key, shown under its field. */
+  hint: string;
+  tone: "good" | "bad" | "";
+  /** Whether the provider can answer: the row's dot. */
+  ready: boolean;
+  /** The provider's own error text. */
+  detail?: string;
+};
+
+/** Error codes whose message says what to do about them. */
+const EXPLAINED_ERRORS = new Set(["rate_limited", "timeout"]);
+
+/**
+ * Whether a provider works, and what it holds. A provider's model list is
+ * also the check of its key: the list only comes back when the key is good.
+ */
+export function describeProviderState(
   group: ModelProviderGroup,
-): ProviderRowDescription {
-  const family = describeAuthFamily(group);
-  const models = namedModels(group);
-  const configured = models.length > 0 && hasCredentials(group);
-
-  if (isUntouched(group)) {
-    return { ...family, summary: t("Not configured"), configured: false };
-  }
-
-  if (group.authMode === "webchat" && family.iconModifier !== "webchat") {
+  loading: boolean,
+): ProviderState {
+  if (group.authMode === "webchat") {
     return {
-      ...family,
-      summary: `${family.name} · ${t("WebChat")}`,
-      configured,
+      summary: namedModels(group)
+        .map((model) => getWebChatTargetByModelName(model)?.label || model)
+        .join(", "),
+      hint: "",
+      tone: "",
+      ready: true,
     };
   }
-
-  // WebChat targets carry friendlier names than their model ids.
-  const display =
-    group.authMode === "webchat"
-      ? models.map(
-          (model) => getWebChatTargetByModelName(model)?.label || model,
-        )
-      : models;
-
+  const models = listProviderModels(group);
+  const shown = models.filter(({ id }) => isModelShown(group, id)).length;
+  const count = !models.length
+    ? t("No models yet")
+    : shown < models.length
+      ? t("%n of %m models in the picker")
+          .replace("%n", String(shown))
+          .replace("%m", String(models.length))
+      : models.length === 1
+        ? t("1 model in the picker")
+        : t("%n models in the picker").replace("%n", String(shown));
+  if (!hasCredentials(group)) {
+    const text =
+      group.authMode === "copilot_auth"
+        ? t("Not signed in")
+        : group.apiBase.trim()
+          ? t("No key yet")
+          : t("No API URL yet");
+    return { summary: text, hint: "", tone: "", ready: false };
+  }
+  const ready = models.length > 0;
+  if (!canListProviderModels(group)) {
+    return { summary: count, hint: "", tone: "", ready };
+  }
+  const direct = group.authMode === "codex_auth";
+  const snapshot = direct
+    ? getCodexDirectCatalogSnapshot()
+    : getModelCatalogStatus(buildProviderCatalogIdentity(group));
+  if (loading) {
+    const text =
+      group.authMode === "api_key" && group.apiKey.trim()
+        ? t("Checking the key…")
+        : t("Fetching models…");
+    return { summary: ready ? count : text, hint: text, tone: "", ready };
+  }
+  const error = snapshot?.error;
+  if (error) {
+    const code =
+      snapshot && "errorCode" in snapshot ? snapshot.errorCode : undefined;
+    if (code === "unauthorized" || code === "forbidden") {
+      const text =
+        group.authMode === "api_key"
+          ? t("The provider refused this key. Check it and paste it again.")
+          : t("The provider refused this sign-in. Sign in again.");
+      return {
+        summary: text,
+        hint: text,
+        tone: "bad",
+        ready: false,
+        detail: error,
+      };
+    }
+    const text =
+      direct || (code && EXPLAINED_ERRORS.has(code))
+        ? error
+        : t(
+            "This provider did not return a model list. Add a model ID by hand below.",
+          );
+    return {
+      summary: ready ? count : t("No model list"),
+      hint: text,
+      tone: "bad",
+      ready,
+      detail: error,
+    };
+  }
+  if (!snapshot || !snapshot.models.length) {
+    return { summary: count, hint: "", tone: "", ready };
+  }
+  // Some providers list their models to anyone, so a list proves nothing
+  // about the key.
+  const presetId = resolveProviderPresetId(group);
+  const provesKey =
+    group.authMode === "api_key" &&
+    presetId !== "customized" &&
+    Boolean(group.apiKey.trim()) &&
+    providerPresetCatalogRequiresApiKey(presetId);
   return {
-    ...family,
-    summary: `${family.name}${group.authMode === "api_key" ? ` · ${t("API")}` : ""} · ${describeModelList(display)}`,
-    configured,
+    summary: count,
+    hint: provesKey ? t("Key works.") : t("Model list loaded."),
+    tone: "good",
+    ready,
   };
 }

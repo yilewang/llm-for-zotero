@@ -2,14 +2,14 @@
 export function effortStops(root: ParentNode) {
   return Array.from(
     root.querySelectorAll<HTMLElement>(
-      ".llm-model-picker-rail [data-effort-value]",
+      ".llm-model-picker-rail:not([hidden]) [data-effort-value]:not([hidden])",
     ),
   ) as HTMLElement[];
 }
 
 export function effortSelected(stop: HTMLElement) {
   const rail = stop.closest(".llm-model-picker-rail")!;
-  const wand = rail.querySelector("button");
+  const wand = rail.querySelector("button[data-effort-value]");
   if (wand?.getAttribute("aria-pressed") === "true") return stop === wand;
   return (
     stop !== wand &&

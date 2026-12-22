@@ -1097,6 +1097,8 @@ export function openInlineAskOverlay(
     if (wasOpen) return;
     const node = showInlineAskModelMenu({
       root,
+      // The card grows down from a passage above it, or up from one below.
+      away: () => (input.anchor.cover === "bottom" ? "above" : "below"),
       trigger: modelTrigger,
       picker,
       palette,

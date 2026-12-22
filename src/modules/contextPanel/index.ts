@@ -1349,7 +1349,13 @@ let readerSelectionTrackingReaderAPI: ReaderSelectionTrackingReader<ReaderTextSe
 
 function getReaderSelectionTrackingHandler(): ReaderTextSelectionPopupHandler {
   if (readerSelectionTrackingHandler) return readerSelectionTrackingHandler;
-  readerSelectionTrackingHandler = (event) => {
+  readerSelectionTrackingHandler = (received) => {
+    // Zotero hands over the reader's document without its protective wrapper.
+    // Its page may then not read what we pass it, such as animation frames.
+    const event = {
+      ...received,
+      doc: Components.utils.unwaiveXrays(received.doc) as Document,
+    };
     // A new selection popup replaces any prompt box left from the last one,
     // except an Inline Ask card that holds a conversation.
     closeReaderOverlayForNewSelection(event.doc);

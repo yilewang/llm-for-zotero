@@ -9,8 +9,8 @@ import { sendTurn } from "../test/helpers/panelTurnActions";
 
 /**
  * A Codex chat can run at a faster service tier the model reports, such as
- * Fast (id "priority"). The model card's effort page shows one on/off row
- * per tier, and each turn sends the choice as turn/start
+ * Fast (id "priority"). The model card shows one lightning button per
+ * tier, and each turn sends the choice as turn/start
  * `serviceTierForTurn`. Until the user picks, the turn sends nothing and
  * Codex applies its own default.
  */
@@ -120,7 +120,7 @@ describe("workflow: Codex speed (service tier)", function () {
 
   const modelButton = (root: HTMLElement) =>
     root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
-  const speedRows = (root: HTMLElement) =>
+  const speedButtons = (root: HTMLElement) =>
     Array.from(
       root.querySelectorAll<HTMLButtonElement>(
         "#llm-model-menu .llm-model-picker-speed",
@@ -195,7 +195,7 @@ describe("workflow: Codex speed (service tier)", function () {
     );
   }
 
-  it("shows one Fast row with Codex's description, and toggles it in place", async function () {
+  it("shows one Fast button with Codex's description, and toggles it in place", async function () {
     const { root } = await renderPanel();
     await openEffortMenu(root);
     const popup = root.querySelector<HTMLElement>("#llm-model-menu")!;
@@ -205,24 +205,22 @@ describe("workflow: Codex speed (service tier)", function () {
       "short catalogs fit their content",
     );
     assert.isNull(popup.querySelector(".llm-model-grip"));
-    const rows = speedRows(root);
-    assert.lengthOf(rows, 1, "one row per tier the model offers");
+    const rows = speedButtons(root);
+    assert.lengthOf(rows, 1, "one button per tier the model offers");
     const fast = rows[0]!;
-    assert.include(fast.textContent || "", "Fast");
-    assert.equal(fast.title, "2x speed, increased usage");
-    assert.equal(fast.getAttribute("role"), "switch");
-    assert.equal(fast.getAttribute("aria-checked"), "false");
+    assert.equal(fast.title, "Fast: 2x speed, increased usage");
+    assert.equal(fast.getAttribute("aria-pressed"), "false");
     await assertShowsFast(root, false);
 
     fast.click();
     assert.equal(savedTier(), "priority");
-    assert.equal(fast.getAttribute("aria-checked"), "true");
-    assert.isTrue(fast.isConnected, "the row updates in place");
+    assert.equal(fast.getAttribute("aria-pressed"), "true");
+    assert.isTrue(fast.isConnected, "the button updates in place");
     await assertShowsFast(root, true);
 
     fast.click();
     assert.equal(savedTier(), "default", "off is an explicit standard speed");
-    assert.equal(fast.getAttribute("aria-checked"), "false");
+    assert.equal(fast.getAttribute("aria-pressed"), "false");
     await assertShowsFast(root, false);
   });
 
@@ -230,8 +228,8 @@ describe("workflow: Codex speed (service tier)", function () {
     Zotero.Prefs.set(PREFIX + "codexAppServerModel", "gpt-6.2-astra", true);
     const { root } = await renderPanel();
     await openEffortMenu(root);
-    const [fast] = speedRows(root);
-    assert.equal(fast!.getAttribute("aria-checked"), "true");
+    const [fast] = speedButtons(root);
+    assert.equal(fast!.getAttribute("aria-pressed"), "true");
     await assertShowsFast(root, true);
     assert.equal(savedTier(), "", "Codex's default is not saved as a pick");
   });
@@ -245,12 +243,12 @@ describe("workflow: Codex speed (service tier)", function () {
     ]);
     const { root } = await renderPanel();
     await openEffortMenu(root);
-    const [fast] = speedRows(root);
-    assert.equal(fast!.getAttribute("aria-checked"), "true");
+    const [fast] = speedButtons(root);
+    assert.equal(fast!.getAttribute("aria-pressed"), "true");
     await assertShowsFast(root, true);
     fast!.click();
     assert.equal(savedTier(), "default", "turning it off overrides the config");
-    assert.equal(fast!.getAttribute("aria-checked"), "false");
+    assert.equal(fast!.getAttribute("aria-pressed"), "false");
   });
 
   it("follows a config that sets standard over a model's Fast default", async function () {
@@ -268,18 +266,18 @@ describe("workflow: Codex speed (service tier)", function () {
     ]);
     const { root } = await renderPanel();
     await openEffortMenu(root);
-    const [fast] = speedRows(root);
-    assert.equal(fast!.getAttribute("aria-checked"), "false");
+    const [fast] = speedButtons(root);
+    assert.equal(fast!.getAttribute("aria-pressed"), "false");
   });
 
   it("keeps Fast disabled on a standard-only model when another model offers it", async function () {
     Zotero.Prefs.set(PREFIX + "codexAppServerModel", "gpt-legacy", true);
     const { root } = await renderPanel();
     await openEffortMenu(root);
-    const [fast] = speedRows(root);
-    assert.isTrue(fast.disabled);
-    assert.equal(fast.getAttribute("aria-checked"), "false");
-    assert.equal(fast.title, "Unavailable for this model");
+    const [fast] = speedButtons(root);
+    assert.equal(fast.getAttribute("aria-disabled"), "true");
+    assert.equal(fast.getAttribute("aria-pressed"), "false");
+    assert.equal(fast.title, "Fast: Unavailable for this model");
     const previousTier = savedTier();
     fast.click();
     assert.equal(savedTier(), previousTier);
@@ -289,10 +287,10 @@ describe("workflow: Codex speed (service tier)", function () {
     api.configureCodexModelCatalogs([{ models: [entry("gpt-6.1-sol")] }]);
     const { root } = await renderPanel();
     await openEffortMenu(root);
-    assert.lengthOf(speedRows(root), 0);
+    assert.lengthOf(speedButtons(root), 0);
   });
 
-  it("pins controls while scrolling and filtering a long catalog, including keyboard picks", async function () {
+  it("keeps the controls in place below a long list, at every size", async function () {
     const model = (id: string) =>
       entry(id, {
         serviceTiers: [FAST],
@@ -316,80 +314,73 @@ describe("workflow: Codex speed (service tier)", function () {
     const popup = root.querySelector<HTMLElement>("#llm-model-menu")!;
     const revealed = () =>
       !!popup.querySelector(
-        ".llm-model-joined > .llm-model-menu-stack:not([data-revealing])",
+        ".llm-model-morph > .llm-model-menu-stack:not([data-revealing])",
       );
-    await waitFor(revealed, "the curtain fully reveals the list");
+    await waitFor(revealed, "the card opens all the way");
+    // Every opening draws a new list.
+    const list = () =>
+      popup.querySelector<HTMLElement>(".llm-model-menu-list")!;
+    const box = (selector: string) =>
+      popup.querySelector(selector)!.getBoundingClientRect();
+    const composer = root.querySelector<HTMLElement>(".llm-input-section")!;
+    /** Over the chat box from its bottom edge, within its sides, with the
+     * button it opened from underneath it. */
+    const onChatBox = () =>
+      Math.abs(
+        popup.getBoundingClientRect().bottom -
+          composer.getBoundingClientRect().bottom,
+      ) < 1;
+    const assertOverChatBox = () => {
+      const card = popup.getBoundingClientRect();
+      const chatBox = composer.getBoundingClientRect();
+      const button = modelButton(root).getBoundingClientRect();
+      assert.closeTo(card.bottom, chatBox.bottom, 1, "lies on the chat box");
+      assert.isAtLeast(card.left, chatBox.left - 0.5);
+      assert.isAtMost(card.right, chatBox.right + 0.5);
+      assert.isAtMost(card.left, button.left, "covers its button (left)");
+      assert.isAtLeast(card.right, button.right, "covers its button (right)");
+      assert.isAtMost(card.top, button.top, "covers its button (top)");
+      assert.equal(
+        view.getComputedStyle(modelButton(root))!.opacity,
+        "0",
+        "the button has become the card",
+      );
+    };
     const assertVisibleSlider = () => {
-      const labels = Array.from(
-        popup.querySelectorAll(".llm-model-picker-readout"),
-      ) as HTMLElement[];
-      assert.lengthOf(labels, 1);
-      assert.lengthOf(popup.querySelectorAll(".llm-model-menu-divider"), 1);
-      const caption = popup.querySelector(".llm-model-picker-label")!;
-      assert.equal(caption.textContent, "Effort");
-      const rail = popup
-        .querySelector(".llm-model-picker-track")!
-        .getBoundingClientRect();
+      const card = popup.getBoundingClientRect();
+      const rail = box(".llm-model-picker-track");
       assert.isAbove(rail.width, 50);
-      const speed = popup.querySelector(".llm-model-picker-speed")!;
-      const sub = popup.querySelector("[data-model-menu-subagent]")!;
-      assert.equal(speed.parentElement, sub.parentElement);
-      const toggle = speed.getBoundingClientRect();
-      const summary = sub.getBoundingClientRect();
-      assert.closeTo(
-        toggle.top + toggle.height / 2,
-        summary.top + summary.height / 2,
-        1,
-        "Fast shares one row with Subagent",
-      );
-      assert.isAtMost(toggle.right, summary.left);
-      assert.isAtMost(toggle.height, 32);
+      const middle = rail.top + rail.height / 2;
+      for (const selector of [
+        ".llm-model-picker-auto",
+        ".llm-model-picker-speed",
+        ".llm-model-picker-readout",
+      ]) {
+        const { top, height } = box(selector);
+        assert.closeTo(top + height / 2, middle, 1, `${selector} on one row`);
+      }
+      assert.isAtMost(box(".llm-model-picker-auto").right, rail.left);
+      assert.isAtLeast(box(".llm-model-picker-speed").left, rail.right);
+      assert.isAtMost(box(".llm-model-picker-speed").right, card.right);
+      assert.isAtLeast(box("[data-model-menu-subagent]").top, rail.bottom);
+      assert.isAtMost(box("[data-model-menu-subagent]").bottom, card.bottom);
       const text = popup.ownerDocument.createRange();
-      text.selectNodeContents(labels[0]);
+      text.selectNodeContents(
+        popup.querySelector(".llm-model-picker-readout")!,
+      );
       const level = text.getBoundingClientRect();
       assert.closeTo(
-        level.left - rail.right,
-        labels[0].parentElement!.getBoundingClientRect().right - level.right,
-        2,
-        "the effort value is centered between the last stop and the edge",
+        level.left + level.width / 2,
+        rail.left + rail.width / 2,
+        1,
+        "the level's name is centered on the bar",
       );
-      const selected = popup.querySelector(
-        '.llm-model-picker-row[aria-pressed="true"]',
-      )!;
-      const check = view.getComputedStyle(selected, "::after")!;
-      assert.equal(check.marginInlineEnd, "4px");
-      assert.isAbove(
-        parseFloat(check.marginInlineStart),
-        20,
-        "the check uses the free space after the short model name",
-      );
-      for (const node of [caption, labels[0]]) {
-        const box = node.getBoundingClientRect();
-        assert.closeTo(
-          box.top + box.height / 2,
-          rail.top + rail.height / 2,
-          1,
-          "effort controls share a single row",
-        );
-      }
-
+      assert.isAtLeast(level.left, rail.left);
       assert.lengthOf(popup.querySelectorAll("[data-effort-value]"), 6);
-      for (const label of labels) {
-        assert.isAbove(
-          label.clientHeight,
-          0,
-          `${label.textContent} must be visible`,
-        );
-        assert.isAtMost(
-          label.scrollWidth,
-          label.clientWidth + 1,
-          `${label.textContent} must fit`,
-        );
-      }
-      const visibleList = popup.querySelector(".llm-model-menu-list")!;
-      const rect = visibleList.getBoundingClientRect();
+      assert.isAtMost(popup.scrollWidth, popup.clientWidth + 1);
+      const rect = list().getBoundingClientRect();
       assert.isTrue(
-        visibleList.contains(
+        list().contains(
           root.ownerDocument.elementFromPoint(
             rect.left + rect.width / 2,
             rect.top + 8,
@@ -445,11 +436,8 @@ describe("workflow: Codex speed (service tier)", function () {
     wand.click();
     assert.equal(wand.getAttribute("aria-pressed"), "true");
     assert.equal(slider.getAttribute("aria-valuetext"), "Auto");
-    assert.isTrue(slider.parentElement!.hasAttribute("data-auto"));
-    assert.equal(
-      view.getComputedStyle(wand, "::before")!.backgroundColor,
-      view.getComputedStyle(popup.querySelector(".llm-model-picker-readout")!)!
-        .color,
+    assert.isTrue(
+      slider.closest(".llm-model-picker-rail")!.hasAttribute("data-auto"),
     );
     wand.click();
     assert.equal(slider.valueAsNumber, 4);
@@ -478,11 +466,11 @@ describe("workflow: Codex speed (service tier)", function () {
     popup.style.removeProperty("--llm-font-scale");
     const anchorCenter = () => {
       const button = modelButton(root).getBoundingClientRect();
-      const pane = root.getBoundingClientRect();
+      const pane = composer.getBoundingClientRect();
       const half = popup.getBoundingClientRect().width / 2;
       return Math.max(
-        pane.left + 12 + half,
-        Math.min(pane.right - 12 - half, button.left + button.width / 2),
+        pane.left + half,
+        Math.min(pane.right - half, button.left + button.width / 2),
       );
     };
     await waitFor(
@@ -495,7 +483,6 @@ describe("workflow: Codex speed (service tier)", function () {
         ) < 1,
       "the picker follows the button on pane resize",
     );
-    const list = popup.querySelector<HTMLElement>(".llm-model-menu-list")!;
     const pinned = () =>
       Array.from(
         popup.querySelectorAll(
@@ -504,15 +491,6 @@ describe("workflow: Codex speed (service tier)", function () {
       ).map((el) => (el as HTMLElement).getBoundingClientRect().top);
     const positions = pinned();
     const rect = popup.getBoundingClientRect();
-    assert.closeTo(rect.height, 440, 1, "long lists open at 440 px");
-    assert.isAtMost(rect.width, 272);
-    assert.isAtMost(
-      popup
-        .querySelector(".llm-model-picker-footer:last-child")!
-        .getBoundingClientRect().bottom,
-      rect.bottom,
-      "pinned controls fit inside the compact picker",
-    );
     assert.closeTo(
       rect.left + rect.width / 2,
       anchorCenter(),
@@ -520,214 +498,87 @@ describe("workflow: Codex speed (service tier)", function () {
       "the picker is centered over the button within the pane",
     );
     assert.isAtMost(rect.right, root.getBoundingClientRect().right - 7);
-    assert.closeTo(
-      rect.bottom,
-      modelButton(root).getBoundingClientRect().top - 6,
-      1,
+    assertOverChatBox();
+    // A longer draft, a chip or an image grows the chat box under the card.
+    const draft = root.querySelector<HTMLElement>(".llm-input")!;
+    const edge = composer.getBoundingClientRect().top;
+    draft.style.minHeight = "120px";
+    await waitFor(
+      () => composer.getBoundingClientRect().top < edge - 20 && onChatBox(),
+      "the card stays on a chat box that grows",
     );
-    assert.isAtMost(popup.scrollWidth, popup.clientWidth + 1);
-    assert.lengthOf(positions, 3);
-    assert.isAbove(list.clientHeight, 0);
-    const handle = () =>
-      popup.querySelector<HTMLButtonElement>(".llm-model-grip")!;
-    assert.isOk(handle(), "a long list has a resize handle");
-    const resize = (key: string) =>
-      handle().dispatchEvent(
-        new view.KeyboardEvent("keydown", {
-          key,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    const listHeight = list.clientHeight;
-    const mouse = (type: string, dy = 0, clicks = 1) => {
-      const { x, y, width } = rect;
-      (view as any).windowUtils.sendMouseEvent(
-        type,
-        Math.floor(x + width / 2),
-        Math.floor(y + 6 + dy),
-        0,
-        clicks,
-        0,
-      );
-    };
-    mouse("mousedown");
-    mouse("mousemove", -32, 0);
-    mouse("mouseup", -32);
+    assertOverChatBox();
+    draft.style.removeProperty("min-height");
     await waitFor(
       () =>
-        Math.abs(popup.getBoundingClientRect().height - rect.height - 32) < 1,
-      "dragging above the handle adds 32px",
+        Math.abs(composer.getBoundingClientRect().top - edge) < 1 &&
+        onChatBox(),
+      "the card stays on a chat box that shrinks back",
     );
+    assertOverChatBox();
+    assert.isAtMost(popup.scrollWidth, popup.clientWidth + 1);
+    assert.lengthOf(positions, 3);
+    assert.isAbove(list().clientHeight, 0);
+    list().scrollTop = list().scrollHeight;
+    assert.isAbove(list().scrollTop, 0);
     assert.deepEqual(pinned(), positions);
-    assert.isFalse(popup.classList.contains("llm-model-resizing"));
-    for (const clicks of [1, 2]) {
-      mouse("mousedown", -32, clicks);
-      mouse("mouseup", -32, clicks);
-    }
-    assert.equal(
-      popup.getBoundingClientRect().height,
-      rect.height,
-      "double-click resets the grip",
-    );
-    resize("End");
-    const tall = popup.getBoundingClientRect();
-    assert.isAbove(tall.height, rect.height);
-    assert.isAtLeast(tall.top, root.getBoundingClientRect().top + 11);
-    assert.equal(tall.bottom, rect.bottom);
-    assert.equal(tall.width, rect.width);
-    assert.isAbove(list.clientHeight, listHeight);
-    assert.deepEqual(pinned(), positions);
-    resize("Home");
-    assert.closeTo(popup.getBoundingClientRect().height, 352, 1);
-    assert.closeTo(list.clientHeight, listHeight - 88, 1);
-    assert.deepEqual(pinned(), positions);
-    resize("Enter");
-    assert.equal(popup.getBoundingClientRect().height, rect.height);
-    resize("ArrowUp");
-    assert.closeTo(popup.getBoundingClientRect().height, rect.height + 16, 1);
-    list.scrollTop = list.scrollHeight;
-    assert.isAbove(list.scrollTop, 0);
-    assert.deepEqual(pinned(), positions);
-    const search = () =>
-      popup.querySelector<HTMLInputElement>("input[type=search]")!;
-    const filter = (value: string) => {
-      search().value = value;
-      search().dispatchEvent(new view.Event("input", { bubbles: true }));
-    };
-    const key = (key: string) =>
-      search().dispatchEvent(
-        new view.KeyboardEvent("keydown", {
-          key,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    const unfilteredHeight = list.clientHeight;
-    const fieldHeight = () =>
-      search().parentElement!.getBoundingClientRect().height;
-    assert.equal(fieldHeight(), 0, "no permanent search row");
-    const selected = popup.querySelector<HTMLButtonElement>(
-      ".llm-model-picker-row[aria-pressed=true]",
-    )!;
-    selected.focus();
-    selected.dispatchEvent(
-      new view.KeyboardEvent("keydown", {
-        key: "C",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    assert.strictEqual(root.ownerDocument.activeElement, search());
-    assert.equal(search().value, "C");
-    assert.isAbove(fieldHeight(), 0);
-    assert.isBelow(list.clientHeight, unfilteredHeight);
-    assert.deepEqual(pinned(), positions);
-    filter("CODEX");
-    assert.lengthOf(
-      popup.querySelectorAll("[data-entry-id]:not([hidden])"),
-      21,
-    );
-    filter("nonexistent");
-    assert.isNull(
-      popup.querySelector(".llm-model-provider-rows:not([hidden])"),
-    );
-    assert.isNull(popup.querySelector(".llm-model-menu-section:not([hidden])"));
-    assert.lengthOf(popup.querySelectorAll("[data-entry-id]:not([hidden])"), 0);
-    assert.isFalse(
-      popup.querySelector<HTMLElement>(".llm-model-picker-clear")!
-        .parentElement!.hidden,
-    );
-    key("Escape");
-    assert.equal(search().value, "");
-    assert.equal(fieldHeight(), 0);
-    assert.equal(list.clientHeight, unfilteredHeight);
-    filter("model-17");
-    const hit = popup
-      .querySelector(".llm-model-picker-row:not([hidden])")!
-      .getBoundingClientRect();
-    for (const type of ["mousedown", "mouseup"]) {
+    const chosen = () =>
+      popup.querySelector<HTMLElement>(
+        '.llm-model-picker-row[aria-pressed="true"]',
+      )!;
+    const hit = (
+      Array.from(
+        popup.querySelectorAll(".llm-model-picker-row"),
+      ) as HTMLElement[]
+    ).find((row) => row.textContent?.includes("model-17"))!;
+    hit.scrollIntoView({ block: "nearest" });
+    const at = hit.getBoundingClientRect();
+    for (const type of ["mousedown", "mouseup"])
       (view as any).windowUtils.sendMouseEvent(
         type,
-        Math.floor(hit.left + hit.width / 2),
-        Math.floor(hit.top + hit.height / 2),
+        Math.floor(at.left + at.width / 2),
+        Math.floor(at.top + at.height / 2),
         0,
         1,
         0,
       );
+    assert.include(chosen().textContent, "model-17");
+    assert.deepEqual(pinned(), positions, "a pick moves nothing");
+
+    // Sample the first frame synchronously so the check is independent of
+    // frame rate. The card starts as the button and grows from it.
+    modelButton(root).click();
+    await waitFor(() => popup.style.display === "none", "the card closes");
+    assert.notEqual(
+      view.getComputedStyle(modelButton(root))!.opacity,
+      "0",
+      "the button is back",
+    );
+    modelButton(root).click();
+    const frame = () =>
+      popup.querySelector(".llm-model-morph-frame")!.getBoundingClientRect();
+    const initial = frame();
+    const from = modelButton(root).getBoundingClientRect();
+    const calm = view.matchMedia("(prefers-reduced-motion: reduce)")!.matches;
+    await waitFor(revealed, "the card opens again");
+    if (!calm) {
+      assert.closeTo(initial.width, from.width, 1, "it starts as the button");
+      assert.closeTo(initial.top, from.top, 1);
+      assert.isAbove(frame().height, initial.height + 40, "and grows");
     }
-    const chosen = popup.querySelector("[aria-pressed=true]")!;
-    assert.include(chosen.textContent, "model-17");
-    assert.equal(
-      view.getComputedStyle(modelButton(root))!.color,
-      view.getComputedStyle(chosen)!.color,
-      "the attached button uses the selected row's active color",
-    );
-    assert.strictEqual(root.ownerDocument.activeElement, search());
-    key("Escape");
-    assert.equal(search().value, "");
-    filter("model-19");
-    key("Enter");
-    assert.equal(search().value, "model-19");
-    assert.include(
-      popup.querySelector("[aria-pressed=true]")!.textContent,
-      "model-19",
-    );
-    assert.deepEqual(pinned(), positions);
-    key("Escape");
-    key("Escape");
-    assert.equal(modelButton(root).getAttribute("aria-expanded"), "false");
-    modelButton(root).dispatchEvent(
-      new view.KeyboardEvent("keydown", {
-        key: "ArrowDown",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    assert.equal(modelButton(root).getAttribute("aria-expanded"), "true");
-    assert.equal(search().value, "");
-    await waitFor(
-      revealed,
-      "an immediate reopen cancels the closing animation",
-    );
-    assert.lengthOf(popup.querySelectorAll(".llm-model-outline"), 1);
-    assert.closeTo(
-      popup.getBoundingClientRect().height,
-      rect.height + 16,
-      1,
-      "reopening keeps the user's height",
-    );
+    assert.closeTo(frame().width, popup.getBoundingClientRect().width, 1);
+    assertOverChatBox();
     assert.isAbove(
-      popup.querySelector<HTMLElement>(".llm-model-menu-list")!.scrollTop,
+      popup.querySelector(".llm-model-menu-list")!.scrollTop,
       0,
       "the selected model is revealed",
     );
-
-    // Sample the first frame synchronously so the check is independent of
-    // frame rate. Only the leading edge travels, never the checked model.
-    modelButton(root).click();
-    await waitFor(() => popup.style.display === "none", "the curtain closes");
-    modelButton(root).click();
-    const opening = popup.getBoundingClientRect();
-    const checkedTop = () =>
-      popup
-        .querySelector('.llm-model-picker-row[aria-pressed="true"]')!
-        .getBoundingClientRect().top;
-    const initialTop = checkedTop();
-    if (view.matchMedia("(prefers-reduced-motion: reduce)")?.matches) {
-      assert.isTrue(revealed());
-    } else {
-      assert.closeTo(handle().getBoundingClientRect().top, opening.bottom, 2);
-    }
-    await waitFor(revealed, "the curtain lifts from the button");
-    assert.closeTo(handle().getBoundingClientRect().top, opening.top, 2);
-    assert.closeTo(checkedTop(), initialTop, 1);
     // Match the dedicated chat pane's 80px shell minimum in the test host.
     root.querySelector<HTMLElement>(".llm-chat-shell")!.style.minHeight =
       "80px";
     root.style.height = "440px";
     await waitFor(
-      () => popup.getBoundingClientRect().height < 440,
+      () => popup.getBoundingClientRect().height < 440 && onChatBox(),
       "a short panel caps the preferred height",
     );
     assert.isAtLeast(
@@ -738,6 +589,19 @@ describe("workflow: Codex speed (service tier)", function () {
       popup.querySelector<HTMLElement>(".llm-model-menu-list")!.clientHeight,
       0,
     );
+    assertVisibleSlider();
+
+    // A long draft in a short pane: the card still lies on the chat box.
+    root.querySelector<HTMLElement>(".llm-input")!.style.minHeight = "220px";
+    await waitFor(
+      () =>
+        composer.getBoundingClientRect().height > 220 &&
+        revealed() &&
+        onChatBox(),
+      "the card stays on a chat box that grows in the short pane",
+    );
+    assertOverChatBox();
+    assert.isAtLeast(popup.getBoundingClientRect().height, 150, "still usable");
     assertVisibleSlider();
   });
 

@@ -217,7 +217,9 @@ describe("workflow: Antigravity model picker", function () {
     );
     assert.lengthOf(effortStops(root), 0);
     assert.isNull(
-      root.querySelector("#llm-model-menu .llm-model-picker-levels"),
+      root.querySelector(
+        "#llm-model-menu .llm-model-picker-levels:not([hidden])",
+      ),
     );
     assert.include(modelButton.title, "Gemini 4 Flint");
 

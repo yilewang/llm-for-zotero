@@ -371,6 +371,7 @@ import {
   getModelProviderGroups,
   setModelProviderGroups,
   getModelEntryById,
+  getRuntimeModelEntries,
 } from "../../utils/modelProviders";
 import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import { RUNTIME_SYSTEM_DISPLAY_ORDER } from "./runtimeBadge";
@@ -6911,7 +6912,7 @@ async function dispatchWorkflowReaderAddTextPopup(input: {
   }
   await handler({
     reader: input.reader,
-    doc: popupDoc,
+    doc: asZoteroHandsReaderDocument(popupDoc),
     params: {
       annotation: {
         text: input.selectedText,
@@ -8054,6 +8055,15 @@ async function dragWorkflowPdfSelection(selected: {
   fire("mouseup", end, { buttons: 0, detail: 1 });
 }
 
+/**
+ * Zotero reads the popup event through `wrappedJSObject`, so a plugin gets a
+ * document without its protective wrapper. That page may not read objects or
+ * lists the plugin passes to it.
+ */
+function asZoteroHandsReaderDocument(doc: Document): Document {
+  return (doc as Document & { wrappedJSObject?: Document }).wrappedJSObject!;
+}
+
 async function dispatchWorkflowReaderSelectionPopup(input: {
   reader: _ZoteroTypes.ReaderInstance;
   pageIndex: number;
@@ -8109,7 +8119,7 @@ async function dispatchWorkflowReaderSelectionPopup(input: {
   let appendCalls = 0;
   await handler({
     reader: input.reader,
-    doc: popupDoc,
+    doc: asZoteroHandsReaderDocument(popupDoc),
     params: {
       annotation: (draft?.annotation || {
         text: input.selectedText,
@@ -10034,9 +10044,7 @@ function readWorkflowInlineAskModelMenu(
   return {
     kind: menu?.getAttribute("data-llm-inline-ask-model-menu") || "",
     note:
-      menu
-        ?.querySelector('[data-llm-inline-ask-model-note="true"]')
-        ?.textContent?.trim() || "",
+      menu?.querySelector(".llm-model-menu-explain")?.textContent?.trim() || "",
     sections: Array.from(
       menu?.querySelectorAll(".llm-model-menu-section") || [],
     ).map((node) => (node as Element).textContent?.trim() || ""),
@@ -10051,6 +10059,15 @@ function readWorkflowInlineAskModelMenu(
           selected: effortSelected(node),
         }))
       : [],
+    edges: menu
+      ? {
+          top:
+            menu.getBoundingClientRect().top - card.getBoundingClientRect().top,
+          bottom:
+            menu.getBoundingClientRect().bottom -
+            card.getBoundingClientRect().bottom,
+        }
+      : null,
   };
 }
 
@@ -10064,6 +10081,14 @@ async function openReaderInlineAskModelMenu(): Promise<WorkflowTestReaderInlineA
   if (button.getAttribute("aria-expanded") !== "true") button.click();
   await Zotero.Promise.delay(25);
   return readWorkflowInlineAskModelMenu(card);
+}
+
+/** Scrolls the open model menu's list to its end. */
+function scrollReaderInlineAskModelMenu(): void {
+  assertWorkflowTestEnabled();
+  const { card } = requireWorkflowInlineAskCardElement();
+  const list = card.querySelector<HTMLElement>(".llm-model-menu-list")!;
+  list.scrollTop = list.scrollHeight;
 }
 
 async function pickReaderInlineAskMenuOption(
@@ -14618,6 +14643,7 @@ export function installWorkflowTestHarness(targetAddon: {
     configureCodexDirectCatalog,
     configureModelCatalogFetch,
     getModelCatalogRequests: () => [...modelCatalogRequests],
+    getOfferedModels: () => getRuntimeModelEntries(),
     getModelCatalogRequestHeaders: () =>
       modelCatalogRequestHeaders.map((headers) => ({ ...headers })),
     getCodexDirectCatalogRequests: () => [...codexDirectCatalogRequests],
@@ -14704,6 +14730,7 @@ export function installWorkflowTestHarness(targetAddon: {
     dragReaderInlineAsk,
     editReaderInlineAskPrompt,
     openReaderInlineAskModelMenu,
+    scrollReaderInlineAskModelMenu,
     pickReaderInlineAskMenuOption,
     readPanelChatMessages,
     getConversationStoreRowTotals,

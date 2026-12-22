@@ -10,14 +10,16 @@ import {
   resolveProviderSessionId,
 } from "./providerSessionId";
 import { version } from "../../package.json";
-import type { ModelProviderAuthMode } from "./modelProviders";
 import { detectProviderPreset } from "./providerPresets";
 import {
   diagnoseConnectionFailure,
   isFetchNetworkError,
   ProviderConnectionError,
 } from "./connectionDiagnosis";
-import type { ProviderProtocol } from "./providerProtocol";
+import type {
+  ModelProviderAuthMode,
+  ProviderProtocol,
+} from "./providerProtocol";
 
 const ANTHROPIC_VERSION = "2023-06-01";
 
@@ -280,6 +282,34 @@ export function resolveProviderTransportEndpoint(params: {
     model: params.model || "",
     stream: params.stream,
   });
+}
+
+/**
+ * Where a provider lists its models: beside the address its chats are sent to,
+ * so every saved API URL that can chat can also be asked for its models.
+ */
+export function resolveModelListEndpoint(params: {
+  protocol?: string;
+  apiBase: string;
+  authMode?: string;
+}): string {
+  const apiBase = trimTrailingSlash(params.apiBase);
+  if (!apiBase || /\/models$/i.test(apiBase)) return apiBase;
+  // Google and Anthropic send a short first page unless asked for more.
+  if (params.protocol === "gemini_native") {
+    return `${normalizeGeminiNativeBase(apiBase)}/models?pageSize=1000`;
+  }
+  if (params.protocol === "anthropic_messages") {
+    return resolveAnthropicMessagesEndpoint(apiBase).replace(
+      /\/messages$/i,
+      "/models?limit=1000",
+    );
+  }
+  return resolveProviderTransportEndpoint({
+    protocol: "openai_chat_compat",
+    apiBase,
+    authMode: params.authMode as ModelProviderAuthMode | undefined,
+  }).replace(/\/chat\/completions$/i, "/models");
 }
 
 /** Identity belongs to a conversation or to one standalone operation, never a retry. */

@@ -387,12 +387,20 @@ describe("workflow: inline writing popup in the note editor", function () {
       card.querySelector("[data-llm-inline-ask-model-menu='model']"),
       "the model opens its menu",
     );
-    assert.isOk(
-      card.querySelector(".llm-model-outline path"),
-      "the model line joins the picker",
+    const picker = card
+      .querySelector("[data-llm-inline-ask-model-menu='model']")!
+      .getBoundingClientRect();
+    const popupBox = card.getBoundingClientRect();
+    assert.isAtMost(
+      Math.min(
+        Math.abs(picker.top - popupBox.top),
+        Math.abs(picker.bottom - popupBox.bottom),
+      ),
+      1,
+      "the picker lies on the popup from one of its edges",
     );
     assert.isOk(
-      card.querySelector(".llm-model-provider-rows .llm-model-picker-row"),
+      card.querySelector(".llm-model-menu-list .llm-model-picker-row"),
     );
     const icon = card.querySelector<HTMLElement>(".llm-model-provider-icon")!;
     assert.isAbove(icon.getBoundingClientRect().width, 0);

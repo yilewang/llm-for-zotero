@@ -53,19 +53,16 @@ describe("workflow: Codex Direct model discovery in Preferences", function () {
   async function closePreferences(): Promise<void> {
     preferences?.close();
     await waitFor(
-      () => !preferences || preferences.closed,
+      () => !Services.wm.getMostRecentWindow("zotero:pref"),
       "Preferences must close",
     );
     preferences = undefined;
   }
 
-  function selectors(win: Window): HTMLSelectElement[] {
-    return Array.from(
-      win.document.querySelectorAll(
-        `${rowSelector} .llm-pref-model-row select`,
-      ),
-    ) as HTMLSelectElement[];
-  }
+  const listed = (win: Window, model: string) =>
+    win.document.querySelector<HTMLElement>(
+      `${rowSelector} [data-model="${model}"]`,
+    );
 
   beforeEach(async function () {
     api = (Zotero as any).LLMForZotero.api.workflowTest;
@@ -95,25 +92,23 @@ describe("workflow: Codex Direct model discovery in Preferences", function () {
   });
 
   for (const cachedClientVersion of ["0.0.0", "0.200.0"]) {
-    it(`pulls and saves GPT-6.1 Sol when the local cache version is ${cachedClientVersion}`, async function () {
+    it(`offers GPT-6.1 Sol when the local cache version is ${cachedClientVersion}`, async function () {
       api.configureCodexDirectCatalog({ cachedClientVersion });
       const win = await openPreferences();
-      const emptyPicker = () =>
-        selectors(win).find((select) => select.value === "");
       await waitFor(
-        () =>
-          Boolean(emptyPicker()?.querySelector('option[value="gpt-6.1-sol"]')),
-        "auto-pull must offer GPT-6.1 Sol in the Direct Preferences picker",
+        () => Boolean(listed(win, "gpt-6.1-sol")),
+        "Settings must list GPT-6.1 Sol from the live catalog",
       );
-      const select = emptyPicker()!;
-      assert.equal(
-        select.querySelector('option[value="gpt-6.1-sol"]')!.textContent,
-        "GPT-6.1-Sol",
+      assert.include(listed(win, "gpt-6.1-sol")!.textContent!, "GPT-6.1-Sol");
+      assert.lengthOf(
+        win.document.querySelectorAll(
+          `${rowSelector} [data-model="gpt-6-astra"]`,
+        ),
+        1,
+        "a model saved earlier is listed once",
       );
-      assert.isNull(
-        select.querySelector('option[value="gpt-6-astra"]'),
-        "a model already used by another row stays excluded",
-      );
+      const offered = () => api.getOfferedModels().map((entry) => entry.model);
+      assert.includeMembers(offered(), ["gpt-6.1-sol", "gpt-6-astra"]);
       const expectedVersion =
         cachedClientVersion === "0.0.0" ? "0.162.1" : cachedClientVersion;
       assert.isNotEmpty(api.getCodexDirectCatalogRequests());
@@ -123,27 +118,17 @@ describe("workflow: Codex Direct model discovery in Preferences", function () {
           expectedVersion,
         );
 
-      select.focus();
-      select.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true }));
-      select.value = "gpt-6.1-sol";
-      select.dispatchEvent(new win.Event("change", { bubbles: true }));
-      await waitFor(() => {
-        const groups = JSON.parse(
-          String(Zotero.Prefs.get(prefix + "modelProviderGroups", true)),
-        );
-        return (
-          groups
-            .find((group: any) => group.id === groupId)
-            ?.models.find((row: any) => row.id === newRowId)?.model ===
-          "gpt-6.1-sol"
-        );
-      }, "choosing the model must persist the selected Direct row");
+      listed(win, "gpt-6.1-sol")!
+        .querySelector<HTMLInputElement>(".llm-pref-switch")!
+        .click();
+      assert.notInclude(offered(), "gpt-6.1-sol");
       await closePreferences();
       const reopened = await openPreferences();
       await waitFor(
         () =>
-          selectors(reopened).some((select) => select.value === "gpt-6.1-sol"),
-        "selected model must survive reopening Preferences",
+          listed(reopened, "gpt-6.1-sol")?.getAttribute("data-shown") ===
+          "false",
+        "the choice to hide it must survive reopening Preferences",
       );
     });
   }

@@ -93,6 +93,10 @@ describe("workflow: provider connection failures name their cause", function () 
       const row = win!.document.querySelector(
         '[data-llm-provider-row="workflow-refused"]',
       )!;
+      // Test is with the model's other settings, behind its gear.
+      row
+        .querySelector<HTMLButtonElement>(".llm-pref-icon-button--settings")!
+        .click();
       const button = (
         Array.from(
           row.querySelectorAll<HTMLButtonElement>("button"),

@@ -24,6 +24,7 @@ declare namespace _ZoteroTypes {
       "modelProviderGroups": string;
       "modelProviderGroupsMigrationVersion": number;
       "lastUsedModelEntryId": string;
+      "recentModelEntryIds": string;
       "readerChoiceAgent": string;
       "readerChoiceCodex": string;
       "readerChoiceClaude": string;
@@ -69,6 +70,7 @@ declare namespace _ZoteroTypes {
       "claudeCodeCliPath": string;
       "claudeCodeBridgeExtraArgs": string;
       "claudeCodeLegacyDaemonNoticeShown": boolean;
+      "modelPickerDoubleClickUsed": boolean;
       "claudeCodeLegacyDaemonCheck": boolean;
       "agentClaudeConfigSource": string;
       "agentPermissionMode": string;

@@ -55,7 +55,6 @@ import {
 import { isLivePanelBody } from "./panelLiveness";
 import { revealLocalPath } from "../../utils/revealLocalPath";
 import { isReaderApiEntry } from "../../agent/reader/readerChoiceFromSelection";
-import type { RuntimeModelEntry } from "../../utils/modelProviders";
 import type { ConversationSystem } from "../../shared/types";
 import {
   isConversationSystem,
@@ -70,8 +69,13 @@ import {
   isRuntimeListed,
 } from "../../shared/conversationSystemPrefs";
 import {
+  explainMissingModels,
   getModelEntryById,
+  getRecentModelEntryIds,
   groupModelChoices,
+  noteRecentModelEntry,
+  refreshConfiguredProviderModelCatalogs,
+  type RuntimeModelEntry,
 } from "../../utils/modelProviders";
 import {
   bindSurfaceChoices,
@@ -206,7 +210,6 @@ import {
   rememberMode,
   type SelectionSurface,
 } from "./conversationSelection";
-import { refreshConfiguredProviderModelCatalogs } from "../../utils/modelProviders";
 import {
   refreshModelCapabilityRegistry,
   subscribeModelCapabilities,
@@ -439,21 +442,19 @@ import {
   positionFloatingMenu,
   setFloatingMenuOpen,
 } from "./setupHandlers/controllers/menuController";
+import { positionModelPicker } from "./setupHandlers/controllers/modelPickerSurface";
 import {
-  MODEL_PICKER_DEFAULT_HEIGHT,
-  positionModelPicker,
-} from "./setupHandlers/controllers/modelPickerSurface";
-import {
-  appendSpeedToggles,
-  appendModelLevels,
-  effortLabel,
+  pickerProviders,
   renderModelPicker,
-  appendModelRow,
+} from "./setupHandlers/controllers/modelPickerCard";
+import { shortModelName } from "../modelDisplayName";
+import {
+  effortLabel,
   isEffortAuto,
   sameEffortValue,
   type EffortChoice,
   type EffortControl,
-} from "./setupHandlers/controllers/modelPickerCard";
+} from "./setupHandlers/controllers/modelEffortSlider";
 import {
   createReaderMenuController,
   describeReaderSelection,
@@ -5833,7 +5834,9 @@ export function setupHandlers(
     if (!item || !modelBtn) return;
     const { currentModel, currentModelDisplay, selectedEntry } =
       getSelectedModelInfo();
-    const modelLabel = `${currentModelDisplay || currentModel || "default"}`;
+    const modelLabel = selectedEntry
+      ? shortModelName(selectedEntry)
+      : `${currentModelDisplay || currentModel || "default"}`;
     // One button shows the model and its effort; the action row's layout
     // draws them (actionLayoutController.ts).
     const control = getEffortControl();
@@ -6150,6 +6153,50 @@ export function setupHandlers(
     return fromEntry(getSelectedModelInfo().selectedEntry);
   };
 
+  const openModelSettings = () => {
+    closeModelMenu();
+    closeRetryModelMenu();
+    openPluginPreferencesTab(PREFERENCES_PANE_ID, "models", "add-provider");
+  };
+
+  /** What the list has to say about itself: loading, failed, or empty. */
+  const appendCatalogStatuses = (list: HTMLDivElement) => {
+    if (isRuntimeConversationSystem()) {
+      appendClaudeModelCatalogStatus(list);
+      appendCodexModelCatalogStatus(list);
+      appendAntigravityModelCatalogStatus(list);
+      return;
+    }
+    codexDirectController?.appendCatalogStatus({
+      menu: list,
+      renderStatus: appendModelCatalogStatus,
+      appendEmptyState: appendModelMenuEmptyState,
+    });
+    if (list.childElementCount || getModelChoices().choices.length) return;
+    const reason = explainMissingModels();
+    const empty = appendModelMenuEmptyState(
+      list,
+      reason === "loading"
+        ? t("Loading models…")
+        : reason === "failed"
+          ? t("No models loaded. Check your providers in Settings.")
+          : t("Add an API key to see its models here."),
+    );
+    empty.classList.toggle("llm-model-menu-loading", reason === "loading");
+    if (reason === "loading") return;
+    const open = createElement(
+      list.ownerDocument,
+      "button",
+      "llm-model-picker-clear",
+      { type: "button", textContent: t("Open Settings") },
+    );
+    open.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openModelSettings();
+    });
+    empty.append(open);
+  };
+
   /** The subagent row and page of the model menu. */
   const readerMenu = createReaderMenuController({
     doc: body.ownerDocument as Document,
@@ -6165,10 +6212,8 @@ export function setupHandlers(
           ? getCodexRuntimeModelEntries()
           : [],
     lookupEntry: getModelEntryById,
-    appendRuntimeCatalogStatus: (menu) => {
-      appendClaudeModelCatalogStatus(menu);
-      appendCodexModelCatalogStatus(menu);
-    },
+    appendCatalogStatus: (list) => appendCatalogStatuses(list),
+    addProvider: openModelSettings,
     optionTitle: (entry, own) =>
       own
         ? getModelOptionTitle(entry)
@@ -6216,6 +6261,10 @@ export function setupHandlers(
       webChatModeController.rememberModelBeforeEnteringWebChat();
     }
 
+    noteRecentModelEntry(
+      entry.entryId,
+      panelChoices.getSelectedModelEntry()?.entryId,
+    );
     panelChoices.setSelectedModelEntry(entry.entryId);
 
     // Keep the relay target synchronized when switching between webchat
@@ -6359,59 +6408,60 @@ export function setupHandlers(
     }
   };
 
-  /** Only the list scrolls. Catalog changes and selections update the same page. */
+  /** The models used last, read once per opening so the rows stay put. */
+  let recentModelIds: string[] = [];
+
+  /** Catalog changes and selections update the open page in place. */
   const refreshOpenModelMenu = () => {
     if (!item || !modelMenu || !modelBtn) return;
-    const doc = modelMenu.ownerDocument;
     const page = readerMenu.getPage();
     openCardSignature = currentCardSignature();
     const position = () =>
       positionModelPicker(modelMenu, modelBtn, { panel: body });
-    const dismiss = () => {
-      closeModelMenu();
-      modelBtn.focus({ preventScroll: true });
-    };
-    renderModelPicker({
+    const picker = {
       menu: modelMenu,
+      trigger: modelBtn,
       page,
       position,
-      escape: () =>
-        page === "subagent" ? readerMenu.setPage("main") : dismiss(),
-      populate(stack, list, appendProvider) {
+      escape: () => {
         if (page === "subagent") {
-          readerMenu.appendSubagentPage(
-            stack,
-            list,
-            appendProvider,
-            modelBtn,
-            getSelectedModelInfo().selectedEntryId,
-          );
+          readerMenu.setPage("main");
           return;
         }
-        // Catalog refreshes start on open, never from their own notifications.
-        const { groupedChoices, selectedEntryId } = getSelectedModelInfo();
-        appendClaudeModelCatalogStatus(list);
-        appendCodexModelCatalogStatus(list);
-        appendAntigravityModelCatalogStatus(list);
-        codexDirectController?.appendCatalogStatus({
-          menu: list,
-          renderStatus: appendModelCatalogStatus,
-          appendEmptyState: appendModelMenuEmptyState,
-        });
-        if (!groupedChoices.length) {
-          if (!list.childElementCount)
-            appendModelMenuEmptyState(list, t("No models configured yet."));
-          return;
-        }
-
-        const runtime = readerRuntimeKeyForSystem(getConversationSystem());
-        for (const group of groupedChoices) {
-          const models = appendProvider(group, runtime);
-          for (const entry of group.entries) {
+        closeModelMenu();
+        modelBtn.focus({ preventScroll: true });
+      },
+    };
+    // Catalog refreshes start on open, never from their own notifications.
+    const { groupedChoices, selectedEntryId, currentModel } =
+      getSelectedModelInfo();
+    if (page === "subagent") {
+      renderModelPicker({
+        ...picker,
+        content: readerMenu.getSubagentContent({
+          entryId: selectedEntryId,
+          model: currentModel,
+        }),
+      });
+      return;
+    }
+    const runtime = readerRuntimeKeyForSystem(getConversationSystem());
+    const control = getEffortControl();
+    const footer = createElement(
+      modelMenu.ownerDocument,
+      "div",
+      "llm-model-picker-footer",
+    );
+    footer.append(readerMenu.createSubagentRow());
+    renderModelPicker({
+      ...picker,
+      content: {
+        providers: pickerProviders(
+          groupedChoices,
+          (entry) => {
             const selected = entry.entryId === selectedEntryId;
             const disabled = entry.catalogAvailability === "saved-unavailable";
-            appendModelRow(models, {
-              name: entry.displayModelLabel || entry.model || "default",
+            return {
               title: disabled
                 ? t(
                     "This saved model is not present in the current Codex Direct catalog.",
@@ -6423,33 +6473,31 @@ export function setupHandlers(
               pick: () => {
                 if (!selected) selectMainModel(entry);
               },
-            });
-          }
-        }
-        const control = getEffortControl();
-        if (!control) return;
-        const onChange = () => {
-          updateModelButton();
-          openCardSignature = currentCardSignature();
-          position();
-        };
-        appendModelLevels(stack, control, {
-          trigger: modelBtn,
-          modelKey: runtime + ":" + selectedEntryId,
-          onEnter: dismiss,
-          onChange,
-        });
-        const footer = createElement(doc, "div", "llm-model-picker-footer");
-        if (control.speeds) {
-          appendSpeedToggles({
-            doc,
-            container: footer,
-            speeds: control.speeds,
-            onChange,
-          });
-        }
-        readerMenu.appendSubagentRow(footer);
-        stack.append(footer);
+            };
+          },
+          runtime,
+        ),
+        runtimeOnly: runtime !== "agent",
+        recent: runtime === "agent" ? recentModelIds : [],
+        appendStatus: appendCatalogStatuses,
+        addProvider: openModelSettings,
+        // WebChat uses the website's own settings, and has no subagent.
+        ...(control
+          ? {
+              effort: {
+                control,
+                model: currentModel,
+                runtime,
+                modelKey: runtime + ":" + selectedEntryId,
+                onChange: () => {
+                  updateModelButton();
+                  openCardSignature = currentCardSignature();
+                  position();
+                },
+              },
+              footer,
+            }
+          : {}),
       },
     });
   };
@@ -6474,77 +6522,75 @@ export function setupHandlers(
           ),
         )
       : [];
+    const runRetry = async (entry: RuntimeModelEntry) => {
+      if (!item) return;
+      closeRetryModelMenu();
+      const retryReasoning =
+        entry.authMode === "codex_auth"
+          ? codexDirectController?.getRetryReasoning(entry)
+          : getSelectedReasoningForItem(
+              item.id,
+              entry.model,
+              entry.apiBase,
+              entry.providerProtocol,
+              entry.advanced?.profileOverride,
+              selectionSurface(),
+            );
+      const retryAdvanced = getAdvancedModelParams(entry.entryId);
+      await retryLatestAssistantResponse(
+        body,
+        item,
+        entry.model,
+        entry.apiBase,
+        entry.apiKey,
+        entry.authMode,
+        entry.providerProtocol,
+        entry.entryId,
+        entry.providerLabel,
+        retryReasoning,
+        retryAdvanced,
+      );
+    };
+    const runtime = readerRuntimeKeyForSystem(getConversationSystem());
     renderModelPicker({
       menu: retryModelMenu,
+      trigger: anchor,
       page: "retry",
-      position: () =>
-        positionFloatingMenu(body, retryModelMenu, anchor, {
-          maxHeightPx: MODEL_PICKER_DEFAULT_HEIGHT,
-        }),
+      position: () => positionFloatingMenu(body, retryModelMenu, anchor),
       escape: () => {
         closeRetryModelMenu();
         anchor.focus({ preventScroll: true });
       },
-      populate(_stack, list, appendProvider) {
-        const runtime = readerRuntimeKeyForSystem(getConversationSystem());
-        for (const group of groupedChoices) {
-          // [webchat] Retries never route through the browser-relay pipeline, so
-          // webchat entries must not be offered as retry targets.
-          const retryEntries = group.entries.filter(
-            (entry) => entry.authMode !== "webchat",
-          );
-          if (!retryEntries.length) continue;
-          const models = appendProvider(group, runtime);
-          for (const entry of retryEntries) {
-            const isSelected = latestAssistantModelEntryId
+      content: {
+        providers: pickerProviders(
+          // [webchat] Retries never route through the browser-relay pipeline,
+          // so webchat entries must not be offered as retry targets.
+          groupedChoices.filter(
+            (group) => group.entries[0].authMode !== "webchat",
+          ),
+          (entry) => ({
+            title: getModelOptionTitle(entry),
+            data: { entryId: entry.entryId },
+            selected: latestAssistantModelEntryId
               ? entry.entryId === latestAssistantModelEntryId
               : latestAssistantModelName
                 ? entry.model === latestAssistantModelName &&
                   (latestAssistantProviderLabel
                     ? entry.providerLabel === latestAssistantProviderLabel
                     : matchingLegacyEntries.length === 1)
-                : false;
-            const runRetry = async () => {
-              if (!item) return;
-              closeRetryModelMenu();
-              const retryReasoning =
-                entry.authMode === "codex_auth"
-                  ? codexDirectController?.getRetryReasoning(entry)
-                  : getSelectedReasoningForItem(
-                      item.id,
-                      entry.model,
-                      entry.apiBase,
-                      entry.providerProtocol,
-                      entry.advanced?.profileOverride,
-                      selectionSurface(),
-                    );
-              const retryAdvanced = getAdvancedModelParams(entry.entryId);
-              await retryLatestAssistantResponse(
-                body,
-                item,
-                entry.model,
-                entry.apiBase,
-                entry.apiKey,
-                entry.authMode,
-                entry.providerProtocol,
-                entry.entryId,
-                entry.providerLabel,
-                retryReasoning,
-                retryAdvanced,
-              );
-            };
-            appendModelRow(models, {
-              name: entry.displayModelLabel || entry.model || "default",
-              title: getModelOptionTitle(entry),
-              data: { entryId: entry.entryId },
-              selected: isSelected,
-              disabled: entry.catalogAvailability === "saved-unavailable",
-              pick: () => void runRetry(),
-            });
-          }
-        }
-        if (!list.childElementCount)
-          appendModelMenuEmptyState(list, t("No models configured yet."));
+                : false,
+            disabled: entry.catalogAvailability === "saved-unavailable",
+            pick: () => void runRetry(entry),
+          }),
+          runtime,
+        ),
+        runtimeOnly: runtime !== "agent",
+        recent:
+          runtime === "agent"
+            ? getRecentModelEntryIds(latestAssistantModelEntryId)
+            : [],
+        appendStatus: appendCatalogStatuses,
+        addProvider: openModelSettings,
       },
     });
   };
@@ -6918,7 +6964,6 @@ export function setupHandlers(
     getItem: () => item,
     isWebChatMode: () => isWebChatMode(),
     getConversationKey,
-    getAvailableModelEntries,
     getSelectedModelEntryId: () =>
       getSelectedModelInfo().selectedEntryId || null,
     setSelectedModelEntry: panelChoices.setSelectedModelEntry,
@@ -9335,13 +9380,14 @@ export function setupHandlers(
       // Re-reads the catalog the runtime remembers from its latest session;
       // agy starts only when it has none yet.
       void ensureAntigravityModelCatalogLoaded(true);
-    } else if (codexDirectController?.hasConfiguredProvider()) {
-      codexDirectController.ensureCatalog();
     }
     updateModelButton();
     flushResponsiveLayoutSyncNow();
     flushPanelStateRefreshNow();
     readerMenu.resetPage();
+    recentModelIds = getRecentModelEntryIds(
+      getSelectedModelInfo().selectedEntryId,
+    );
     refreshOpenModelMenu();
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, true);
   };

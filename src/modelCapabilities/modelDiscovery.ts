@@ -57,7 +57,7 @@ const NON_CHAT_MODEL_TYPES = new Set([
 ]);
 
 const NON_CHAT_MODEL_ID_PATTERN =
-  /(?:^|[/:_-])(?:embedding|embeddings|rerank|reranker|bge-(?:large|base|small|m3|reranker)|bce-(?:embedding|reranker)|flux\.1|stable-diffusion|sdxl|kolors|cosyvoice\d*|sensevoice\w*|fish-speech|chattts|whisper|paraformer|wan2\.\d+-[ti]2v|hunyuanvideo|mochi-1|cogvideox|ltx-video)(?:$|[/:_-])/i;
+  /(?:^|[/:_-])(?:embed|embedding|embeddings|moderation|image|images|imagen|imagine|nano-banana|genie|dall-e|sora|veo|video|wanx|tts|asr|speech|transcribe|audio|realtime|live|livetranslate|music|lyria|babbage|davinci|aqa|rerank|reranker|bge-(?:large|base|small|m3|reranker)|bce-(?:embedding|reranker)|flux\.1|stable-diffusion|sdxl|kolors|cosyvoice\d*|sensevoice\w*|fish-speech|chattts|whisper|paraformer|wan2\.\d+-[ti]2v|hunyuanvideo|mochi-1|cogvideox|ltx-video)(?:$|[/:_-])/i;
 
 /**
  * Determine whether a raw model record from a provider catalog represents a
@@ -86,10 +86,17 @@ export function isDiscoveredChatModel(
   if (modelType && NON_CHAT_MODEL_TYPES.has(modelType)) {
     return false;
   }
-  if (NON_CHAT_MODEL_ID_PATTERN.test(id)) {
+  // Gemini names the calls a model answers; OpenRouter names what it returns.
+  const methods = row.supportedGenerationMethods;
+  if (Array.isArray(methods) && !methods.includes("generateContent")) {
     return false;
   }
-  return true;
+  const outputs = (row.architecture as { output_modalities?: unknown } | null)
+    ?.output_modalities;
+  if (Array.isArray(outputs) && !outputs.includes("text")) {
+    return false;
+  }
+  return !NON_CHAT_MODEL_ID_PATTERN.test(id);
 }
 
 /**

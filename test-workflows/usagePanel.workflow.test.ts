@@ -62,9 +62,9 @@ async function waitForPaneReady(win: Window): Promise<Element> {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     const pane = win.document.querySelector("#llmforzotero-prefs");
-    const modelSections = pane?.querySelector("#llmforzotero-model-sections");
+    const addProvider = pane?.querySelector("#llmforzotero-add-provider");
     const rect = (pane as HTMLElement | null)?.getBoundingClientRect?.();
-    if (pane && rect && rect.height > 0 && modelSections?.childElementCount) {
+    if (pane && rect && rect.height > 0 && addProvider?.childElementCount) {
       return pane;
     }
     await new Promise((resolve) => setTimeout(resolve, 200));

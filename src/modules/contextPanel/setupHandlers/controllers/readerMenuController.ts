@@ -14,14 +14,14 @@ import {
   type ReaderRuntimeKey,
   type ReaderSelection,
 } from "../../../../shared/readerSelection";
+import { isReaderApiEntry } from "../../../../agent/reader/readerChoiceFromSelection";
 import {
-  appendModelLevels,
-  type AppendModelProvider,
-  appendModelRow,
   effortLabel,
   type EffortChoice,
   type EffortControl,
-} from "./modelPickerCard";
+} from "./modelEffortSlider";
+import { shortModelName } from "../../../modelDisplayName";
+import { pickerProviders, type ModelPickerContent } from "./modelPickerCard";
 
 /** The page the menu shows: the main agent's, or the subagent's. */
 export type ReaderMenuPage = "main" | "subagent";
@@ -101,8 +101,9 @@ export type ReaderMenuDeps = {
   /** The runtime's own models; empty for the plugin Agent. */
   getRuntimeEntries: () => RuntimeModelEntry[];
   lookupEntry: (entryId: string) => RuntimeModelEntry | null;
-  /** The runtime catalog's loading, error and retry rows, if any. */
-  appendRuntimeCatalogStatus: (menu: HTMLDivElement) => void;
+  /** The loading, error and empty rows that apply to the chat's lists. */
+  appendCatalogStatus: (list: HTMLDivElement) => void;
+  addProvider: () => void;
   optionTitle: (entry: RuntimeModelEntry, own: boolean) => string;
   /** Rebuild after changing pages or selecting a model. */
   onChange: () => void;
@@ -128,10 +129,9 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
   /** The selection as the menu shows it; a gone entry reads as Same as chat. */
   const shownSelection = (): ReaderSelection | null => {
     const stored = deps.getSelection(deps.getRuntime());
-    return stored?.kind === "entry" &&
-      !deps.getApiEntries().some((entry) => entry.entryId === stored.entryId)
-      ? null
-      : stored;
+    if (stored?.kind !== "entry") return stored;
+    const entry = deps.lookupEntry(stored.entryId);
+    return entry && isReaderApiEntry(entry) ? stored : null;
   };
 
   /**
@@ -156,8 +156,8 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
     };
   };
 
-  /** Open the independent subagent picker from its model and effort summary. */
-  const appendSubagentRow = (footer: HTMLElement) => {
+  /** Opens the subagent page, and names its model and effort. */
+  const createSubagentRow = (): HTMLButtonElement => {
     const doc = deps.doc;
     const selection = shownSelection();
     const description = describeReaderSelection({
@@ -170,27 +170,20 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
     const row = createElement(
       doc,
       "button",
-      "llm-model-option llm-model-picker-model-row",
+      "llm-model-option llm-model-picker-subagent",
       { type: "button" },
     );
     row.dataset.modelMenuSubagent = "open";
-    const value = createElement(doc, "span", "llm-model-picker-model-runtime");
-    value.append(
-      createElement(doc, "span", "llm-model-picker-name", {
-        textContent: description?.modelLabel || t("Same as main"),
-      }),
-    );
-    if (level)
-      value.append(
-        createElement(doc, "span", "llm-model-picker-reader-level", {
-          textContent: ` · ${level}`,
-        }),
-      );
     row.append(
-      createElement(doc, "span", "llm-model-picker-model-name", {
-        textContent: t("Subagent"),
+      createElement(doc, "span", "", { textContent: t("Subagent") }),
+      createElement(doc, "span", "llm-model-picker-name", {
+        textContent: description
+          ? shortModelName({ model: description.modelLabel })
+          : t("Same as main"),
       }),
-      value,
+      createElement(doc, "span", "llm-model-picker-reader-level", {
+        textContent: level ? ` · ${level}` : "",
+      }),
     );
     row.title = [
       t("Subagent"),
@@ -206,140 +199,100 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
       event.stopPropagation();
       setPage("subagent");
     });
-    footer.appendChild(row);
+    return row;
   };
 
-  const appendBackHeader = (stack: HTMLDivElement) => {
-    const head = createElement(deps.doc, "div", "llm-model-menu-page-head");
-    const back = createElement(deps.doc, "button", "llm-model-menu-back", {
-      type: "button",
-      textContent: t("Subagent"),
-      title: t("Back to main agent"),
-    });
-    back.dataset.modelMenuBack = "subagent";
-    back.setAttribute("aria-label", back.title);
-    back.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setPage("main");
-    });
-    head.append(back);
-    stack.prepend(head);
-  };
-
-  const appendOption = (
-    menu: HTMLDivElement,
-    params: {
-      label: string;
-      title?: string;
-      dataset: Record<string, string>;
-      selection: ReaderSelection | null;
-      current: ReaderSelection | null;
-    },
-  ) => {
-    const selected = sameReaderSelection(params.current, params.selection);
-    appendModelRow(menu, {
-      name: params.label,
-      title: params.title,
-      data: params.dataset,
-      selected,
-      pick: () => {
-        if (selected) return;
-        deps.setSelection(deps.getRuntime(), params.selection);
-        deps.onChange();
-      },
-    });
-  };
-
-  const appendSubagentPage = (
-    stack: HTMLDivElement,
-    menu: HTMLDivElement,
-    appendProvider: AppendModelProvider,
-    trigger: HTMLElement,
-    mainEntryId: string,
-  ) => {
-    const doc = deps.doc;
+  /** The subagent page: the main model, the runtime's own, then API models. */
+  const getSubagentContent = (main: {
+    entryId: string;
+    model: string;
+  }): ModelPickerContent => {
     const runtime = deps.getRuntime();
-    const apiEntries = deps.getApiEntries();
     const runtimeEntries = deps.getRuntimeEntries();
     // An entry that is gone reads as Same as chat, here and when reading.
     const selection = shownSelection();
-    appendBackHeader(stack);
-    menu.before(
-      createElement(doc, "div", "llm-model-menu-explain", {
-        textContent: t(
-          "Reads papers for the main agent. Its effort is set separately.",
+    const choose = (next: ReaderSelection | null) => ({
+      selected: sameReaderSelection(selection, next),
+      pick: () => {
+        if (sameReaderSelection(selection, next)) return;
+        deps.setSelection(runtime, next);
+        deps.onChange();
+      },
+    });
+    const own =
+      selection?.kind === "model" &&
+      !runtimeEntries.some((entry) => entry.model === selection.model)
+        ? // The picked model is not in the list yet (the catalog loads late);
+          // keep it visible and selected rather than lose it.
+          [
+            {
+              entryId: `reader::${selection.model}`,
+              model: selection.model,
+              displayModelLabel: selection.model,
+              providerLabel: RUNTIME_PROVIDER_LABEL[runtime],
+            } as RuntimeModelEntry,
+            ...runtimeEntries,
+          ]
+        : runtimeEntries;
+    const model =
+      selection?.kind === "model"
+        ? selection.model
+        : (selection && deps.lookupEntry(selection.entryId)?.model) ||
+          main.model;
+    return {
+      back: {
+        label: t("Subagent"),
+        title: t("Back to main agent"),
+        go: () => setPage("main"),
+      },
+      lead: {
+        id: "same",
+        model: "",
+        name: t("Same as main agent"),
+        data: { readerOption: "same" },
+        ...choose(null),
+      },
+      providers: [
+        ...(own.length
+          ? pickerProviders(
+              [
+                {
+                  groupId: runtime,
+                  providerLabel:
+                    RUNTIME_PROVIDER_LABEL[runtime] || own[0].providerLabel,
+                  entries: own,
+                },
+              ],
+              (entry) => ({
+                title: deps.optionTitle(entry, true),
+                data: { readerModel: entry.model },
+                ...choose({ kind: "model", model: entry.model }),
+              }),
+              runtime,
+            )
+          : []),
+        ...pickerProviders(
+          groupModelChoices(deps.getApiEntries()),
+          (entry) => ({
+            title: deps.optionTitle(entry, false),
+            data: { readerEntryId: entry.entryId },
+            ...choose({ kind: "entry", entryId: entry.entryId }),
+          }),
         ),
-      }),
-      createElement(doc, "div", "llm-model-menu-divider"),
-    );
-    menu.dataset.readerList = "true";
-    appendOption(menu, {
-      label: t("Same as main agent"),
-      dataset: { readerOption: "same" },
-      selection: null,
-      current: selection,
-    });
-    if (runtime !== "agent") {
-      deps.appendRuntimeCatalogStatus(menu);
-      const own =
-        selection?.kind === "model" &&
-        !runtimeEntries.some((entry) => entry.model === selection.model)
-          ? // The picked model is not in the list yet (the catalog loads
-            // late); keep it visible and selected rather than lose it.
-            [
-              {
-                providerLabel: RUNTIME_PROVIDER_LABEL[runtime],
-                entries: [
-                  {
-                    entryId: `reader::${selection.model}`,
-                    model: selection.model,
-                    displayModelLabel: selection.model,
-                    providerLabel: RUNTIME_PROVIDER_LABEL[runtime],
-                  } as RuntimeModelEntry,
-                  ...runtimeEntries,
-                ],
-              },
-            ]
-          : groupModelChoices(runtimeEntries);
-      for (const group of own) {
-        const models = appendProvider(group, runtime);
-        for (const entry of group.entries) {
-          const asSelection: ReaderSelection = {
-            kind: "model",
-            model: entry.model,
-          };
-          appendOption(models, {
-            label: entry.displayModelLabel || entry.model || "default",
-            title: deps.optionTitle(entry, true),
-            dataset: { readerModel: entry.model },
-            selection: asSelection,
-            current: selection,
-          });
-        }
-      }
-    }
-    for (const group of groupModelChoices(apiEntries)) {
-      const models = appendProvider(group);
-      for (const entry of group.entries) {
-        const asSelection: ReaderSelection = {
-          kind: "entry",
-          entryId: entry.entryId,
-        };
-        appendOption(models, {
-          label: entry.displayModelLabel || entry.model || "default",
-          title: deps.optionTitle(entry, false),
-          dataset: { readerEntryId: entry.entryId },
-          selection: asSelection,
-          current: selection,
-        });
-      }
-    }
-    appendModelLevels(stack, levelControl(selection), {
-      trigger,
-      modelKey: JSON.stringify(["subagent", runtime, selection ?? mainEntryId]),
-      onEnter: () => setPage("main"),
-    });
+      ],
+      addProvider: deps.addProvider,
+      appendStatus: deps.appendCatalogStatus,
+      effort: {
+        control: levelControl(selection),
+        model,
+        runtime: selection?.kind === "entry" ? "agent" : runtime,
+        modelKey: JSON.stringify([
+          "subagent",
+          runtime,
+          selection ?? main.entryId,
+        ]),
+      },
+    };
   };
 
   return {
@@ -350,7 +303,7 @@ export function createReaderMenuController(deps: ReaderMenuDeps) {
       page = "main";
     },
     setPage,
-    appendSubagentRow,
-    appendSubagentPage,
+    createSubagentRow,
+    getSubagentContent,
   };
 }

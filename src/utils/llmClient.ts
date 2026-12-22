@@ -415,7 +415,7 @@ const COPILOT_GITHUB_CLIENT_ID = "Iv1.b507a08c87ecfe98";
 const COPILOT_DEVICE_CODE_URL = "https://github.com/login/device/code";
 const COPILOT_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const COPILOT_TOKEN_URL = "https://api.github.com/copilot_internal/v2/token";
-const DEFAULT_COPILOT_API_BASE = "https://api.githubcopilot.com";
+export const DEFAULT_COPILOT_API_BASE = "https://api.githubcopilot.com";
 
 // =============================================================================
 // Utilities

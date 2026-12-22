@@ -2,344 +2,112 @@
  * Callers own the available choices, their persistence, and menu placement. */
 import { t } from "../../../../utils/i18n";
 import { createElement } from "../../../../utils/domHelpers";
-import { getModelProviderGroups } from "../../../../utils/modelProviders";
+import { getZoteroPrefs, prefKey } from "../../../../utils/pluginPrefs";
+import {
+  getModelProviderGroups,
+  groupByMaker,
+  moveModelProviderGroup,
+  type RuntimeModelEntry,
+} from "../../../../utils/modelProviders";
+import {
+  describeResoldModel,
+  matchesModelSearch,
+  shortModelName,
+} from "../../../modelDisplayName";
+import { MODEL_MAKERS } from "../../../../modelCapabilities";
 import type { ReaderRuntimeKey } from "../../../../shared/readerSelection";
 import {
+  createMakerMark,
   describeAuthFamily,
-  type ProviderRowIconModifier,
+  providerIconClass,
 } from "../../../preferences/providerCards/providerRowHeader";
 import { MENU_OPTION_SELECTED_CLASS } from "./menuController";
-import { MODEL_PICKER_DEFAULT_HEIGHT } from "./modelPickerSurface";
-/** One effort choice: the value the runtime stores, and its name. */
-export type EffortChoice = { value: string; label: string };
+import {
+  createEffortSlider,
+  DOUBLE_CLICK_MS,
+  makerTone,
+  resolveModelMaker,
+  type EffortControl,
+  type EffortSlider,
+} from "./modelEffortSlider";
 
-/** One speed beyond standard, such as Claude Code Fast or a Codex tier. */
-export type SpeedTier = {
+/** One row of the list. */
+export type PickerModel = {
+  /** Names the row across redraws, and in the list of recent models. */
   id: string;
+  /** The model as its provider names it in requests. */
+  model: string;
   name: string;
-  description: string;
-  /** Shown below the controls while the tier is on. */
-  notice?: string;
+  title?: string;
+  selected: boolean;
+  disabled?: boolean;
+  data: Record<string, string>;
+  pick: () => void;
 };
 
-export type SpeedControl = {
-  tiers: SpeedTier[];
-  /** A tier advertised by other models, shown disabled to keep the list steady. */
-  unavailable?: string;
-  /** The tier the chat runs at; "" for standard. */
-  getActive: () => string;
-  /** Turns a tier on, or standard speed on for "". */
-  setActive: (id: string) => void;
+/** One provider, or the chat's own runtime, with the models it offers. */
+export type PickerProvider = {
+  id: string;
+  label: string;
+  /** Set for the models a runtime brings itself. */
+  runtime?: Exclude<ReaderRuntimeKey, "agent">;
+  webChat?: boolean;
+  models: PickerModel[];
 };
 
-/** How the selected model's effort is chosen, whatever the runtime. */
-export type EffortControl = {
-  /** "Auto" or "Default": the model picks; null when the model has none. */
-  auto: EffortChoice | null;
-  /** What Auto (or Default) does: the wand's tooltip. */
-  autoHint: string;
-  /** The levels the user can pick, least effort first. */
-  levels: EffortChoice[];
-  /** The stored value; compared without case. */
-  current: string;
-  select: (value: string) => void;
-  /** The speed switches; null when the model offers none. */
-  speeds: SpeedControl | null;
-};
-
-export const sameEffortValue = (a: string, b: string) =>
-  a.trim().toLowerCase() === b.trim().toLowerCase();
-
-/** Whether the control's current value is its Auto (or Default) choice. */
-export function isEffortAuto(control: EffortControl): boolean {
-  if (!control.auto) return false;
-  if (sameEffortValue(control.current, control.auto.value)) return true;
-  // A stored value the model does not list reads as Auto, as it is sent.
-  return !control.levels.some((level) =>
-    sameEffortValue(level.value, control.current),
-  );
-}
-
-/** The index of the current level, or -1 while Auto is on. */
-export function currentEffortIndex(control: EffortControl): number {
-  if (isEffortAuto(control)) return -1;
-  return control.levels.findIndex((level) =>
-    sameEffortValue(level.value, control.current),
-  );
-}
-
-/** The effort's name, as the button shows it; "" for none. */
-export function effortLabel(control: EffortControl): string {
-  if (!control.levels.length) return "";
-  const index = currentEffortIndex(control);
-  if (index >= 0) return control.levels[index].label;
-  return control.auto?.label || control.current;
-}
-
-/** Each switch selects its tier or returns to standard speed. */
-export function appendSpeedToggles(params: {
-  doc: Document;
-  container: HTMLElement;
-  speeds: SpeedControl;
-  onChange: () => void;
-}): void {
-  const { doc, speeds } = params;
-  const tiers: SpeedTier[] =
-    !speeds.tiers.length && speeds.unavailable
-      ? [
-          {
-            id: "",
-            name: speeds.unavailable,
-            description: t("Unavailable for this model"),
-          },
-        ]
-      : speeds.tiers;
-  const rows = tiers.map((tier) => {
-    const row = createElement(
-      doc,
-      "button",
-      "llm-model-option llm-model-picker-speed",
-      { type: "button" },
-    );
-    row.disabled = !speeds.tiers.length;
-    row.setAttribute("role", "switch");
-    row.title = tier.description;
-    row.setAttribute("aria-description", tier.description);
-    row.appendChild(
-      createElement(doc, "span", "llm-model-picker-speed-name", {
-        textContent: tier.name,
-      }),
-    );
-    const track = createElement(doc, "span", "llm-model-picker-switch");
-    track.setAttribute("aria-hidden", "true");
-    row.append(track);
-    params.container.appendChild(row);
-    const notice = tier.notice
-      ? createElement(doc, "span", "llm-model-picker-speed-notice", {
-          textContent: tier.notice,
-        })
-      : null;
-    if (notice) params.container.append(notice);
-    return { tier, row, track, notice };
-  });
-  const sync = () => {
-    const activeTier = speeds.getActive();
-    for (const { tier, row, track, notice } of rows) {
-      const on = !row.disabled && activeTier === tier.id;
-      row.setAttribute("aria-checked", on ? "true" : "false");
-      track.classList.toggle("llm-model-picker-switch-on", on);
-      if (notice) notice.hidden = !on;
-    }
-  };
-  for (const { tier, row } of rows) {
-    if (row.disabled) continue;
-    // Click only: a toggle that also ran on pointerdown would flip twice.
-    // The menu stays open and the rows update in place, keeping focus.
-    row.addEventListener("click", (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      speeds.setActive(speeds.getActive() === tier.id ? "" : tier.id);
-      sync();
-      params.onChange();
-    });
-  }
-  sync();
-}
-
-// Keep manual choices across redraws without persisting them as model settings.
-const manualEfforts = new WeakMap<HTMLElement, Map<string, string>>();
-
-/** One effort strip per page, outside the scrolling list. */
-export function appendModelLevels(
-  stack: HTMLElement,
-  control: EffortControl,
-  {
-    trigger,
-    modelKey,
-    onEnter,
-    onChange,
-  }: {
-    trigger: HTMLElement;
+export type ModelPickerContent = {
+  providers: PickerProvider[];
+  /** Only the runtime's own models can run here: no providers to browse. */
+  runtimeOnly?: boolean;
+  /** Returns to the page this one was opened from. */
+  back?: { label: string; title: string; go: () => void };
+  /** Shown above the list. */
+  note?: string;
+  /** A row before every provider, such as "Same as main agent". */
+  lead?: PickerModel;
+  /** Ids of the models used last, latest first. */
+  recent?: readonly string[];
+  /** Adds the loading, error and empty rows that apply now. */
+  appendStatus?: (list: HTMLDivElement) => void;
+  /** Opens Settings, where providers are added. */
+  addProvider?: () => void;
+  effort?: {
+    control: EffortControl;
+    /** The model the bar takes its color from. */
+    model: string;
+    runtime?: ReaderRuntimeKey;
     modelKey: string;
-    onEnter: () => void;
     onChange?: () => void;
-  },
-): void {
-  if (!control.levels.length) return;
-  const doc = stack.ownerDocument;
-  const block = createElement(doc, "div", "llm-model-picker-levels");
-  stack.append(block);
-  const heading = t("Thinking effort");
-  block.append(
-    createElement(doc, "div", "llm-model-picker-label", {
-      textContent: t("Effort"),
-    }),
-  );
-  const { auto, levels: choices } = control;
-  const rail = createElement(doc, "div", "llm-model-picker-rail");
-  const wand = auto
-    ? createElement(doc, "button", "llm-model-picker-auto", { type: "button" })
-    : null;
-  if (wand && auto) {
-    wand.dataset.effortValue = auto.value;
-    wand.dataset.effortLabel = auto.label;
-    wand.setAttribute("aria-label", heading + " · " + auto.label);
-    rail.append(wand);
-  }
-  const readout = createElement(doc, "span", "llm-model-picker-readout");
-  readout.setAttribute("aria-live", "polite");
-  const track = createElement(doc, "div", "llm-model-picker-track");
-  const stops = createElement(doc, "span", "llm-model-picker-stops");
-  stops.setAttribute("aria-hidden", "true");
-  for (const choice of choices) {
-    const dot = createElement(doc, "span", "llm-model-picker-stop");
-    dot.dataset.effortValue = choice.value;
-    dot.dataset.effortLabel = choice.label;
-    stops.append(dot);
-  }
-  const slider = createElement(doc, "input", "llm-model-picker-slider", {
-    type: "range",
-  });
-  slider.min = "0";
-  slider.max = String(choices.length - 1);
-  slider.step = "1";
-  slider.disabled = choices.length === 1 && !auto;
-  const initial = currentEffortIndex(control);
-  const saved = manualEfforts.get(trigger)?.get(modelKey);
-  const restored = choices.findIndex((c) =>
-    sameEffortValue(c.value, saved ?? "medium"),
-  );
-  slider.valueAsNumber = initial >= 0 ? initial : Math.max(0, restored);
-  slider.setAttribute("aria-label", heading);
-  track.append(stops, slider);
-  rail.append(track);
-  block.append(rail, readout);
-  let automatic = isEffortAuto(control);
-  let committedAuto = automatic;
-  const preview = (useAuto: boolean) => {
-    automatic = useAuto;
-    const index = slider.valueAsNumber;
-    const choice = automatic && auto ? auto : choices[index];
-    readout.textContent = choice.label;
-    wand?.setAttribute("aria-pressed", String(automatic));
-    if (wand && auto)
-      wand.title =
-        auto.label +
-        " · " +
-        (automatic
-          ? t("Return to %s").replace("%s", choices[index].label)
-          : control.autoHint);
-    slider.setAttribute("aria-valuetext", choice.label);
-    slider.title = choice.label;
-    track.toggleAttribute("data-auto", automatic);
-    track.style.setProperty(
-      "--progress",
-      String((index * 100) / Math.max(1, choices.length - 1)) + "%",
-    );
-    Array.from(stops.children).forEach((dot, i) =>
-      dot.toggleAttribute("data-filled", !automatic && i <= index),
-    );
-  };
-  const commit = (useAuto: boolean) => {
-    const manual = choices[slider.valueAsNumber];
-    if (auto) {
-      let memory = manualEfforts.get(trigger);
-      if (!memory) {
-        memory = new Map();
-        manualEfforts.set(trigger, memory);
-      }
-      memory.set(modelKey, manual.value);
-    }
-    committedAuto = useAuto;
-    preview(useAuto);
-    control.select(useAuto && auto ? auto.value : manual.value);
-    onChange?.();
-  };
-  preview(automatic);
-  wand?.addEventListener("click", (event) => {
-    event.stopPropagation();
-    commit(!automatic);
-  });
-  slider.addEventListener("input", () => preview(false));
-  slider.addEventListener("change", () => commit(false));
-  // Clicking the remembered stop produces no native change event.
-  slider.addEventListener("click", () => {
-    if (committedAuto) commit(false);
-  });
-  slider.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") return;
-    event.stopPropagation();
-    if (
-      automatic &&
-      [
-        "ArrowLeft",
-        "ArrowRight",
-        "ArrowUp",
-        "ArrowDown",
-        "Home",
-        "End",
-      ].includes(event.key)
-    ) {
-      event.preventDefault();
-      if (event.key === "Home") slider.value = slider.min;
-      if (event.key === "End") slider.value = slider.max;
-      commit(false);
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      onEnter();
-    }
-  });
-}
+  } | null;
+  footer?: HTMLElement;
+};
 
-export type AppendModelProvider = (
-  group: { providerLabel: string; groupId?: string },
-  runtime?: ReaderRuntimeKey,
-) => HTMLDivElement;
-
-export function appendModelRow(
-  list: HTMLElement,
-  choice: {
-    name: string;
-    title?: string;
-    selected: boolean;
-    disabled?: boolean;
-    data: Record<string, string>;
-    pick: () => void;
-  },
-): void {
-  const doc = list.ownerDocument;
-  const row = createElement(
-    doc,
-    "button",
-    "llm-model-option llm-model-picker-row",
-    {
-      type: "button",
-      title: choice.title || choice.name,
-      disabled: choice.disabled ?? false,
-    },
-  );
-  Object.assign(row.dataset, choice.data);
-  row.classList.toggle(MENU_OPTION_SELECTED_CLASS, choice.selected);
-  row.setAttribute("aria-pressed", String(choice.selected));
-  row.append(
-    createElement(doc, "span", "llm-model-picker-name", {
-      textContent: choice.name,
-    }),
-  );
-  if (choice.disabled)
-    row.append(
-      createElement(doc, "span", "llm-model-picker-unavailable", {
-        textContent: t("Unavailable"),
-      }),
-    );
-  row.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!row.disabled) choice.pick();
-  });
-  list.append(row);
+/** The API models as the picker lists them, provider by provider. */
+export function pickerProviders(
+  groups: ReadonlyArray<{
+    groupId: string;
+    providerLabel: string;
+    entries: readonly RuntimeModelEntry[];
+  }>,
+  describe: (
+    entry: RuntimeModelEntry,
+  ) => Pick<PickerModel, "selected" | "data" | "pick"> &
+    Partial<Pick<PickerModel, "title" | "disabled">>,
+  runtime: ReaderRuntimeKey = "agent",
+): PickerProvider[] {
+  return groups.map((group) => ({
+    id: runtime === "agent" ? group.groupId : runtime,
+    label: group.providerLabel,
+    ...(runtime === "agent" ? {} : { runtime }),
+    webChat: group.entries[0]?.authMode === "webchat",
+    models: group.entries.map((entry) => ({
+      id: entry.entryId,
+      model: entry.model,
+      name: shortModelName(entry),
+      title: `${entry.providerLabel} · ${entry.model}`,
+      ...describe(entry),
+    })),
+  }));
 }
 
 /** Use the full name with an effort word or gauge, or just the gauge. */
@@ -407,177 +175,823 @@ export function setupModelPickerTrigger(button: HTMLElement) {
 
 type PickerPage = "main" | "subagent" | "retry" | "inline";
 
-/** Preserve the input, caret, scroll position and focus during a model change
- * or asynchronous catalog refresh. A fresh opening starts unfiltered. */
-export function renderModelPicker(params: {
+const ALL_PROVIDERS = "all";
+
+/** Rows added at a time, so a list of a thousand models opens at once. */
+const ROW_BATCH = 120;
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createGlyph(doc: Document, path: string): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("llm-model-picker-glyph");
+  const line = doc.createElementNS(SVG_NS, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+const SEARCH_GLYPH =
+  "M11.6 7a4.6 4.6 0 1 1-9.2 0a4.6 4.6 0 0 1 9.2 0M10.6 10.6l3.4 3.4";
+const LIST_GLYPH = "M3 4h10M3 8h10M3 12h10";
+const ADD_GLYPH = "M8 3.5v9M3.5 8h9";
+
+type PickerParams = {
   menu: HTMLElement;
+  /** The button that opened the picker. */
+  trigger: HTMLElement;
   page: PickerPage;
-  populate: (
-    stack: HTMLDivElement,
-    list: HTMLDivElement,
-    appendProvider: AppendModelProvider,
-  ) => void;
+  content: ModelPickerContent;
   position: () => void;
+  /** Leaves this page: Escape, Enter on the effort bar, or a double-click. */
   escape: () => void;
   preserveEditorFocus?: boolean;
-}): void {
+};
+
+/** Set once a double-click has closed the picker: its hint has done its job. */
+/** A press that moves less than this is a click, not a drag. */
+const DRAG_SLOP = 4;
+const DOUBLE_CLICK_USED_PREF = "modelPickerDoubleClickUsed";
+
+const views = new WeakMap<HTMLElement, ModelPickerView>();
+
+/** Draws the picker, or updates the open one in place: the search, the page,
+ * the scroll position, focus and a drag of the effort bar all survive a pick
+ * or a model list that arrives late. A fresh opening starts over. */
+export function renderModelPicker(params: PickerParams): void {
   const { menu, page } = params;
-  const doc = menu.ownerDocument;
-  const previous =
-    menu.inert || menu.style.display === "none"
-      ? null
-      : menu.querySelector<HTMLElement>(`[data-model-picker-page="${page}"]`);
-  const priorList = previous?.querySelector<HTMLElement>(
-    ".llm-model-menu-list",
-  );
-  const scroll = priorList?.scrollTop;
-  // A late catalog can insert rows ahead of the checked model or shrink the
-  // list by adding effort controls. Follow it unless the user scrolled away.
-  const priorArea = priorList?.getBoundingClientRect();
-  const priorChoice = priorList
-    ?.querySelector('.llm-model-picker-row[aria-pressed="true"]:not([hidden])')
-    ?.getBoundingClientRect();
-  const revealChoice =
-    !priorArea ||
-    !priorChoice ||
-    (priorChoice.bottom > priorArea.top && priorChoice.top < priorArea.bottom);
-  const priorSearch =
-    previous?.querySelector<HTMLInputElement>("input[type=search]");
-  const active = doc.activeElement as HTMLElement | null;
-  const keyboardOpen =
-    !previous && active?.matches('[aria-haspopup="dialog"]:focus-visible');
-  const searching = priorSearch && active === priorSearch;
-  const caret = priorSearch?.selectionStart;
-  const end = priorSearch?.selectionEnd;
-  const stack = createElement(doc, "div", "llm-model-menu-stack");
-  stack.dataset.modelPickerPage = page;
-  const theme = menu
-    .closest("[data-standalone-theme]")
-    ?.getAttribute("data-standalone-theme");
-  stack.toggleAttribute(
-    "data-dark",
-    theme === "dark" ||
-      (theme !== "light" &&
-        !!doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)")
-          ?.matches),
-  );
-  stack.setAttribute("role", "dialog");
-  stack.setAttribute(
-    "aria-label",
-    page === "subagent" ? t("Subagent") : t("Model"),
-  );
-  const list = createElement(doc, "div", "llm-model-menu-list");
-  list.setAttribute("role", "group");
-  list.setAttribute("aria-label", t("Models"));
-  stack.append(list);
-  // Resolve once per render, using the same provider identity as Settings.
-  // Runtime catalogs have their own Settings row outside the provider list.
-  let icons: Map<string, ProviderRowIconModifier> | undefined;
-  const headings = new Map<HTMLElement, HTMLElement>();
-  const appendProvider: AppendModelProvider = (
-    { providerLabel: label, groupId },
-    runtime = "agent",
-  ) => {
-    if (runtime === "agent") {
-      icons ??= new Map(
+  const open = !menu.inert && menu.style.display !== "none";
+  let view = open ? views.get(menu) : undefined;
+  if (!view || view.page !== page || !menu.contains(view.stack)) {
+    // Another page of an open picker takes the keyboard along.
+    const keepFocus = open && menu.contains(menu.ownerDocument.activeElement);
+    menu.querySelector(".llm-model-menu-stack")?.remove();
+    view = new ModelPickerView(params);
+    views.set(menu, view);
+    menu.append(view.stack);
+    view.update(params);
+    view.focusFirst(keepFocus);
+  } else view.update(params);
+}
+
+class ModelPickerView {
+  readonly page: PickerPage;
+  readonly stack: HTMLDivElement;
+  private readonly doc: Document;
+  private readonly head: HTMLDivElement;
+  private readonly search: HTMLInputElement;
+  private readonly searchBox: HTMLLabelElement;
+  private readonly body: HTMLDivElement;
+  private readonly rail: HTMLDivElement;
+  private readonly list: HTMLDivElement;
+  private slider?: EffortSlider;
+  private footer?: HTMLElement;
+  private params: PickerParams;
+  private provider = ALL_PROVIDERS;
+  private maker: string | null = null;
+  /** The order this opening started with: a pick must not move the rows. */
+  private readonly recent: readonly string[];
+  private railKey = "";
+  private listKey = "";
+  private moreRows?: IntersectionObserver;
+  /** The last row clicked, for the double-click that also leaves the page. */
+  private lastClick?: { row: string; at: number };
+  private hint?: HTMLElement;
+
+  constructor(params: PickerParams) {
+    this.params = params;
+    this.page = params.page;
+    this.recent = [...(params.content.recent || [])];
+    const doc = (this.doc = params.menu.ownerDocument);
+    const div = (className: string) => createElement(doc, "div", className);
+    this.stack = div("llm-model-menu-stack");
+    this.stack.dataset.modelPickerPage = this.page;
+    this.stack.setAttribute("role", "dialog");
+    this.stack.setAttribute(
+      "aria-label",
+      this.page === "subagent" ? t("Subagent") : t("Model"),
+    );
+    this.head = div("llm-model-picker-head");
+    this.searchBox = createElement(doc, "label", "llm-model-picker-search");
+    this.search = createElement(doc, "input", "", {
+      type: "search",
+      placeholder: t("Search models"),
+      spellcheck: false,
+    });
+    this.search.setAttribute("aria-label", t("Find a model or provider"));
+    this.search.setAttribute("autocomplete", "off");
+    this.searchBox.append(createGlyph(doc, SEARCH_GLYPH), this.search);
+    this.body = div("llm-model-picker-body");
+    this.rail = div("llm-model-picker-providers");
+    this.rail.setAttribute("role", "group");
+    this.rail.setAttribute("aria-label", t("Providers"));
+    this.list = div("llm-model-menu-list");
+    this.list.setAttribute("role", "group");
+    this.list.setAttribute("aria-label", t("Models"));
+    this.body.append(this.rail, this.list);
+    this.stack.append(this.head, this.searchBox, this.body);
+    this.bindEvents();
+  }
+
+  update(params: PickerParams) {
+    this.params = params;
+    const { content, menu, position } = params;
+    const theme = menu
+      .closest("[data-standalone-theme]")
+      ?.getAttribute("data-standalone-theme");
+    this.stack.toggleAttribute(
+      "data-dark",
+      theme === "dark" ||
+        (theme !== "light" &&
+          !!this.doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)")
+            ?.matches),
+    );
+    const browse = !content.runtimeOnly;
+    this.stack.classList.toggle("llm-model-searchable", browse);
+    this.searchBox.hidden = this.rail.hidden = !browse;
+    this.drawHead();
+    this.placeHint();
+    const rows = this.list.childElementCount;
+    if (browse) this.drawRail();
+    this.drawList();
+    this.drawEffort();
+    if (content.footer !== this.footer) {
+      const focused = this.footer?.contains(this.doc.activeElement);
+      this.footer?.remove();
+      this.footer = content.footer;
+      if (this.footer) this.stack.append(this.footer);
+      if (focused)
+        this.footer
+          ?.querySelector<HTMLElement>("button")
+          ?.focus({ preventScroll: true });
+    }
+    position();
+    // The runtime's list arrived late: keep its checked model in sight.
+    if (!browse && this.list.childElementCount !== rows) this.showChecked();
+  }
+
+  /** One click picks and the picker stays. The second click of a double-click,
+   * on a model or on the effort bar, only leaves the page. */
+  private confirm() {
+    getZoteroPrefs()?.set?.(prefKey(DOUBLE_CLICK_USED_PREF), true, true);
+    this.hint?.remove();
+    this.hint = undefined;
+    this.params.escape();
+  }
+
+  /** After a first pick that left the picker open, says how to close it. */
+  private showHint() {
+    if (
+      this.hint ||
+      (this.page !== "main" && this.page !== "inline") ||
+      getZoteroPrefs()?.get?.(prefKey(DOUBLE_CLICK_USED_PREF), true) === true
+    )
+      return;
+    this.hint = createElement(this.doc, "span", "llm-model-picker-hint", {
+      textContent: t("Double-click to close"),
+    });
+    this.placeHint();
+  }
+
+  private placeHint() {
+    const row = this.searchBox.hidden
+      ? this.head.querySelector(".llm-model-picker-own")
+      : this.searchBox;
+    if (this.hint && row && this.hint.parentElement !== row)
+      row.append(this.hint);
+  }
+
+  private showChecked() {
+    this.list
+      .querySelector('[aria-pressed="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }
+
+  focusFirst(always: boolean) {
+    const active = this.doc.activeElement as HTMLElement | null;
+    if (
+      !always &&
+      this.params.preserveEditorFocus &&
+      !active?.matches('[aria-haspopup="dialog"]:focus-visible')
+    )
+      return;
+    (this.searchBox.hidden
+      ? this.list.querySelector<HTMLElement>(
+          '[aria-pressed="true"]:enabled, button:enabled',
+        )
+      : this.search
+    )?.focus({ preventScroll: true });
+    if (this.searchBox.hidden) this.showChecked();
+  }
+
+  private button(className: string, title?: string): HTMLButtonElement {
+    const button = createElement(this.doc, "button", className, {
+      type: "button",
+    });
+    if (title) button.title = title;
+    return button;
+  }
+
+  private drawHead() {
+    const { back, note, runtimeOnly, providers } = this.params.content;
+    const parts: HTMLElement[] = [];
+    if (back) {
+      const button = this.button("llm-model-menu-back", back.title);
+      button.textContent = back.label;
+      button.dataset.modelMenuBack = this.page;
+      button.setAttribute("aria-label", back.title);
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        back.go();
+      });
+      parts.push(button);
+    }
+    const own = runtimeOnly && providers[0]?.runtime;
+    if (own) {
+      const title = createElement(this.doc, "div", "llm-model-picker-own");
+      title.append(
+        this.icon(providerIconClass(own)),
+        createElement(this.doc, "span", "llm-model-picker-own-name", {
+          textContent: t("%s models").replace("%s", providers[0].label),
+        }),
+      );
+      parts.push(title);
+    }
+    if (note) {
+      const explain = createElement(this.doc, "div", "llm-model-menu-explain", {
+        textContent: note,
+      });
+      parts.push(explain);
+    }
+    // Its texts are fixed while a page is open. Keep the focused button.
+    if (this.head.childElementCount !== parts.length)
+      this.head.replaceChildren(...parts);
+  }
+
+  private icon(className: string): HTMLElement {
+    const mark = createElement(
+      this.doc,
+      "span",
+      `llm-model-provider-icon ${className}`,
+    );
+    mark.setAttribute("aria-hidden", "true");
+    return mark;
+  }
+
+  private icons = new Map<string, string>();
+  private providerMark(provider: PickerProvider): HTMLElement {
+    if (provider.runtime) return this.icon(providerIconClass(provider.runtime));
+    if (!this.icons.has(provider.id)) {
+      this.icons = new Map(
         getModelProviderGroups().map((group) => [
           group.id,
-          describeAuthFamily(group).iconModifier,
+          providerIconClass(describeAuthFamily(group).iconModifier),
         ]),
       );
     }
-    const icon = runtime === "agent" ? groupId && icons?.get(groupId) : runtime;
-    const section = createElement(doc, "div", "llm-model-menu-section");
-    if (icon) {
-      const mark = createElement(
-        doc,
-        "span",
-        `llm-model-provider-icon llm-pref-row-icon--${icon}`,
-      );
-      mark.setAttribute("aria-hidden", "true");
-      section.append(mark);
+    return this.icon(
+      this.icons.get(provider.id) || providerIconClass("provider"),
+    );
+  }
+
+  private show(provider: string) {
+    this.provider = provider;
+    this.maker = null;
+    this.search.value = "";
+    this.drawRail();
+    this.drawList();
+    this.params.position();
+  }
+
+  private drawRail() {
+    const { providers, addProvider } = this.params.content;
+    const offered = providers.filter((provider) => provider.models.length);
+    if (!offered.some((provider) => provider.id === this.provider))
+      this.provider = ALL_PROVIDERS;
+    const railKey = JSON.stringify(offered.map(({ id, label }) => [id, label]));
+    if (railKey !== this.railKey) {
+      this.railKey = railKey;
+      const add = (id: string, title: string, mark: Element) => {
+        const button = this.button("llm-model-picker-provider", title);
+        button.dataset.pickerProvider = id;
+        button.setAttribute("aria-label", title);
+        button.append(mark);
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          this.show(id);
+        });
+        return button;
+      };
+      const buttons = [
+        add(
+          ALL_PROVIDERS,
+          t("All providers"),
+          createGlyph(this.doc, LIST_GLYPH),
+        ),
+        ...offered.map((provider) => {
+          const button = add(
+            provider.id,
+            provider.label,
+            this.providerMark(provider),
+          );
+          // A runtime's own models stay first on its Subagent page.
+          if (!provider.runtime) this.sortable(button);
+          return button;
+        }),
+      ];
+      if (addProvider) {
+        const plus = this.button(
+          "llm-model-picker-provider llm-model-picker-add",
+          t("Add a provider"),
+        );
+        plus.setAttribute("aria-label", plus.title);
+        plus.append(createGlyph(this.doc, ADD_GLYPH));
+        plus.addEventListener("click", (event) => {
+          event.stopPropagation();
+          this.params.content.addProvider?.();
+        });
+        buttons.push(plus);
+      }
+      this.rail.replaceChildren(...buttons);
     }
-    section.append(
-      createElement(doc, "span", "llm-model-picker-name", {
+    for (const button of Array.from(
+      this.rail.querySelectorAll<HTMLElement>("[data-picker-provider]"),
+    ) as HTMLElement[])
+      button.setAttribute(
+        "aria-pressed",
+        String(button.dataset.pickerProvider === this.provider),
+      );
+  }
+
+  /** Drag a provider's icon, or press Alt and an arrow, to move it among the
+   * others. The order is the one Settings lists the providers in. */
+  private sortable(button: HTMLButtonElement) {
+    const win = this.doc.defaultView!;
+    button.dataset.pickerMovable = "";
+    const peers = () =>
+      Array.from(
+        this.rail.querySelectorAll<HTMLElement>("[data-picker-movable]"),
+      ) as HTMLElement[];
+    const drop = (order: HTMLElement[]) => {
+      const id = button.dataset.pickerProvider!;
+      const next = order[order.indexOf(button) + 1];
+      moveModelProviderGroup(id, next?.dataset.pickerProvider ?? null);
+      // Shown at once; the refreshed providers then draw the same order.
+      const others = order.filter((peer) => peer !== button);
+      const anchor = next ?? others[others.length - 1]?.nextSibling ?? null;
+      this.rail.insertBefore(button, anchor);
+    };
+    button.addEventListener("keydown", (event) => {
+      const step =
+        event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+      if (!event.altKey || !step) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const order = peers();
+      const from = order.indexOf(button);
+      const to = from + step;
+      if (to < 0 || to >= order.length) return;
+      order.splice(to, 0, ...order.splice(from, 1));
+      const id = button.dataset.pickerProvider!;
+      drop(order);
+      this.rail
+        .querySelector<HTMLElement>(
+          `[data-picker-provider="${win.CSS.escape(id)}"]`,
+        )
+        ?.focus({ preventScroll: true });
+    });
+    button.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const { pointerId, clientY } = event;
+      const order = peers();
+      const from = order.indexOf(button);
+      if (order.length < 2) return;
+      const tops = order.map((peer) => peer.getBoundingClientRect().top);
+      const step = tops[1] - tops[0];
+      let to = from;
+      let dragging = false;
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return;
+        const dy = Math.min(
+          tops[tops.length - 1] - tops[from],
+          Math.max(tops[0] - tops[from], e.clientY - clientY),
+        );
+        if (!dragging) {
+          if (Math.abs(e.clientY - clientY) < DRAG_SLOP) return;
+          dragging = true;
+          try {
+            button.setPointerCapture(pointerId);
+          } catch {
+            // A synthetic pointer cannot be captured; the listeners still work.
+          }
+          this.rail.classList.add("llm-model-picker-sorting");
+          button.classList.add("llm-model-picker-moving");
+        }
+        to = from + Math.round(dy / step);
+        button.style.transform = `translateY(${dy}px)`;
+        order.forEach((peer, index) => {
+          if (peer === button) return;
+          const shift =
+            index > from && index <= to
+              ? -step
+              : index < from && index >= to
+                ? step
+                : 0;
+          peer.style.transform = shift ? `translateY(${shift}px)` : "";
+        });
+      };
+      const finish = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return;
+        button.removeEventListener("pointermove", move);
+        button.removeEventListener("pointerup", finish);
+        button.removeEventListener("pointercancel", finish);
+        if (!dragging) return;
+        this.rail.classList.remove("llm-model-picker-sorting");
+        button.classList.remove("llm-model-picker-moving");
+        for (const peer of order) peer.style.transform = "";
+        // The click that ends a drag must not open the provider.
+        const swallow = (click: Event) => {
+          click.preventDefault();
+          click.stopPropagation();
+        };
+        button.addEventListener("click", swallow, {
+          capture: true,
+          once: true,
+        });
+        win.setTimeout(
+          () => button.removeEventListener("click", swallow, true),
+          0,
+        );
+        if (e.type !== "pointerup" || to === from) return;
+        order.splice(to, 0, ...order.splice(from, 1));
+        drop(order);
+      };
+      button.addEventListener("pointermove", move);
+      button.addEventListener("pointerup", finish);
+      button.addEventListener("pointercancel", finish);
+    });
+  }
+
+  private row(
+    model: PickerModel,
+    options: {
+      provider?: PickerProvider;
+      /** Several makers in one list: say who made the unrecognized ones. */
+      mixed?: boolean;
+      icon?: "provider" | "maker";
+      /** Also name the provider, where rows of several mix. */
+      tag?: boolean;
+    } = {},
+  ): HTMLElement {
+    const { provider, mixed, icon, tag } = options;
+    const row = this.button(
+      "llm-model-option llm-model-picker-row",
+      model.title || model.name,
+    );
+    row.disabled = Boolean(model.disabled);
+    row.dataset.pickerRow = model.id;
+    Object.assign(row.dataset, model.data);
+    row.classList.toggle(MENU_OPTION_SELECTED_CLASS, model.selected);
+    row.setAttribute("aria-pressed", String(model.selected));
+    if (provider && icon)
+      row.append(
+        icon === "maker"
+          ? createMakerMark(
+              this.doc,
+              resolveModelMaker(model.model, provider.runtime),
+            )
+          : this.providerMark(provider),
+      );
+    const resold = mixed ? describeResoldModel(model.model, model.name) : null;
+    const name = createElement(this.doc, "span", "llm-model-picker-name", {
+      textContent: resold?.name || model.name,
+    });
+    const details = [
+      // A site named "DeepSeek" beside other providers' rows says it is WebChat.
+      (tag && mixed) || (icon && provider?.webChat) ? provider?.label : "",
+      ...(resold?.details || []),
+    ].filter(Boolean);
+    if (details.length)
+      name.append(
+        createElement(this.doc, "small", "llm-model-picker-detail", {
+          textContent: details.join(" · "),
+        }),
+      );
+    row.append(name);
+    if (model.disabled)
+      row.append(
+        createElement(this.doc, "span", "llm-model-picker-count", {
+          textContent: t("Unavailable"),
+        }),
+      );
+    row.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!row.disabled) model.pick();
+    });
+    return row;
+  }
+
+  private heading(text: string, count?: number): HTMLElement {
+    const heading = createElement(this.doc, "div", "llm-model-menu-section");
+    heading.append(createElement(this.doc, "span", "", { textContent: text }));
+    if (count !== undefined)
+      heading.append(
+        createElement(this.doc, "span", "", { textContent: String(count) }),
+      );
+    return heading;
+  }
+
+  /** One line for many models: it opens them in place, or their provider. */
+  private fold(params: {
+    key: string;
+    mark: HTMLElement;
+    label: string;
+    count: number;
+    open?: boolean;
+    toggle: () => void;
+  }): HTMLElement {
+    const { key, mark, label, count, open, toggle } = params;
+    const fold = this.button("llm-model-picker-row llm-model-picker-fold");
+    fold.dataset.pickerRow = key;
+    if (open !== undefined) fold.setAttribute("aria-expanded", String(open));
+    fold.append(
+      mark,
+      createElement(this.doc, "span", "llm-model-picker-name", {
         textContent: label,
-        title: label,
+      }),
+      createElement(this.doc, "span", "llm-model-picker-count", {
+        textContent: String(count),
       }),
     );
-    const models = createElement(doc, "div", "llm-model-provider-rows");
-    models.setAttribute("role", "group");
-    models.setAttribute("aria-label", label);
-    headings.set(models, section);
-    list.append(section, models);
-    return models;
-  };
-  params.populate(stack, list, appendProvider);
-  if (list.nextElementSibling)
-    list.after(createElement(doc, "div", "llm-model-menu-divider"));
-  const rows = Array.from(
-    list.querySelectorAll(".llm-model-picker-row"),
-  ) as HTMLButtonElement[];
-  const search =
-    rows.length >= 7 || priorSearch?.value
-      ? createElement(doc, "input", "", {
-          type: "search",
-          value: priorSearch?.value || "",
-          spellcheck: false,
-        })
-      : undefined;
-  if (search) {
-    const label = t("Find a model or provider");
-    const box = createElement(doc, "div", "llm-model-picker-search");
-    search.setAttribute("aria-label", label);
-    search.setAttribute("autocomplete", "off");
-    box.append(search);
-    list.before(box);
-    stack.classList.add("llm-model-searchable");
-    // Filtering should never move the search field or pinned controls.
-    if (page === "retry")
-      stack.style.height = `${MODEL_PICKER_DEFAULT_HEIGHT}px`;
-    const empty = createElement(doc, "div", "llm-model-menu-empty", {
+    fold.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggle();
+    });
+    return fold;
+  }
+
+  private listItems(): Array<HTMLElement | (() => HTMLElement)> {
+    const { content } = this.params;
+    const providers = content.providers.filter(
+      (provider) => provider.models.length,
+    );
+    // WebChat's few sites are the choice itself, not models of several makers.
+    const isMixed = (provider: PickerProvider) =>
+      !provider.runtime &&
+      !provider.webChat &&
+      groupByMaker(provider.models, (model) => model.model) !== null;
+    const mixed = new Set(providers.filter(isMixed));
+    // Antigravity serves several makers under one roof.
+    const ownIcon = (provider: PickerProvider) =>
+      provider.runtime === "antigravity" ? "maker" : undefined;
+
+    const search = this.search.value.trim();
+    if (!content.runtimeOnly && search) {
+      const found = providers.flatMap((provider) =>
+        provider.models
+          .filter((model) =>
+            matchesModelSearch(
+              `${provider.label} ${model.name} ${model.model}`,
+              search,
+            ),
+          )
+          .map((model) => ({ provider, model })),
+      );
+      if (!found.length) return [this.noMatches()];
+      return [
+        this.heading(t("Results"), found.length),
+        ...found.map(
+          ({ provider, model }) =>
+            () =>
+              this.row(model, {
+                provider,
+                mixed: mixed.has(provider),
+                icon: mixed.has(provider)
+                  ? "maker"
+                  : ownIcon(provider) || "provider",
+                tag: true,
+              }),
+        ),
+      ];
+    }
+
+    if (content.runtimeOnly) {
+      return providers.flatMap((provider) =>
+        provider.models.map(
+          (model) => () =>
+            this.row(model, { provider, icon: ownIcon(provider) }),
+        ),
+      );
+    }
+
+    const chosen = providers.find((provider) => provider.id === this.provider);
+    if (chosen) {
+      const heading = this.heading(chosen.label, chosen.models.length);
+      if (!mixed.has(chosen))
+        return [
+          heading,
+          ...chosen.models.map(
+            (model) => () =>
+              this.row(model, { provider: chosen, icon: ownIcon(chosen) }),
+          ),
+        ];
+      const groups = groupByMaker(chosen.models, (model) => model.model)!;
+      return [
+        heading,
+        ...groups.flatMap(({ maker, models }) => {
+          const open = this.maker === maker;
+          const fold = this.fold({
+            key: `maker:${maker}`,
+            mark: createMakerMark(this.doc, maker),
+            label: maker === MODEL_MAKERS.other ? t("Other makers") : maker,
+            count: models.length,
+            open,
+            toggle: () => {
+              this.maker = open ? null : maker;
+              this.drawList();
+            },
+          });
+          if (!open) return [fold];
+          return [
+            fold,
+            ...models.map((model) => () => {
+              const row = this.row(model, { provider: chosen, mixed: true });
+              row.classList.add("llm-model-picker-nested");
+              return row;
+            }),
+          ];
+        }),
+      ];
+    }
+
+    const items: Array<HTMLElement | (() => HTMLElement)> = [];
+    if (content.lead) items.push(this.row(content.lead));
+    const addRow = (provider: PickerProvider, model: PickerModel) =>
+      items.push(() =>
+        this.row(model, {
+          provider,
+          mixed: mixed.has(provider),
+          icon: mixed.has(provider) ? "maker" : ownIcon(provider) || "provider",
+        }),
+      );
+    const recent = this.recent.flatMap((id) => {
+      for (const provider of providers) {
+        const model = provider.models.find((model) => model.id === id);
+        if (model) return [{ provider, model }];
+      }
+      return [];
+    });
+    if (recent.length) {
+      items.push(this.heading(t("Recent")));
+      for (const { provider, model } of recent) addRow(provider, model);
+    }
+    const shown = new Set(recent.map(({ model }) => model));
+    const own = providers.filter((provider) => provider.runtime);
+    for (const provider of own) {
+      items.push(this.heading(provider.label));
+      for (const model of provider.models) addRow(provider, model);
+    }
+    const others = providers.filter((provider) => !provider.runtime);
+    const more: typeof items = [];
+    const start = items.length;
+    for (const provider of others) {
+      if (mixed.has(provider)) {
+        more.push(
+          this.fold({
+            key: `provider:${provider.id}`,
+            mark: this.providerMark(provider),
+            label: provider.label,
+            count: provider.models.length,
+            toggle: () => this.show(provider.id),
+          }),
+        );
+      } else {
+        for (const model of provider.models)
+          if (!shown.has(model)) addRow(provider, model);
+      }
+    }
+    if (items.length > start || more.length) {
+      const title = own.length
+        ? t("Your providers")
+        : recent.length
+          ? t("More models")
+          : t("All models");
+      items.splice(start, 0, this.heading(title));
+    }
+    return [...items, ...more];
+  }
+
+  private noMatches(): HTMLElement {
+    const empty = createElement(this.doc, "div", "llm-model-menu-empty", {
       textContent: t("No matching models"),
     });
     empty.setAttribute("role", "status");
-    const clear = createElement(doc, "button", "llm-model-picker-clear", {
-      type: "button",
-      textContent: t("Clear"),
+    const clear = this.button("llm-model-picker-clear");
+    clear.textContent = t("Clear");
+    clear.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.setSearch("");
+      this.search.focus();
     });
     empty.append(clear);
-    const filter = () => {
-      const term = search.value.trim().toLowerCase();
-      box.toggleAttribute("data-empty", !search.value);
-      let matches = 0;
-      for (const row of rows) {
-        const provider = headings.get(row.parentElement!)?.textContent || "";
-        row.hidden =
-          !!term &&
-          !`${provider} ${row.firstElementChild?.textContent}`
-            .toLowerCase()
-            .includes(term);
-        if (!row.hidden) matches++;
-      }
-      for (const [group, heading] of headings) {
-        heading.hidden = group.hidden = !group.querySelector(
-          ".llm-model-picker-row:not([hidden])",
-        );
-      }
-      empty.hidden = !term || matches > 0;
-      list.scrollTop = 0;
+    return empty;
+  }
+
+  private setSearch(text: string) {
+    this.search.value = text;
+    this.drawList();
+    this.params.position();
+  }
+
+  private drawList() {
+    const { list, doc } = this;
+    const focusedRow =
+      list.contains(doc.activeElement) &&
+      (doc.activeElement as HTMLElement).dataset.pickerRow;
+    const listKey = `${this.provider}\u0001${this.search.value.trim()}`;
+    const scrollTop = listKey === this.listKey ? list.scrollTop : 0;
+    this.listKey = listKey;
+    this.moreRows?.disconnect();
+    const items = this.listItems();
+    list.replaceChildren();
+    if (!this.search.value.trim()) this.params.content.appendStatus?.(list);
+    let next = 0;
+    const addBatch = () => {
+      const batch = items.slice(next, next + ROW_BATCH);
+      next += batch.length;
+      list.append(
+        ...batch.map((item) => (typeof item === "function" ? item() : item)),
+      );
     };
-    list.append(empty);
-    clear.addEventListener("click", () => {
-      search.value = "";
-      filter();
-      search.focus();
+    addBatch();
+    while (next < items.length && list.scrollHeight < scrollTop + 1200)
+      addBatch();
+    if (next < items.length) {
+      const end = createElement(doc, "div", "llm-model-picker-more");
+      this.moreRows = new doc.defaultView!.IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          addBatch();
+          if (next < items.length) list.append(end);
+          else {
+            end.remove();
+            this.moreRows?.disconnect();
+          }
+        },
+        { root: list, rootMargin: "600px" },
+      );
+      list.append(end);
+      this.moreRows.observe(end);
+    }
+    list.scrollTop = scrollTop;
+    if (focusedRow)
+      (
+        Array.from(
+          list.querySelectorAll<HTMLElement>("[data-picker-row]"),
+        ) as HTMLElement[]
+      )
+        .find((row) => row.dataset.pickerRow === focusedRow)
+        ?.focus({ preventScroll: true });
+  }
+
+  private drawEffort() {
+    const { content, trigger, escape } = this.params;
+    const { effort } = content;
+    if (!effort) {
+      this.slider?.element.remove();
+      this.slider = undefined;
+      return;
+    }
+    if (!this.slider) {
+      this.slider = createEffortSlider(trigger);
+      this.body.after(this.slider.element);
+    }
+    this.slider.update({
+      control: effort.control,
+      tone: makerTone(resolveModelMaker(effort.model, effort.runtime)),
+      modelKey: effort.modelKey,
+      onEnter: escape,
+      onDoubleClick: () => this.confirm(),
+      onChange: effort.onChange,
     });
-    search.addEventListener("input", filter);
+  }
+
+  private bindEvents() {
+    const { stack, search } = this;
+    search.addEventListener("input", () => {
+      this.drawList();
+      this.params.position();
+    });
     // Arrow navigation and the pinned controls can move focus off the input.
     // Start filtering there too, without stealing Space or keyboard shortcuts.
     stack.addEventListener(
       "keydown",
       (event) => {
         if (
+          this.searchBox.hidden ||
           event.target === search ||
           event.isComposing ||
           event.metaKey ||
@@ -590,115 +1004,96 @@ export function renderModelPicker(params: {
         event.preventDefault();
         event.stopPropagation();
         search.focus({ preventScroll: true });
-        search.value += event.key;
-        filter();
+        this.setSearch(search.value + event.key);
       },
       true,
     );
-    filter();
-  }
-
-  // On macOS a mouse press on a native button can move focus out to the
-  // Zotero item tree. Keep the search caret (or note selection) through
-  // the click and subsequent redraw so Escape still reaches this picker.
-  stack.addEventListener("mousedown", (event) => {
-    if (event.button === 0 && (event.target as Element).closest("button"))
-      event.preventDefault();
-  });
-  stack.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
-    const key = event.key;
-    const target = event.target as HTMLElement;
-    if (key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (search?.value) {
-        search.value = "";
-        search.dispatchEvent(new doc.defaultView!.Event("input"));
-        search.focus();
-      } else params.escape();
-      return;
-    }
-    if (target === search && key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      rows.find((row) => !row.hidden && !row.disabled)?.click();
-      return;
-    }
-    if (
-      key !== "ArrowUp" &&
-      key !== "ArrowDown" &&
-      (target === search || (key !== "Home" && key !== "End"))
-    )
-      return;
-    event.preventDefault();
-    event.stopPropagation();
-    const choices = (
-      Array.from(
-        stack.querySelectorAll<HTMLElement>(
-          "button:enabled:not([role=slider]),input[type=range]:enabled",
-        ),
-      ) as HTMLElement[]
-    ).filter((b) => !b.closest("[hidden]"));
-    const i = choices.indexOf(target);
-    const down = key === "ArrowDown";
-    const n = choices.length;
-    if (!n) return;
-    const next =
-      key === "Home"
-        ? 0
-        : key === "End"
-          ? n - 1
-          : i < 0
-            ? down
-              ? 0
-              : n - 1
-            : (i + (down ? 1 : -1) + n) % n;
-    choices[next]?.focus();
-  });
-  const oldStack = menu.querySelector(".llm-model-menu-stack");
-  if (oldStack) oldStack.replaceWith(stack);
-  else menu.append(stack);
-  params.position();
-  // Measure real localized labels and text scaling, including custom levels.
-  const summary = stack.querySelector<HTMLElement>(
-    ".llm-model-picker-model-runtime .llm-model-picker-name",
-  );
-  const wrapSummary = summary && summary.scrollWidth > summary.clientWidth + 1;
-  if (wrapSummary) summary.closest("button")?.setAttribute("data-wrap", "");
-  if (wrapSummary) params.position();
-  if (scroll !== undefined) list.scrollTop = scroll;
-  const current = rows.find(
-    (row) => row.getAttribute("aria-pressed") === "true" && !row.hidden,
-  );
-  if (revealChoice && current) {
-    const area = list.getBoundingClientRect();
-    const rect = current.getBoundingClientRect();
-    if (rect.top < area.top) list.scrollTop += rect.top - area.top - 6;
-    else if (rect.bottom > area.bottom)
-      list.scrollTop += rect.bottom - area.bottom + 6;
-  }
-  if (searching && search) {
-    search.focus({ preventScroll: true });
-    search.setSelectionRange(caret ?? 0, end ?? 0);
-  } else if (
-    previous?.contains(active) &&
-    active?.matches("input[type=range]") &&
-    stack.querySelector("input[type=range]:enabled")
-  ) {
-    stack
-      .querySelector<HTMLInputElement>("input[type=range]")
-      ?.focus({ preventScroll: true });
-  } else if (
-    (!params.preserveEditorFocus || keyboardOpen) &&
-    (!previous || previous.contains(active))
-  ) {
-    (
-      search ||
-      (current && !current.disabled && current) ||
-      stack.querySelector<HTMLButtonElement>(
-        "button:enabled:not([role=slider])",
+    // A pick redraws the rows, so the second click meets a new button.
+    stack.addEventListener(
+      "click",
+      (event) => {
+        const row = (event.target as Element).closest<HTMLButtonElement>(
+          ".llm-model-picker-row:enabled:not(.llm-model-picker-fold)",
+        )?.dataset.pickerRow;
+        const again =
+          !!row &&
+          this.lastClick?.row === row &&
+          event.timeStamp - this.lastClick.at < DOUBLE_CLICK_MS;
+        this.lastClick =
+          row && !again ? { row, at: event.timeStamp } : undefined;
+        if (again) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.confirm();
+        } else if (row) this.showHint();
+      },
+      true,
+    );
+    // On macOS a mouse press on a native button can move focus out to the
+    // Zotero item tree. Keep the search caret (or note selection) through
+    // the click and subsequent redraw so Escape still reaches this picker.
+    stack.addEventListener("mousedown", (event) => {
+      if (event.button === 0 && (event.target as Element).closest("button"))
+        event.preventDefault();
+    });
+    stack.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      const { key } = event;
+      const target = event.target as HTMLElement;
+      const handled = () => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      if (key === "Escape") {
+        handled();
+        if (search.value) {
+          this.setSearch("");
+          search.focus();
+        } else this.params.escape();
+        return;
+      }
+      if (target === search && key === "Enter") {
+        handled();
+        this.list
+          .querySelector<HTMLElement>(".llm-model-picker-row:enabled")
+          ?.click();
+        return;
+      }
+      if (
+        key !== "ArrowUp" &&
+        key !== "ArrowDown" &&
+        (target === search || (key !== "Home" && key !== "End"))
       )
-    )?.focus({ preventScroll: true });
+        return;
+      handled();
+      // The arrows walk the column the focus is in; Tab changes column.
+      const inRail = this.rail.contains(target);
+      const choices = (
+        Array.from(
+          stack.querySelectorAll<HTMLElement>(
+            "button:enabled:not([role=slider]), input[type=range]:enabled",
+          ),
+        ) as HTMLElement[]
+      ).filter(
+        (choice) =>
+          !choice.closest("[hidden]") && this.rail.contains(choice) === inRail,
+      );
+      const count = choices.length;
+      if (!count) return;
+      const index = choices.indexOf(target);
+      const step = key === "ArrowDown" ? 1 : -1;
+      const inList = choices.findIndex((choice) => this.list.contains(choice));
+      const next =
+        key === "Home"
+          ? 0
+          : key === "End"
+            ? count - 1
+            : index < 0
+              ? step > 0
+                ? Math.max(0, inList)
+                : count - 1
+              : (index + step + count) % count;
+      choices[next]?.focus();
+    });
   }
 }

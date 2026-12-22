@@ -99,6 +99,7 @@ import {
   encodeReaderSelection,
 } from "../../shared/readerSelection";
 import {
+  getDefaultModelEntry,
   getLastUsedModelEntryId,
   getModelEntryById,
   setLastUsedModelEntryId,
@@ -114,7 +115,6 @@ import {
   type WindowSurface,
 } from "./conversationSelection";
 import {
-  getAvailableModelEntries,
   getLastUsedReasoningLevel,
   getLastUsedReasoningLevelForProvider,
   getLastUsedReasoningLevelsByProvider,
@@ -619,10 +619,7 @@ export function getSelectedModelEntryForSurface(
   if (!excludesWebChat || selected?.authMode !== "webchat") return selected;
   // Side chats and torn windows never run on WebChat: take the first API
   // entry instead.
-  return (
-    getAvailableModelEntries().find((entry) => entry.authMode !== "webchat") ||
-    null
-  );
+  return getDefaultModelEntry((entry) => entry.authMode !== "webchat");
 }
 
 /** The reader the surface picked for a runtime; null for Same as main. */

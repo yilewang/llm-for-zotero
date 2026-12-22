@@ -95,6 +95,10 @@ describe("workflow: OpenCode provider request contract", function () {
       const row = win!.document.querySelector(
         '[data-llm-provider-row="workflow-opencode"]',
       )!;
+      // Test is with the model's other settings, behind its gear.
+      row
+        .querySelector<HTMLButtonElement>(".llm-pref-icon-button--settings")!
+        .click();
       const button = (
         Array.from(
           row.querySelectorAll<HTMLButtonElement>("button"),

@@ -538,15 +538,7 @@ export function getSelectedModelEntry(): RuntimeModelEntry | null {
 export function resolveSelectedModelEntry(
   preferredId: string,
 ): RuntimeModelEntry | null {
-  const entries = getRuntimeModelEntries();
-  if (!entries.length) return null;
-
-  return (
-    entries.find((entry) => entry.entryId === preferredId) ||
-    getDefaultModelEntry() ||
-    entries[0] ||
-    null
-  );
+  return getModelEntryById(preferredId) || getDefaultModelEntry();
 }
 
 export function setSelectedModelEntry(entryId: string): void {

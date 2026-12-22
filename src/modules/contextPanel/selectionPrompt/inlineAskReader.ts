@@ -28,13 +28,18 @@ import {
   getCodexDirectCatalogModel,
   getCodexDirectCatalogSnapshot,
   getCodexDirectReasoningChoices,
-  loadCodexDirectCatalog,
   reconcileCodexDirectReasoningChoice,
 } from "../../../codexAuth/modelCatalog";
 import { getCachedPageTextForAttachment } from "../../../services/pdf/livePdfSelectionLocator";
 import { getAbortController } from "../../../utils/apiHelpers";
+import { getModelCatalogRevision } from "../../../modelCapabilities";
 import { t } from "../../../utils/i18n";
-import { getModelProviderGroups } from "../../../utils/modelProviders";
+import {
+  getModelEntryById,
+  getModelProviderGroups,
+  noteRecentModelEntry,
+  refreshConfiguredProviderModelCatalogs,
+} from "../../../utils/modelProviders";
 import {
   detectReasoningProvider,
   getReasoningOptions,
@@ -54,7 +59,7 @@ import {
   surfaceChoices,
 } from "../surfaceChoices";
 import {
-  buildInlineAskModelMenu,
+  isInlineAskApiEntry,
   inlineAskModelMenuNote,
   pickInlineAskEffort,
   resolveInlineAskModelTarget,
@@ -134,9 +139,7 @@ export type InlineAskModelChoice = {
 
 function isCodexDirectConfigured(): boolean {
   return getModelProviderGroups().some(
-    (group) =>
-      group.authMode === "codex_auth" &&
-      group.models.some((row) => row.model.trim()),
+    (group) => group.authMode === "codex_auth",
   );
 }
 
@@ -145,6 +148,7 @@ function readRuleInput(): InlineAskModelRuleInput {
     conversationSystem: surfaceChoices.conversationSystem.get(READER_SURFACE),
     sidebarEntry: getSelectedModelEntryForSurface(READER_SURFACE),
     entries: getAvailableModelEntries(),
+    lookupEntry: getModelEntryById,
     codexDirect: {
       configured: isCodexDirectConfigured(),
       runtimeModel: surfaceChoices.codexRuntimeModel.get(READER_SURFACE),
@@ -304,16 +308,18 @@ export function createInlineAskModelPicker(
     line: () => state.choice?.line ?? null,
     modelMenu: () => {
       const rule = readRuleInput();
+      const entries = rule.entries.filter(isInlineAskApiEntry);
       return {
         note: inlineAskModelNoteText(inlineAskModelMenuNote(rule)),
-        groups: buildInlineAskModelMenu(
-          rule.entries,
-          state.choice?.target.entryId,
+        entries,
+        selected: entries.find(
+          (entry) => entry.entryId === state.choice?.target.entryId,
         ),
       };
     },
     pickModel: (entryId) => {
       setStringPref(INLINE_ASK_MODEL_ENTRY_PREF, entryId);
+      noteRecentModelEntry(entryId, state.choice?.target.entryId);
       refresh();
     },
     effortLevels: () =>
@@ -325,19 +331,18 @@ export function createInlineAskModelPicker(
       setStringPref(INLINE_ASK_REASONING_PREF, value);
       refresh();
     },
-    // Until the Codex Direct catalog loads, a Codex Direct model offers
-    // Auto only; the sidebar loads it when its own menu opens, and so does
-    // the card. A load already running is shared.
+    // The sidebar loads the providers' model lists when its own menu opens,
+    // and so does the card. A load already running is shared. Until the Codex
+    // Direct catalog loads, a Codex Direct model offers Auto only.
     prepareMenu: (onChange) => {
-      if (!isCodexDirectConfigured()) return;
-      if (getCodexDirectCatalogSnapshot().status === "ready") return;
-      void loadCodexDirectCatalog().then(
-        () => {
-          refresh();
-          onChange();
-        },
-        () => undefined,
-      );
+      const redraw = () => {
+        refresh();
+        onChange();
+      };
+      const revision = getModelCatalogRevision();
+      void refreshConfiguredProviderModelCatalogs().then(() => {
+        if (getModelCatalogRevision() !== revision) redraw();
+      });
     },
   };
 }

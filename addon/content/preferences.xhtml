@@ -86,8 +86,8 @@
     pointer; } .llm-pref-panel .llm-pref-row-remove:hover { color: #d70022;
     background: var(--fill-quinary, rgba(0, 0, 0, 0.06)); } .llm-pref-panel
     .llm-pref-add-runtime { position: relative; } .llm-pref-panel
-    .llm-pref-add-runtime-btn { appearance: none; -moz-appearance: none; width:
-    100%; min-height: 40px; padding: 0 12px; border: 1px dashed
+    .llm-pref-add-runtime-btn { appearance: none; -moz-appearance: none; margin:
+    0; width: 100%; min-height: 40px; padding: 0 12px; border: 1px dashed
     var(--llm-pref-stroke); border-radius: 10px; background: transparent; color:
     inherit; font-weight: 600; text-align: start; cursor: pointer; }
     .llm-pref-panel .llm-pref-add-runtime-btn:hover { background:
@@ -133,10 +133,10 @@
     var(--fill-secondary, #888); white-space: nowrap; } .llm-pref-panel
     .llm-pref-row-chevron { font-size: 12px; line-height: 1; color:
     var(--fill-secondary, #888); justify-self: center; transition: transform
-    0.15s ease; } .llm-pref-panel .llm-pref-row[data-open="true"]
-    .llm-pref-row-chevron { transform: rotate(90deg); } .llm-pref-panel
-    .llm-pref-row-body { display: flex; flex-direction: column; gap: 12px;
-    padding: 12px; border-top: 1px solid var(--llm-pref-stroke); }
+    0.15s ease; } .llm-pref-panel .llm-pref-row[data-open="true"] >
+    .llm-pref-row-head .llm-pref-row-chevron { transform: rotate(90deg); }
+    .llm-pref-panel .llm-pref-row-body { display: flex; flex-direction: column;
+    gap: 12px; padding: 12px; border-top: 1px solid var(--llm-pref-stroke); }
     .llm-pref-panel .llm-pref-switch { appearance: none; -moz-appearance: none;
     position: relative; flex: none; width: 32px; height: 18px; margin: 0;
     padding: 0; border: none; border-radius: 999px; background:
@@ -233,24 +233,19 @@
     ────────────────────────────────── A provider is the same collapsible row as
     a runtime, so every rule above applies unchanged. Only the pieces a provider
     has and a runtime does not are defined here: a head with no on/off switch, a
-    section header that carries an action, the per-model control line, and the
-    gear drawer. */ .llm-pref-panel .llm-pref-row-head--plain {
-    grid-template-columns: 18px minmax(0, 1fr) auto 12px; } .llm-pref-panel
-    .llm-pref-section-head { display: flex; align-items: center;
-    justify-content: space-between; gap: 8px; } .llm-pref-panel
-    .llm-pref-section--footer { align-items: flex-end; } .llm-pref-panel
-    .llm-pref-model-row { display: flex; flex-direction: column; gap: 5px; }
-    .llm-pref-panel .llm-pref-model-controls { display: flex; align-items:
-    center; gap: 6px; min-width: 0; } .llm-pref-panel .llm-pref-model-controls >
-    .llm-pref-input, .llm-pref-panel .llm-pref-model-controls > .llm-pref-select
-    { flex: 1; min-width: 0; } .llm-pref-panel .llm-pref-status { font-size:
-    11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
-    min-width: 0; } .llm-pref-panel .llm-pref-advanced-panel { display: none;
-    flex-direction: column; gap: 8px; padding: 10px 12px; background: rgba(128,
-    128, 128, 0.06); border: 1px solid var(--llm-pref-stroke); border-radius:
-    6px; } .llm-pref-panel .llm-pref-advanced-panel[data-open="true"] { display:
-    flex; } .llm-pref-panel .llm-pref-compact-fields { display: flex; gap: 10px;
-    flex-wrap: wrap; align-items: flex-end; } .llm-pref-panel
+    section header that carries an action, and the gear drawer. */
+    .llm-pref-panel .llm-pref-row-head--plain { grid-template-columns: 18px
+    minmax(0, 1fr) auto 12px; } .llm-pref-panel .llm-pref-section-head {
+    display: flex; align-items: center; justify-content: space-between; gap:
+    8px; } .llm-pref-panel .llm-pref-section--footer { align-items: flex-end; }
+    .llm-pref-panel .llm-pref-status { font-size: 11.5px; line-height: 1.45;
+    white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+    .llm-pref-panel .llm-pref-advanced-panel, .llm-pref-panel
+    .llm-pref-advanced-fields { display: flex; flex-direction: column; gap: 8px;
+    } .llm-pref-panel .llm-pref-advanced-panel { padding: 10px 12px; background:
+    rgba(128, 128, 128, 0.06); border: 1px solid var(--llm-pref-stroke);
+    border-radius: 6px; } .llm-pref-panel .llm-pref-compact-fields { display:
+    flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; } .llm-pref-panel
     .llm-pref-compact-field { display: flex; flex-direction: column; gap: 3px; }
     .llm-pref-panel .llm-pref-compact-field > label { font-size: 10.5px;
     font-weight: 600; color: FieldText; } .llm-pref-panel .llm-pref-input--sm {
@@ -261,95 +256,87 @@
     var(--llm-pref-stroke)); color: #e0574f; } .llm-pref-panel
     .llm-pref-button--primary { border: none; background: var(--color-accent,
     #2563eb); color: #fff; font-weight: 600; } .llm-pref-panel
-    .llm-pref-button--block { width: 100%; margin-top: 2px; padding: 5px 12px;
-    font-size: 12.5px; line-height: normal; text-align: center; }
-    .llm-pref-panel .llm-pref-button[disabled] { opacity: 0.4; cursor: default;
-    } .llm-pref-panel .llm-pref-model-control-slot { flex: 1; min-width: 0;
-    display: flex; align-items: center; gap: 6px; } .llm-pref-panel
-    .llm-pref-model-control-slot > .llm-pref-input, .llm-pref-panel
-    .llm-pref-model-control-slot > .llm-pref-select { flex: 1; min-width: 0; }
-    /* Searchable model field: the chevron sits inside the input's right edge,
-    and the suggestion list sits in normal flow under the controls row because
-    the card clips overflow. */ .llm-pref-panel .llm-pref-model-control-slot {
-    position: relative; } .llm-pref-panel .llm-pref-model-control-slot >
-    .llm-pref-input[role="combobox"] { padding-right: 28px; } .llm-pref-panel
-    .llm-pref-model-chevron { position: absolute; right: 2px; top: 50%;
-    transform: translateY(-50%); display: flex; align-items: center;
-    justify-content: center; width: 24px; height: 22px; padding: 0; border:
-    none; border-radius: 4px; background: transparent; color: FieldText;
-    opacity: 0.6; font-size: 0; line-height: 0; cursor: pointer; }
-    .llm-pref-panel .llm-pref-model-chevron::before { content: ""; display:
-    block; width: 14px; height: 14px; background-color: currentColor;
-    mask-image:
-    url("chrome://__addonRef__/content/icons/model-field-chevron-down.svg");
-    mask-repeat: no-repeat; mask-position: center; mask-size: contain;
-    transition: transform 120ms ease; } .llm-pref-panel
-    .llm-pref-input[aria-expanded="true"] + .llm-pref-model-chevron::before {
-    transform: rotate(180deg); } .llm-pref-panel .llm-pref-model-chevron:hover {
-    opacity: 0.9; background: rgba(128, 128, 128, 0.12); } .llm-pref-panel
-    .llm-pref-model-list { display: flex; flex-direction: column; border: 1px
-    solid var(--llm-pref-stroke); border-radius: 6px; background:
-    var(--llm-pref-field); color: FieldText; overflow: hidden; } .llm-pref-panel
-    .llm-pref-model-options { position: relative; max-height: 240px; box-sizing:
-    border-box; overflow-y: auto; padding: 2px 0; } .llm-pref-panel
-    .llm-pref-model-option { padding: 3px 8px; font-size: 12px; line-height:
-    1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor:
-    pointer; -moz-user-select: none; user-select: none; } .llm-pref-panel
-    .llm-pref-model-option:hover { background: rgba(128, 128, 128, 0.12); }
-    .llm-pref-panel .llm-pref-model-option[aria-selected="true"] { background:
-    color-mix(in srgb, var(--color-accent, #2563eb) 18%, transparent); }
-    .llm-pref-panel .llm-pref-model-option-match { border-radius: 2px;
-    background: color-mix(in srgb, var(--color-accent, #2563eb) 24%,
-    transparent); font-weight: 600; } .llm-pref-panel
-    .llm-pref-model-option--custom { border-top: 1px solid
-    var(--llm-pref-stroke); } .llm-pref-panel .llm-pref-model-option-note {
-    margin-left: 6px; font-size: 11px; color: var(--fill-secondary, #888); }
-    .llm-pref-panel .llm-pref-model-list-footer { padding: 3px 8px; font-size:
-    11px; color: var(--fill-secondary, #888); border-top: 1px solid
-    var(--llm-pref-stroke); -moz-user-select: none; user-select: none; }
+    .llm-pref-button[disabled] { opacity: 0.4; cursor: default; }
     .llm-pref-panel .llm-pref-advanced-rule { border-top: 1px solid
-    var(--llm-pref-stroke); opacity: 0.6; margin: 2px 0; } /* ── Add-provider
-    row (Models tab) ─────────────────────────────── An empty slot shaped like a
-    collapsed provider row — full width, the same 42px head height — rather than
-    a full-width button. Hovering fills it with the card surface it is about to
-    become (panel colours only, no accent) and lifts it slightly. */
-    .llm-pref-panel .llm-pref-add-card { display: grid; min-height: 42px;
-    border-style: dashed; background: var(--llm-pref-head); transition:
-    transform 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
-    } .llm-pref-panel .llm-pref-add-card-btn { display: grid; grid-auto-flow:
-    column; place-content: center; align-items: center; gap: 8px; padding: 0
-    12px; border-radius: inherit; color: var(--fill-secondary, #888); font:
-    inherit; cursor: pointer; -moz-user-select: none; user-select: none; }
-    .llm-pref-panel .llm-pref-add-card:hover { transform: scale(1.01);
-    border-color: color-mix(in srgb, var(--fill-primary, #fff) 28%,
-    var(--llm-pref-stroke)); background-color: color-mix(in srgb,
-    var(--fill-primary, #fff) 7%, var(--llm-pref-head)); } .llm-pref-panel
-    .llm-pref-add-card:active { transform: scale(0.995); } .llm-pref-panel
-    .llm-pref-add-card:hover .llm-pref-add-card-btn { color: var(--fill-primary,
-    inherit); } .llm-pref-panel .llm-pref-add-card[data-disabled="true"]
-    .llm-pref-add-card-btn { cursor: default; } .llm-pref-panel
-    .llm-pref-add-card-btn:focus-visible { outline: 2px solid
-    var(--color-accent, #2563eb); outline-offset: -3px; } .llm-pref-panel
-    .llm-pref-add-card-plus { font-size: 20px; line-height: 1; font-weight: 300;
-    color: inherit; transition: transform 0.18s ease; } .llm-pref-panel
-    .llm-pref-add-card:hover .llm-pref-add-card-plus { transform: scale(1.12); }
-    .llm-pref-panel .llm-pref-add-card-label { font-size: 12px; font-weight:
-    500; } .llm-pref-panel .llm-pref-add-card[disabled] { opacity: 0.4; }
-    .llm-pref-panel .llm-pref-add-card[disabled]:hover { transform: none;
-    background-color: transparent; border-color: var(--llm-pref-stroke); }
-    @media (prefers-reduced-motion: reduce) { .llm-pref-panel
-    .llm-pref-add-card, .llm-pref-panel .llm-pref-add-card-plus { transition:
-    none; } .llm-pref-panel .llm-pref-add-card:hover, .llm-pref-panel
-    .llm-pref-add-card:active, .llm-pref-panel .llm-pref-add-card:hover
-    .llm-pref-add-card-plus { transform: none; } } .llm-pref-panel
-    .llm-agent-files-list { display: flex; flex-direction: column; gap: 2px;
-    margin-top: 6px; } .llm-pref-panel .llm-agent-files-row { display: flex;
-    align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; }
-    .llm-pref-panel .llm-agent-files-row:hover { background-color:
-    var(--llm-pref-stroke); } .llm-pref-panel .llm-agent-files-row-text { flex:
-    1; min-width: 0; } .llm-pref-panel .llm-agent-files-row-name { overflow:
-    hidden; text-overflow: ellipsis; white-space: nowrap; } .llm-pref-panel
-    .llm-agent-files-row-sub { font-size: 11px; opacity: 0.7; } .llm-pref-panel
+    var(--llm-pref-stroke); opacity: 0.6; margin: 2px 0; } /* ── Providers
+    (Models tab) ── */ .llm-pref-panel .llm-pref-row-body > .llm-pref-section,
+    .llm-pref-panel .llm-pref-field + .llm-pref-section { padding-top: 12px;
+    border-top: 1px solid var(--llm-pref-stroke); } .llm-pref-panel
+    .llm-pref-hint[data-tone="good"], .llm-pref-panel
+    .llm-pref-status[data-tone="good"] { color: #23804f; } .llm-pref-panel
+    .llm-pref-hint[data-tone="bad"], .llm-pref-panel
+    .llm-pref-status[data-tone="bad"] { color: #c43c32; } .llm-pref-panel
+    .llm-pref-status[data-tone="warn"] { color: #96600a; } @media
+    (prefers-color-scheme: dark) { .llm-pref-panel
+    .llm-pref-hint[data-tone="good"], .llm-pref-panel
+    .llm-pref-status[data-tone="good"] { color: #6fce9c; } .llm-pref-panel
+    .llm-pref-hint[data-tone="bad"], .llm-pref-panel
+    .llm-pref-status[data-tone="bad"] { color: #ff9188; } .llm-pref-panel
+    .llm-pref-status[data-tone="warn"] { color: #f0b45c; } } .llm-pref-panel
+    .llm-pref-provider-tiles { display: grid; grid-template-columns:
+    repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; padding: 10px; border: 1px
+    solid var(--llm-pref-stroke); border-radius: 10px; background:
+    var(--llm-pref-surface); } .llm-pref-panel .llm-pref-provider-tiles > button
+    { appearance: none; -moz-appearance: none; display: flex; align-items:
+    center; gap: 8px; min-width: 0; min-height: 36px; margin: 0; padding: 8px
+    9px; font: inherit; font-size: 12px; line-height: 1.3; text-align: start;
+    border: 1px solid transparent; border-radius: 7px; background:
+    var(--llm-pref-head); color: FieldText; cursor: pointer; } .llm-pref-panel
+    .llm-pref-provider-tiles > button:hover { border-color:
+    var(--fill-secondary, #888); } .llm-pref-panel .llm-pref-models {
+    max-height: 250px; overflow: auto; border: 1px solid var(--llm-pref-stroke);
+    border-radius: 7px; background: var(--llm-pref-field); color: FieldText; }
+    .llm-pref-panel .llm-pref-model-line { display: flex; align-items: center;
+    gap: 9px; padding: 5px 9px; font-size: 12px; line-height: 1.35; }
+    .llm-pref-panel .llm-pref-model-line + .llm-pref-model-line { border-top:
+    1px solid var(--llm-pref-stroke); } .llm-pref-panel .llm-pref-model-nested {
+    padding-inline-start: 37px; } .llm-pref-panel .llm-pref-model-name { flex: 0
+    1 auto; min-width: 0; overflow-wrap: anywhere; } .llm-pref-panel
+    .llm-pref-model-line[data-shown="false"] .llm-pref-model-name { opacity:
+    0.5; } .llm-pref-panel .llm-pref-model-id { flex: 1 1 0; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size:
+    11px; color: var(--fill-secondary, #888); } .llm-pref-panel
+    .llm-pref-model-toggle { appearance: none; -moz-appearance: none; display:
+    flex; flex: 1; align-items: center; gap: 9px; min-width: 0; margin: 0;
+    padding: 0; font: inherit; text-align: start; border: none; background:
+    transparent; color: inherit; cursor: pointer; } .llm-pref-panel
+    .llm-pref-model-toggle > b { flex: none; font-weight: 600; } .llm-pref-panel
+    .llm-pref-model-toggle[aria-expanded="true"] > .llm-pref-row-chevron {
+    transform: rotate(90deg); } .llm-pref-panel .llm-pref-model-maker {
+    background: var(--llm-pref-head); } .llm-pref-panel
+    .llm-pref-icon-button--settings::before { content: ""; width: 14px; height:
+    14px; background: currentColor; mask:
+    url("chrome://__addonRef__/content/icons/model-settings-gear.svg") center /
+    contain no-repeat; } .llm-pref-panel .llm-model-provider-icon { flex: none;
+    display: inline-grid; place-items: center; width: 18px; height: 18px;
+    font-size: 11px; font-weight: 650; line-height: 1; background-position:
+    center; background-repeat: no-repeat; background-size: contain; }
+    .llm-pref-panel .llm-model-maker-letter { border-radius: 4px; background:
+    color-mix(in srgb, FieldText 16%, transparent); color: FieldText; }
+    .llm-pref-panel .llm-pref-icon-button { appearance: none; -moz-appearance:
+    none; flex: none; display: inline-grid; place-items: center; width: 24px;
+    height: 22px; margin: 0; padding: 0; font-size: 13px; line-height: 1;
+    border: none; border-radius: 5px; background: transparent; color:
+    var(--fill-secondary, #888); cursor: pointer; } .llm-pref-panel
+    .llm-pref-icon-button:hover, .llm-pref-panel
+    .llm-pref-icon-button[aria-expanded="true"] { background: rgba(128, 128,
+    128, 0.18); color: FieldText; } .llm-pref-panel .llm-pref-text-button {
+    appearance: none; -moz-appearance: none; margin: 0; padding: 0; font:
+    inherit; font-size: 11.5px; text-decoration: underline; border: none;
+    background: transparent; color: FieldText; cursor: pointer; }
+    .llm-pref-panel .llm-pref-provider-tiles > button:focus-visible,
+    .llm-pref-panel .llm-pref-model-toggle:focus-visible, .llm-pref-panel
+    .llm-pref-icon-button:focus-visible, .llm-pref-panel
+    .llm-pref-text-button:focus-visible { outline: 2px solid FieldText;
+    outline-offset: 1px; } .llm-pref-panel .llm-agent-files-list { display:
+    flex; flex-direction: column; gap: 2px; margin-top: 6px; } .llm-pref-panel
+    .llm-agent-files-row { display: flex; align-items: center; gap: 8px;
+    padding: 4px 6px; border-radius: 6px; } .llm-pref-panel
+    .llm-agent-files-row:hover { background-color: var(--llm-pref-stroke); }
+    .llm-pref-panel .llm-agent-files-row-text { flex: 1; min-width: 0; }
+    .llm-pref-panel .llm-agent-files-row-name { overflow: hidden; text-overflow:
+    ellipsis; white-space: nowrap; } .llm-pref-panel .llm-agent-files-row-sub {
+    font-size: 11px; opacity: 0.7; } .llm-pref-panel
     .llm-agent-files-row[data-status="gone"] .llm-agent-files-row-sub { color:
     #c77c1e; opacity: 1; } /* ── Memory card (memoryPanel.ts) ── Approved design
     B: underlined tabs, one surface, quiet links, neutral grey for library data,
@@ -608,10 +595,13 @@
         data-pref-panel="models"
         style="display: flex; flex-direction: column; gap: 22px"
       >
-        <html:div
-          id="__addonRef__-model-sections"
-          style="display: flex; flex-direction: column; gap: 14px"
-        ></html:div>
+        <html:div style="display: flex; flex-direction: column; gap: 8px">
+          <html:div
+            id="__addonRef__-model-sections"
+            style="display: flex; flex-direction: column; gap: 8px"
+          ></html:div>
+          <html:div id="__addonRef__-add-provider"></html:div>
+        </html:div>
 
         <!-- ── Usage ── -->
         <html:div

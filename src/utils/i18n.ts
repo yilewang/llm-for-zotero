@@ -13,9 +13,54 @@
 // ── Chinese (Simplified) translation map ────────────────────────────────────
 
 const zhCN: Record<string, string> = {
+  // Models tab: providers and their models
+  "%n models in the picker": "选择器中有 %n 个模型",
+  "%n of %m": "%n / %m",
+  "%n of %m models in the picker": "选择器中显示 %n / %m 个模型",
+  "1 model in the picker": "选择器中有 1 个模型",
+  "API key (optional)": "API 密钥（可选）",
+  "Add a model ID by hand": "手动添加模型 ID",
+  "Advanced options for %s": "%s 的高级选项",
+  "Advanced: temperature, output limit, input cap, protocol":
+    "高级：温度、输出上限、输入上限、协议",
+  Automatic: "自动",
+  "Browser extension": "浏览器扩展",
+  "Checking the key…": "正在检查密钥…",
+  "Codex Direct": "Codex Direct",
+  "Connection details": "连接详情",
+  Custom: "自定义",
+  "Key works.": "密钥有效。",
+  "Managed by runtime": "由运行时管理",
+  "Model ID": "模型 ID",
+  "Model ID, then Enter": "输入模型 ID，然后按回车",
+  "Model list loaded.": "模型列表已加载。",
+  "No API URL yet": "尚未填写 API 地址",
+  "No key yet": "尚未填写密钥",
+  "No model list": "没有模型列表",
+  "No models yet": "还没有模型",
+  "Not signed in": "未登录",
+  "Other (API URL)": "其他（API 地址）",
+  "Other provider": "其他服务商",
+  "Paste an API key": "粘贴 API 密钥",
+  "Per-response output limit": "单次回答输出上限",
+  "Per-response output limit: Managed by runtime":
+    "单次回答输出上限：由运行时管理",
+  "Search %n models": "搜索 %n 个模型",
+  "Show %s": "显示 %s",
+  "Show %s models": "显示 %s 的模型",
+  "Sign-in": "登录",
+  "The base URL or full endpoint your provider documents.":
+    "服务商文档中给出的基础地址或完整端点。",
+  "The provider refused this key. Check it and paste it again.":
+    "服务商拒绝了此密钥。请检查后重新粘贴。",
+  "The provider refused this sign-in. Sign in again.":
+    "服务商拒绝了此登录。请重新登录。",
+  "This provider did not return a model list. Add a model ID by hand below.":
+    "此服务商未返回模型列表。请在下方手动添加模型 ID。",
+  "Open Settings": "打开设置",
+  Providers: "服务商",
   // Note editor inline writing popup
   // Composer model menu
-  "Return to %s": "恢复为 %s",
   "The model decides how hard to think": "由模型决定思考强度",
   Effort: "强度",
   "Uses the model's own default": "使用模型自身的默认值",
@@ -478,7 +523,6 @@ const zhCN: Record<string, string> = {
   "Edit target changed. Please edit latest prompt again.":
     "编辑目标已更改。请重新编辑最新的提示。",
   "Deleted one turn": "已删除一轮对话",
-  "No models configured yet.": "尚未配置模型。",
   "Select model": "选择模型",
   "Reasoning level": "推理级别",
   "Expand files panel": "展开文件面板",
@@ -949,7 +993,6 @@ const zhCN: Record<string, string> = {
   "Select a Codex Direct model…": "选择一个 Codex 直连模型…",
   Unavailable: "不可用",
   "Fetching Codex Direct models…": "正在获取 Codex 直连模型…",
-  "Couldn't fetch Codex Direct models:": "无法获取 Codex 直连模型：",
   "Fetching Codex model catalog…": "正在获取 Codex 模型目录…",
   "Catalog:": "模型目录：",
   "models; test model:": "个模型；测试模型：",
@@ -1076,8 +1119,6 @@ const zhCN: Record<string, string> = {
   "Login successful!": "登录成功！",
   "Copilot token missing. Click Login first.":
     "Copilot 令牌缺失。请先点击登录。",
-  "GitHub Copilot uses device-based login. Click Login to authenticate via GitHub.":
-    "GitHub Copilot 使用设备认证。点击登录按钮通过 GitHub 进行认证。",
   "Fetch available models": "获取可用模型",
   "Fetching models…": "正在获取模型…",
   "No models found": "未找到模型",
@@ -1121,21 +1162,30 @@ const zhCN: Record<string, string> = {
   "Same as main": "同主代理",
   "Back to main agent": "返回主代理",
   Thinking: "思考",
-  "Reads papers for the main agent. Its effort is set separately.":
-    "为主代理阅读论文，思考强度可单独设置。",
   "Thinking effort": "思考强度",
   "Find a model or provider": "搜索模型或服务商",
+  "Search models": "搜索模型",
+  "All providers": "所有服务商",
+  "Add a provider": "添加服务商",
+  "%s models": "%s 模型",
+  Results: "结果",
+  Recent: "最近使用",
+  "More models": "更多模型",
+  "All models": "所有模型",
+  "Your providers": "你的服务商",
+  "Other makers": "其他厂商",
+  "Add an API key to see its models here.":
+    "添加 API 密钥后，这里会显示它的模型。",
+  "No models loaded. Check your providers in Settings.":
+    "未能加载模型。请在设置中检查服务商。",
   "Model picker height": "模型选择器高度",
   "Drag to resize · Double-click to reset": "拖动调整高度 · 双击重置",
+  "Double-click to close": "双击关闭",
   "No matching models": "没有匹配的模型",
   "Unavailable for this model": "此模型不支持此功能",
   "Codex did not return any available models.": "Codex 未返回任何可用模型。",
   "Fetch Models": "获取模型",
   WebChat: "WebChat",
-  "Provider A": "服务商 A",
-  "Provider B": "服务商 B",
-  "Provider C": "服务商 C",
-  "Provider D": "服务商 D",
   "Preset uses OpenAI's official Responses endpoint.":
     "预设使用 OpenAI 官方 Responses 端点。",
   "Preset uses Gemini's native generateContent endpoint.":

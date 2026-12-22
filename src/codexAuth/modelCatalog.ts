@@ -241,7 +241,8 @@ export async function loadCodexDirectCatalog(
   }
   if (catalogRequest) return catalogRequest;
 
-  publishCatalogSnapshot({ status: "loading", models: [] });
+  // The model menu keeps the last known list while it refreshes.
+  publishCatalogSnapshot({ status: "loading", models: catalogSnapshot.models });
   catalogRequest = withTimeout(
     (async () => {
       const response = await fetchWithCodexAuth(
@@ -284,7 +285,7 @@ export async function loadCodexDirectCatalog(
     .catch((error: unknown) => {
       const snapshot: CodexDirectCatalogSnapshot = {
         status: "error",
-        models: [],
+        models: catalogSnapshot.models,
         error: error instanceof Error ? error.message : String(error),
       };
       publishCatalogSnapshot(snapshot);

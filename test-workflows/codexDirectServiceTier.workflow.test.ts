@@ -250,7 +250,7 @@ describe("workflow: Codex Direct speed (service tier)", function () {
 
     const modelButton = (root: HTMLElement) =>
       root.querySelector<HTMLButtonElement>("#llm-model-toggle")!;
-    const speedRows = (root: HTMLElement) =>
+    const speedButtons = (root: HTMLElement) =>
       Array.from(
         root.querySelectorAll<HTMLButtonElement>(
           "#llm-model-menu .llm-model-picker-speed",
@@ -290,31 +290,30 @@ describe("workflow: Codex Direct speed (service tier)", function () {
       await api.loadCodexDirectCatalog();
       modelButton(root).click();
       await waitFor(
-        () => speedRows(root).length > 0,
-        "the card's effort page shows the speed rows",
+        () => speedButtons(root).length > 0,
+        "the card shows the speed button",
       );
     }
 
     it("toggles Fast in place and shows the bolt while it is on", async function () {
       const root = await renderPanel();
       await openEffortMenu(root);
-      const rows = speedRows(root);
+      const rows = speedButtons(root);
       assert.lengthOf(rows, 1);
       const fast = rows[0]!;
-      assert.include(fast.textContent || "", "Fast");
-      assert.equal(fast.title, "2x speed, increased usage");
-      assert.equal(fast.getAttribute("aria-checked"), "false");
+      assert.equal(fast.title, "Fast: 2x speed, increased usage");
+      assert.equal(fast.getAttribute("aria-pressed"), "false");
       await assertShowsFast(root, false);
 
       fast.click();
       assert.equal(savedTier(), "priority");
-      assert.equal(fast.getAttribute("aria-checked"), "true");
-      assert.isTrue(fast.isConnected, "the row updates in place");
+      assert.equal(fast.getAttribute("aria-pressed"), "true");
+      assert.isTrue(fast.isConnected, "the button updates in place");
       await assertShowsFast(root, true);
 
       fast.click();
       assert.equal(savedTier(), "default", "off is an explicit standard speed");
-      assert.equal(fast.getAttribute("aria-checked"), "false");
+      assert.equal(fast.getAttribute("aria-pressed"), "false");
       await assertShowsFast(root, false);
     });
 
@@ -326,9 +325,9 @@ describe("workflow: Codex Direct speed (service tier)", function () {
       );
       const root = await renderPanel();
       await openEffortMenu(root);
-      const [fast] = speedRows(root);
+      const [fast] = speedButtons(root);
       assert.include(fast!.title, "1.5x speed");
-      assert.equal(fast!.getAttribute("aria-checked"), "true");
+      assert.equal(fast!.getAttribute("aria-pressed"), "true");
       await assertShowsFast(root, true);
       assert.equal(
         savedTier(),

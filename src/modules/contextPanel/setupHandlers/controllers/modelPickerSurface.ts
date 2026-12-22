@@ -1,15 +1,38 @@
 import { createElement } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
 
-export const MODEL_PICKER_DEFAULT_HEIGHT = 440;
-const MIN_HEIGHT = 352;
-const SVG_NS = "http://www.w3.org/2000/svg";
+const MIN_HEIGHT = 300;
+/** With less room than this on its side, the card opens on the other one. */
+const MIN_ROOM = 200;
+/** A chat box up to this many times the picker's own width is covered whole. */
+const COVER = 1.6;
+/** The card reaches at least this far past its button. */
+const REACH = 6;
+const OPEN_MS = 320;
+const CLOSE_MS = 280;
+/** How faint the rest of the chat box is behind an open picker. */
+const BEHIND = 0.2;
 const preferredHeights = new WeakMap<HTMLElement, number>();
 const surfaces = new WeakMap<HTMLElement, PickerSurface>();
 
-/** Chat uses a fixed menu inside the panel. Inline Ask uses an absolute
- * menu inside the PDF or note overlay, bounded by the frame's viewport. */
-type Host = { panel: Element } | { overlay: HTMLElement };
+type Side = "above" | "below";
+type Edges = { left: number; top: number; right: number; bottom: number };
+type Spot = { x: number; y: number; size: number };
+
+/** Chat uses a fixed menu inside the panel, and its composer is the chat box.
+ * Inline Ask uses an absolute menu inside the PDF or note overlay, which is
+ * itself the chat box, bounded by the frame's viewport. `away` is the side of
+ * the overlay that does not hold the selected passage. */
+type Host = { panel: Element } | { overlay: HTMLElement; away: () => Side };
+
+const clamp = (value: number, low: number, high: number) =>
+  Math.min(high, Math.max(low, value));
+const mix = (from: number, to: number, part: number) =>
+  from + (to - from) * part;
+const smooth = (part: number) => {
+  const p = clamp(part, 0, 1);
+  return p * p * (3 - 2 * p);
+};
 
 export function positionModelPicker(
   menu: HTMLElement,
@@ -33,24 +56,37 @@ export function dismissModelPicker(button: HTMLElement, onHidden?: () => void) {
   else onHidden();
 }
 
-const unit = (t: number) => Math.min(1, Math.max(0, t));
-const smooth = (t: number) => unit(t) ** 2 * (3 - 2 * unit(t));
-
-/** One outline spans the button and card. Its top edge uncovers stationary
- * content. Replacing a page or refreshing a catalog doesn't restart the lift. */
+/** The model button opens into the picker: a card grows out of the button and
+ * lies over the chat box, while the model's name moves to its row and the
+ * effort onto the bar. Closing plays it back. Replacing a page or refreshing a
+ * catalog doesn't restart the motion. */
 class PickerSurface {
   private readonly win: Window;
-  private readonly svg: SVGSVGElement;
-  private readonly path: SVGPathElement;
-  private readonly observer?: ResizeObserver;
-  private center?: { width: number; x: number };
-  private below = false;
+  private readonly observer: ResizeObserver;
+  /** The card's background, border and shadow, which grow from the button. */
+  private readonly frame: HTMLElement;
+  /** The name and the effort on their way between the button and the card. */
+  private readonly labels: HTMLElement[];
+  private side?: Side;
   private limit = 0;
-  private frame?: number;
+  /** The height the content asks for, before a resize or a small window. */
+  private natural = 0;
+  private size = { width: 0, height: 0 };
+  /** The button, measured from the card's corner. */
+  private source: Edges = { left: 0, top: 0, right: 0, bottom: 0 };
+  /** Where each label starts in the button, and the text it lands on. */
+  private routes: Array<{
+    label: HTMLElement;
+    from: Spot;
+    to: Spot | null;
+    ends: HTMLElement[];
+  }> = [];
+  /** The rest of the chat box, with the filter each part had. */
+  private readonly behind = new Map<HTMLElement, string>();
+  private raf?: number;
   private endDrag?: () => void;
   private progress = 0;
   private onHidden?: () => void;
-  private paint?: (t: number) => void;
 
   constructor(
     readonly menu: HTMLElement,
@@ -58,21 +94,48 @@ class PickerSurface {
     private host: Host,
   ) {
     const doc = menu.ownerDocument;
-    this.win = doc.defaultView!;
-    this.svg = doc.createElementNS(SVG_NS, "svg");
-    this.svg.setAttribute("aria-hidden", "true");
-    this.svg.classList.add("llm-model-outline");
-    this.path = doc.createElementNS(SVG_NS, "path");
-    this.svg.append(this.path);
-    menu.prepend(this.svg);
-    menu.classList.add("llm-model-joined");
-    button.classList.add("llm-model-attached");
-    if ("overlay" in host) {
-      this.observer = new doc.defaultView!.ResizeObserver(() => {
-        if (!this.onHidden && menu.isConnected) this.layout();
-      });
-      this.observer.observe(host.overlay);
+    const win = doc.defaultView!;
+    this.win = win;
+    menu.classList.add("llm-model-morph");
+    this.frame = createElement(doc, "div", "llm-model-morph-frame");
+    this.labels = ["name", "effort"].map((part) =>
+      createElement(
+        doc,
+        "span",
+        `llm-model-morph-label llm-model-morph-${part}`,
+      ),
+    );
+    for (const part of [this.frame, ...this.labels])
+      part.setAttribute("aria-hidden", "true");
+    menu.prepend(this.frame);
+    menu.append(...this.labels);
+    const box = this.chatBox();
+    for (
+      let node: Element | null = button;
+      node && node !== box;
+      node = node.parentElement
+    ) {
+      for (const sibling of Array.from(
+        node.parentElement?.children || [],
+      ) as HTMLElement[])
+        if (sibling !== node && !sibling.contains(menu))
+          this.behind.set(sibling, sibling.style.filter);
     }
+    // A chip, an image or a longer draft moves the box the card lies over.
+    this.observer = new win.ResizeObserver(() => {
+      if (!this.onHidden && menu.isConnected) this.layout();
+    });
+    this.observer.observe(box);
+  }
+
+  /** What the card lies over. An edited message frames the composer. */
+  private chatBox(): Element {
+    if ("overlay" in this.host) return this.host.overlay;
+    return (
+      this.button.closest(".llm-inline-edit-wrapper") ??
+      this.button.closest(".llm-input-section") ??
+      this.button
+    );
   }
 
   layout() {
@@ -82,121 +145,192 @@ class PickerSurface {
     const overlay = "overlay" in host ? host.overlay : null;
     const origin = overlay?.getBoundingClientRect();
     const margin = panel ? 12 : 8;
-    const left = Math.max(0, panel?.left ?? 0) + margin;
-    const right =
-      Math.min(win.innerWidth, panel?.right || win.innerWidth) - margin;
     const top = Math.max(0, panel?.top ?? 0) + margin;
+    const bottom =
+      Math.min(win.innerHeight, panel?.bottom || win.innerHeight) - margin;
+    const box = this.chatBox().getBoundingClientRect();
     const rect = button.getBoundingClientRect();
-    const above = rect.top - 6 - top;
-    const below =
-      Math.min(win.innerHeight, panel?.bottom || win.innerHeight) -
-      margin -
-      rect.bottom -
-      6;
     const searchable = stack.classList.contains("llm-model-searchable");
-    const preferred =
-      preferredHeights.get(button) ?? MODEL_PICKER_DEFAULT_HEIGHT;
-    const height = searchable ? preferred : MODEL_PICKER_DEFAULT_HEIGHT;
+    const preferred = searchable ? preferredHeights.get(button) : undefined;
     menu.inert = false;
     menu.style.position = overlay ? "absolute" : "fixed";
     menu.style.display = "grid";
-    menu.style.maxWidth = Math.max(120, right - left) + "px";
-    if (searchable) stack.style.height = height + "px";
-    // Preserve the existing flip for Inline Ask near the top of the page
-    // and an inline edit with too little space above its composer.
-    if (!this.center || above < 120 || (this.below && below < 120)) {
-      menu.style.maxHeight = height + "px";
-      this.below =
-        below > above &&
-        (above < 120 ||
-          (!!overlay && above < menu.getBoundingClientRect().height));
+    menu.style.maxWidth = menu.style.maxHeight = "none";
+    stack.style.width = stack.style.height = "";
+    // A narrow chat box is covered from edge to edge. In a wide one the card
+    // keeps the picker's own width.
+    const own = stack.offsetWidth;
+    const width = box.width <= own * COVER ? box.width : own;
+    stack.style.width = width + "px";
+    this.natural = stack.offsetHeight;
+    const height = preferred ?? this.natural;
+    if (preferred) stack.style.height = height + "px";
+    // The card starts at the chat box's far edge and may fill the room on its
+    // side. The side stays while the picker is open, unless it runs out.
+    const room = { above: box.bottom - top, below: bottom - box.top };
+    if (!this.side || room[this.side] < MIN_ROOM) {
+      const first = "overlay" in host ? host.away() : "above";
+      const other = first === "above" ? "below" : "above";
+      this.side =
+        room[first] >= height || room[first] >= room[other] ? first : other;
     }
-    this.limit = Math.max(1, Math.floor(this.below ? below : above));
+    const below = this.side === "below";
+    this.limit = Math.max(1, Math.floor(room[this.side]));
     menu.style.maxHeight = Math.min(this.limit, height) + "px";
-    menu.toggleAttribute("data-below", this.below);
-    this.svg.toggleAttribute("data-dark", stack.hasAttribute("data-dark"));
-    button.toggleAttribute("data-dark", stack.hasAttribute("data-dark"));
-    const grip =
-      searchable && this.limit > MIN_HEIGHT ? this.resizeHandle(stack) : null;
-    if (!grip) stack.querySelector(".llm-model-grip")?.remove();
-    const box = menu.getBoundingClientRect();
-    // Remember the opening center relative to the panel. Changing model or
-    // effort can change the button width while the user is still choosing.
-    if (this.center?.width !== right - left) {
-      this.center = {
-        width: right - left,
-        x: rect.left - left + rect.width / 2,
-      };
-    }
-    const x = Math.min(
-      right - box.width,
-      Math.max(
-        left,
-        rect.right + 9 - box.width,
-        Math.min(rect.left - 9, left + this.center.x - box.width / 2),
+    menu.toggleAttribute("data-below", below);
+    if (searchable && this.limit > MIN_HEIGHT) this.resizeHandle(stack);
+    else stack.querySelector(".llm-model-grip")?.remove();
+    const card = menu.getBoundingClientRect();
+    const x = Math.round(
+      clamp(
+        rect.left + rect.width / 2 - card.width / 2,
+        box.left,
+        Math.max(box.left, box.right - card.width),
       ),
     );
-    const y = this.below ? rect.bottom + 6 : rect.top - 6 - box.height;
+    // From the chat box's far edge, and over its button wherever that sits
+    // in a tall box.
+    const y = clamp(
+      below ? box.top : box.bottom - card.height,
+      rect.bottom + REACH - card.height,
+      rect.top - REACH,
+    );
     menu.style.left =
-      Math.round(x - (origin?.left ?? 0) - (overlay?.clientLeft ?? 0)) + "px";
+      x - (origin?.left ?? 0) - (overlay?.clientLeft ?? 0) + "px";
     menu.style.top = y - (origin?.top ?? 0) - (overlay?.clientTop ?? 0) + "px";
-    const placed = menu.getBoundingClientRect();
-    this.prepareOutline(stack, grip, placed, rect);
-    if (this.onHidden || (this.frame === undefined && this.progress < 1)) {
+    this.size = { width: card.width, height: card.height };
+    this.frame.toggleAttribute("data-dark", stack.hasAttribute("data-dark"));
+    this.aim();
+    if (this.onHidden || (this.raf === undefined && this.progress < 1)) {
       this.onHidden = undefined;
       this.animate(true);
-    } else this.paint?.(this.progress);
+    } else this.paint();
   }
 
-  private prepareOutline(
-    stack: HTMLElement,
-    grip: HTMLElement | null,
-    box: DOMRect,
-    button: DOMRect,
-  ) {
-    const bottom = box.height - 0.5;
-    const right = box.width - 0.5;
-    const start = Math.max(1, button.left - box.left + 0.5);
-    const end = Math.min(right - 1, button.right - box.left - 0.5);
-    const tip = bottom + 6 + button.height - 1;
-    const radius = Math.min(17.5, (end - start) / 2);
-    this.paint = (t) => {
-      const u = unit((t - 0.09) / 0.91);
-      const offset = (box.height - 1) * (1 - u) ** 3 * (1 + 2.15 * u);
-      const y = offset + 0.5;
-      const r = Math.min(10, (bottom - y) / 2);
-      // The lower corners cannot extend above the rising edge at first.
-      const a = Math.min(r, 9, (start - 0.5) / 2);
-      const b = Math.min(r, 9, (right - end) / 2);
-      this.path.setAttribute(
-        "d",
-        `M${0.5 + r} ${y} H${right - r} Q${right} ${y} ${right} ${y + r}
-        V${bottom - b} Q${right} ${bottom} ${right - b} ${bottom}
-        H${Math.min(right - b, end + 36)}
-        C${end - 4} ${bottom} ${end + 7} ${tip} ${end - radius} ${tip}
-        H${start + radius} C${start - 7} ${tip} ${start + 4} ${bottom} ${Math.max(0.5 + a, start - 36)} ${bottom}
-        H${0.5 + a} Q0.5 ${bottom} 0.5 ${bottom - a}
-        V${y + r} Q0.5 ${y} ${0.5 + r} ${y} Z`,
-      );
-      this.svg.style.opacity = String(smooth(t / 0.15));
-      const clip = Math.min(box.height, offset + 2) + "px";
-      stack.style.clipPath =
-        t === 1
-          ? ""
-          : `inset(${this.below ? "0 0 " + clip : clip + " 0 0"} round ${r}px)`;
-      stack.style.opacity = String(smooth((t - 0.09) / 0.08));
-      stack.toggleAttribute("data-revealing", t < 1);
-      if (grip) {
-        grip.style.transform =
-          t === 1 ? "" : `translateY(${this.below ? -offset : offset}px)`;
-        grip.style.setProperty("--veil", String(unit(offset / 16)));
-      }
-      const press = smooth(t / 0.11) * (1 - smooth((t - 0.11) / 0.21));
-      this.button.style.setProperty(
-        "--llm-gauge-scale",
-        String(1 - 0.09 * press),
-      );
+  /** Measures the button, and where its name and effort go in the card. */
+  private aim() {
+    const { menu, button, win } = this;
+    const stack = menu.querySelector<HTMLElement>(".llm-model-menu-stack");
+    if (!stack) return;
+    const doc = menu.ownerDocument;
+    const corner = menu.getBoundingClientRect();
+    const rect = button.getBoundingClientRect();
+    this.source = {
+      left: rect.left - corner.left,
+      top: rect.top - corner.top,
+      right: rect.right - corner.left,
+      bottom: rect.bottom - corner.top,
     };
+    const textOf = (holder: Element | null | undefined) =>
+      (Array.from(holder?.childNodes || []) as Node[]).find(
+        (node) => node.nodeType === 3 && node.textContent?.trim(),
+      );
+    const spot = (holder: Element | null | undefined): Spot | null => {
+      const text = textOf(holder);
+      if (!holder || !text) return null;
+      const range = doc.createRange();
+      range.selectNodeContents(text);
+      const box = range.getBoundingClientRect();
+      if (!box.width) return null;
+      return {
+        x: box.left - corner.left,
+        y: (box.top + box.bottom) / 2 - corner.top,
+        size: parseFloat(win.getComputedStyle(holder)?.fontSize || "") || 12,
+      };
+    };
+    const list = stack.querySelector(".llm-model-menu-list");
+    const row = list?.querySelector<HTMLElement>(
+      '.llm-model-picker-row[aria-pressed="true"] .llm-model-picker-name',
+    );
+    const readouts = Array.from(
+      stack.querySelectorAll<HTMLElement>(".llm-model-picker-readout"),
+    ) as HTMLElement[];
+    const inRow = spot(row);
+    if (inRow && list) {
+      // A checked row scrolled out of sight is met at the list's edge.
+      const shown = list.getBoundingClientRect();
+      inRow.y = clamp(
+        inRow.y,
+        shown.top - corner.top + 10,
+        shown.bottom - corner.top - 10,
+      );
+    }
+    const parts: Array<[Element | null, Spot | null, HTMLElement[]]> = [
+      [button.querySelector(".llm-model-btn-name"), inRow, row ? [row] : []],
+      [
+        button.querySelector(".llm-model-btn-effort"),
+        spot(readouts[0]),
+        readouts,
+      ],
+    ];
+    for (const { ends } of this.routes)
+      for (const end of ends) end.style.opacity = "";
+    this.routes = parts.flatMap(([holder, to, ends], index) => {
+      const label = this.labels[index];
+      const from = spot(holder);
+      label.hidden = !from;
+      if (!from || !holder) return [];
+      const style = win.getComputedStyle(holder);
+      label.textContent = textOf(holder)!.textContent;
+      label.style.fontFamily = style?.fontFamily || "";
+      label.style.fontWeight = style?.fontWeight || "";
+      return [{ label, from, to, ends: to ? ends : [] }];
+    });
+  }
+
+  /** The frame grows from the button to the card, which shows inside it. */
+  private paint() {
+    const { menu, progress, frame, source } = this;
+    const stack = menu.querySelector<HTMLElement>(".llm-model-menu-stack");
+    if (!stack) return;
+    const { width, height } = this.size;
+    const settled = progress === 1;
+    const grown = 1 - (1 - progress) ** 3;
+    const edges = {
+      left: mix(source.left, 0, grown),
+      top: mix(source.top, 0, grown),
+      right: mix(source.right, width, grown),
+      bottom: mix(source.bottom, height, grown),
+    };
+    Object.assign(frame.style, {
+      left: edges.left + "px",
+      top: edges.top + "px",
+      width: edges.right - edges.left + "px",
+      height: edges.bottom - edges.top + "px",
+      borderRadius: mix(8, 12, grown) + "px",
+      opacity: String(smooth(progress / 0.12)),
+    });
+    stack.style.clipPath = settled
+      ? ""
+      : `inset(${edges.top}px ${width - edges.right}px ${
+          height - edges.bottom
+        }px ${edges.left}px round 11px)`;
+    stack.style.opacity = settled
+      ? ""
+      : String(smooth((progress - 0.45) / 0.5));
+    stack.toggleAttribute("data-revealing", !settled);
+    this.button.classList.toggle("llm-model-morph-source", progress > 0);
+    const faint = `opacity(${1 - (1 - BEHIND) * smooth(progress / 0.6)})`;
+    for (const [node, before] of this.behind)
+      node.style.filter = progress > 0 ? faint : before;
+    // Each label travels first, and then gives way to the text it lands on.
+    const travelled = 1 - (1 - clamp(progress / 0.65, 0, 1)) ** 3;
+    const landed = smooth((progress - 0.75) / 0.25);
+    for (const { label, from, to, ends } of this.routes) {
+      const at = to || from;
+      const y = clamp(
+        mix(from.y, at.y, travelled),
+        edges.top + 13,
+        edges.bottom - 13,
+      );
+      label.hidden = settled || progress === 0;
+      label.style.fontSize = mix(from.size, at.size, travelled) + "px";
+      label.style.transform = `translate(${mix(from.x, at.x, travelled)}px, ${y}px) translateY(-50%)`;
+      label.style.opacity = String(
+        to ? 1 - landed : 1 - smooth(progress / 0.4),
+      );
+      for (const end of ends) end.style.opacity = settled ? "" : String(landed);
+    }
   }
 
   close(onHidden: () => void) {
@@ -204,6 +338,8 @@ class PickerSurface {
     this.endDrag?.();
     this.onHidden = onHidden;
     this.menu.inert = true;
+    // The button may name another model by now.
+    this.aim();
     this.animate(false);
   }
 
@@ -213,19 +349,19 @@ class PickerSurface {
     const duration = this.win.matchMedia("(prefers-reduced-motion: reduce)")
       ?.matches
       ? 0
-      : Math.abs(stop - start) * (opening ? 260 : 155);
-    if (this.frame !== undefined) this.win.cancelAnimationFrame(this.frame);
+      : Math.abs(stop - start) * (opening ? OPEN_MS : CLOSE_MS);
+    if (this.raf !== undefined) this.win.cancelAnimationFrame(this.raf);
     const began = this.win.performance!.now();
     const step = (now: number) => {
-      const t =
-        duration && this.menu.isConnected ? unit((now - began) / duration) : 1;
-      this.progress = opening
-        ? start + (1 - start) * t
-        : start * (1 - t ** 0.68);
-      this.paint?.(this.progress);
-      if (t < 1) this.frame = this.win.requestAnimationFrame(step);
+      const part =
+        duration && this.menu.isConnected
+          ? clamp((now - began) / duration, 0, 1)
+          : 1;
+      this.progress = mix(start, stop, part);
+      this.paint();
+      if (part < 1) this.raf = this.win.requestAnimationFrame(step);
       else {
-        this.frame = undefined;
+        this.raf = undefined;
         if (!opening) this.dispose();
       }
     };
@@ -234,13 +370,19 @@ class PickerSurface {
 
   dispose() {
     this.endDrag?.();
-    this.observer?.disconnect();
-    if (this.frame !== undefined) this.win.cancelAnimationFrame(this.frame);
-    this.button.classList.remove("llm-model-attached");
-    this.button.removeAttribute("data-dark");
-    this.button.style.removeProperty("--llm-gauge-scale");
-    this.menu.classList.remove("llm-model-joined");
-    this.svg.remove();
+    this.observer.disconnect();
+    if (this.raf !== undefined) this.win.cancelAnimationFrame(this.raf);
+    this.button.classList.remove("llm-model-morph-source");
+    for (const [node, before] of this.behind) node.style.filter = before;
+    for (const { ends } of this.routes)
+      for (const end of ends) end.style.opacity = "";
+    for (const part of [this.frame, ...this.labels]) part.remove();
+    const stack = this.menu.querySelector<HTMLElement>(".llm-model-menu-stack");
+    if (stack) {
+      stack.style.clipPath = stack.style.opacity = "";
+      stack.removeAttribute("data-revealing");
+    }
+    this.menu.classList.remove("llm-model-morph");
     surfaces.delete(this.button);
     this.onHidden?.();
   }
@@ -253,10 +395,7 @@ class PickerSurface {
         title: t("Drag to resize · Double-click to reset"),
       });
     const height = () =>
-      Math.min(
-        this.limit,
-        preferredHeights.get(this.button) ?? MODEL_PICKER_DEFAULT_HEIGHT,
-      );
+      Math.min(this.limit, preferredHeights.get(this.button) ?? this.natural);
     grip.setAttribute("aria-valuemax", String(this.limit));
     grip.setAttribute("aria-valuenow", String(height()));
     if (grip.parentElement) return grip;
@@ -308,7 +447,9 @@ class PickerSurface {
       grip.setPointerCapture(pointerId);
       const move = (e: PointerEvent) => {
         if (e.pointerId === pointerId)
-          resize(initial + (this.below ? 1 : -1) * (e.clientY - clientY));
+          resize(
+            initial + (this.side === "below" ? 1 : -1) * (e.clientY - clientY),
+          );
       };
       const release = () => {
         this.endDrag = undefined;

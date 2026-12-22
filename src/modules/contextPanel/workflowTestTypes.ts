@@ -1,3 +1,4 @@
+import type { RuntimeModelEntry } from "../../utils/modelProviders";
 import type { ResolvedContextSource, SendQuestionOptions } from "./types";
 import type { ConversationSystem, QuoteCitation } from "../../shared/types";
 import type { WorkflowTestFinalRequestSnapshot } from "./workflowTestHooks";
@@ -645,6 +646,8 @@ export type WorkflowTestReaderInlineAskModelMenu = {
   sections: string[];
   options: Array<{ value: string; label: string; selected: boolean }>;
   efforts: Array<{ value: string; selected: boolean }>;
+  /** How far the menu's top and bottom edges are below the card's. */
+  edges: { top: number; bottom: number } | null;
 };
 
 /** Zotero's annotation draft for a real selection, and where it came from. */
@@ -2456,6 +2459,8 @@ export type WorkflowTestApi = {
     body?: unknown;
   }) => void;
   getModelCatalogRequests: () => string[];
+  /** The API-key and WebChat models the plugin offers right now. */
+  getOfferedModels: () => RuntimeModelEntry[];
   /** Request headers of each stubbed `/models` fetch, in call order. */
   getModelCatalogRequestHeaders: () => Record<string, string>[];
   configureCodexModelCatalogs: (
@@ -2835,6 +2840,8 @@ export type WorkflowTestApi = {
   }) => Promise<WorkflowTestReaderInlineAskPromptEdit>;
   /** Clicks the model or effort button and reads the menu it opened. */
   openReaderInlineAskModelMenu: () => Promise<WorkflowTestReaderInlineAskModelMenu>;
+  /** Scrolls the open model menu's list to its end. */
+  scrollReaderInlineAskModelMenu: () => void;
   /** Clicks an option (entry id or effort level) of the open model menu. */
   pickReaderInlineAskMenuOption: (
     value: string,

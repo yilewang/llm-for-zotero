@@ -165,7 +165,10 @@ import {
   documentContextPlacementFor,
   type DocumentContextPlacement,
 } from "../../utils/documentContextMessages";
-import { subscribeModelProviderGroups } from "../../utils/modelProviders";
+import {
+  getModelEntryById,
+  subscribeModelProviderGroups,
+} from "../../utils/modelProviders";
 import { createModelProviderGroupsPanelSync } from "./modelProviderPanelSync";
 import { formatDisplayModelName } from "../../utils/modelDisplayLabel";
 import type { ProviderProtocol } from "../../utils/providerProtocol";
@@ -13464,13 +13467,13 @@ function renderChatForPanel(
       note.textContent = "⚠ Response reached the model’s output limit";
       outputLimitRow.appendChild(note);
 
-      const originalEntry = getAvailableModelEntries().find(
-        (entry) =>
-          (msg.modelEntryId && entry.entryId === msg.modelEntryId) ||
-          (!msg.modelEntryId &&
-            entry.model === msg.modelName &&
-            entry.providerLabel === msg.modelProviderLabel),
-      );
+      const originalEntry = msg.modelEntryId
+        ? getModelEntryById(msg.modelEntryId)
+        : getAvailableModelEntries().find(
+            (entry) =>
+              entry.model === msg.modelName &&
+              entry.providerLabel === msg.modelProviderLabel,
+          );
       const continueButton = doc.createElementNS(
         HTML_NS,
         "button",

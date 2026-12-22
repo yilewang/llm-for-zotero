@@ -364,6 +364,12 @@ export function openNoteInlinePopup(
     closePromptMenu();
     openModelMenu = showInlineAskModelMenu({
       root,
+      away: () => {
+        const passage = input.readAnchor();
+        return passage && passage.top > root.getBoundingClientRect().top
+          ? "above"
+          : "below";
+      },
       trigger: modelTrigger,
       picker: input.modelPicker,
       palette,

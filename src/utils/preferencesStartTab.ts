@@ -9,6 +9,9 @@ import { config } from "../../package.json";
 const REQUEST_TTL_MS = 10000;
 const SECTION_HIGHLIGHT_MS = 1600;
 
+/** Tells a section it is about to be shown, so it can open its content. */
+export const PREFERENCES_REVEAL_EVENT = "llm-pref-reveal";
+
 export type PreferencesTarget = {
   tab: string;
   /** Element id, without the addon prefix, of the section to scroll to. */
@@ -34,6 +37,7 @@ export function revealPreferencesSection(doc: Document, section: string): void {
   const win = doc.defaultView;
   if (!element || !win) return;
   const reveal = () => {
+    element.dispatchEvent(new win.CustomEvent(PREFERENCES_REVEAL_EVENT));
     // The tab bar stays pinned at the top while the pane scrolls; stop the
     // section below it, not under it.
     const tabBar = doc.getElementById(`${config.addonRef}-pref-tab-bar`);
