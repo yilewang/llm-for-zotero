@@ -7,7 +7,11 @@ import {
 import { mountMemoryChangeNote } from "./memoryChangeNote";
 import { noteHtmlToModelText } from "../../services/notes/noteRendering";
 import { runCodexNativePanelTurn } from "./codexNative/turnCallbacks";
-import { getPanelRequestUI, type PanelRequestUI } from "./panelRequestUI";
+import {
+  getPanelRequestUI,
+  showRequestRunning,
+  type PanelRequestUI,
+} from "./panelRequestUI";
 import { isLiveDocument, isLivePanelBody } from "./panelLiveness";
 import { createCoalescedFrameScheduler } from "./setupHandlers/controllers/uiSchedulingController";
 import { syncTaskProgressPanel } from "./taskProgress/panel";
@@ -4236,11 +4240,8 @@ function setRequestUIBusy(
   statusText: string,
 ): void {
   withScrollGuard(ui.chatBox, conversationKey, () => {
-    if (ui.sendBtn) {
-      ui.sendBtn.style.display = "none";
-      ui.sendBtn.disabled = false;
-    }
-    if (ui.cancelBtn) ui.cancelBtn.style.display = "";
+    showRequestRunning(ui, true);
+    if (ui.sendBtn) ui.sendBtn.disabled = false;
     if (ui.inputBox && isPanelWebChatMode(body)) ui.inputBox.disabled = true;
     if (ui.status) setStatus(ui.status, statusText, "sending");
   });
@@ -4517,11 +4518,8 @@ function restoreRequestUIIdle(
       freshUi.inputBox.disabled = false;
       freshUi.inputBox.focus({ preventScroll: true });
     }
-    if (freshUi.sendBtn) {
-      freshUi.sendBtn.style.display = "";
-      freshUi.sendBtn.disabled = false;
-    }
-    if (freshUi.cancelBtn) freshUi.cancelBtn.style.display = "none";
+    showRequestRunning(freshUi, false);
+    if (freshUi.sendBtn) freshUi.sendBtn.disabled = false;
   });
 }
 

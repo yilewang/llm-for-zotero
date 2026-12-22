@@ -90,6 +90,13 @@ export function installChatShellResizeBehavior(
           (parseCssPixels(computed?.borderTopWidth) ?? 0) +
           (parseCssPixels(computed?.borderBottomWidth) ?? 0);
     const startHeight = rect.height - extra;
+    // As the hidden row's margin has it (--llm-hidden-row in zoteroPane.css).
+    const row = panel?.querySelector<HTMLElement>(
+      ':scope[data-shortcuts-hidden="true"] > .llm-shortcuts',
+    );
+    const hiddenRow = row
+      ? -Number.parseFloat(win.getComputedStyle(row)?.marginTop ?? "") || 0
+      : 0;
     activeDrag = {
       handle,
       shell,
@@ -99,12 +106,13 @@ export function installChatShellResizeBehavior(
       maxHeight:
         parseCssPixels(computed?.maxHeight) ?? Number.POSITIVE_INFINITY,
       lastHeight: startHeight,
-      // The shell is shorter by the composer's growth; the stored height is
-      // the one-line-composer height, so the shell follows the pointer.
+      // The shell is shorter by the composer's growth and taller by a hidden
+      // shortcut row; the stored height is the one without either, so the
+      // shell follows the pointer.
       growth:
-        parseCssPixels(
+        (parseCssPixels(
           panel?.style.getPropertyValue("--llm-composer-growth"),
-        ) ?? 0,
+        ) ?? 0) - hiddenRow,
     };
     handle.classList.add("llm-resize-handle-active");
     try {

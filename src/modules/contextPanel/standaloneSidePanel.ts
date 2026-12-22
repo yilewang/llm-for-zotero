@@ -1799,7 +1799,11 @@ export function createStandaloneSidePanel(
     });
     refreshChat(body, item);
     applyPanelFontScale(panelRoot);
-    if (context.kind === "paper") void renderShortcuts(body, item, "paper");
+    void renderShortcuts(
+      body,
+      item,
+      context.kind === "paper" ? "paper" : "library",
+    );
     const input = body.querySelector(
       "#llm-input",
     ) as HTMLTextAreaElement | null;

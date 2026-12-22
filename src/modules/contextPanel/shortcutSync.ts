@@ -1,5 +1,5 @@
 /**
- * Sync section for the paper-chat shortcuts: one record per value, by the
+ * Sync section for the prompt shortcuts: one record per value, by the
  * shortcut's stable ID, so two computers that change different shortcuts
  * both keep their changes.
  *
@@ -8,6 +8,11 @@
  * - `shortcut-label:<built-in id>`   the user's label for a built-in shortcut.
  * - `shortcut-hidden:<built-in id>`  `true`: the user removed it from the row.
  * - `shortcut-order`                 the order of the row.
+ *
+ * These are the paper chat's. The library chat's own row uses the same
+ * records with `library-` in front (`library-shortcut:<custom id>`, …), so a
+ * plugin from before that row does not know them and leaves them out, instead
+ * of adding library shortcuts to its paper chat.
  *
  * A record is deleted only by the user (recordShortcutsDeletedByUser,
  * recordShortcutEditsClearedByUser): a custom shortcut they deleted, an edit
@@ -26,88 +31,209 @@ import type {
   SyncChange,
   SyncSection,
 } from "../../services/sync/syncSection";
-import { BUILTIN_SHORTCUT_FILES } from "./constants";
 import {
-  getCustomShortcuts,
-  getDeletedShortcutIds,
-  getShortcutLabelOverrides,
-  getShortcutOrder,
-  getShortcutOverrides,
   normalizeShortcutOrderForVisibleIds,
-  setCustomShortcuts,
-  setDeletedShortcutIds,
-  setShortcutLabelOverrides,
-  setShortcutOrder,
-  setShortcutOverrides,
+  SHORTCUT_LISTS,
+  type ShortcutList,
+  type ShortcutListKind,
 } from "./prefHelpers";
 import type { CustomShortcut } from "./types";
 
 const SECTION_ID = "shortcuts";
-const CUSTOM_ID = "shortcut:";
-const PROMPT_ID = "shortcut-prompt:";
-const LABEL_ID = "shortcut-label:";
-const HIDDEN_ID = "shortcut-hidden:";
-const ORDER_ID = "shortcut-order";
 
 type BuiltinEdit = "prompt" | "label" | "hidden";
-const BUILTIN_EDIT_IDS: Record<BuiltinEdit, string> = {
-  prompt: PROMPT_ID,
-  label: LABEL_ID,
-  hidden: HIDDEN_ID,
-};
+type ShortcutRecord =
+  | { list: ShortcutListKind; kind: "order" }
+  | { list: ShortcutListKind; kind: "custom"; shortcutId: string }
+  | { list: ShortcutListKind; kind: BuiltinEdit; shortcutId: string };
 
-const BUILTIN_IDS: ReadonlySet<string> = new Set(
-  BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id),
-);
+const LIST_KINDS: ShortcutListKind[] = ["paper", "library"];
+const LIST_PREFIX: Record<ShortcutListKind, string> = {
+  paper: "",
+  library: "library-",
+};
+const BUILTIN_EDITS: BuiltinEdit[] = ["prompt", "label", "hidden"];
+
+const BUILTIN_IDS: Record<ShortcutListKind, ReadonlySet<string>> = {
+  paper: new Set(SHORTCUT_LISTS.paper.builtins.map(({ id }) => id)),
+  library: new Set(SHORTCUT_LISTS.library.builtins.map(({ id }) => id)),
+};
 
 function isText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-/** The built-in shortcut and the edit a record holds, if it holds one. */
-function builtinEditOf(
-  id: string,
-): { shortcutId: string; edit: BuiltinEdit } | null {
-  for (const [edit, prefix] of Object.entries(BUILTIN_EDIT_IDS)) {
-    if (!id.startsWith(prefix)) continue;
-    const shortcutId = id.slice(prefix.length);
-    return BUILTIN_IDS.has(shortcutId)
-      ? { shortcutId, edit: edit as BuiltinEdit }
-      : null;
-  }
-  return null;
+function orderRecordId(list: ShortcutListKind): string {
+  return `${LIST_PREFIX[list]}shortcut-order`;
 }
 
-function customIdOf(id: string): string | null {
-  if (!id.startsWith(CUSTOM_ID)) return null;
-  const shortcutId = id.slice(CUSTOM_ID.length);
-  return isText(shortcutId) && !BUILTIN_IDS.has(shortcutId) ? shortcutId : null;
+function customRecordId(list: ShortcutListKind, shortcutId: string): string {
+  return `${LIST_PREFIX[list]}shortcut:${shortcutId}`;
+}
+
+function editRecordId(
+  list: ShortcutListKind,
+  edit: BuiltinEdit,
+  shortcutId: string,
+): string {
+  return `${LIST_PREFIX[list]}shortcut-${edit}:${shortcutId}`;
+}
+
+/** What a record holds; null for one this version does not know. */
+function parseRecordId(id: string): ShortcutRecord | null {
+  for (const list of LIST_KINDS) {
+    if (id === orderRecordId(list)) return { list, kind: "order" };
+    for (const edit of BUILTIN_EDITS) {
+      const prefix = editRecordId(list, edit, "");
+      if (!id.startsWith(prefix)) continue;
+      const shortcutId = id.slice(prefix.length);
+      return BUILTIN_IDS[list].has(shortcutId)
+        ? { list, kind: edit, shortcutId }
+        : null;
+    }
+    const prefix = customRecordId(list, "");
+    if (id.startsWith(prefix)) {
+      const shortcutId = id.slice(prefix.length);
+      const isBuiltin = LIST_KINDS.some((kind) =>
+        BUILTIN_IDS[kind].has(shortcutId),
+      );
+      return isText(shortcutId) && !isBuiltin
+        ? { list, kind: "custom", shortcutId }
+        : null;
+    }
+  }
+  return null;
 }
 
 /**
  * The user deleted these custom shortcuts, or reset these built-in ones:
  * the other computers do the same.
  */
-export function recordShortcutsDeletedByUser(shortcutIds: string[]): void {
+export function recordShortcutsDeletedByUser(
+  list: ShortcutListKind,
+  shortcutIds: string[],
+): void {
   void recordUserDeletion(
     SECTION_ID,
     shortcutIds.flatMap((id) =>
-      BUILTIN_IDS.has(id)
-        ? Object.values(BUILTIN_EDIT_IDS).map((prefix) => `${prefix}${id}`)
-        : [`${CUSTOM_ID}${id}`],
+      BUILTIN_IDS[list].has(id)
+        ? BUILTIN_EDITS.map((edit) => editRecordId(list, edit, id))
+        : [customRecordId(list, id)],
     ),
   );
 }
 
 /** The user cleared these edits of a built-in shortcut. */
 export function recordShortcutEditsClearedByUser(
+  list: ShortcutListKind,
   shortcutId: string,
   edits: Array<"prompt" | "label">,
 ): void {
   void recordUserDeletion(
     SECTION_ID,
-    edits.map((edit) => `${BUILTIN_EDIT_IDS[edit]}${shortcutId}`),
+    edits.map((edit) => editRecordId(list, edit, shortcutId)),
   );
+}
+
+function readList(
+  kind: ShortcutListKind,
+  list: ShortcutList,
+  items: Map<string, LocalSyncItem>,
+): void {
+  const prompts = list.getOverrides();
+  const labels = list.getLabels();
+  const hidden = new Set(list.getDeletedIds());
+  const visibleIds: string[] = [];
+  for (const { id } of list.builtins) {
+    if (isText(prompts[id]))
+      items.set(editRecordId(kind, "prompt", id), {
+        data: prompts[id],
+        changedAt: prefChangedAt(list.prefs.overrides),
+      });
+    if (isText(labels[id]))
+      items.set(editRecordId(kind, "label", id), {
+        data: labels[id],
+        changedAt: prefChangedAt(list.prefs.labels),
+      });
+    if (hidden.has(id))
+      items.set(editRecordId(kind, "hidden", id), {
+        data: true,
+        changedAt: prefChangedAt(list.prefs.deleted),
+      });
+    else visibleIds.push(id);
+  }
+  for (const shortcut of list.getCustom()) {
+    visibleIds.push(shortcut.id);
+    items.set(customRecordId(kind, shortcut.id), {
+      data: { label: shortcut.label, prompt: shortcut.prompt },
+      changedAt: prefChangedAt(list.prefs.custom),
+    });
+  }
+  const order = list.getOrder();
+  if (order.length) {
+    const natural = normalizeShortcutOrderForVisibleIds([], visibleIds);
+    const isNatural =
+      order.length === natural.length &&
+      order.every((id, index) => id === natural[index]);
+    items.set(orderRecordId(kind), {
+      data: order,
+      changedAt: isNatural ? 0 : prefChangedAt(list.prefs.order),
+    });
+  }
+}
+
+function applyToList(
+  list: ShortcutList,
+  changes: Array<{ change: SyncChange; record: ShortcutRecord }>,
+): void {
+  let prompts: Record<string, string> | null = null;
+  let labels: Record<string, string> | null = null;
+  let hidden: Set<string> | null = null;
+  let customs: CustomShortcut[] | null = null;
+  let order: string[] | null = null;
+
+  for (const { change, record } of changes) {
+    if (record.kind === "order") {
+      if (change.kind === "write") order = change.data as string[];
+      continue;
+    }
+    const { shortcutId } = record;
+    if (record.kind === "hidden") {
+      hidden ??= new Set(list.getDeletedIds());
+      if (change.kind === "write") hidden.add(shortcutId);
+      else hidden.delete(shortcutId);
+      continue;
+    }
+    if (record.kind !== "custom") {
+      const map =
+        record.kind === "prompt"
+          ? (prompts ??= list.getOverrides())
+          : (labels ??= list.getLabels());
+      if (change.kind === "write") map[shortcutId] = String(change.data);
+      else delete map[shortcutId];
+      continue;
+    }
+    customs ??= list.getCustom();
+    const index = customs.findIndex((entry) => entry.id === shortcutId);
+    if (change.kind === "delete") {
+      if (index >= 0) customs.splice(index, 1);
+      continue;
+    }
+    const data = change.data as { label: string; prompt: string };
+    const shortcut = {
+      id: shortcutId,
+      label: data.label,
+      prompt: data.prompt,
+    };
+    if (index >= 0) customs[index] = shortcut;
+    else customs.push(shortcut);
+  }
+
+  if (prompts) list.setOverrides(prompts);
+  if (labels) list.setLabels(labels);
+  if (hidden) list.setDeletedIds([...hidden]);
+  if (customs) list.setCustom(customs);
+  if (order) list.setOrder(order);
 }
 
 export const shortcutsSyncSection: SyncSection = {
@@ -116,61 +242,22 @@ export const shortcutsSyncSection: SyncSection = {
 
   async readLocal(): Promise<LocalSyncSnapshot> {
     const items = new Map<string, LocalSyncItem>();
-    const prompts = getShortcutOverrides();
-    const labels = getShortcutLabelOverrides();
-    const hidden = new Set(getDeletedShortcutIds());
-    const visibleIds: string[] = [];
-    for (const { id } of BUILTIN_SHORTCUT_FILES) {
-      if (isText(prompts[id]))
-        items.set(`${PROMPT_ID}${id}`, {
-          data: prompts[id],
-          changedAt: prefChangedAt("shortcuts"),
-        });
-      if (isText(labels[id]))
-        items.set(`${LABEL_ID}${id}`, {
-          data: labels[id],
-          changedAt: prefChangedAt("shortcutLabels"),
-        });
-      if (hidden.has(id))
-        items.set(`${HIDDEN_ID}${id}`, {
-          data: true,
-          changedAt: prefChangedAt("shortcutDeleted"),
-        });
-      else visibleIds.push(id);
-    }
-    for (const shortcut of getCustomShortcuts()) {
-      visibleIds.push(shortcut.id);
-      items.set(`${CUSTOM_ID}${shortcut.id}`, {
-        data: { label: shortcut.label, prompt: shortcut.prompt },
-        changedAt: prefChangedAt("customShortcuts"),
-      });
-    }
-    const order = getShortcutOrder();
-    if (order.length) {
-      const natural = normalizeShortcutOrderForVisibleIds([], visibleIds);
-      const isNatural =
-        order.length === natural.length &&
-        order.every((id, index) => id === natural[index]);
-      items.set(ORDER_ID, {
-        data: order,
-        changedAt: isNatural ? 0 : prefChangedAt("shortcutOrder"),
-      });
-    }
+    for (const kind of LIST_KINDS) readList(kind, SHORTCUT_LISTS[kind], items);
     return { items, complete: true };
   },
 
   isKnownRecord(id: string): boolean {
-    return id === ORDER_ID || Boolean(builtinEditOf(id) || customIdOf(id));
+    return parseRecordId(id) !== null;
   },
 
   isValidData(id: string, data: unknown): boolean {
-    if (id === ORDER_ID) {
+    const record = parseRecordId(id);
+    if (!record) return false;
+    if (record.kind === "order") {
       return Array.isArray(data) && data.every((entry) => isText(entry));
     }
-    const builtin = builtinEditOf(id);
-    if (builtin)
-      return builtin.edit === "hidden" ? data === true : isText(data);
-    if (!customIdOf(id)) return false;
+    if (record.kind !== "custom")
+      return record.kind === "hidden" ? data === true : isText(data);
     if (!data || typeof data !== "object" || Array.isArray(data)) return false;
     const fields = data as Record<string, unknown>;
     return (
@@ -181,56 +268,14 @@ export const shortcutsSyncSection: SyncSection = {
   },
 
   async apply(changes: SyncChange[]): Promise<void> {
-    let prompts: Record<string, string> | null = null;
-    let labels: Record<string, string> | null = null;
-    let hidden: Set<string> | null = null;
-    let customs: CustomShortcut[] | null = null;
-    let order: string[] | null = null;
-
-    for (const change of changes) {
-      if (change.id === ORDER_ID) {
-        if (change.kind === "write") order = change.data as string[];
-        continue;
-      }
-      const builtin = builtinEditOf(change.id);
-      if (builtin) {
-        const { shortcutId, edit } = builtin;
-        if (edit === "hidden") {
-          hidden ??= new Set(getDeletedShortcutIds());
-          if (change.kind === "write") hidden.add(shortcutId);
-          else hidden.delete(shortcutId);
-          continue;
-        }
-        const map =
-          edit === "prompt"
-            ? (prompts ??= getShortcutOverrides())
-            : (labels ??= getShortcutLabelOverrides());
-        if (change.kind === "write") map[shortcutId] = String(change.data);
-        else delete map[shortcutId];
-        continue;
-      }
-      const shortcutId = customIdOf(change.id);
-      if (!shortcutId) continue;
-      customs ??= getCustomShortcuts();
-      const index = customs.findIndex((entry) => entry.id === shortcutId);
-      if (change.kind === "delete") {
-        if (index >= 0) customs.splice(index, 1);
-        continue;
-      }
-      const data = change.data as { label: string; prompt: string };
-      const shortcut = {
-        id: shortcutId,
-        label: data.label,
-        prompt: data.prompt,
-      };
-      if (index >= 0) customs[index] = shortcut;
-      else customs.push(shortcut);
-    }
-
-    if (prompts) setShortcutOverrides(prompts);
-    if (labels) setShortcutLabelOverrides(labels);
-    if (hidden) setDeletedShortcutIds([...hidden]);
-    if (customs) setCustomShortcuts(customs);
-    if (order) setShortcutOrder(order);
+    const parsed = changes.flatMap((change) => {
+      const record = parseRecordId(change.id);
+      return record ? [{ change, record }] : [];
+    });
+    for (const kind of LIST_KINDS)
+      applyToList(
+        SHORTCUT_LISTS[kind],
+        parsed.filter(({ record }) => record.list === kind),
+      );
   },
 };

@@ -3,7 +3,9 @@ import { isValidReasoningLevelId } from "../../modelCapabilities";
 import {
   config,
   ASSISTANT_NOTE_MAP_PREF_KEY,
+  BUILTIN_LIBRARY_SHORTCUT_FILES,
   BUILTIN_SHORTCUT_FILES,
+  type BuiltinShortcut,
   buildDefaultUpstreamGlobalConversationKey,
   CUSTOM_SHORTCUT_ID_PREFIX,
   FONT_SCALE_DEFAULT_PERCENT,
@@ -138,6 +140,7 @@ const STANDALONE_SIDEBAR_PINNED_COLLAPSED_PREF_KEY =
   "standaloneSidebarPinnedCollapsed";
 const STANDALONE_SIDEBAR_COLLAPSED_GROUPS_PREF_KEY =
   "standaloneSidebarCollapsedGroups";
+const SHORTCUTS_HIDDEN_PREF_KEY = "shortcutsHidden";
 const SHORTCUT_DEFAULTS_MIGRATION_PREF_KEY = "shortcutDefaultsMigrationVersion";
 const SHORTCUT_DEFAULTS_MIGRATION_VERSION = 2;
 const MESSAGE_LINE_SPACING_PREF_KEY = "messageLineSpacing";
@@ -193,6 +196,12 @@ const REASONING_PROVIDER_SELECTION_KEYS = new Set([
 
 const BUILTIN_SHORTCUT_IDS = new Set<string>(
   BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id),
+);
+/** No shortcut the user made may take one of these IDs, in either list. */
+const ALL_BUILTIN_SHORTCUT_IDS = new Set<string>(
+  [...BUILTIN_SHORTCUT_FILES, ...BUILTIN_LIBRARY_SHORTCUT_FILES].map(
+    (shortcut) => shortcut.id,
+  ),
 );
 const BUILTIN_IDS_RESTORED_ON_MIGRATION = new Set<string>(["mermaid-diagram"]);
 const KNOWN_OLD_BUILTIN_PROMPTS: Record<string, string[]> = {
@@ -916,23 +925,101 @@ function setJsonPref(key: string, value: Record<string, string>): void {
   Zotero.Prefs.set(`${config.prefsPrefix}.${key}`, JSON.stringify(value), true);
 }
 
-export const getShortcutOverrides = () => getJsonPref("shortcuts");
-export const setShortcutOverrides = (v: Record<string, string>) =>
-  setJsonPref("shortcuts", v);
-export const getShortcutLabelOverrides = () => getJsonPref("shortcutLabels");
-export const setShortcutLabelOverrides = (v: Record<string, string>) =>
-  setJsonPref("shortcutLabels", v);
-export const getDeletedShortcutIds = () =>
-  getStringArrayPref("shortcutDeleted");
-export const setDeletedShortcutIds = (v: string[]) =>
-  setStringArrayPref("shortcutDeleted", v);
-export const getCustomShortcuts = () =>
-  getCustomShortcutsPref("customShortcuts");
-export const setCustomShortcuts = (v: CustomShortcut[]) =>
-  setCustomShortcutsPref("customShortcuts", v);
-export const getShortcutOrder = () => getStringArrayPref("shortcutOrder");
-export const setShortcutOrder = (v: string[]) =>
-  setStringArrayPref("shortcutOrder", v);
+/** Which chat a row of prompt shortcuts belongs to. */
+export type ShortcutListKind = "paper" | "library";
+
+/** The preferences that hold one chat's shortcuts. */
+type ShortcutListPrefs = {
+  overrides: string;
+  labels: string;
+  deleted: string;
+  custom: string;
+  order: string;
+};
+
+function createShortcutList(
+  builtins: readonly BuiltinShortcut[],
+  prefs: ShortcutListPrefs,
+) {
+  return {
+    builtins,
+    prefs,
+    /** The user's prompts for built-in shortcuts, by ID. */
+    getOverrides: () => getJsonPref(prefs.overrides),
+    setOverrides: (v: Record<string, string>) =>
+      setJsonPref(prefs.overrides, v),
+    /** The user's labels for built-in shortcuts, by ID. */
+    getLabels: () => getJsonPref(prefs.labels),
+    setLabels: (v: Record<string, string>) => setJsonPref(prefs.labels, v),
+    /** Built-in shortcuts the user removed from the row. */
+    getDeletedIds: () => getStringArrayPref(prefs.deleted),
+    setDeletedIds: (v: string[]) => setStringArrayPref(prefs.deleted, v),
+    /** Shortcuts the user made. */
+    getCustom: () => getCustomShortcutsPref(prefs.custom),
+    setCustom: (v: CustomShortcut[]) => setCustomShortcutsPref(prefs.custom, v),
+    getOrder: () => getStringArrayPref(prefs.order),
+    setOrder: (v: string[]) => setStringArrayPref(prefs.order, v),
+    reset(): void {
+      clearShortcutPref(prefs.overrides, () => this.setOverrides({}));
+      clearShortcutPref(prefs.labels, () => this.setLabels({}));
+      clearShortcutPref(prefs.deleted, () => this.setDeletedIds([]));
+      clearShortcutPref(prefs.custom, () => this.setCustom([]));
+      clearShortcutPref(prefs.order, () => this.setOrder([]));
+      logShortcutPrefMaintenance(
+        `LLM: Reset shortcuts to defaults (builtins=${builtins.map((shortcut) => shortcut.id).join(",")})`,
+      );
+    },
+  };
+}
+
+export type ShortcutList = ReturnType<typeof createShortcutList>;
+
+const SHORTCUTS_PREF = "shortcuts";
+const SHORTCUT_LABELS_PREF = "shortcutLabels";
+const SHORTCUT_DELETED_PREF = "shortcutDeleted";
+const CUSTOM_SHORTCUTS_PREF = "customShortcuts";
+const SHORTCUT_ORDER_PREF = "shortcutOrder";
+const LIBRARY_SHORTCUTS_PREF = "libraryShortcuts";
+const LIBRARY_SHORTCUT_LABELS_PREF = "libraryShortcutLabels";
+const LIBRARY_SHORTCUT_DELETED_PREF = "libraryShortcutDeleted";
+const LIBRARY_CUSTOM_SHORTCUTS_PREF = "libraryCustomShortcuts";
+const LIBRARY_SHORTCUT_ORDER_PREF = "libraryShortcutOrder";
+
+/** The two rows of prompt shortcuts; editing one never changes the other. */
+export const SHORTCUT_LISTS: Record<ShortcutListKind, ShortcutList> = {
+  paper: createShortcutList(BUILTIN_SHORTCUT_FILES, {
+    overrides: SHORTCUTS_PREF,
+    labels: SHORTCUT_LABELS_PREF,
+    deleted: SHORTCUT_DELETED_PREF,
+    custom: CUSTOM_SHORTCUTS_PREF,
+    order: SHORTCUT_ORDER_PREF,
+  }),
+  library: createShortcutList(BUILTIN_LIBRARY_SHORTCUT_FILES, {
+    overrides: LIBRARY_SHORTCUTS_PREF,
+    labels: LIBRARY_SHORTCUT_LABELS_PREF,
+    deleted: LIBRARY_SHORTCUT_DELETED_PREF,
+    custom: LIBRARY_CUSTOM_SHORTCUTS_PREF,
+    order: LIBRARY_SHORTCUT_ORDER_PREF,
+  }),
+};
+
+/** Whether the user hid the shortcut row: one choice for every chat. */
+export function getShortcutsHiddenPref(): boolean {
+  return (
+    getZoteroPrefs()?.get?.(
+      `${config.prefsPrefix}.${SHORTCUTS_HIDDEN_PREF_KEY}`,
+      true,
+    ) === true
+  );
+}
+
+export function setShortcutsHiddenPref(value: boolean): void {
+  getZoteroPrefs()?.set?.(
+    `${config.prefsPrefix}.${SHORTCUTS_HIDDEN_PREF_KEY}`,
+    value,
+    true,
+  );
+}
 
 export function getStringArrayPref(key: string): string[] {
   const raw =
@@ -1013,7 +1100,7 @@ function normalizeCustomShortcutList(
     const prompt = shortcut.prompt.trim();
     const label = shortcut.label.trim() || "Custom Shortcut";
     if (!id || !prompt) continue;
-    if (BUILTIN_SHORTCUT_IDS.has(id) || seenIds.has(id)) continue;
+    if (ALL_BUILTIN_SHORTCUT_IDS.has(id) || seenIds.has(id)) continue;
 
     const contentKey = `${label}\u0000${prompt}`;
     if (seenContent.has(contentKey)) continue;
@@ -1117,6 +1204,7 @@ export function normalizeShortcutOrderForVisibleIds(
 
 export function migrateShortcutDefaultsIfNeeded(): void {
   const prefs = getZoteroPrefs();
+  const list = SHORTCUT_LISTS.paper;
   const migrationPref = `${config.prefsPrefix}.${SHORTCUT_DEFAULTS_MIGRATION_PREF_KEY}`;
   const currentVersion = Number(prefs?.get?.(migrationPref, true) || 0);
   if (
@@ -1126,45 +1214,32 @@ export function migrateShortcutDefaultsIfNeeded(): void {
     return;
   }
 
-  const overrides = normalizeShortcutOverridesForMigration(
-    getShortcutOverrides(),
-  );
+  const overrides = normalizeShortcutOverridesForMigration(list.getOverrides());
   const labelOverrides = normalizeShortcutLabelOverridesForMigration(
-    getShortcutLabelOverrides(),
+    list.getLabels(),
   );
-  const deletedIds = dedupeStrings(getDeletedShortcutIds())
+  const deletedIds = dedupeStrings(list.getDeletedIds())
     .filter((id) => BUILTIN_SHORTCUT_IDS.has(id))
     .filter((id) => !BUILTIN_IDS_RESTORED_ON_MIGRATION.has(id));
-  const customShortcuts = normalizeCustomShortcutList(getCustomShortcuts());
+  const customShortcuts = normalizeCustomShortcutList(list.getCustom());
   const customIds = customShortcuts.map((shortcut) => shortcut.id);
   const visibleBuiltinIds = BUILTIN_SHORTCUT_FILES.map(
     (shortcut) => shortcut.id,
   ).filter((id) => !deletedIds.includes(id));
   const visibleIds = [...visibleBuiltinIds, ...customIds];
   const shortcutOrder = normalizeShortcutOrderForVisibleIds(
-    getShortcutOrder(),
+    list.getOrder(),
     visibleIds,
   );
 
-  setShortcutOverrides(overrides);
-  setShortcutLabelOverrides(labelOverrides);
-  setDeletedShortcutIds(deletedIds);
-  setCustomShortcuts(customShortcuts);
-  setShortcutOrder(shortcutOrder);
+  list.setOverrides(overrides);
+  list.setLabels(labelOverrides);
+  list.setDeletedIds(deletedIds);
+  list.setCustom(customShortcuts);
+  list.setOrder(shortcutOrder);
   prefs?.set?.(migrationPref, SHORTCUT_DEFAULTS_MIGRATION_VERSION, true);
   logShortcutPrefMaintenance(
     `LLM: Migrated shortcut defaults to v${SHORTCUT_DEFAULTS_MIGRATION_VERSION} (previous=${currentVersion || 0}, builtins=${BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id).join(",")})`,
-  );
-}
-
-export function resetShortcutsToDefault(): void {
-  clearShortcutPref("shortcuts", () => setShortcutOverrides({}));
-  clearShortcutPref("shortcutLabels", () => setShortcutLabelOverrides({}));
-  clearShortcutPref("shortcutDeleted", () => setDeletedShortcutIds([]));
-  clearShortcutPref("customShortcuts", () => setCustomShortcuts([]));
-  clearShortcutPref("shortcutOrder", () => setShortcutOrder([]));
-  logShortcutPrefMaintenance(
-    `LLM: Reset shortcuts to defaults (builtins=${BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id).join(",")})`,
   );
 }
 

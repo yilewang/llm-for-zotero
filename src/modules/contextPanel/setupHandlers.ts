@@ -116,6 +116,8 @@ import {
 } from "./progressiveChatRender";
 import { bindChatLatestButton } from "./chatLatestButton";
 import { bindFloatingComposer } from "./chatFloatingComposer";
+import { bindShortcutRow } from "./shortcutRow";
+import { showRequestRunning } from "./panelRequestUI";
 import {
   createConversationTurnNavigator,
   disposeConversationTurnNavigator,
@@ -998,13 +1000,10 @@ export function setupHandlers(
     }
     quotaPendingConversationKey = activeConversationKey;
     quotaRequestWasPending = isCurrentConversationPending;
+    showRequestRunning({ sendBtn, cancelBtn }, isCurrentConversationPending);
     if (sendBtn) {
-      sendBtn.style.display = isCurrentConversationPending ? "none" : "";
       sendBtn.disabled = !item;
       sendBtn.title = "Send";
-    }
-    if (cancelBtn) {
-      cancelBtn.style.display = isCurrentConversationPending ? "" : "none";
     }
     if (inputBox) {
       inputBox.disabled =
@@ -2431,13 +2430,26 @@ export function setupHandlers(
     ":scope > .llm-input-section",
   );
   if (floatingPanel && floatingShortcuts && floatingComposer) {
-    panelLifecycle.add(
-      bindFloatingComposer({
-        panel: floatingPanel,
-        shortcuts: floatingShortcuts,
-        composer: floatingComposer,
-      }),
-    );
+    const floating = bindFloatingComposer({
+      panel: floatingPanel,
+      shortcuts: floatingShortcuts,
+      composer: floatingComposer,
+    });
+    panelLifecycle.add(floating.dispose);
+    const shortcutEdge =
+      floatingComposer.querySelector<HTMLButtonElement>(".llm-shortcut-edge");
+    if (shortcutEdge && chatBox) {
+      panelLifecycle.add(
+        bindShortcutRow({
+          panel: floatingPanel,
+          row: floatingShortcuts,
+          edge: shortcutEdge,
+          composer: floatingComposer,
+          chatBox,
+          syncFloatingHeights: floating.sync,
+        }),
+      );
+    }
   }
 
   // Capture scroll before click/focus interactions that may trigger a panel

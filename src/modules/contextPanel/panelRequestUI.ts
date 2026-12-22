@@ -22,6 +22,23 @@ export function getPanelRequestUI(body: Element): PanelRequestUI {
 }
 
 /**
+ * Shows that an answer is running: Stop takes Send's place, and a light moves
+ * along the composer's top edge (data-answering in zoteroPane.css).
+ */
+export function showRequestRunning(
+  { sendBtn, cancelBtn }: Pick<PanelRequestUI, "sendBtn" | "cancelBtn">,
+  running: boolean,
+): void {
+  if (sendBtn) sendBtn.style.display = running ? "none" : "";
+  if (!cancelBtn) return;
+  cancelBtn.style.display = running ? "" : "none";
+  const composer = cancelBtn.closest(
+    ".llm-input-section",
+  ) as HTMLElement | null;
+  if (composer) composer.dataset.answering = String(running);
+}
+
+/**
  * Sends the panel's message as its own Send button does: the composer draft
  * plus the selected-text chips and their questions.
  */

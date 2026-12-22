@@ -259,6 +259,13 @@ const UNDECLARED_PREF_CLASSES = {
   shortcutDeleted: "synced",
   shortcutOrder: "synced",
   customShortcuts: "synced",
+  libraryShortcuts: "synced",
+  libraryShortcutLabels: "synced",
+  libraryShortcutDeleted: "synced",
+  libraryShortcutOrder: "synced",
+  libraryCustomShortcuts: "synced",
+  // Whether the row shows: a layout choice, like the sidebar's.
+  shortcutsHidden: "device",
   shortcutDefaultsMigrationVersion: "never",
 
   // Reading appearance of the chat panel.

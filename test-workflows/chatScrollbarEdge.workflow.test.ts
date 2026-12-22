@@ -154,13 +154,28 @@ describe("workflow: the chat scrollbar runs at the right edge, clear of the comp
         win.innerWidth,
         "the chat box reaches the window's right edge",
       );
-      // The text keeps the composer's column.
+      // The text keeps the chat's column, clear of the scrollbar, and the
+      // composer is centred on that column and no wider.
       const text = doc.querySelector(
         ".llm-message-wrapper.assistant p",
       ) as HTMLElement;
+      const panel = doc.querySelector("#llm-main") as HTMLElement;
+      const panelRect = panel.getBoundingClientRect();
+      const padding = win.getComputedStyle(panel)!;
+      const left = panelRect.left + parseFloat(padding.paddingLeft);
+      const right = panelRect.right - parseFloat(padding.paddingRight);
+      const textRect = text.getBoundingClientRect();
+      assert.isAtMost(textRect.right, right);
+      assert.isAtLeast(textRect.left, left);
+      assert.isBelow(right, win.innerWidth, "a strip for the scrollbar");
       const composerRect = composer.getBoundingClientRect();
-      assert.isAtMost(text.getBoundingClientRect().right, composerRect.right);
-      assert.isAtLeast(text.getBoundingClientRect().left, composerRect.left);
+      assert.isAtLeast(composerRect.left, left);
+      assert.approximately(
+        composerRect.left - left,
+        right - composerRect.right,
+        1,
+        "the composer is centred on the chat's column",
+      );
       const hit = edgeHit(win, doc, win.innerWidth);
       assert.isOk(
         hit && messages.contains(hit),

@@ -8,6 +8,14 @@
   syntax: "*";
   inherits: false;
 }
+@property --llm-hidden-shortcuts {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-hidden-row {
+  syntax: "*";
+  inherits: false;
+}
 @property --llm-composer-overlay {
   syntax: "*";
   inherits: false;
@@ -234,6 +242,12 @@
   box-sizing: border-box;
   color: var(--fill-primary);
   background: var(--material-sidepane);
+  /* The composer's card. --stroke-secondary is unset in Zotero 10, so a
+     border needs --color-border. */
+  --llm-composer-border: var(--color-border, rgba(128, 128, 128, 0.3));
+  --llm-composer-shadow:
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.3)),
+    0 8px 26px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.38));
   /* How far the floating chips and composer reach up over the chat
      (chatFloatingComposer.ts sets the two heights). */
   --llm-floating-composer: var(--llm-composer-overlay, 0px);
@@ -241,6 +255,12 @@
   /* How far the composer text box has grown past one line
      (chatFloatingComposer.ts). The sidebar chat gives that height back. */
   --llm-chat-growth: var(--llm-composer-growth, 0px);
+  /* The place a hidden shortcut row leaves above the composer: its height
+     and the 6px under it. The chat takes it, so the composer stays put. */
+  --llm-hidden-row: calc(
+    var(--llm-hidden-shortcuts, 0px) +
+      min(var(--llm-hidden-shortcuts, 0px), 6px)
+  );
   --llm-chat-floor: calc(
     var(--llm-floating-composer) + var(--llm-floating-shortcuts) +
       min(var(--llm-floating-shortcuts), 6px)
@@ -5666,19 +5686,27 @@
   padding-inline: 0;
 }
 
-/* Composer: the box stands the box inset in from B and keeps the side
-   panel's own inner padding, so the space from its edge to its text is
-   the same in both places. The chips above it start where it does. */
-[data-standalone="true"].llm-panel > .llm-input-section {
-  margin-inline: var(--llm-standalone-box-inset);
+/* Composer: a card centred on the chat column and narrower than it, so a wide
+   chat shows on both sides. It takes 84% of the column between 560 and 860px
+   (more with larger text, so a line holds about as many words), and never
+   more than the box insets leave. The chips above it and the status line
+   below it keep to its width. */
+[data-standalone="true"].llm-panel {
+  --llm-composer-scale: calc((1 + var(--llm-font-scale, 1)) / 2);
 }
 
-[data-standalone="true"].llm-panel > .llm-shortcuts {
-  margin-inline: var(--llm-standalone-box-inset);
-}
-
-[data-standalone="true"] .llm-status-bar {
-  padding-inline: var(--llm-standalone-text-inset);
+[data-standalone="true"].llm-panel
+  > :is(.llm-input-section, .llm-shortcuts, .llm-status-bar) {
+  box-sizing: border-box;
+  width: min(
+    100% - 2 * var(--llm-standalone-box-inset),
+    clamp(
+      560px * var(--llm-composer-scale),
+      84%,
+      860px * var(--llm-composer-scale)
+    )
+  );
+  margin-inline: auto;
 }
 
 /* The navigator keeps to the chat's left edge: 12px in from its container
@@ -5785,11 +5813,6 @@
 [data-standalone="true"] .llm-start-page {
   flex: 1;
   justify-content: center;
-}
-
-[data-start-page-active="true"][data-conversation-kind="global"]
-  .llm-shortcuts {
-  display: none;
 }
 
 /* Start page content */
@@ -6017,6 +6040,7 @@
   --llm-chat-floor: inherit;
   --llm-floating-composer: inherit;
   --llm-chat-growth: inherit;
+  --llm-hidden-row: inherit;
   position: relative;
   flex: 1 1 auto;
   width: calc(100% + var(--llm-shell-overhang, 0px));
@@ -6075,18 +6099,27 @@
      where more of the chat is past that edge. chatLatestButton.ts sets the
      two heights from the scroll position. The strip on the right stays
      unmasked so the scrollbar keeps its full length. Above the floating
-     chips and composer the text fades to a faint level and stays faint
-     behind them, so the chat reads as running on under them. */
+     chips and composer the text fades over six times that height to a faint
+     level, runs on faintly behind them and at the composer's sides, and is
+     gone at the composer's bottom edge, above the status line. */
   --llm-edge-fade-top: 0px;
   --llm-edge-fade-bottom: 0px;
+  --llm-chat-behind: 0.4;
   mask-image:
     linear-gradient(
       to bottom,
       transparent 0,
       #000 var(--llm-edge-fade-top),
-      #000 calc(100% - var(--llm-chat-floor, 0px) - var(--llm-edge-fade-bottom)),
-      rgba(0, 0, 0, 0.25) calc(100% - var(--llm-floating-composer, 0px)),
-      rgba(0, 0, 0, 0.25) 100%
+      #000
+        calc(
+          100% - var(--llm-chat-floor, 0px) - 6 * var(--llm-edge-fade-bottom)
+        ),
+      rgba(0, 0, 0, var(--llm-chat-behind))
+        calc(100% - var(--llm-chat-floor, 0px)),
+      rgba(0, 0, 0, var(--llm-chat-behind))
+        calc(100% - var(--llm-floating-composer, 0px)),
+      rgba(0, 0, 0, 0.2) calc(100% - 0.6 * var(--llm-floating-composer, 0px)),
+      transparent 100%
     ),
     linear-gradient(#000, #000);
   mask-size:
@@ -6096,6 +6129,33 @@
     left top,
     right top;
   mask-repeat: no-repeat;
+}
+
+/* Between the shortcut chips the text is fainter still, so a chip's own
+   words are the only ones to read there. */
+.llm-panel[data-shortcuts-floating="true"] .llm-messages {
+  --llm-chat-behind: 0.14;
+}
+
+/* In the chat window the text at the composer's sides is also slightly
+   blurred, easing in just above the composer. The strip at the right stays
+   clear for the scrollbar. Nothing to blur when nothing floats: the height
+   is then 0. */
+[data-standalone="true"].llm-panel > .llm-chat-shell::after {
+  --llm-floating-composer: inherit;
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 10px;
+  bottom: 0;
+  height: calc(
+    var(--llm-floating-composer, 0px) +
+      min(var(--llm-floating-composer, 0px), 32px)
+  );
+  pointer-events: none;
+  backdrop-filter: blur(2.5px);
+  mask-image: linear-gradient(to bottom, transparent, #000 70px);
 }
 
 /* With no task-progress card, the chat box starts just below the actions row
@@ -6116,10 +6176,14 @@
   margin-top: -16px;
   /* The chat is shorter by the composer's growth, so the panel's total
      height stays constant while the user types. A drag on the corner handle
-     sets --llm-chat-shell-height (the height with a one-line composer). */
+     sets --llm-chat-shell-height (the height with a one-line composer and
+     the shortcuts showing). */
   height: calc(
-    var(--llm-chat-shell-height, 50vh) - var(--llm-chat-growth, 0px)
+    var(--llm-chat-shell-height, 50vh) - var(--llm-chat-growth, 0px) +
+      var(--llm-hidden-row, 0px)
   );
+  min-height: calc(320px + var(--llm-hidden-row, 0px));
+  max-height: calc(100vh + var(--llm-hidden-row, 0px));
 }
 
 :root:not([data-llm-pane-view="stacked"])
@@ -6422,20 +6486,76 @@
 /* Shortcuts */
 .llm-shortcuts {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  /* In a short pane the chat gives way, never the row. */
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  justify-content: safe center;
+  gap: 6px;
   box-sizing: border-box;
   width: 100%;
   padding: 2px 1px;
+  /* One line: what does not fit scrolls sideways (shortcutRow.ts). */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  animation: llm-shortcuts-in 0.16s ease-out;
 }
 
-/* Library chat and note editing have no shortcuts: the empty row would
-   still add its padding and a panel gap above the composer. */
+@keyframes llm-shortcuts-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-shortcuts {
+    animation: none;
+  }
+}
+
+.llm-shortcuts.has-more-after {
+  mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent);
+}
+
+.llm-shortcuts.has-more-before {
+  mask-image: linear-gradient(to left, #000 calc(100% - 34px), transparent);
+}
+
+.llm-shortcuts.has-more-before.has-more-after {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 34px,
+    #000 calc(100% - 34px),
+    transparent
+  );
+}
+
+/* While the buttons are being moved, all of them show: a drag cannot scroll
+   the row. */
+.llm-shortcuts[data-move-mode="true"] {
+  flex-wrap: wrap;
+  overflow: visible;
+  mask-image: none;
+}
+
+/* With nothing to show, the row would still add its padding and a panel gap
+   above the composer. */
 .llm-shortcuts:empty {
   display: none;
 }
 
-/* The chips and the composer float over the bottom of the chat, the chips
+/* Hidden by the user (shortcutRow.ts): the row keeps its height, so it can
+   be measured, and gives its place to the chat (--llm-hidden-row). */
+.llm-panel[data-shortcuts-hidden="true"] > .llm-shortcuts {
+  --llm-hidden-row: inherit;
+  visibility: hidden;
+  margin-top: calc(-1 * var(--llm-hidden-row, 0px));
+  animation: none;
+}
+
+/* The chips and the composer float over the bottom of the chat, the row
    6px above the composer (see .llm-chat-shell). Only the chips take the
    pointer, so the chat between them can still be scrolled and selected. */
 .llm-shortcuts {
@@ -6456,6 +6576,11 @@
 /* Opaque over the panel's own colour, so a chip looks as before and the
    chat behind it does not show through. */
 .llm-shortcuts > .llm-shortcut-btn {
+  flex: 0 0 auto;
+  min-height: 0;
+  height: calc(var(--llm-fs-11) * 1.2 + 12px);
+  padding: 0 11px;
+  line-height: 1.2;
   background: linear-gradient(var(--fill-quinary), var(--fill-quinary))
     var(--material-sidepane);
 }
@@ -6469,8 +6594,8 @@
    strip at the right edge: keep them the strip's width in from both edges,
    so the scrollbar stays clear the whole way down (#582). The panel's own
    padding is part of that width. */
-.llm-panel:not([data-standalone="true"]) > .llm-shortcuts,
-.llm-panel:not([data-standalone="true"]) > .llm-input-section {
+.llm-panel:not([data-standalone="true"])
+  > :is(.llm-shortcuts, .llm-input-section, .llm-status-bar) {
   width: auto;
   margin-left: calc(var(--llm-scrollbar-lane) - var(--llm-shell-overhang));
   margin-right: calc(var(--llm-scrollbar-lane) - var(--llm-shell-overhang));
@@ -14091,8 +14216,125 @@ label.llm-search-results-item:hover {
   min-width: 0;
   padding: var(--llm-input-section-padding);
   border-radius: 16px;
-  border: 1px solid var(--stroke-secondary);
+  border: 1px solid var(--llm-composer-border);
   background: var(--material-background);
+  box-shadow: var(--llm-composer-shadow);
+}
+
+/* While an answer runs, a grey light moves along the composer's top edge. */
+.llm-input-section[data-answering="true"]::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: linear-gradient(
+      90deg,
+      transparent,
+      var(--fill-secondary),
+      transparent
+    )
+    0 0 / 28% 100% no-repeat;
+  pointer-events: none;
+  animation: llm-composer-answering 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes llm-composer-answering {
+  to {
+    background-position-x: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-input-section[data-answering="true"]::before {
+    background-position-x: 50%;
+    animation: none;
+  }
+}
+
+/* The composer's top edge hides and shows the shortcuts (shortcutRow.ts). It
+   lights up while the pointer is above the typing area; right on the edge a
+   soft glow falls into the card, so it is clear a click will land. */
+.llm-shortcut-edge {
+  appearance: none;
+  -moz-appearance: none;
+  position: absolute;
+  z-index: 3;
+  top: -8px;
+  left: 0;
+  right: 0;
+  width: min(320px, 70%);
+  min-width: 0;
+  height: 17px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--fill-primary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.llm-shortcut-edge:is(.is-near, :hover, :focus-visible) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .llm-shortcut-edge {
+    opacity: 1;
+  }
+}
+
+.llm-shortcut-edge::before,
+.llm-shortcut-edge::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+}
+
+.llm-shortcut-edge::after {
+  top: 7px;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    currentColor 25%,
+    currentColor 75%,
+    transparent
+  );
+}
+
+.llm-shortcut-edge::before {
+  top: 9px;
+  height: 12px;
+  background: radial-gradient(
+    50% 100% at 50% 0,
+    var(--fill-tertiary),
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.llm-shortcut-edge:is(:hover, :focus-visible)::before {
+  opacity: 0.55;
+}
+
+/* Editing a message borrows the composer: no row stands above it there. */
+.llm-inline-edit-wrapper .llm-shortcut-edge {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-shortcut-edge,
+  .llm-shortcut-edge::before {
+    transition: none;
+  }
 }
 
 .llm-input-section.llm-input-drop-active {
@@ -18246,7 +18488,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   min-width: 0;
   flex-shrink: 0;
   margin-top: -4px;
-  padding: 0 2px 0 5px;
+  padding: 0 14px;
 }
 
 .llm-status,

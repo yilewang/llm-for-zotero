@@ -80,13 +80,53 @@ export const ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX = 36;
 export const ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX = 36;
 export const CUSTOM_SHORTCUT_ID_PREFIX = "custom-shortcut";
 
+export type BuiltinShortcut = {
+  id: string;
+  label: string;
+  file: string;
+  /** The prompt needs a topic: a click fills the box and waits for it. */
+  fillsInput?: boolean;
+};
+
+/** The paper chat's built-in shortcuts. */
 export const BUILTIN_SHORTCUT_FILES = [
   { id: "summarize", label: "Summarize", file: "summarize.txt" },
   { id: "key-points", label: "Key Points", file: "key-points.txt" },
   { id: "methodology", label: "Methodology", file: "methodology.txt" },
   { id: "limitations", label: "Limitations", file: "limitations.txt" },
   { id: "mermaid-diagram", label: "Diagram", file: "mermaid-diagram.txt" },
-] as const;
+] as const satisfies readonly BuiltinShortcut[];
+
+/**
+ * The library chat's built-in shortcuts. Their IDs share one namespace with
+ * the paper chat's, so no ID may appear in both lists.
+ */
+export const BUILTIN_LIBRARY_SHORTCUT_FILES = [
+  {
+    id: "library-recent",
+    label: "Recent additions",
+    file: "library-recent.txt",
+  },
+  { id: "library-themes", label: "Main themes", file: "library-themes.txt" },
+  {
+    id: "library-find",
+    label: "Find papers…",
+    file: "library-find.txt",
+    fillsInput: true,
+  },
+  {
+    id: "library-compare",
+    label: "Compare…",
+    file: "library-compare.txt",
+    fillsInput: true,
+  },
+  {
+    id: "library-review",
+    label: "Literature review…",
+    file: "library-review.txt",
+    fillsInput: true,
+  },
+] as const satisfies readonly BuiltinShortcut[];
 
 export const ASSISTANT_NOTE_MAP_PREF_KEY = "assistantNoteMap";
 

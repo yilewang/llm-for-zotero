@@ -99,9 +99,9 @@ export const selectedRuntimeModeCache = new Map<number, ChatRuntimeMode>();
 
 export const shortcutTextCache = new Map<string, string>();
 export const shortcutMoveModeState = new WeakMap<Element, boolean>();
-export const shortcutRenderItemState = new WeakMap<
+export const shortcutRenderState = new WeakMap<
   Element,
-  Zotero.Item | null | undefined
+  { item: Zotero.Item | null | undefined; mode: "paper" | "library" }
 >();
 export const activeContextPanels = new Map<Element, () => Zotero.Item | null>();
 /** Raw Zotero item (from onRender) per body — used to recover the original

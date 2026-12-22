@@ -59,6 +59,11 @@ const SHORTCUT_PREFS = new Set([
   "shortcutDeleted",
   "shortcutOrder",
   "customShortcuts",
+  "libraryShortcuts",
+  "libraryShortcutLabels",
+  "libraryShortcutDeleted",
+  "libraryShortcutOrder",
+  "libraryCustomShortcuts",
 ]);
 
 declare const Services: {

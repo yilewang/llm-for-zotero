@@ -30,6 +30,7 @@ import {
 import { createSidebarModeSwitch } from "./sidebarModeSwitch";
 import { resolveSelectionSurfaceForBody } from "./panelHostOwnership";
 import { buildContextUsagePresentation } from "./textUtils";
+import { createShortcutEdge } from "./shortcutRow";
 import { createChatLatestButton } from "./chatLatestButton";
 import {
   SIDE_CHAT_SLASH_ITEM_ID,
@@ -766,6 +767,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
 
   // Input section
   const inputSection = createElement(doc, "div", "llm-input-section");
+  inputSection.appendChild(createShortcutEdge(doc));
   const contextPreviews = createElement(doc, "div", "llm-context-previews", {
     id: "llm-context-previews",
   });

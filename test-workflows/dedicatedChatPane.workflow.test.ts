@@ -187,13 +187,14 @@ describe("workflow: dedicated native chat pane", function () {
       0,
       "shortcut is visible",
     );
-    // 12px: the chips and composer keep clear of the chat's scrollbar strip
+    // 12px: the row of chips and the composer keep clear of the chat's scrollbar strip
     // at the right edge, and keep the same gap on the left (#582).
     assert.closeTo(
-      chip.getBoundingClientRect().left - panel.getBoundingClientRect().left,
+      chip.parentElement!.getBoundingClientRect().left -
+        panel.getBoundingClientRect().left,
       12,
       0.05,
-      "shortcut outer edge is 12px from the Independent sidebar boundary",
+      "shortcut row's outer edge is 12px from the Independent sidebar boundary",
     );
     const composer = panel.querySelector(":scope > .llm-input-section")!;
     assert.isAbove(

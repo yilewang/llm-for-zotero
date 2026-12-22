@@ -351,6 +351,13 @@ const zhCN: Record<string, string> = {
   "Add Shortcut": "添加快捷操作",
   "Edit Shortcut": "编辑快捷操作",
   "Reset Shortcuts": "重置快捷操作",
+  "Show shortcuts": "显示快捷操作",
+  "Hide shortcuts": "隐藏快捷操作",
+  "Recent additions": "最近添加",
+  "Main themes": "主要主题",
+  "Find papers…": "查找论文…",
+  "Compare…": "比较…",
+  "Literature review…": "文献综述…",
   Label: "标签",
   Prompt: "提示词",
   "Reset all shortcuts to their default labels, prompts, order, and visibility?":

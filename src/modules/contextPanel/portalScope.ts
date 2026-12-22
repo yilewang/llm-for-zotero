@@ -142,7 +142,8 @@ export function resolveDisplayConversationKind(
     : "paper";
 }
 
-// Show shortcuts only on paper chats. Hide for library/global and when no item.
+// Which row of prompt shortcuts a chat shows. No item means no paper: the
+// library row, which stays empty until there is a chat to send to.
 export function resolveShortcutMode(
   item: Zotero.Item | null | undefined,
 ): "paper" | "library" {

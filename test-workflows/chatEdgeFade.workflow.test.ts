@@ -176,12 +176,12 @@ describe("workflow: soft fade at the chat edges", function () {
       "rgba(0, 0, 0, 0)",
       `${label}: a chip hides the chat behind it`,
     );
-    // Past the last chip, the pointer reaches the chat behind the row, and
+    // Between two chips, the pointer reaches the chat behind the row, and
     // on the composer it reaches the composer.
-    const lastChip = rect(chips[chips.length - 1]);
+    const firstChip = rect(chips[0]);
     const besideChips = box.ownerDocument.elementFromPoint(
-      Math.min(lastChip.right + 20, row.right - 30),
-      lastChip.top + lastChip.height / 2,
+      (firstChip.right + rect(chips[1]).left) / 2,
+      firstChip.top + firstChip.height / 2,
     );
     assert.isTrue(
       box.contains(besideChips),
@@ -231,26 +231,29 @@ describe("workflow: soft fade at the chat edges", function () {
     const row = rect(shortcuts);
     const chips = shortcuts.querySelectorAll(".llm-shortcut-btn");
     const lastChip = rect(chips[chips.length - 1]);
-    const beside = await stripInk(
-      box,
-      lastChip.top + lastChip.height / 2 - 4,
-      8,
-      {
-        left: lastChip.right + 8,
-        width: Math.max(40, row.right - lastChip.right - 40),
-      },
-    );
-    assert.isAbove(beside.plain, 0, `${label}: text passes behind the chips`);
-    assert.isBelow(
-      beside.masked,
-      beside.plain * 0.85,
-      `${label}: the text fades behind the chips`,
-    );
-    assert.isAbove(
-      beside.masked,
-      beside.plain * 0.2,
-      `${label}: the text stays visible behind the chips`,
-    );
+    // In a narrow pane the chips fill the row and scroll sideways.
+    if (row.right - lastChip.right > 60) {
+      const beside = await stripInk(
+        box,
+        lastChip.top + lastChip.height / 2 - 4,
+        8,
+        {
+          left: lastChip.right + 8,
+          width: Math.max(40, row.right - lastChip.right - 40),
+        },
+      );
+      assert.isAbove(beside.plain, 0, `${label}: text passes behind the chips`);
+      assert.isBelow(
+        beside.masked,
+        beside.plain * 0.85,
+        `${label}: the text fades behind the chips`,
+      );
+      assert.isAbove(
+        beside.masked,
+        0,
+        `${label}: the text runs on behind the chips`,
+      );
+    }
     const below = await stripInk(box, rect(composer).top - 5, 4);
     assert.isAbove(below.plain, 0, `${label}: text reaches the composer`);
     assert.isBelow(

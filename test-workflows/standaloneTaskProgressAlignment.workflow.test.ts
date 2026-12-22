@@ -183,8 +183,9 @@ describe("workflow: standalone Task progress alignment", function () {
         return curtain().dataset.curtain === "open";
       }, "the Task progress row is down in the chat");
 
-      // In the chat, the card spans the composer's width (both stand in
-      // from the chat box, clear of the turn navigator's strip), its status
+      // In the chat, the card spans the chat's column, 12px in from each side
+      // (clear of the turn navigator's strip; a wide window's composer is
+      // narrower and centred on the same column), its status
       // ring starts on the chat's text line, where the answer text starts,
       // and its →| stays inside the card, at a wide window's chrome gap and
       // at a narrow one's. (Its padding is read from the
@@ -197,7 +198,25 @@ describe("workflow: standalone Task progress alignment", function () {
         const label = `${width}px window`;
         const card = rectOf(".llm-task-progress-card", root());
         const chat = rectOf("#llm-chat-box", root());
-        const column = rectOf(".llm-input-section", root());
+        const main = doc.querySelector("#llm-main") as HTMLElement;
+        const padding = win.getComputedStyle(main);
+        const column = {
+          left:
+            main.getBoundingClientRect().left +
+            parseFloat(padding.paddingLeft) +
+            12,
+          right:
+            main.getBoundingClientRect().right -
+            parseFloat(padding.paddingRight) -
+            12,
+        };
+        const composer = rectOf(".llm-input-section", root());
+        assert.closeTo(
+          composer.left - column.left,
+          column.right - composer.right,
+          1,
+          `${label}: the composer is centred under the card`,
+        );
         assert.closeTo(
           card.left,
           column.left,

@@ -11,17 +11,8 @@ import {
   serializeCodexPermissionState,
 } from "../src/codexAppServer/permissionState";
 import {
-  getCustomShortcuts,
-  getDeletedShortcutIds,
-  getShortcutOrder,
-  getShortcutOverrides,
   migrateShortcutDefaultsIfNeeded,
-  resetShortcutsToDefault,
-  setCustomShortcuts,
-  setDeletedShortcutIds,
-  setShortcutLabelOverrides,
-  setShortcutOrder,
-  setShortcutOverrides,
+  SHORTCUT_LISTS,
 } from "../src/modules/contextPanel/prefHelpers";
 import {
   ensureClaudeProjectBootstrap,
@@ -362,42 +353,47 @@ describe("workflow: user-content migrations", function () {
 
     it("keeps a customized override, restores Diagram once, and respects a later delete", async function () {
       Zotero.Prefs.set(versionKey, 1, true);
-      setShortcutOverrides({
+      SHORTCUT_LISTS.paper.setOverrides({
         summarize: "Explain this paper for a first-year PhD student.",
       });
-      setShortcutOrder([
+      SHORTCUT_LISTS.paper.setOrder([
         "summarize",
         "key-points",
         "methodology",
         "limitations",
       ]);
-      setDeletedShortcutIds(["mermaid-diagram"]);
+      SHORTCUT_LISTS.paper.setDeletedIds(["mermaid-diagram"]);
 
       const labels = await renderedShortcutLabels();
 
       assert.include(labels, "Diagram", "the Diagram button is back");
       assert.equal(Zotero.Prefs.get(versionKey, true), 2);
       assert.equal(
-        getShortcutOverrides().summarize,
+        SHORTCUT_LISTS.paper.getOverrides().summarize,
         "Explain this paper for a first-year PhD student.",
       );
-      assert.notInclude(getDeletedShortcutIds(), "mermaid-diagram");
-      assert.include(getShortcutOrder(), "mermaid-diagram");
+      assert.notInclude(
+        SHORTCUT_LISTS.paper.getDeletedIds(),
+        "mermaid-diagram",
+      );
+      assert.include(SHORTCUT_LISTS.paper.getOrder(), "mermaid-diagram");
 
       // The user deletes Diagram again: the current marker keeps it deleted.
-      setDeletedShortcutIds(["mermaid-diagram"]);
+      SHORTCUT_LISTS.paper.setDeletedIds(["mermaid-diagram"]);
       const again = await renderedShortcutLabels();
       assert.notInclude(again, "Diagram");
-      assert.deepEqual(getDeletedShortcutIds(), ["mermaid-diagram"]);
+      assert.deepEqual(SHORTCUT_LISTS.paper.getDeletedIds(), [
+        "mermaid-diagram",
+      ]);
       assert.equal(Zotero.Prefs.get(versionKey, true), 2);
     });
 
     it("removes an unchanged old built-in override", function () {
-      setShortcutOverrides({
+      SHORTCUT_LISTS.paper.setOverrides({
         summarize: "Summarize the document in 3-5 bullet points.",
       });
       migrateShortcutDefaultsIfNeeded();
-      assert.notProperty(getShortcutOverrides(), "summarize");
+      assert.notProperty(SHORTCUT_LISTS.paper.getOverrides(), "summarize");
       assert.equal(Zotero.Prefs.get(versionKey, true), 2);
     });
 
@@ -409,13 +405,13 @@ describe("workflow: user-content migrations", function () {
           prompt: "Make a concept map focused only on methods.",
         },
       ];
-      setCustomShortcuts(custom);
+      SHORTCUT_LISTS.paper.setCustom(custom);
       migrateShortcutDefaultsIfNeeded();
-      assert.deepEqual(getCustomShortcuts(), custom);
+      assert.deepEqual(SHORTCUT_LISTS.paper.getCustom(), custom);
     });
 
     it("dedupes order and custom state and blocks built-in id collisions", function () {
-      setDeletedShortcutIds([
+      SHORTCUT_LISTS.paper.setDeletedIds([
         "summarize",
         "summarize",
         "unknown",
@@ -436,7 +432,7 @@ describe("workflow: user-content migrations", function () {
         ]),
         true,
       );
-      setShortcutOrder([
+      SHORTCUT_LISTS.paper.setOrder([
         "custom-shortcut-a",
         "custom-shortcut-a",
         "summarize",
@@ -444,12 +440,12 @@ describe("workflow: user-content migrations", function () {
         "mermaid-diagram",
       ]);
       migrateShortcutDefaultsIfNeeded();
-      assert.deepEqual(getDeletedShortcutIds(), ["summarize"]);
+      assert.deepEqual(SHORTCUT_LISTS.paper.getDeletedIds(), ["summarize"]);
       assert.deepEqual(
-        getCustomShortcuts().map((shortcut) => shortcut.id),
+        SHORTCUT_LISTS.paper.getCustom().map((shortcut) => shortcut.id),
         ["custom-shortcut-a", "custom-shortcut-c"],
       );
-      const order = getShortcutOrder();
+      const order = SHORTCUT_LISTS.paper.getOrder();
       assert.lengthOf(order, new Set(order).size);
       assert.notInclude(order, "summarize");
       assert.notInclude(order, "missing");
@@ -459,14 +455,14 @@ describe("workflow: user-content migrations", function () {
     });
 
     it("resets every shortcut pref to its default", function () {
-      setShortcutOverrides({ summarize: "Custom" });
-      setShortcutLabelOverrides({ summarize: "S" });
-      setDeletedShortcutIds(["limitations"]);
-      setCustomShortcuts([
+      SHORTCUT_LISTS.paper.setOverrides({ summarize: "Custom" });
+      SHORTCUT_LISTS.paper.setLabels({ summarize: "S" });
+      SHORTCUT_LISTS.paper.setDeletedIds(["limitations"]);
+      SHORTCUT_LISTS.paper.setCustom([
         { id: "custom-shortcut-a", label: "A", prompt: "Prompt A" },
       ]);
-      setShortcutOrder(["custom-shortcut-a"]);
-      resetShortcutsToDefault();
+      SHORTCUT_LISTS.paper.setOrder(["custom-shortcut-a"]);
+      SHORTCUT_LISTS.paper.reset();
       for (const name of [
         "shortcuts",
         "shortcutLabels",
@@ -476,10 +472,10 @@ describe("workflow: user-content migrations", function () {
       ]) {
         assert.isFalse(hasUserPref(P + name), `${name} is cleared`);
       }
-      assert.deepEqual(getShortcutOverrides(), {});
-      assert.deepEqual(getDeletedShortcutIds(), []);
-      assert.deepEqual(getCustomShortcuts(), []);
-      assert.deepEqual(getShortcutOrder(), []);
+      assert.deepEqual(SHORTCUT_LISTS.paper.getOverrides(), {});
+      assert.deepEqual(SHORTCUT_LISTS.paper.getDeletedIds(), []);
+      assert.deepEqual(SHORTCUT_LISTS.paper.getCustom(), []);
+      assert.deepEqual(SHORTCUT_LISTS.paper.getOrder(), []);
     });
   });
 
