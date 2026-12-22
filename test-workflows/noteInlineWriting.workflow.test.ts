@@ -391,13 +391,11 @@ describe("workflow: inline writing popup in the note editor", function () {
       .querySelector("[data-llm-inline-ask-model-menu='model']")!
       .getBoundingClientRect();
     const popupBox = card.getBoundingClientRect();
-    assert.isAtMost(
-      Math.min(
-        Math.abs(picker.top - popupBox.top),
-        Math.abs(picker.bottom - popupBox.bottom),
-      ),
+    assert.closeTo(
+      Math.max(popupBox.top - picker.bottom, picker.top - popupBox.bottom),
+      6,
       1,
-      "the picker lies on the popup from one of its edges",
+      "the picker rests beside the popup",
     );
     assert.isOk(
       card.querySelector(".llm-model-menu-list .llm-model-picker-row"),

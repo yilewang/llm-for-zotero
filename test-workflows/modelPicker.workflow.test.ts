@@ -480,6 +480,45 @@ describe("workflow: model picker filled by a key alone", function () {
     assert.deepEqual(rail(), [DEEPSEEK, SILICONFLOW], "kept after reopening");
   });
 
+  it("keeps its own width above a chat box of any width", async function () {
+    const measure = async (width: number) => {
+      await api.resizeStandaloneWindow(width, 760);
+      await open();
+      const card = menu().getBoundingClientRect();
+      const box = root
+        .querySelector<HTMLElement>(".llm-input-section")!
+        .getBoundingClientRect();
+      button().click();
+      await waitFor(
+        () => win.getComputedStyle(menu()).display === "none",
+        "the picker closes",
+      );
+      return { card, box };
+    };
+    const own = (await measure(1100)).card.width;
+    const seen: number[] = [];
+    for (const width of [520, 600, 680, 760, 900]) {
+      const { card, box } = await measure(width);
+      seen.push(Math.round(box.width));
+      assert.closeTo(
+        card.width,
+        Math.min(own, box.width),
+        1,
+        `the picker keeps its width above a ${Math.round(box.width)}px chat box`,
+      );
+      assert.closeTo(
+        card.left,
+        box.left,
+        1,
+        "it starts at the box's left edge",
+      );
+    }
+    assert.isTrue(
+      seen.some((width) => width > own + 20 && width <= own * 1.6),
+      `a chat box a little wider than the picker (${own}) was tried: ${seen}`,
+    );
+  });
+
   it("resizes from its handle, and keeps the height and the controls' place", async function () {
     await open();
     row("deepseek-chat").click();

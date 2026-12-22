@@ -276,9 +276,9 @@ describe("workflow: subagent model picker in the model menu", function () {
         .getBoundingClientRect();
       assert.closeTo(
         popup.bottom,
-        chatBox.bottom,
+        chatBox.top - 6,
         1,
-        "the card lies on the chat box",
+        "the card rests above the chat box",
       );
       for (const { id, label } of PROVIDER_PRESETS) {
         const button = menu(root).querySelector<HTMLElement>(

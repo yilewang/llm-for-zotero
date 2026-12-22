@@ -116,9 +116,9 @@
 .llm-model-morph-label[hidden] {
   display: none;
 }
-/* The card has taken the button's place. It still takes the focus back. */
+/* The button the open card grew out of stays lit. */
 button.llm-model-morph-source {
-  opacity: 0 !important;
+  background: color-mix(in srgb, currentColor 10%, transparent) !important;
 }
 .llm-model-menu-stack:has(.llm-model-grip) {
   padding-top: 6px;

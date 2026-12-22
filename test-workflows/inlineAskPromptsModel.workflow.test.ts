@@ -386,10 +386,11 @@ describe("workflow: Inline Ask prompts and model choice", function () {
 
     const menu = await api.openReaderInlineAskModelMenu();
     assert.equal(menu.kind, "model", JSON.stringify(menu));
-    assert.isAtMost(
-      Math.min(Math.abs(menu.edges!.top), Math.abs(menu.edges!.bottom)),
+    assert.closeTo(
+      Math.max(menu.gap!.above, menu.gap!.below),
+      6,
       1,
-      `the picker lies on the card from one of its edges: ${JSON.stringify(menu.edges)}`,
+      `the picker rests beside the card: ${JSON.stringify(menu.gap)}`,
     );
     assert.equal(menu.note, "", "an API sidebar needs no note");
     assert.deepEqual(menu.sections, ["Recent"], "both were set up by hand");

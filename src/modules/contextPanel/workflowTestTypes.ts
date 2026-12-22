@@ -646,8 +646,8 @@ export type WorkflowTestReaderInlineAskModelMenu = {
   sections: string[];
   options: Array<{ value: string; label: string; selected: boolean }>;
   efforts: Array<{ value: string; selected: boolean }>;
-  /** How far the menu's top and bottom edges are below the card's. */
-  edges: { top: number; bottom: number } | null;
+  /** The space between the menu and the card, with the menu on either side. */
+  gap: { above: number; below: number } | null;
 };
 
 /** Zotero's annotation draft for a real selection, and where it came from. */

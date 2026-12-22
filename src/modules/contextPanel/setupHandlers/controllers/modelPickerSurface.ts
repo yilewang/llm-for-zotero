@@ -2,16 +2,17 @@ import { createElement } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
 
 const MIN_HEIGHT = 300;
-/** With less room than this on its side, the card opens on the other one. */
+/** With this much room on its first side the card opens there, shorter if it
+ * must be. With less it takes the roomier side, and with as little on both it
+ * lies over part of the chat box. */
 const MIN_ROOM = 200;
-/** A chat box up to this many times the picker's own width is covered whole. */
-const COVER = 1.6;
-/** The card reaches at least this far past its button. */
-const REACH = 6;
+/** Between the card and the chat box it rests beside. */
+const GAP = 6;
+/** Beside a PDF or note pop-up up to this many times its own width, the card
+ * is as wide as the pop-up. */
+const MATCH = 1.6;
 const OPEN_MS = 320;
 const CLOSE_MS = 280;
-/** How faint the rest of the chat box is behind an open picker. */
-const BEHIND = 0.2;
 const preferredHeights = new WeakMap<HTMLElement, number>();
 const surfaces = new WeakMap<HTMLElement, PickerSurface>();
 
@@ -57,7 +58,7 @@ export function dismissModelPicker(button: HTMLElement, onHidden?: () => void) {
 }
 
 /** The model button opens into the picker: a card grows out of the button and
- * lies over the chat box, while the model's name moves to its row and the
+ * rests beside the chat box, while the model's name moves to its row and the
  * effort onto the bar. Closing plays it back. Replacing a page or refreshing a
  * catalog doesn't restart the motion. */
 class PickerSurface {
@@ -81,8 +82,6 @@ class PickerSurface {
     to: Spot | null;
     ends: HTMLElement[];
   }> = [];
-  /** The rest of the chat box, with the filter each part had. */
-  private readonly behind = new Map<HTMLElement, string>();
   private raf?: number;
   private endDrag?: () => void;
   private progress = 0;
@@ -109,26 +108,14 @@ class PickerSurface {
       part.setAttribute("aria-hidden", "true");
     menu.prepend(this.frame);
     menu.append(...this.labels);
-    const box = this.chatBox();
-    for (
-      let node: Element | null = button;
-      node && node !== box;
-      node = node.parentElement
-    ) {
-      for (const sibling of Array.from(
-        node.parentElement?.children || [],
-      ) as HTMLElement[])
-        if (sibling !== node && !sibling.contains(menu))
-          this.behind.set(sibling, sibling.style.filter);
-    }
-    // A chip, an image or a longer draft moves the box the card lies over.
+    // A chip, an image or a longer draft moves the box the card rests on.
     this.observer = new win.ResizeObserver(() => {
       if (!this.onHidden && menu.isConnected) this.layout();
     });
-    this.observer.observe(box);
+    this.observer.observe(this.chatBox());
   }
 
-  /** What the card lies over. An edited message frames the composer. */
+  /** What the card rests beside. An edited message frames the composer. */
   private chatBox(): Element {
     if ("overlay" in this.host) return this.host.overlay;
     return (
@@ -149,7 +136,6 @@ class PickerSurface {
     const bottom =
       Math.min(win.innerHeight, panel?.bottom || win.innerHeight) - margin;
     const box = this.chatBox().getBoundingClientRect();
-    const rect = button.getBoundingClientRect();
     const searchable = stack.classList.contains("llm-model-searchable");
     const preferred = searchable ? preferredHeights.get(button) : undefined;
     menu.inert = false;
@@ -157,44 +143,42 @@ class PickerSurface {
     menu.style.display = "grid";
     menu.style.maxWidth = menu.style.maxHeight = "none";
     stack.style.width = stack.style.height = "";
-    // A narrow chat box is covered from edge to edge. In a wide one the card
-    // keeps the picker's own width.
+    // The card keeps the picker's own width, from the chat box's left edge,
+    // and is never wider than the box. A small pop-up it matches instead.
     const own = stack.offsetWidth;
-    const width = box.width <= own * COVER ? box.width : own;
+    const width =
+      overlay && box.width <= own * MATCH
+        ? box.width
+        : Math.min(own, box.width);
     stack.style.width = width + "px";
     this.natural = stack.offsetHeight;
     const height = preferred ?? this.natural;
     if (preferred) stack.style.height = height + "px";
-    // The card starts at the chat box's far edge and may fill the room on its
-    // side. The side stays while the picker is open, unless it runs out.
-    const room = { above: box.bottom - top, below: bottom - box.top };
+    // The card may fill the room on its side of the chat box. The side stays
+    // while the picker is open, unless it runs out.
+    const room = {
+      above: box.top - GAP - top,
+      below: bottom - box.bottom - GAP,
+    };
     if (!this.side || room[this.side] < MIN_ROOM) {
       const first = "overlay" in host ? host.away() : "above";
       const other = first === "above" ? "below" : "above";
       this.side =
-        room[first] >= height || room[first] >= room[other] ? first : other;
+        room[first] >= MIN_ROOM || room[first] >= room[other] ? first : other;
     }
     const below = this.side === "below";
-    this.limit = Math.max(1, Math.floor(room[this.side]));
+    this.limit = Math.floor(
+      Math.max(room[this.side], Math.min(MIN_ROOM, bottom - top)),
+    );
     menu.style.maxHeight = Math.min(this.limit, height) + "px";
     menu.toggleAttribute("data-below", below);
     if (searchable && this.limit > MIN_HEIGHT) this.resizeHandle(stack);
     else stack.querySelector(".llm-model-grip")?.remove();
     const card = menu.getBoundingClientRect();
-    const x = Math.round(
-      clamp(
-        rect.left + rect.width / 2 - card.width / 2,
-        box.left,
-        Math.max(box.left, box.right - card.width),
-      ),
-    );
-    // From the chat box's far edge, and over its button wherever that sits
-    // in a tall box.
-    const y = clamp(
-      below ? box.top : box.bottom - card.height,
-      rect.bottom + REACH - card.height,
-      rect.top - REACH,
-    );
+    const x = Math.round(box.left);
+    const y = below
+      ? Math.min(box.bottom + GAP, bottom - card.height)
+      : Math.max(box.top - GAP - card.height, top);
     menu.style.left =
       x - (origin?.left ?? 0) - (overlay?.clientLeft ?? 0) + "px";
     menu.style.top = y - (origin?.top ?? 0) - (overlay?.clientTop ?? 0) + "px";
@@ -310,9 +294,6 @@ class PickerSurface {
       : String(smooth((progress - 0.45) / 0.5));
     stack.toggleAttribute("data-revealing", !settled);
     this.button.classList.toggle("llm-model-morph-source", progress > 0);
-    const faint = `opacity(${1 - (1 - BEHIND) * smooth(progress / 0.6)})`;
-    for (const [node, before] of this.behind)
-      node.style.filter = progress > 0 ? faint : before;
     // Each label travels first, and then gives way to the text it lands on.
     const travelled = 1 - (1 - clamp(progress / 0.65, 0, 1)) ** 3;
     const landed = smooth((progress - 0.75) / 0.25);
@@ -373,7 +354,6 @@ class PickerSurface {
     this.observer.disconnect();
     if (this.raf !== undefined) this.win.cancelAnimationFrame(this.raf);
     this.button.classList.remove("llm-model-morph-source");
-    for (const [node, before] of this.behind) node.style.filter = before;
     for (const { ends } of this.routes)
       for (const end of ends) end.style.opacity = "";
     for (const part of [this.frame, ...this.labels]) part.remove();

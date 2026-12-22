@@ -323,27 +323,29 @@ describe("workflow: Codex speed (service tier)", function () {
     const box = (selector: string) =>
       popup.querySelector(selector)!.getBoundingClientRect();
     const composer = root.querySelector<HTMLElement>(".llm-input-section")!;
-    /** Over the chat box from its bottom edge, within its sides, with the
-     * button it opened from underneath it. */
+    /** Just above the chat box, within its sides, with the button it opened
+     * from still in view. */
     const onChatBox = () =>
       Math.abs(
         popup.getBoundingClientRect().bottom -
-          composer.getBoundingClientRect().bottom,
+          (composer.getBoundingClientRect().top - 6),
       ) < 1;
     const assertOverChatBox = () => {
       const card = popup.getBoundingClientRect();
       const chatBox = composer.getBoundingClientRect();
       const button = modelButton(root).getBoundingClientRect();
-      assert.closeTo(card.bottom, chatBox.bottom, 1, "lies on the chat box");
+      assert.closeTo(
+        card.bottom,
+        chatBox.top - 6,
+        1,
+        "rests above the chat box",
+      );
       assert.isAtLeast(card.left, chatBox.left - 0.5);
       assert.isAtMost(card.right, chatBox.right + 0.5);
-      assert.isAtMost(card.left, button.left, "covers its button (left)");
-      assert.isAtLeast(card.right, button.right, "covers its button (right)");
-      assert.isAtMost(card.top, button.top, "covers its button (top)");
-      assert.equal(
-        view.getComputedStyle(modelButton(root))!.opacity,
-        "0",
-        "the button has become the card",
+      assert.isAtMost(card.bottom, button.top, "leaves its button in view");
+      assert.isTrue(
+        modelButton(root).classList.contains("llm-model-morph-source"),
+        "the button is lit",
       );
     };
     const assertVisibleSlider = () => {
@@ -549,10 +551,9 @@ describe("workflow: Codex speed (service tier)", function () {
     // frame rate. The card starts as the button and grows from it.
     modelButton(root).click();
     await waitFor(() => popup.style.display === "none", "the card closes");
-    assert.notEqual(
-      view.getComputedStyle(modelButton(root))!.opacity,
-      "0",
-      "the button is back",
+    assert.isFalse(
+      modelButton(root).classList.contains("llm-model-morph-source"),
+      "the button is no longer lit",
     );
     modelButton(root).click();
     const frame = () =>
@@ -591,16 +592,24 @@ describe("workflow: Codex speed (service tier)", function () {
     );
     assertVisibleSlider();
 
-    // A long draft in a short pane: the card still lies on the chat box.
+    // A long draft in a short pane leaves too little room above the chat box:
+    // the card keeps a usable height and lies over the top of the draft.
     root.querySelector<HTMLElement>(".llm-input")!.style.minHeight = "220px";
+    const pane = () =>
+      root.querySelector<HTMLElement>("#llm-main")!.getBoundingClientRect();
     await waitFor(
       () =>
         composer.getBoundingClientRect().height > 220 &&
         revealed() &&
-        onChatBox(),
-      "the card stays on a chat box that grows in the short pane",
+        popup.getBoundingClientRect().height >= 150,
+      "the card keeps a usable height in the short pane",
     );
-    assertOverChatBox();
+    assert.isAtLeast(popup.getBoundingClientRect().top, pane().top);
+    assert.isAtMost(
+      popup.getBoundingClientRect().bottom,
+      modelButton(root).getBoundingClientRect().top,
+      "the button stays in view",
+    );
     assert.isAtLeast(popup.getBoundingClientRect().height, 150, "still usable");
     assertVisibleSlider();
   });

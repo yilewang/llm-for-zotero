@@ -10059,12 +10059,13 @@ function readWorkflowInlineAskModelMenu(
           selected: effortSelected(node),
         }))
       : [],
-    edges: menu
+    gap: menu
       ? {
-          top:
-            menu.getBoundingClientRect().top - card.getBoundingClientRect().top,
-          bottom:
-            menu.getBoundingClientRect().bottom -
+          above:
+            card.getBoundingClientRect().top -
+            menu.getBoundingClientRect().bottom,
+          below:
+            menu.getBoundingClientRect().top -
             card.getBoundingClientRect().bottom,
         }
       : null,
