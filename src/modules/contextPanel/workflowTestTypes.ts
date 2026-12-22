@@ -2473,6 +2473,13 @@ export type WorkflowTestApi = {
    */
   useCodexAppServerChildForTests: (launch?: () => unknown) => Promise<void>;
   /**
+   * Reads the Codex MCP setup status the way Preferences does, on the shared
+   * app-server process, waiting `timeoutMs` for each answer.
+   */
+  readCodexMcpSetupStatus: (input: {
+    timeoutMs: number;
+  }) => Promise<{ errors: string[] }>;
+  /**
    * Sets the Antigravity model catalog the pickers read, so a test never
    * starts agy; null forgets it.
    */

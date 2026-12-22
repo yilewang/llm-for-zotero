@@ -226,6 +226,8 @@ export function createCodexNativeActivityTraceController(
   let boundMessage: Message | null = assistantMessage;
   const events: AgentRunEventRecord[] = [];
   const progressEventIndexes = new Map<string, number>();
+  /** Agent messages that have streamed text and are not completed yet. */
+  const openAgentMessageItemIds = new Set<string>();
   const toolEventIndexes = new Map<string, number>();
   const stageEventIndexes = new Map<string, number>();
   const mcpRequestToolItemIds = new Map<string, string>();
@@ -619,8 +621,35 @@ export function createCodexNativeActivityTraceController(
   ): boolean => {
     const itemId = sanitizeText(event.itemId || "").trim();
     if (!itemId) return false;
+    openAgentMessageItemIds.add(itemId);
     getProgressCoalescer(itemId).pushText(event.delta);
     return true;
+  };
+
+  /**
+   * The text of the message Codex was still writing, taken out of the trace.
+   *
+   * A message's text streams into the trace and becomes the answer only when
+   * the turn completes. A turn cut off mid-answer never completes, so its
+   * owner takes what had streamed and shows it as the interrupted answer;
+   * the trace gives it up, so it is not shown twice. "" when no message was
+   * being written (the turn stopped in a tool call, or between messages).
+   */
+  const takeUnfinishedAnswerText = (): string => {
+    flushAllProgressCoalescers("error");
+    const itemId = Array.from(openAgentMessageItemIds).pop();
+    if (!itemId) return "";
+    const index = progressEventIndexes.get(itemId);
+    const existing = index === undefined ? undefined : events[index];
+    if (index === undefined || existing?.payload.type !== "codex_progress")
+      return "";
+    const text = existing.payload.text || "";
+    if (!text.trim()) return "";
+    openAgentMessageItemIds.delete(itemId);
+    // An entry without text draws nothing; the other entries keep their place.
+    events[index] = { ...existing, payload: { ...existing.payload, text: "" } };
+    sync();
+    return text;
   };
 
   /** The reasoning item the trace's last Thinking row belongs to. */
@@ -804,6 +833,7 @@ export function createCodexNativeActivityTraceController(
     if (!isCodexNativeAgentMessageItem(event)) return;
     const itemId = sanitizeText(event.id || "").trim();
     if (!itemId) return;
+    openAgentMessageItemIds.delete(itemId);
     flushProgressCoalescer(itemId, "event");
     const completedText = event.details || event.summary || "";
     if (completedText && !progressEventIndexes.has(itemId)) {
@@ -931,6 +961,7 @@ export function createCodexNativeActivityTraceController(
     noteMcpToolActivity,
     noteAgentMessageCompleted,
     flushBufferedProgress,
+    takeUnfinishedAnswerText,
     dispose,
   };
 }

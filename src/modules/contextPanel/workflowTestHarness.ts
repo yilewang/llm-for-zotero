@@ -14652,6 +14652,22 @@ export function installWorkflowTestHarness(targetAddon: {
       await loadCodexDirectCatalog({ force: true });
     },
     configureCodexModelCatalogs,
+    readCodexMcpSetupStatus: async (input) => {
+      assertWorkflowTestEnabled();
+      const [
+        { readCodexNativeMcpSetupStatus },
+        { getConfiguredCodexAppServerBinaryPath },
+      ] = await Promise.all([
+        import("../../codexAppServer/mcpSetup"),
+        import("../../codexAppServer/binaryPath"),
+      ]);
+      // As Preferences reads it: on the shared app-server process.
+      const status = await readCodexNativeMcpSetupStatus({
+        codexPath: getConfiguredCodexAppServerBinaryPath(),
+        requestTimeoutMs: input.timeoutMs,
+      });
+      return { errors: status.errors };
+    },
     useCodexAppServerChildForTests: async (launch) => {
       assertWorkflowTestEnabled();
       const appServer = await import("../../utils/codexAppServerProcess");

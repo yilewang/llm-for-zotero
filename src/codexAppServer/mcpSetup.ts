@@ -93,6 +93,8 @@ type SetupParams = {
   permissionExecution?: Awaited<
     ReturnType<typeof resolveCodexPermissionExecution>
   >;
+  /** How long the status requests wait for Codex; the default otherwise. */
+  requestTimeoutMs?: number;
 };
 
 type PreflightCacheEntry =
@@ -128,9 +130,19 @@ async function sendOptional(
   proc: CodexAppServerProcess,
   method: string,
   params?: unknown,
+  timeoutMs?: number,
 ): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
   try {
-    return { ok: true, value: await proc.sendRequest(method, params) };
+    return {
+      ok: true,
+      // The app-server process is shared with the chats' turns. A request
+      // whose failure is tolerated here must not close it when Codex is slow
+      // to answer: that would cut off a reply streaming on the same
+      // connection (#646).
+      value: await proc.sendRequest(method, params, timeoutMs, {
+        failProcessOnTimeout: false,
+      }),
+    };
   } catch (error) {
     return {
       ok: false,
@@ -516,13 +528,20 @@ export async function readCodexNativeMcpSetupStatus(
 
   const [configResult, statusResult, skillsResult, pluginsResult] =
     await Promise.all([
-      sendOptional(proc, "config/read", {}),
-      sendOptional(proc, "mcpServerStatus/list", {
-        detail: "toolsAndAuthOnly",
-        limit: 100,
-      }),
-      sendOptional(proc, "skills/list", { cwds: [] }),
-      sendOptional(proc, "plugin/list", { limit: 100 }),
+      sendOptional(proc, "config/read", {}, params.requestTimeoutMs),
+      sendOptional(
+        proc,
+        "mcpServerStatus/list",
+        { detail: "toolsAndAuthOnly", limit: 100 },
+        params.requestTimeoutMs,
+      ),
+      sendOptional(proc, "skills/list", { cwds: [] }, params.requestTimeoutMs),
+      sendOptional(
+        proc,
+        "plugin/list",
+        { limit: 100 },
+        params.requestTimeoutMs,
+      ),
     ]);
 
   for (const result of [
@@ -571,12 +590,19 @@ export async function probeCodexZoteroMcpThroughAppServer(
   });
   let threadId = "";
   try {
-    const threadResult = await proc.sendRequest("thread/start", {
-      ephemeral: true,
-      ...permissionExecution.thread,
-      ...(cwd ? { cwd } : {}),
-      config: threadConfig.config,
-    });
+    // A probe of the setup: slow answers fail the probe, not the process a
+    // chat's turn is using.
+    const threadResult = await proc.sendRequest(
+      "thread/start",
+      {
+        ephemeral: true,
+        ...permissionExecution.thread,
+        ...(cwd ? { cwd } : {}),
+        config: threadConfig.config,
+      },
+      undefined,
+      { failProcessOnTimeout: false },
+    );
     threadId = extractCodexAppServerThreadId(threadResult);
     if (!threadId) {
       throw new Error(
@@ -586,7 +612,9 @@ export async function probeCodexZoteroMcpThroughAppServer(
   } finally {
     if (threadId) {
       try {
-        await proc.sendRequest("thread/archive", { threadId });
+        await proc.sendRequest("thread/archive", { threadId }, undefined, {
+          failProcessOnTimeout: false,
+        });
       } catch (error) {
         appLogger.debug(
           "Codex app-server MCP probe: failed to archive disposable thread",

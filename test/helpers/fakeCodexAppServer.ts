@@ -49,6 +49,15 @@ export type FakeCodexAppServer = {
   failThreadStarts: (count: number) => void;
   /** `turn/interrupt` answers after this many ms (0: at once). */
   setInterruptDelayMs: (ms: number) => void;
+  /** Requests of this method get no answer from now on, as when codex hangs on one. */
+  withhold: (method: string) => void;
+  /**
+   * A started turn streams only the first `chars` characters of its answer
+   * and then waits for `releaseTurns`; null streams whole answers again.
+   */
+  setPartialTurnChars: (chars: number | null) => void;
+  /** Ends every launched app-server child, as when the connection drops. */
+  disconnect: () => void;
 };
 
 const USER_AGENT = "codex_cli_rs/0.164.0 (Mac OS 15.0.0; arm64) workflow-test";
@@ -80,6 +89,9 @@ export function createFakeCodexAppServer(script: {
   const heldResumes: Array<() => void> = [];
   let interruptDelayMs = 0;
   let interruptFails = false;
+  const withheld = new Set<string>();
+  let partialTurnChars: number | null = null;
+  const children: FakeStdioProcess[] = [];
   const heldTurns: Array<{ threadId: string; finish: () => void }> = [];
 
   const answerFor = (index: number) =>
@@ -94,6 +106,7 @@ export function createFakeCodexAppServer(script: {
     const params = (message.params || {}) as Record<string, unknown>;
     if (id === undefined || !method) return; // a notification or a response
     requests.push({ method, params });
+    if (withheld.has(method)) return;
     const respond = (result: unknown) => child.emit({ id, result });
     const fail = (message: string) =>
       child.emit({ id, error: { code: -32600, message } });
@@ -162,7 +175,7 @@ export function createFakeCodexAppServer(script: {
         const text = answerFor(turns - 1);
         respond({ turn: { id: turnId, status: "inProgress" } });
         // After the response, as codex does: the turn's events.
-        const finish = () => {
+        const begin = () => {
           child.emit({
             method: "turn/started",
             params: { threadId, turn: { id: turnId, status: "inProgress" } },
@@ -175,10 +188,42 @@ export function createFakeCodexAppServer(script: {
               item: { type: "agentMessage", id: itemId, text: "" },
             },
           });
+        };
+        const delta = (part: string) =>
           child.emit({
             method: "item/agentMessage/delta",
-            params: { threadId, turnId, itemId, delta: text },
+            params: { threadId, turnId, itemId, delta: part },
           });
+        if (partialTurnChars !== null) {
+          // The answer starts to stream and then stalls.
+          const shown = text.slice(0, partialTurnChars);
+          setTimeout(() => {
+            begin();
+            delta(shown);
+          }, 20);
+          heldTurns.push({
+            threadId,
+            finish: () => {
+              delta(text.slice(shown.length));
+              child.emit({
+                method: "item/completed",
+                params: {
+                  threadId,
+                  turnId,
+                  item: { type: "agentMessage", id: itemId, text },
+                },
+              });
+              child.emit({
+                method: "turn/completed",
+                params: { threadId, turn: { id: turnId, status: "completed" } },
+              });
+            },
+          });
+          return;
+        }
+        const finish = () => {
+          begin();
+          delta(text);
           child.emit({
             method: "item/completed",
             params: {
@@ -251,6 +296,7 @@ export function createFakeCodexAppServer(script: {
       launches += 1;
       const child = createFakeStdioProcess();
       child.onSent((message) => reply(child, message));
+      children.push(child);
       return child;
     },
     requests: () => [...requests],
@@ -296,6 +342,15 @@ export function createFakeCodexAppServer(script: {
     },
     setInterruptDelayMs: (ms) => {
       interruptDelayMs = ms;
+    },
+    withhold: (method) => {
+      withheld.add(method);
+    },
+    setPartialTurnChars: (chars) => {
+      partialTurnChars = chars;
+    },
+    disconnect: () => {
+      for (const child of children.splice(0)) void child.kill();
     },
   };
 }

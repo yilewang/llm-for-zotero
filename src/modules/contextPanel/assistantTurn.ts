@@ -389,9 +389,14 @@ export function createAssistantTurn(deps: AssistantTurnDeps): AssistantTurn {
       const retryHint = deps.resolveRetryHint(errorMessage, imageCount);
       // Read whatever streamed, including the not-yet-released tail, BEFORE
       // the stream is dropped. The message-text fallback covers content that
-      // was released out of a stream torn down before the throw.
+      // was released out of a stream torn down before the throw. A native
+      // Codex message streams into its trace until the turn completes, so
+      // the message it was still writing is taken from there (#646).
       const partialText = sanitizeText(
-        stream.getStreamedText() || message.text || "",
+        stream.getStreamedText() ||
+          message.text ||
+          trace?.takeUnfinishedAnswerText() ||
+          "",
       );
       stream.dispose();
       const outcome = resolveStreamInterruptionOutcome({
