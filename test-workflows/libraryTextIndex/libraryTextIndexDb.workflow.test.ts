@@ -53,6 +53,39 @@ describe("library text index database in the real Zotero runtime", function () {
     await closeLibraryTextIndexDb();
   });
 
+  // Zotero's exit waits for every open database, then crashes after a minute.
+  // A scan that outlived the stop (plugin disabled, updated or reloaded right
+  // after start) used to open the index again, with nobody left to close it.
+  it("leaves no index connection open when the plugin's index stops during its startup scan", async function () {
+    const api = (Zotero as any).LLMForZotero.api.workflowTest;
+    await api.waitForLibraryTextIndexIdle(30000);
+    const Original = Zotero.DBConnection;
+    const open = new Set<unknown>();
+    let opened = 0;
+    Zotero.DBConnection = function (path: string) {
+      const db = new Original(path);
+      if (String(path) !== getLibraryTextIndexDbPath()) return db;
+      opened += 1;
+      open.add(db);
+      const close = db.closeDatabase;
+      db.closeDatabase = function (...args: unknown[]) {
+        open.delete(db);
+        return close.apply(this, args);
+      };
+      return db;
+    };
+    try {
+      await api.stopLibraryTextIndexDuringScan();
+      assert.isAtLeast(opened, 1, "the scan opened the index");
+      assert.equal(open.size, 0, "every index connection was closed");
+      await api.startLibraryTextIndex();
+      assert.equal(open.size, 1, "a new start opens the index again");
+    } finally {
+      Zotero.DBConnection = Original;
+      await api.startLibraryTextIndex();
+    }
+  });
+
   // #576: an index that already has the current schema must not be rewritten
   // by opening it, or every Zotero start marks a multi-GB file as changed for
   // backup and sync tools.

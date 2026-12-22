@@ -35,6 +35,12 @@ let openPromise: Promise<LibraryTextIndexDb | null> | null = null;
 let deletingFiles = false;
 /** Set when Zotero quits: a late search or job must not open a new handle. */
 let quitting = false;
+/**
+ * True from a stop until the next start. Work that was already running when
+ * the index stopped (the startup scan, a search) must not open it again:
+ * nobody would close that handle, and Zotero's exit waits for every one.
+ */
+let stopped = false;
 
 const SCHEMA_SQL = [
   `CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -158,7 +164,7 @@ export function setLibraryTextIndexDbForTests(
 export async function openLibraryTextIndexDb(): Promise<LibraryTextIndexDb | null> {
   // A connection opened mid-delete would keep writing to an unlinked file,
   // and SQLite's shared cache would make the next open of the path read-only.
-  if (deletingFiles || quitting) return null;
+  if (deletingFiles || quitting || stopped) return null;
   if (testOverride) {
     await ensureLibraryTextIndexSchema(testOverride);
     return testOverride;
@@ -216,6 +222,11 @@ export function refuseLibraryTextIndexOpensForQuit(): void {
   quitting = true;
 }
 
+/** Called first thing by a stop (true) and by a start (false); the last call wins. */
+export function setLibraryTextIndexStopped(value: boolean): void {
+  stopped = value;
+}
+
 export async function closeLibraryTextIndexDb(): Promise<void> {
   // An open racing shutdown must finish first, or its handle leaks.
   const pending = openPromise;
@@ -243,14 +254,15 @@ export async function closeLibraryTextIndexDb(): Promise<void> {
 }
 
 /**
- * The error a query on a permanently closed connection throws (Zotero's
- * "Database permanently closed; not re-opening"). Late work that races a
+ * The error a query on a closed connection throws: Zotero's "Database
+ * permanently closed; not re-opening", or Firefox's "Connection is not open"
+ * when the close lands while the query is already on its way. Late work that races a
  * stop or a Clear hits it; callers treat it as "the index went away", not as
  * a failure worth a warning.
  */
 export function isLibraryTextIndexClosedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return /permanently closed/i.test(message);
+  return /permanently closed|connection is not open/i.test(message);
 }
 
 type FileRemover = {

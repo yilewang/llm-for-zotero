@@ -516,6 +516,9 @@ function scheduleLibraryTextIndexStartup(): void {
   runDeferredStartupTask("library text index", async () => {
     const { startLibraryTextIndex } =
       await import("./services/libraryTextIndex");
+    // Disabled or updated while the module loaded: shutdown has already
+    // stopped the index, and nothing would stop it again.
+    if (startupLifecycle.isStopped()) return;
     await startLibraryTextIndex();
   });
 }

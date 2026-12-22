@@ -1375,6 +1375,9 @@ export type WorkflowTestApi = {
   // Stops the index, rewrites it into the shape a pre-stemming build left
   // (surface-token postings for these documents, no document_tokenizer
   // table, no tokenizer_version row), then starts it as Zotero startup does.
+  /** Stops the index while its startup scan runs; the scan then fails. */
+  stopLibraryTextIndexDuringScan: () => Promise<void>;
+  startLibraryTextIndex: () => Promise<void>;
   restartLibraryTextIndexFromPreStemmingShape: (
     attachmentIds: number[],
   ) => Promise<void>;

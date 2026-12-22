@@ -13291,11 +13291,38 @@ export function installWorkflowTestHarness(targetAddon: {
         Zotero.Libraries.userLibraryID,
       );
     },
+    stopLibraryTextIndexDuringScan: async () => {
+      const { startLibraryTextIndex, stopLibraryTextIndex } =
+        await import("../../services/libraryTextIndex");
+      let reached = () => {};
+      let failScan = (_error: Error) => {};
+      const scanning = new Promise<void>((resolve) => (reached = resolve));
+      const scan = new Promise<never>((_, reject) => (failScan = reject));
+      const started = startLibraryTextIndex({
+        getSnapshot: () => {
+          reached();
+          return scan;
+        },
+      });
+      await scanning;
+      await stopLibraryTextIndex();
+      // What a query already on its way reports when the close overtakes it.
+      failScan(new Error("Connection is not open."));
+      await started;
+    },
+    startLibraryTextIndex: async () => {
+      const { startLibraryTextIndex } =
+        await import("../../services/libraryTextIndex");
+      await startLibraryTextIndex();
+    },
     restartLibraryTextIndexFromPreStemmingShape: async (attachmentIds) => {
       const { startLibraryTextIndex, stopLibraryTextIndex } =
         await import("../../services/libraryTextIndex");
-      const { closeLibraryTextIndexDb, openLibraryTextIndexDb } =
-        await import("../../services/libraryTextIndex/db");
+      const {
+        closeLibraryTextIndexDb,
+        openLibraryTextIndexDb,
+        setLibraryTextIndexStopped,
+      } = await import("../../services/libraryTextIndex/db");
       const { getLibraryTextIndexStore } =
         await import("../../services/libraryTextIndex/store");
       const { estimateDocumentBytes } =
@@ -13305,6 +13332,8 @@ export function installWorkflowTestHarness(targetAddon: {
       const { TOKENIZER_VERSION_META_KEY } =
         await import("../../services/libraryTextIndex/constants");
       await stopLibraryTextIndex();
+      // This rewrite works on the file while the background work is stopped.
+      setLibraryTextIndexStopped(false);
       const store = await getLibraryTextIndexStore();
       const db = await openLibraryTextIndexDb();
       if (!store || !db) throw new Error("library text index unavailable");
