@@ -45,7 +45,7 @@ describe("workflow: shortcut button menu offers the row actions", function () {
     if (paper) await api.cleanupFixture(paper);
   });
 
-  it("shows Edit, Delete, Add, Move and Reset, and Move works from it", async function () {
+  it("shows Edit, Delete, Add, Move and Reset, and Move starts the editing", async function () {
     const panel = await api.renderPanelForItem(paper.parentItemId);
     const doc = Zotero.getMainWindow().document;
     const win = doc.defaultView!;
@@ -78,8 +78,8 @@ describe("workflow: shortcut button menu offers the row actions", function () {
 
     item("move").click();
     await waitFor(
-      () => body.querySelector(".llm-shortcut-btn.llm-shortcut-move-mode"),
-      "move mode on the shortcut buttons",
+      () => body.querySelector("#llm-shortcuts.is-editing"),
+      "the row being edited",
     );
     assert.equal(menu.style.display, "none", "the menu closes");
   });
@@ -107,59 +107,25 @@ describe("workflow: shortcut button menu offers the row actions", function () {
       `[data-workflow-panel-id="${panel.panelId}"]`,
     )!;
     const chip = await waitFor(
-      () => body.querySelector<HTMLButtonElement>(".llm-shortcut-empty-menu"),
-      "the empty row's menu button",
+      () => body.querySelector<HTMLButtonElement>(".llm-shortcut-add"),
+      "the empty row's Add button",
     );
     assert.equal(
       body.querySelectorAll("#llm-shortcuts .llm-shortcut-btn").length,
       1,
-      "the menu button is the row's only button",
+      "it is the row's only button",
     );
-    assert.isFalse(chip.disabled, "the menu button is enabled");
-    // The row looks empty: the button draws nothing, but spans the row so
-    // a right click anywhere on it reaches the menu.
-    const style = doc.defaultView!.getComputedStyle(chip)!;
-    assert.equal(chip.textContent, "", "the button shows no text");
-    assert.equal(
-      style.backgroundColor,
-      "rgba(0, 0, 0, 0)",
-      "the button has no background",
-    );
-    assert.equal(
-      style.borderTopColor,
-      "rgba(0, 0, 0, 0)",
-      "the button has no border",
-    );
-    const row = body.querySelector<HTMLElement>("#llm-shortcuts")!;
-    const rowBox = row.getBoundingClientRect();
-    const rowStyle = doc.defaultView!.getComputedStyle(row)!;
-    assert.closeTo(
-      chip.getBoundingClientRect().width,
-      rowBox.width -
-        parseFloat(rowStyle.paddingLeft) -
-        parseFloat(rowStyle.paddingRight),
-      1,
-      "the button spans the row",
-    );
-
-    // A left click does nothing, so the empty row stays out of the way of
-    // people who want no shortcuts; a right click opens the row menu.
+    assert.equal(chip.textContent, "+ Add shortcut");
     const menu = body.querySelector<HTMLDivElement>("#llm-shortcut-menu")!;
     const view = doc.defaultView!;
     const box = chip.getBoundingClientRect();
-    const at = { clientX: box.left + 40, clientY: box.top + 4 };
     chip.dispatchEvent(
-      new view.MouseEvent("click", {
+      new view.MouseEvent("contextmenu", {
         bubbles: true,
-        button: 0,
-        detail: 1,
-        ...at,
+        button: 2,
+        clientX: box.left + 4,
+        clientY: box.top + 4,
       }),
-    );
-    await Zotero.Promise.delay(100);
-    assert.notEqual(menu.style.display, "grid", "a left click opens no menu");
-    chip.dispatchEvent(
-      new view.MouseEvent("contextmenu", { bubbles: true, button: 2, ...at }),
     );
     assert.equal(
       menu.style.display,

@@ -123,11 +123,11 @@ export function recordShortcutsDeletedByUser(
   );
 }
 
-/** The user cleared these edits of a built-in shortcut. */
+/** The user cleared these edits of a built-in shortcut, or brought it back. */
 export function recordShortcutEditsClearedByUser(
   list: ShortcutListKind,
   shortcutId: string,
-  edits: Array<"prompt" | "label">,
+  edits: BuiltinEdit[],
 ): void {
   void recordUserDeletion(
     SECTION_ID,

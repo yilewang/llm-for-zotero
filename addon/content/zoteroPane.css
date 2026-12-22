@@ -6483,22 +6483,34 @@
   }
 }
 
-/* Shortcuts */
+/* Shortcuts: the row, and in it the line of buttons. */
 .llm-shortcuts {
   display: flex;
+  align-items: center;
+  gap: 6px;
   /* In a short pane the chat gives way, never the row. */
   flex-shrink: 0;
-  flex-wrap: nowrap;
-  justify-content: safe center;
-  gap: 6px;
   box-sizing: border-box;
   width: 100%;
   padding: 2px 1px;
-  /* One line: what does not fit scrolls sideways (shortcutRow.ts). */
+  animation: llm-shortcuts-in 0.16s ease-out;
+}
+
+/* One line: what does not fit scrolls sideways (shortcutRow.ts). It reaches
+   past the row above, below and on the left, so it does not cut off the × buttons and the
+   shadow of a lifted button (shortcutEditing.ts). */
+.llm-shortcut-line {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: safe center;
+  gap: 6px;
+  margin: -10px 0 -12px -6px;
+  padding: 10px 0 12px 6px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  animation: llm-shortcuts-in 0.16s ease-out;
 }
 
 @keyframes llm-shortcuts-in {
@@ -6514,15 +6526,15 @@
   }
 }
 
-.llm-shortcuts.has-more-after {
+.llm-shortcut-line.has-more-after {
   mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent);
 }
 
-.llm-shortcuts.has-more-before {
+.llm-shortcut-line.has-more-before {
   mask-image: linear-gradient(to left, #000 calc(100% - 34px), transparent);
 }
 
-.llm-shortcuts.has-more-before.has-more-after {
+.llm-shortcut-line.has-more-before.has-more-after {
   mask-image: linear-gradient(
     to right,
     transparent,
@@ -6532,17 +6544,9 @@
   );
 }
 
-/* While the buttons are being moved, all of them show: a drag cannot scroll
-   the row. */
-.llm-shortcuts[data-move-mode="true"] {
-  flex-wrap: wrap;
-  overflow: visible;
-  mask-image: none;
-}
-
 /* With nothing to show, the row would still add its padding and a panel gap
    above the composer. */
-.llm-shortcuts:empty {
+.llm-shortcuts:not(:has(.llm-shortcut-btn)) {
   display: none;
 }
 
@@ -6569,14 +6573,15 @@
   z-index: 5;
 }
 
-.llm-shortcuts > * {
+.llm-shortcuts .llm-shortcut-btn {
   pointer-events: auto;
 }
 
 /* Opaque over the panel's own colour, so a chip looks as before and the
    chat behind it does not show through. */
-.llm-shortcuts > .llm-shortcut-btn {
+.llm-shortcuts .llm-shortcut-btn {
   flex: 0 0 auto;
+  overflow: visible;
   min-height: 0;
   height: calc(var(--llm-fs-11) * 1.2 + 12px);
   padding: 0 11px;
@@ -6585,7 +6590,7 @@
     var(--material-sidepane);
 }
 
-.llm-shortcuts > .llm-shortcut-btn:hover:not(:disabled) {
+.llm-shortcuts .llm-shortcut-btn:hover:not(:disabled) {
   background: linear-gradient(var(--color-accent10), var(--color-accent10))
     var(--material-sidepane);
 }
@@ -6610,7 +6615,7 @@
 :root[data-llm-sidebar-layout="independent"]
   .llm-dedicated-chat-pane
   .llm-shortcuts
-  > .llm-shortcut-btn {
+  .llm-shortcut-btn {
   margin-left: 0;
 }
 
@@ -6649,22 +6654,6 @@
   cursor: not-allowed;
 }
 
-/* With every shortcut deleted the row stays empty to the eye: its menu
-   button is an invisible strip as wide as the row and as tall as a chip.
-   A right click anywhere on it opens Add and Reset. */
-.llm-shortcuts > .llm-shortcut-btn.llm-shortcut-empty-menu,
-.llm-shortcuts
-  > .llm-shortcut-btn.llm-shortcut-empty-menu:hover:not(:disabled) {
-  flex: 1 1 100%;
-  border-color: transparent;
-  background: transparent;
-}
-
-.llm-shortcut-move-mode {
-  justify-content: flex-start;
-  gap: 6px;
-}
-
 .llm-shortcut-label {
   display: inline-block;
   min-width: 0;
@@ -6673,31 +6662,195 @@
   white-space: nowrap;
 }
 
-.llm-shortcut-drag-handle {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  color: var(--fill-tertiary);
-  font-weight: 700;
-  line-height: 1;
-  user-select: none;
+/* Editing the row (shortcutEditing.ts). A held button gives a little, then
+   the whole row shakes. --llm-shake-angle is how far a button turns, set so
+   that the ends of a short and a long one travel the same distance.
+   --llm-shake goes from 0 to 1 and back, so the shake builds up and dies away
+   instead of switching on and off; the script moves it, because Gecko's
+   keyframes do not follow a transition on it. Each button has its own pace and turns about its
+   own point just below it, so no two move together. */
+.llm-shortcuts {
+  --llm-shortcut-settle: 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.llm-shortcut-chip.is-pressed {
+  scale: 0.98;
+  transition: scale 0.3s ease-out;
+}
+
+@keyframes llm-shortcut-shake {
+  from {
+    rotate: calc(var(--llm-shake-angle) * var(--llm-shake, 0) * -1);
+  }
+  to {
+    rotate: calc(var(--llm-shake-angle) * var(--llm-shake, 0));
+  }
+}
+
+@keyframes llm-shortcut-tool-in {
+  from {
+    opacity: 0;
+    scale: 0.92;
+  }
+}
+
+.llm-shortcuts:is(.is-editing, .is-calming) .llm-shortcut-chip {
+  transform-origin: var(--llm-shake-point) 130%;
+  will-change: rotate;
+  animation: llm-shortcut-shake var(--llm-shake-time)
+    cubic-bezier(0.37, 0, 0.63, 1) var(--llm-shake-delay) infinite alternate;
+  transition:
+    scale var(--llm-shortcut-settle),
+    box-shadow 0.24s;
+}
+
+.llm-shortcuts.is-editing .llm-shortcut-chip {
   cursor: grab;
+  touch-action: none;
 }
 
-.llm-shortcut-drag-handle:active {
+.llm-shortcuts.is-dragging .llm-shortcut-chip {
   cursor: grabbing;
+  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
-.llm-shortcut-dragging {
-  opacity: 0.45;
-  cursor: grabbing;
+.llm-shortcuts.is-dragging .llm-shortcut-chip.is-lifted {
+  z-index: 3;
+  scale: 1.05;
+  background: var(--material-background);
+  box-shadow:
+    0 2px 4px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.4)),
+    0 8px 20px light-dark(rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.55)),
+    inset 0 0 0 1px var(--color-border, rgba(128, 128, 128, 0.3));
+  transition:
+    scale var(--llm-shortcut-settle),
+    box-shadow 0.24s;
 }
 
-.llm-shortcut-drop-target {
-  background: var(--color-accent10);
-  border-color: var(--color-accent);
+.llm-shortcut-remove {
+  position: absolute;
+  top: -7px;
+  left: -6px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: light-dark(#6b6b6b, #8a8a8a);
+  color: #fff;
+  box-shadow: 0 0 0 1.5px var(--material-sidepane);
+  cursor: pointer;
+  opacity: 0;
+  scale: 0.5;
+  pointer-events: none;
+  transition:
+    opacity 0.2s,
+    scale var(--llm-shortcut-settle);
+}
+
+/* Easier to hit than it looks. */
+.llm-shortcut-remove::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.llm-shortcut-remove:hover {
+  background: light-dark(#262626, #e6e6e6);
+  color: light-dark(#fff, #1e1e1e);
+}
+
+.llm-shortcut-remove svg {
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.llm-shortcuts.is-editing .llm-shortcut-remove {
+  opacity: 1;
+  scale: 1;
+  pointer-events: auto;
+}
+
+.llm-shortcuts > .llm-shortcut-done,
+.llm-shortcuts.is-editing .llm-shortcut-add {
+  animation: llm-shortcut-tool-in 0.24s ease-out;
+}
+
+.llm-shortcuts .llm-shortcut-add {
+  color: var(--fill-secondary);
+}
+
+.llm-shortcuts > .llm-shortcut-done,
+.llm-shortcuts > .llm-shortcut-done:hover:not(:disabled) {
+  background: var(--fill-primary);
+  color: var(--material-sidepane);
+  font-weight: 650;
+}
+
+/* Room for each × between the buttons, without the negative margins Zotero's
+   main window gives buttons. */
+.llm-shortcuts.is-editing .llm-shortcut-line {
+  gap: 10px;
+}
+
+.llm-shortcuts.is-editing .llm-shortcut-btn {
+  margin-inline: 0;
+}
+
+/* Room on the left equal to Add and Done on the right, so the buttons stay
+   where they are when editing starts. It gives way in a narrow pane. */
+.llm-shortcuts.is-editing .llm-shortcut-line::before {
+  content: "";
+  flex: 1 1 var(--llm-shortcut-tools, 0px);
+}
+
+.llm-shortcuts.is-editing .llm-shortcut-line::after {
+  content: "";
+  flex: 1 0 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-shortcuts :is(.llm-shortcut-btn, .llm-shortcut-remove),
+  .llm-shortcuts:is(.is-editing, .is-calming) .llm-shortcut-chip {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* On one line, so a long label never pushes the composer up. */
+.llm-shortcut-note {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.llm-shortcut-note-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-shortcut-note-undo {
+  appearance: none;
+  -moz-appearance: none;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fill-primary);
+  font: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .llm-shortcut-menu,

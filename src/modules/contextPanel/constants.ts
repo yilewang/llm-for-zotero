@@ -103,26 +103,14 @@ export const BUILTIN_SHORTCUT_FILES = [
  */
 export const BUILTIN_LIBRARY_SHORTCUT_FILES = [
   {
-    id: "library-recent",
-    label: "Recent additions",
-    file: "library-recent.txt",
-  },
-  { id: "library-themes", label: "Main themes", file: "library-themes.txt" },
-  {
-    id: "library-find",
-    label: "Find papers…",
-    file: "library-find.txt",
-    fillsInput: true,
-  },
-  {
     id: "library-compare",
-    label: "Compare…",
+    label: "Compare papers",
     file: "library-compare.txt",
     fillsInput: true,
   },
   {
     id: "library-review",
-    label: "Literature review…",
+    label: "Literature review",
     file: "library-review.txt",
     fillsInput: true,
   },

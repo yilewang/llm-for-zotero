@@ -140,7 +140,6 @@ const STANDALONE_SIDEBAR_PINNED_COLLAPSED_PREF_KEY =
   "standaloneSidebarPinnedCollapsed";
 const STANDALONE_SIDEBAR_COLLAPSED_GROUPS_PREF_KEY =
   "standaloneSidebarCollapsedGroups";
-const SHORTCUTS_HIDDEN_PREF_KEY = "shortcutsHidden";
 const SHORTCUT_DEFAULTS_MIGRATION_PREF_KEY = "shortcutDefaultsMigrationVersion";
 const SHORTCUT_DEFAULTS_MIGRATION_VERSION = 2;
 const MESSAGE_LINE_SPACING_PREF_KEY = "messageLineSpacing";
@@ -940,10 +939,19 @@ type ShortcutListPrefs = {
 function createShortcutList(
   builtins: readonly BuiltinShortcut[],
   prefs: ShortcutListPrefs,
+  row: { hiddenPref: string; hiddenByDefault: boolean },
 ) {
+  const hiddenPref = `${config.prefsPrefix}.${row.hiddenPref}`;
   return {
     builtins,
     prefs,
+    hiddenByDefault: row.hiddenByDefault,
+    /** Whether this chat's row is hidden: the user's last choice, if any. */
+    isHidden(): boolean {
+      const choice = getZoteroPrefs()?.get?.(hiddenPref, true);
+      return typeof choice === "boolean" ? choice : row.hiddenByDefault;
+    },
+    setHidden: (v: boolean) => getZoteroPrefs()?.set?.(hiddenPref, v, true),
     /** The user's prompts for built-in shortcuts, by ID. */
     getOverrides: () => getJsonPref(prefs.overrides),
     setOverrides: (v: Record<string, string>) =>
@@ -979,47 +987,42 @@ const SHORTCUT_LABELS_PREF = "shortcutLabels";
 const SHORTCUT_DELETED_PREF = "shortcutDeleted";
 const CUSTOM_SHORTCUTS_PREF = "customShortcuts";
 const SHORTCUT_ORDER_PREF = "shortcutOrder";
+const SHORTCUTS_HIDDEN_PREF = "shortcutsHidden";
 const LIBRARY_SHORTCUTS_PREF = "libraryShortcuts";
 const LIBRARY_SHORTCUT_LABELS_PREF = "libraryShortcutLabels";
 const LIBRARY_SHORTCUT_DELETED_PREF = "libraryShortcutDeleted";
 const LIBRARY_CUSTOM_SHORTCUTS_PREF = "libraryCustomShortcuts";
 const LIBRARY_SHORTCUT_ORDER_PREF = "libraryShortcutOrder";
+const LIBRARY_SHORTCUTS_HIDDEN_PREF = "libraryShortcutsHidden";
 
-/** The two rows of prompt shortcuts; editing one never changes the other. */
+/**
+ * The two rows of prompt shortcuts. Editing, hiding or showing one never
+ * changes the other. Library chat's row waits until the user opens it.
+ */
 export const SHORTCUT_LISTS: Record<ShortcutListKind, ShortcutList> = {
-  paper: createShortcutList(BUILTIN_SHORTCUT_FILES, {
-    overrides: SHORTCUTS_PREF,
-    labels: SHORTCUT_LABELS_PREF,
-    deleted: SHORTCUT_DELETED_PREF,
-    custom: CUSTOM_SHORTCUTS_PREF,
-    order: SHORTCUT_ORDER_PREF,
-  }),
-  library: createShortcutList(BUILTIN_LIBRARY_SHORTCUT_FILES, {
-    overrides: LIBRARY_SHORTCUTS_PREF,
-    labels: LIBRARY_SHORTCUT_LABELS_PREF,
-    deleted: LIBRARY_SHORTCUT_DELETED_PREF,
-    custom: LIBRARY_CUSTOM_SHORTCUTS_PREF,
-    order: LIBRARY_SHORTCUT_ORDER_PREF,
-  }),
+  paper: createShortcutList(
+    BUILTIN_SHORTCUT_FILES,
+    {
+      overrides: SHORTCUTS_PREF,
+      labels: SHORTCUT_LABELS_PREF,
+      deleted: SHORTCUT_DELETED_PREF,
+      custom: CUSTOM_SHORTCUTS_PREF,
+      order: SHORTCUT_ORDER_PREF,
+    },
+    { hiddenPref: SHORTCUTS_HIDDEN_PREF, hiddenByDefault: false },
+  ),
+  library: createShortcutList(
+    BUILTIN_LIBRARY_SHORTCUT_FILES,
+    {
+      overrides: LIBRARY_SHORTCUTS_PREF,
+      labels: LIBRARY_SHORTCUT_LABELS_PREF,
+      deleted: LIBRARY_SHORTCUT_DELETED_PREF,
+      custom: LIBRARY_CUSTOM_SHORTCUTS_PREF,
+      order: LIBRARY_SHORTCUT_ORDER_PREF,
+    },
+    { hiddenPref: LIBRARY_SHORTCUTS_HIDDEN_PREF, hiddenByDefault: true },
+  ),
 };
-
-/** Whether the user hid the shortcut row: one choice for every chat. */
-export function getShortcutsHiddenPref(): boolean {
-  return (
-    getZoteroPrefs()?.get?.(
-      `${config.prefsPrefix}.${SHORTCUTS_HIDDEN_PREF_KEY}`,
-      true,
-    ) === true
-  );
-}
-
-export function setShortcutsHiddenPref(value: boolean): void {
-  getZoteroPrefs()?.set?.(
-    `${config.prefsPrefix}.${SHORTCUTS_HIDDEN_PREF_KEY}`,
-    value,
-    true,
-  );
-}
 
 export function getStringArrayPref(key: string): string[] {
   const raw =

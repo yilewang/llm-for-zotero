@@ -5,14 +5,15 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
 // The composer is a bordered card, narrower than a wide chat. Its top edge
-// hides and shows the prompt shortcuts, which are visible until the user
-// hides them. Library chat has its own list of shortcuts.
+// hides and shows the prompt shortcuts. Paper chat's show until the user hides
+// them; library chat has its own list, hidden until the user opens it.
 describe("workflow: composer card and prompt shortcuts", function () {
   this.timeout(120000);
   const PREFIX = "extensions.zotero.llmforzotero.";
   const DARK_PREF = "ui.systemUsesDarkTheme";
   const CHANGED_PREFS = [
     "shortcutsHidden",
+    "libraryShortcutsHidden",
     "panelFontScale",
     "sidebarChatShellHeight",
     ...Object.values(SHORTCUT_LISTS.paper.prefs),
@@ -232,13 +233,14 @@ describe("workflow: composer card and prompt shortcuts", function () {
           status.clientWidth + 1,
           "the status line fits",
         );
-        const tops = Array.from(row.children).map((chip) =>
-          Math.round(rect(chip).top),
+        const tops = Array.from(row.querySelectorAll(".llm-shortcut-btn")).map(
+          (chip) => Math.round(rect(chip).top),
         );
         assert.lengthOf(new Set(tops), 1, "the shortcuts stay on one line");
+        const line = row.querySelector(".llm-shortcut-line")!;
         assert.isTrue(
-          row.classList.contains("has-more-after") ===
-            row.scrollWidth > row.clientWidth + 1,
+          line.classList.contains("has-more-after") ===
+            line.scrollWidth > line.clientWidth + 1,
           "the row fades where more follows",
         );
         await saveWindow(
@@ -451,81 +453,93 @@ describe("workflow: composer card and prompt shortcuts", function () {
     });
   });
 
-  it("gives library chat its own list; a … shortcut fills the box", async function () {
+  it("opens library chat's own two shortcuts from the edge; both fill the box", async function () {
     const doc = await openWindow(1200, "open");
-    const { row, input } = parts(doc);
-    assert.deepEqual(chipLabels(row), [
-      "Recent additions",
-      "Main themes",
-      "Find papers…",
-      "Compare…",
-      "Literature review…",
-    ]);
+    const { row, input, edge, composer } = parts(doc);
+    assert.isFalse(shows(row), "hidden until the user opens it");
+    const composerTop = rect(composer).top;
+    edge.click();
+    await settle();
+    assert.isTrue(shows(row), "one click opens it");
+    assert.closeTo(rect(composer).top, composerTop, 0.6, "nothing moved");
+    assert.deepEqual(chipLabels(row), ["Compare papers", "Literature review"]);
     await saveWindow(doc.defaultView, "composer-library.png");
+
+    const chips = row.querySelectorAll<HTMLElement>(".llm-shortcut-btn");
     input.value = "place cells";
-    (row.children[2] as HTMLElement).click();
-    assert.equal(input.value, "Find papers in my library about place cells");
+    chips[1].click();
+    assert.match(
+      input.value,
+      /^Write a literature review from my library\..* Topic: place cells$/,
+    );
     assert.equal(
       input.selectionStart,
-      "Find papers in my library about ".length,
+      input.value.length - "place cells".length,
       "the caret waits where the topic goes",
     );
     input.value = "";
-    (row.children[3] as HTMLElement).click();
-    assert.match(input.value, /: @$/);
+    chips[0].click();
+    assert.match(
+      input.value,
+      /^Compare these papers in a table: .* Papers: @$/,
+    );
 
     // Right-click edits the library's list and leaves the paper list alone.
     const menu = doc.querySelector("#llm-shortcut-menu") as HTMLElement;
     const item = (name: string) =>
       doc.querySelector(`#llm-shortcut-menu-${name}`) as HTMLButtonElement;
-    rightClick(row.children[0]);
+    rightClick(chips[0]);
     assert.equal(menu.style.display, "grid");
     for (const name of ["edit", "delete", "add", "move", "reset"])
       assert.equal(item(name).style.display, "flex", name);
     item("delete").click();
     await until(
-      () => chipLabels(row)[0] === "Main themes" && row.children.length === 4,
-      "Recent additions is gone and the library row stays",
+      () => chipLabels(row).join() === "Literature review",
+      "Compare papers is gone and the library row stays",
     );
     assert.deepEqual(SHORTCUT_LISTS.library.getDeletedIds(), [
-      "library-recent",
+      "library-compare",
     ]);
     assert.deepEqual(SHORTCUT_LISTS.paper.getDeletedIds(), []);
+  });
 
-    rightClick(row.children[0]);
-    item("move").click();
-    await until(() => row.querySelector(".llm-shortcut-move-mode"), "moving");
-    assert.equal(chipLabels(row).length, 4, "moving keeps the library row");
-    const data = new (doc.defaultView as any).DataTransfer();
-    const drag = (type: string, target: Element) =>
-      target.dispatchEvent(
-        new (doc.defaultView as any).DragEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer: data,
-        }),
-      );
-    drag("dragstart", row.children[0]);
-    drag("drop", row.children[2]);
-    await until(
-      () => SHORTCUT_LISTS.library.getOrder()[2] === "library-themes",
-      "the drop reorders the library list",
-    );
-    doc.dispatchEvent(
-      new (doc.defaultView as any).KeyboardEvent("keydown", { key: "Escape" }),
-    );
-    await until(
-      () =>
-        !row.querySelector(".llm-shortcut-move-mode") &&
-        row.children.length === 4,
-      "Escape ends moving and keeps the library row",
-    );
+  it("remembers hidden or shown for paper chat and library chat apart", async function () {
+    const doc = await openWindow(1200, "paper");
+    const { body } = await openPane(420);
+    const pane = parts(body);
+    const here = () => parts(standaloneDoc());
+    const go = async (tab: "paper" | "open") => {
+      await api.clickStandaloneTab(tab);
+      const first = tab === "paper" ? "Summarize" : "Compare papers";
+      await until(() => chipLabels(here().row)[0] === first, `the ${tab} row`);
+      await settle();
+    };
+    assert.isTrue(shows(here().row), "paper: shown by default");
+    await go("open");
+    assert.isFalse(shows(here().row), "library: hidden by default");
+    assert.isTrue(shows(pane.row), "the paper pane is not touched");
 
-    await api.clickStandaloneTab("paper");
-    await until(
-      () => chipLabels(parts(standaloneDoc()).row)[0] === "Summarize",
-      "paper chat still has its own list",
-    );
+    // Shown in library chat, hidden in paper chat.
+    here().edge.click();
+    await settle();
+    assert.isTrue(shows(here().row));
+    await go("paper");
+    here().edge.click();
+    await settle();
+    assert.isFalse(shows(here().row));
+    assert.isFalse(shows(pane.row), "every open paper chat follows");
+    await go("open");
+    assert.isTrue(shows(here().row), "library keeps its own choice");
+    assert.equal(here().edge.getAttribute("aria-expanded"), "true");
+
+    // Both choices last past closing the window.
+    await api.closeStandalone();
+    await api.openStandaloneForItem(paper.parentItemId);
+    await go("paper");
+    assert.isFalse(shows(here().row), "paper is still hidden");
+    await go("open");
+    assert.isTrue(shows(here().row), "library is still shown");
+    assert.notEqual(doc, standaloneDoc(), "the window is a new one");
   });
 
   it("syncs the library list under records of its own", async function () {
@@ -533,14 +547,14 @@ describe("workflow: composer card and prompt shortcuts", function () {
     library.setCustom([
       { id: "custom-shortcut-x", label: "Mine", prompt: "P" },
     ]);
-    library.setDeletedIds(["library-recent"]);
+    library.setDeletedIds(["library-compare"]);
     const context = {} as any;
     const { items } = await shortcutsSyncSection.readLocal(context);
     assert.deepEqual(items.get("library-shortcut:custom-shortcut-x")?.data, {
       label: "Mine",
       prompt: "P",
     });
-    assert.isTrue(items.get("library-shortcut-hidden:library-recent")?.data);
+    assert.isTrue(items.get("library-shortcut-hidden:library-compare")?.data);
     assert.isFalse(items.has("shortcut:custom-shortcut-x"));
     for (const [id, { data }] of items) {
       assert.isTrue(shortcutsSyncSection.isKnownRecord!(id), id);
@@ -556,7 +570,7 @@ describe("workflow: composer card and prompt shortcuts", function () {
         },
         {
           kind: "delete",
-          id: "library-shortcut-hidden:library-recent",
+          id: "library-shortcut-hidden:library-compare",
           fromComputer: "b",
         },
       ],

@@ -98,11 +98,6 @@ export function clearSelectedReasoningForSurface(
 export const selectedRuntimeModeCache = new Map<number, ChatRuntimeMode>();
 
 export const shortcutTextCache = new Map<string, string>();
-export const shortcutMoveModeState = new WeakMap<Element, boolean>();
-export const shortcutRenderState = new WeakMap<
-  Element,
-  { item: Zotero.Item | null | undefined; mode: "paper" | "library" }
->();
 export const activeContextPanels = new Map<Element, () => Zotero.Item | null>();
 /** Raw Zotero item (from onRender) per body — used to recover the original
  *  paper item when clearing a global lock. */
@@ -118,7 +113,6 @@ export function unregisterContextPanel(body: Element): void {
   activeContextPanelRawItems.delete(body);
   activeContextPanelStateSync.delete(body);
 }
-export const shortcutEscapeListenerAttached = new WeakSet<Document>();
 export let readerContextPanelRegistered = false;
 export function setReaderContextPanelRegistered(value: boolean) {
   readerContextPanelRegistered = value;

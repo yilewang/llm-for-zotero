@@ -157,7 +157,8 @@ describe("workflow: soft fade at the chat edges", function () {
       1,
       `${label}: the chat runs down behind the composer`,
     );
-    const chips = Array.from(shortcuts.children) as HTMLElement[];
+    const line = shortcuts.querySelector(".llm-shortcut-line")!;
+    const chips = Array.from(line.children) as HTMLElement[];
     assert.isNotEmpty(chips, `${label}: paper chat shows shortcut chips`);
     const row = rect(shortcuts);
     assert.closeTo(row.bottom, rect(composer).top - 6, 1, label);
@@ -196,7 +197,7 @@ describe("workflow: soft fade at the chat edges", function () {
       `${label}: the composer is on top (${onComposer?.className})`,
     );
     // Library chat empties the row; then only the composer floats.
-    shortcuts.replaceChildren();
+    line.replaceChildren();
     await settle();
     assert.equal(win.getComputedStyle(shortcuts)!.display, "none", label);
     assert.equal(
@@ -205,7 +206,7 @@ describe("workflow: soft fade at the chat edges", function () {
       label,
     );
     assert.closeTo(rect(composer).bottom, rect(box).bottom, 1, label);
-    shortcuts.replaceChildren(...chips);
+    line.replaceChildren(...chips);
     await settle();
   }
 

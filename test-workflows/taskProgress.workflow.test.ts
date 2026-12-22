@@ -304,6 +304,12 @@ describe("workflow: task progress", function () {
   function composerTop(root: HTMLElement): number {
     const tops = ["#llm-shortcuts", ".llm-input-section"]
       .map((selector) => root.querySelector(selector) as HTMLElement | null)
+      // Library chat's shortcuts are hidden by default, with their place kept.
+      .filter(
+        (node) =>
+          node?.ownerDocument.defaultView?.getComputedStyle(node)
+            ?.visibility === "visible",
+      )
       .map((node) => node?.getBoundingClientRect())
       .filter((rect): rect is DOMRect => Boolean(rect && rect.height > 0))
       .map((rect) => rect.top);

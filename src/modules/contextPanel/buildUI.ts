@@ -30,7 +30,7 @@ import {
 import { createSidebarModeSwitch } from "./sidebarModeSwitch";
 import { resolveSelectionSurfaceForBody } from "./panelHostOwnership";
 import { buildContextUsagePresentation } from "./textUtils";
-import { createShortcutEdge } from "./shortcutRow";
+import { createShortcutEdge, createShortcutRow } from "./shortcutRow";
 import { createChatLatestButton } from "./chatLatestButton";
 import {
   SIDE_CHAT_SLASH_ITEM_ID,
@@ -421,10 +421,9 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   container.appendChild(chatShell);
 
   // Shortcuts row
-  const shortcutsRow = createElement(doc, "div", "llm-shortcuts", {
-    id: "llm-shortcuts",
-  });
-  container.appendChild(shortcutsRow);
+  container.appendChild(
+    createShortcutRow(doc, isGlobalMode ? "library" : "paper"),
+  );
 
   // Shortcut context menu
   const shortcutMenu = createElement(doc, "div", "llm-shortcut-menu", {

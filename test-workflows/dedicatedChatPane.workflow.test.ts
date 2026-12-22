@@ -181,7 +181,7 @@ describe("workflow: dedicated native chat pane", function () {
 
   function assertSidebarGaps(details: Element) {
     const panel = details.querySelector(".llm-panel")!;
-    const chip = panel.querySelector(".llm-shortcuts > .llm-shortcut-btn")!;
+    const chip = panel.querySelector(".llm-shortcuts .llm-shortcut-btn")!;
     assert.isAbove(
       chip.getBoundingClientRect().width,
       0,
@@ -190,7 +190,7 @@ describe("workflow: dedicated native chat pane", function () {
     // 12px: the row of chips and the composer keep clear of the chat's scrollbar strip
     // at the right edge, and keep the same gap on the left (#582).
     assert.closeTo(
-      chip.parentElement!.getBoundingClientRect().left -
+      chip.closest(".llm-shortcuts")!.getBoundingClientRect().left -
         panel.getBoundingClientRect().left,
       12,
       0.05,
