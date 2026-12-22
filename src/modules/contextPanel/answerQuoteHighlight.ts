@@ -51,15 +51,13 @@ const ANSWERS =
 
 type Piece = { node: Text; start: number; end: number; atom?: HTMLElement };
 
-const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
-const COMPACT_GAPS = new RegExp(INVISIBLE.source + "|\\s", "g");
-
 /**
  * Words as compared: one space between them, plain quotes and dashes, no
  * invisible breaks. One character in, at most one out.
  */
 function foldChar(char: string): string {
-  if (INVISIBLE.test(char)) return "";
+  if (/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/.test(char))
+    return "";
   if (/\s/.test(char)) return " ";
   if (/[“”„‟"]/.test(char)) return '"';
   if (/[‘’‚‛']/.test(char)) return "'";
@@ -136,16 +134,15 @@ function dropMatches(
   return { text: out, map: kept };
 }
 
-/** The same node stream drives selection, quote lookup and repaint. */
-function* answerRuns(
+/** The text of `root` as compared, and where each character came from. */
+function textMap(
   root: Element,
-  includeAtoms: boolean,
-): Generator<{
-  node: Text;
-  atom?: HTMLElement;
-  bare?: boolean;
-}> {
-  const walker = root.ownerDocument.createTreeWalker(root, 4);
+  includeAtoms = false,
+): { text: string; map: Piece[] } {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, 4);
+  let text = "";
+  const map: Piece[] = [];
   let bareLink: Element | null = null;
   let lastAtom: HTMLElement | null = null;
   while (walker.nextNode()) {
@@ -156,7 +153,8 @@ function* answerRuns(
           `${CHIPS}, .katex`,
         );
         if (atom && atom !== lastAtom && !atom.closest(".llm-quote-card")) {
-          yield { node, atom };
+          text += "\ufffc";
+          map.push({ node, start: 0, end: 0, atom });
           lastAtom = atom;
         }
       }
@@ -165,25 +163,11 @@ function* answerRuns(
     const link = node.parentElement?.closest("a");
     if (link && BARE_LINK.test((link.textContent || "").trim())) {
       // "(link)" after a sentence's citation: as a quote has it, gone.
-      if (link !== bareLink) yield { node, bare: true };
+      if (link !== bareLink) {
+        text += BARE;
+        map.push({ node, start: 0, end: 0 });
+      }
       bareLink = link;
-      continue;
-    }
-    yield { node };
-  }
-}
-
-/** The text of `root` as compared, and where each character came from. */
-function textMap(
-  root: Element,
-  includeAtoms = false,
-): { text: string; map: Piece[] } {
-  let text = "";
-  const map: Piece[] = [];
-  for (const { node, atom, bare } of answerRuns(root, includeAtoms)) {
-    if (atom || bare) {
-      text += atom ? "\ufffc" : BARE;
-      map.push({ node, start: 0, end: 0, atom });
       continue;
     }
     const value = node.nodeValue || "";
@@ -829,62 +813,6 @@ function passageRoots(bubble: Element): HTMLElement[] {
   ];
 }
 
-/**
- * A continuous selection only needs its compact prefix length and the
- * selected words. Count preceding text in bulk instead of mapping
- * and comparing every character. A bare link can remove preceding
- * punctuation, so let the full map handle those answers.
- */
-function singlePassage(element: HTMLElement, range: Range, root: number) {
-  let offset = 0;
-  let words = "";
-  let answerWords = "";
-  let pastEnd = false;
-  let first: Element | undefined;
-  let last: Element | undefined;
-  for (const { node, atom, bare } of answerRuns(element, true)) {
-    if (bare) return null;
-    const value = atom ? "\ufffc" : node.data;
-    if (value.includes(BARE)) return null;
-    if (!range.intersectsNode(atom || node)) {
-      if (first) pastEnd = true;
-      else offset += value.replace(COMPACT_GAPS, "").length;
-      continue;
-    }
-    // Nested chips or formulas can produce non-contiguous spans even
-    // inside one DOM range. Let the full mapper decide in that case.
-    if (pastEnd) return null;
-    const start =
-      !atom && range.startContainer === node ? range.startOffset : 0;
-    const end =
-      !atom && range.endContainer === node ? range.endOffset : value.length;
-    if (start) offset += value.slice(0, start).replace(COMPACT_GAPS, "").length;
-    const before = words.length;
-    for (let i = start; i < end; i++) {
-      const char = foldChar(value[i]);
-      if (!char || char === " ") continue;
-      words += char;
-      if (!atom) answerWords += char;
-    }
-    if (words.length !== before) {
-      last = atom || node.parentElement || element;
-      first ??= last;
-    }
-  }
-  if (!first || !last) return { answerWords };
-  const id = markId(first);
-  return {
-    answerWords,
-    passage: { root, start: offset, words },
-    highlightId: id && id === markId(last) ? id : undefined,
-  };
-}
-
-function markId(element: Element | null) {
-  return element?.closest<HTMLElement>(".llm-answer-mark[data-llm-mark]")
-    ?.dataset.llmMark;
-}
-
 /** Read the words a quote uses and their exact occurrence in a single
  * walk. A quote can span several cards. Only one contiguous passage in
  * one answer root can be marked. Chips and math count as whole objects
@@ -898,35 +826,36 @@ export function readAnswerSelection(
   const ranges = Array.from({ length: selection.rangeCount }, (_, i) =>
     selection.getRangeAt(i),
   );
-  // Keep the original root indices: the saved passage uses them on reload.
-  const touched = Array.from(passageRoots(bubble).entries()).filter(
-    ([, element]) => ranges.some((range) => range.intersectsNode(element)),
-  );
-  if (touched.length === 1 && ranges.length === 1) {
-    const [root, element] = touched[0];
-    const selected = singlePassage(element, ranges[0], root);
-    if (selected) return selected;
-  }
-
   let answerWords = "";
   let passage: AnswerPassage | undefined;
   let first: Piece | undefined;
   let last: Piece | undefined;
   let contiguous = true;
-  for (const [root, element] of touched) {
+  for (const [root, element] of passageRoots(bubble).entries()) {
+    // Preserve the root index stored in the mark, even when skipping a root.
+    if (!ranges.some((range) => range.intersectsNode(element))) continue;
     const { text, map } = compactTextMap(element, true);
+    let lastNode: Text | undefined;
+    let spans: { start: number; end: number }[] = [];
     for (let at = 0; at < map.length; at++) {
       const { node, start, end, atom } = map[at];
-      if (
-        !ranges.some((range) =>
-          atom
-            ? range.intersectsNode(atom)
-            : range.comparePoint(node, start) >= 0 &&
-              range.comparePoint(node, end) <= 0,
-        )
-      )
-        continue;
-      if (!atom) answerWords += text[at];
+      if (atom) {
+        if (!ranges.some((range) => range.intersectsNode(atom))) continue;
+      } else {
+        // Consecutive characters share a text node. Ask the DOM once per range.
+        if (node !== lastNode) {
+          lastNode = node;
+          spans = ranges
+            .filter((range) => range.intersectsNode(node))
+            .map((range) => ({
+              start: range.startContainer === node ? range.startOffset : 0,
+              end: range.endContainer === node ? range.endOffset : node.length,
+            }));
+        }
+        if (!spans.some((span) => start >= span.start && end <= span.end))
+          continue;
+        answerWords += text[at];
+      }
       first ??= map[at];
       last = map[at];
       if (!passage) passage = { root, start: at, words: "" };
@@ -939,14 +868,15 @@ export function readAnswerSelection(
   // Match the actual painted passage. On another computer its unique
   // text may have been restored at a different offset. A passage can
   // span several wrappers, including a formula or a citation chip.
-  const id = markId(first.atom || first.node.parentElement);
+  const markAt = (piece: Piece) =>
+    (piece.atom || piece.node.parentElement)?.closest<HTMLElement>(
+      ".llm-answer-mark[data-llm-mark]",
+    )?.dataset.llmMark;
+  const id = markAt(first);
   return {
     answerWords,
     passage,
-    highlightId:
-      id && id === markId(last.atom || last.node.parentElement)
-        ? id
-        : undefined,
+    highlightId: id && id === markAt(last) ? id : undefined,
   };
 }
 
