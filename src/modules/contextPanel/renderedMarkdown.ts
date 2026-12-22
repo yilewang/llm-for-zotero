@@ -6,6 +6,7 @@ import {
   renderMarkdown,
   renderMarkdownMemoized,
   renderMarkdownWithLegacyParser,
+  type OpenFigureMode,
 } from "../../utils/markdown";
 import {
   createInlineSvgElement,
@@ -96,6 +97,8 @@ import {
 
 export type RenderedMarkdownOptions = {
   deferEnrichment?: boolean;
+  /** For text that is still streaming; settled text needs none. */
+  openFigures?: OpenFigureMode;
   resolveImage?: (src: string) => string | null;
   onAsyncContentRendered?: () => void;
   /**
@@ -398,7 +401,11 @@ export function renderAssistantMarkdownHtmlForChat(
   // Settled text renders through the output cache; a streaming tail
   // (deferEnrichment) changes every frame, and an image resolver makes the
   // output depend on more than the text.
-  if (!options?.deferEnrichment && !options?.resolveImage) {
+  if (
+    !options?.deferEnrichment &&
+    !options?.resolveImage &&
+    !options?.openFigures
+  ) {
     return renderMarkdownMemoized(safeText);
   }
   return renderMarkdown(safeText, options);
@@ -1461,6 +1468,27 @@ function renderMermaidImagePreview(
   );
 }
 
+/** Shows a diagram that is still being written; it gets no controls yet. */
+export function mountLiveMermaidSvg(
+  preview: HTMLElement,
+  doc: Document,
+  svgMarkup: string,
+): SVGSVGElement | null {
+  const svg = createInlineMermaidSvgElement(
+    doc,
+    svgMarkup,
+    "llm-mermaid-static-svg",
+  );
+  if (!svg) return null;
+  const viewport = doc.createElement("div");
+  viewport.className = "llm-mermaid-static-viewport";
+  viewport.appendChild(svg);
+  setMermaidThemeDataset(preview, getPreviewThemeKey(doc, preview));
+  preview.dataset.mermaidState = "rendered";
+  preview.replaceChildren(viewport);
+  return svg;
+}
+
 /** A rendered diagram in the shared full-view window (or the overlay). */
 function openMermaidPreviewFullView(
   doc: Document,
@@ -1591,11 +1619,11 @@ export function openHtmlPreviewViewer(
 }
 
 /** Past this height a chat page folds, with "Show the whole page" under it. */
-const FLAT_HTML_FOLD_HEIGHT = 420;
+export const FLAT_HTML_FOLD_HEIGHT = 420;
 const FLAT_HTML_TALL_ATTRIBUTE = "data-llm-html-tall";
 
 /** The first painted background behind `element`: the chat's color. */
-function readChatBackground(
+export function readChatBackground(
   doc: Document,
   element: HTMLElement,
 ): string | undefined {
@@ -2451,6 +2479,13 @@ export async function renderMermaidSourceToSvg(
   if (!normalizedSource) return null;
   return enqueueMermaidRender(async () => {
     const themeKey = forcedThemeKey || getPreviewThemeKey(doc, anchor);
+    const cacheKey = buildMermaidSvgCacheKey(
+      MERMAID_RENDER_VERSION,
+      themeKey,
+      normalizedSource,
+    );
+    const cachedSvg = getCachedMermaidSvg(cacheKey);
+    if (cachedSvg !== undefined) return cachedSvg;
     const mermaid = await getMermaidRenderer(doc);
     await initializeMermaidRenderer(mermaid, doc, themeKey);
     const svg = await renderMermaidSvgWithRetry(
@@ -2472,6 +2507,7 @@ export async function renderMermaidSourceToSvg(
       )
     )
       return null;
+    cacheMermaidSvg(cacheKey, sanitized.svg);
     return sanitized.svg;
   });
 }
@@ -3018,6 +3054,12 @@ export function attachFlatPreviewChrome(root: ParentNode, doc: Document): void {
         : kind === "svg"
           ? parseSvgTitle(preview.dataset.llmSvgSource || "")
           : parseHtmlTitle(preview.dataset.llmHtmlSource || "");
+    const captionLine =
+      shell.dataset.llmUnfinished === "true"
+        ? [captionText, t("stopped before it finished")]
+            .filter(Boolean)
+            .join(" · ")
+        : captionText;
 
     if (kind === "html") {
       const saveButton = appendContentBarButton(
@@ -3157,7 +3199,7 @@ export function attachFlatPreviewChrome(root: ParentNode, doc: Document): void {
     // The caption sits under the content, above the folded source.
     const caption = appendContentCaption(
       shell,
-      { kind: captionKind, text: captionText || undefined },
+      { kind: captionKind, text: captionLine || undefined },
       doc,
     );
     shell.insertBefore(caption, body);
@@ -3717,6 +3759,10 @@ export function renderRenderedMarkdownInto(
   target.classList.add("llm-rendered-markdown");
   if (options?.sideItems === false) {
     target.setAttribute(NO_SIDE_ITEMS_ATTRIBUTE, "true");
+  }
+  // A live figure has only its caption for chrome, which the flat look draws.
+  if (options?.openFigures === "live" && !isInFlatContentScope(target)) {
+    options = { ...options, openFigures: "code" };
   }
   const html = renderAssistantMarkdownHtmlForChat(text, options);
   if (!setRenderedMarkdownHtml(target, html, doc)) {

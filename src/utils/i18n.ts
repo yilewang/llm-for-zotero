@@ -2036,6 +2036,8 @@ const zhCN: Record<string, string> = {
   "Saved to {folder}": "已保存到 {folder}",
   "Copy LaTeX": "复制 LaTeX",
   "Show the whole page": "显示整个页面",
+  "in progress…": "正在绘制…",
+  "stopped before it finished": "未完成即停止",
   "Show less": "收起",
   Drawing: "绘图",
   "Mermaid diagram": "Mermaid 图表",

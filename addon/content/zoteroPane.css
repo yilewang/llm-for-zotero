@@ -12638,6 +12638,53 @@ label.llm-search-results-item:hover {
   display: none;
 }
 
+/* A figure that is still being written (liveFigure.ts). The empty picture
+ * under the drawing's frame takes the finished drawing's size. */
+.llm-live-figure:not(.llm-copyable) {
+  /* Nothing draws into it yet: an empty box would flash. */
+  display: none;
+}
+
+.llm-live-figure .llm-svg-preview > .llm-live-figure-frame {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.llm-live-figure .llm-live-figure-frame {
+  border: 0;
+  pointer-events: none;
+}
+
+.llm-live-figure-frame[data-llm-preview-theme="dark"] {
+  color-scheme: dark;
+}
+
+.llm-live-figure-frame[data-llm-preview-theme="light"] {
+  color-scheme: light;
+}
+
+.llm-live-figure-dot {
+  flex: none;
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-accent, var(--accent-blue, #4072e5));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .llm-live-figure-dot {
+    animation: llm-live-figure-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes llm-live-figure-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
 /* The source, when shown: one quiet surface under the caption. */
 .llm-content-flat
   .llm-copyable-flat-preview

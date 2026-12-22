@@ -51,6 +51,34 @@ export function previewSurfaceFor(source: string): PreviewSurface {
   return usesPreviewTheme(source) ? "themed" : "paper";
 }
 
+const FIXED_PAINT =
+  /(?:fill|stroke|color|background(?:-color)?)\s*[=:]\s*["']?\s*(?!none|currentcolor|inherit|transparent|var\(|url\(|["';}\s])[#a-z]/i;
+
+const DRAWN_PIECE =
+  /<(?:path|line|polyline|polygon|circle|ellipse|rect|text|image|h[1-6]|p|li|label|button|input|td|th|canvas)\b/gi;
+
+/** This many pieces without a named color: the source does not use them. */
+const PIECES_WITHOUT_THEME = 3;
+
+/**
+ * The surface of a source that is still being written. It sits on the panel
+ * until it paints a fixed color or has drawn a few pieces without a named one.
+ * So a themed drawing never starts on a white card that vanishes when its
+ * first named color arrives, and a plain one does not wait for its card until
+ * it is finished.
+ */
+export function previewSurfaceSoFar(source: string): PreviewSurface {
+  if (usesPreviewTheme(source)) return "themed";
+  if (FIXED_PAINT.test(source || "")) return "paper";
+  const drawn = (source || "").replace(
+    /<(defs|head|style|script)\b[\s\S]*?(?:<\/\1>|$)/gi,
+    "",
+  );
+  return (drawn.match(DRAWN_PIECE)?.length ?? 0) >= PIECES_WITHOUT_THEME
+    ? "paper"
+    : "themed";
+}
+
 /** The two app themes a preview can follow. */
 export type PreviewThemeKey = "light" | "dark";
 

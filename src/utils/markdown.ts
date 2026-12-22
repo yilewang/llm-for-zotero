@@ -38,6 +38,14 @@ import {
   needsPreviewThemeSheet,
   previewSurfaceFor,
 } from "./previewTheme";
+import {
+  completePartialHtml,
+  completePartialMermaid,
+  completePartialSvg,
+  figureFenceKind,
+  hasDrawnHtmlContent,
+  hasDrawnSvgContent,
+} from "./partialFigure";
 import { isAbsoluteLocalPath, toFileUrl } from "./localPath";
 import { collapseWhitespace, escapeRegExp } from "../core/values";
 
@@ -72,6 +80,20 @@ interface TextBlock {
  */
 let zoteroNoteMode = false;
 let activeImageResolver: ((src: string) => string | null) | null = null;
+
+/**
+ * What a figure block without its closing fence renders as.
+ * - "stopped": the text is final, so the part that was written is drawn.
+ * - "live": the text is streaming and liveFigure.ts draws into a placeholder.
+ * - "code": the text is streaming where no live figure can be mounted.
+ */
+export type OpenFigureMode = "stopped" | "live" | "code";
+let activeOpenFigureMode: OpenFigureMode = "stopped";
+
+export type MarkdownRenderOptions = {
+  resolveImage?: (src: string) => string | null;
+  openFigures?: OpenFigureMode;
+};
 let markedMarkdownDisabled = false;
 let markedMarkdownFailureReported = false;
 
@@ -1923,6 +1945,21 @@ function renderBlock(block: TextBlock): string {
   }
 }
 
+/**
+ * The place a live figure is drawn into (liveFigure.ts), or "" when the code
+ * is something the finished block would refuse to draw.
+ */
+function renderLiveFigurePlaceholder(code: string, lang: string): string {
+  const kind = figureFenceKind(lang);
+  if (!kind) return "";
+  if (kind === "svg") {
+    const partial = completePartialSvg(code);
+    const starting = !partial && /^\s*(?:<|$)/.test(code);
+    if (!starting && !buildSafeSvgMarkup(partial)) return "";
+  }
+  return `<div class="llm-live-figure" data-llm-live-figure="${kind}"><div class="llm-codeblock-shell" data-code-lang="${escapeAttribute(lang)}"><div class="llm-${kind}-preview"></div></div></div>`;
+}
+
 /** Render fenced code block */
 function renderCodeBlock(code: string, raw: string): string {
   // Extract language from raw if present
@@ -1933,9 +1970,22 @@ function renderCodeBlock(code: string, raw: string): string {
     const langClass = lang ? ` class="lang-${lang}"` : "";
     return `<pre${langClass}><code>${escapeHtml(code.trim())}</code></pre>`;
   }
+  const isOpen = !isClosedCodeFence(raw);
+  if (isOpen && activeOpenFigureMode === "live") {
+    const placeholder = renderLiveFigurePlaceholder(code, lang);
+    if (placeholder) return placeholder;
+  }
   const codeHtml = renderCodeHtml(code, lang);
+  const drawsStopped = isOpen && activeOpenFigureMode === "stopped";
 
-  const safeSvgMarkup = lang === "svg" ? buildSafeSvgMarkup(code) : null;
+  let safeSvgMarkup = lang === "svg" ? buildSafeSvgMarkup(code) : null;
+  let isUnfinished = false;
+  if (lang === "svg" && !safeSvgMarkup && drawsStopped) {
+    const partial = completePartialSvg(code);
+    if (hasDrawnSvgContent(partial))
+      safeSvgMarkup = buildSafeSvgMarkup(partial);
+    isUnfinished = Boolean(safeSvgMarkup);
+  }
   // A themed drawing starts in the light theme; the chat swaps it to the
   // current theme once it is mounted (syncPreviewThemes).
   const svgSurface = safeSvgMarkup ? previewSurfaceFor(safeSvgMarkup) : null;
@@ -1952,13 +2002,31 @@ function renderCodeBlock(code: string, raw: string): string {
     safeSvgMarkup && svgPreviewUri
       ? `<div class="llm-svg-preview" ${PREVIEW_SURFACE_ATTRIBUTE}="${svgSurface}"${svgThemeAttribute} data-llm-svg-source="${escapeAttribute(safeSvgMarkup)}" aria-label="SVG preview"><img src="${escapeAttribute(svgPreviewUri)}" alt="SVG preview" /></div>`
       : "";
+  let mermaidCode = code;
+  if (drawsStopped && isMermaidFenceLanguage(lang)) {
+    const partial = completePartialMermaid(code);
+    // The first line only names the kind of diagram.
+    if (partial.includes("\n")) {
+      mermaidCode = partial;
+      isUnfinished = true;
+    }
+  }
   const mermaidPreview = isMermaidFenceLanguage(lang)
-    ? renderMermaidPreview(code)
+    ? renderMermaidPreview(mermaidCode)
     : "";
-  const htmlPreview =
-    isHtmlFenceLanguage(lang) && isClosedCodeFence(raw)
-      ? renderHtmlPreview(code)
-      : "";
+  let htmlPreview = "";
+  if (isHtmlFenceLanguage(lang)) {
+    // A page that reached </html> is whole even without its closing fence.
+    if (!isOpen || (drawsStopped && /<\/html\s*>\s*$/i.test(code))) {
+      htmlPreview = renderHtmlPreview(code);
+    } else if (drawsStopped) {
+      const partial = completePartialHtml(code);
+      if (hasDrawnHtmlContent(partial)) {
+        htmlPreview = renderHtmlPreview(partial);
+        isUnfinished = true;
+      }
+    }
+  }
   // Plain code (no visual preview) is the only kind the flat answer style
   // restyles; previews keep the framed shell.
   const isPlain = !svgPreview && !mermaidPreview && !htmlPreview;
@@ -1966,7 +2034,7 @@ function renderCodeBlock(code: string, raw: string): string {
     ? "llm-codeblock-shell llm-codeblock-plain"
     : "llm-codeblock-shell";
   const html = [
-    `<div class="${plainClass}" data-code-lang="${escapeAttribute(label)}">`,
+    `<div class="${plainClass}" data-code-lang="${escapeAttribute(label)}"${isUnfinished ? ` data-llm-unfinished="true"` : ""}>`,
     `<div class="llm-codeblock-header"><span class="llm-codeblock-lang">${escapeHtml(label)}</span></div>`,
     svgPreview,
     mermaidPreview,
@@ -2751,7 +2819,21 @@ export function splitSettledMarkdownBlocks(text: string): string[] {
   const settled: string[] = [];
   let pending = "";
   offset = 0;
-  for (const token of tokens.slice(0, -2)) {
+  // A fenced block whose closing line has arrived cannot change, so it settles
+  // at once instead of waiting for two more blocks.
+  let settledCount = Math.max(0, tokens.length - 2);
+  for (let i = tokens.length - 1; i >= settledCount; i -= 1) {
+    const token = tokens[i];
+    if (
+      token.type === "code" &&
+      token.codeBlockStyle !== "indented" &&
+      (i < tokens.length - 1 || isClosedCodeFence(token.raw))
+    ) {
+      settledCount = i + 1;
+      break;
+    }
+  }
+  for (const token of tokens.slice(0, settledCount)) {
     const end = offset + token.raw.length;
     if (end > openMathStart) break;
     pending += token.raw;
@@ -2765,10 +2847,12 @@ export function splitSettledMarkdownBlocks(text: string): string[] {
 
 export function renderMarkdownWithLegacyParser(
   text: string,
-  options?: { resolveImage?: (src: string) => string | null },
+  options?: MarkdownRenderOptions,
 ): string {
   const prevResolver = activeImageResolver;
   if (options?.resolveImage) activeImageResolver = options.resolveImage;
+  const prevOpenFigureMode = activeOpenFigureMode;
+  if (options?.openFigures) activeOpenFigureMode = options.openFigures;
   try {
     const blocks = splitIntoBlocks(restoreEscapedSafeRawHtmlTags(text));
     return blocks
@@ -2787,6 +2871,7 @@ export function renderMarkdownWithLegacyParser(
     return `<div class="render-fallback">${escapeHtml(text)}</div>`;
   } finally {
     activeImageResolver = prevResolver;
+    activeOpenFigureMode = prevOpenFigureMode;
   }
 }
 
@@ -2814,7 +2899,7 @@ function reportMarkedMarkdownFailure(err: unknown): void {
  */
 export function renderMarkdown(
   text: string,
-  options?: { resolveImage?: (src: string) => string | null },
+  options?: MarkdownRenderOptions,
 ): string {
   // Handle empty input
   if (!text || !text.trim()) {
@@ -2825,6 +2910,8 @@ export function renderMarkdown(
 
   const prevResolver = activeImageResolver;
   if (options?.resolveImage) activeImageResolver = options.resolveImage;
+  const prevOpenFigureMode = activeOpenFigureMode;
+  if (options?.openFigures) activeOpenFigureMode = options.openFigures;
 
   try {
     if (markedMarkdownDisabled) {
@@ -2855,6 +2942,7 @@ export function renderMarkdown(
     return renderMarkdownWithLegacyParser(text);
   } finally {
     activeImageResolver = prevResolver;
+    activeOpenFigureMode = prevOpenFigureMode;
   }
 }
 

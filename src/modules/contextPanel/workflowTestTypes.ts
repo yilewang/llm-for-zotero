@@ -3208,6 +3208,8 @@ export type WorkflowTestApi = {
     panelId: string,
     text: string,
   ) => Promise<WorkflowTestPendingSendDeleteResult>;
+  /** Streams an answer into `target` with the plugin's own renderer. */
+  renderStreamingMarkdown: (target: HTMLElement, source: string) => void;
   seedPanelStoredTurn: (
     panelId: string,
     userText: string,

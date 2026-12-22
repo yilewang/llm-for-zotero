@@ -1,3 +1,4 @@
+import { renderStreamingMarkdownInto } from "./streamingMarkdown";
 import {
   effortSelected,
   effortStops,
@@ -14745,6 +14746,13 @@ export function installWorkflowTestHarness(targetAddon: {
     clickPanelDelete,
     exercisePanelDeleteDuringPendingSend,
     seedPanelStoredTurn,
+    renderStreamingMarkdown: (target, source) =>
+      renderStreamingMarkdownInto(
+        target,
+        source,
+        target.ownerDocument as Document,
+        () => {},
+      ),
     deletePanelTurn,
     clickPanelUndo,
     isPanelUndoToastVisible,

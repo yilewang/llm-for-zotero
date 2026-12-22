@@ -158,7 +158,7 @@ function buildHtmlPreviewFitSheet(
 }
 
 /** The page's height as laid out, including the body's bottom margin. */
-function measurePageHeight(page: Document): number {
+export function measurePageHeight(page: Document): number {
   const root = page.documentElement;
   if (!root) return 0;
   let height = root.getBoundingClientRect().height;
@@ -181,7 +181,7 @@ function cssValue(value: string | undefined): string {
  * `--llm-bg`. `html:root` outranks the theme sheet's `:root`; a themed page
  * declares no `--llm-` colors of its own (previewTheme.ts).
  */
-function buildChatMatchRules(fit: HtmlPreviewFit): string {
+export function buildChatMatchRules(fit: HtmlPreviewFit): string {
   const font = cssValue(fit.readFont?.());
   const background = cssValue(fit.readBackground?.());
   return `${font ? `html{font:${font}}` : ""}${background ? `html:root{--llm-bg:${background}}` : ""}`;
@@ -291,6 +291,45 @@ export function guardHtmlPreviewNavigation(
   };
   frame.addEventListener("load", onLoad, FRAME_LOAD_OPTIONS);
   return onLoad;
+}
+
+/** As the preview's policy, but the page can run nothing at all. */
+const LIVE_FIGURE_CSP = HTML_PREVIEW_CSP.replace(
+  "script-src 'unsafe-inline'; ",
+  "",
+);
+
+/**
+ * An empty frame for a figure that is still being written (liveFigure.ts). The
+ * plugin adds the finished pieces to its document itself. Nothing in it can
+ * run or be clicked: the finished figure gets a preview frame of its own.
+ */
+export function createLiveFigureFrame(
+  doc: Document,
+  title: string,
+  sheet: string,
+  onReady: (page: Document) => void,
+): HTMLIFrameElement {
+  const frame = doc.createElementNS(XHTML_NS, "iframe") as HTMLIFrameElement;
+  frame.setAttribute("sandbox", "");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.setAttribute("tabindex", "-1");
+  frame.setAttribute("title", title);
+  frame.setAttribute("class", "llm-html-preview-frame llm-live-figure-frame");
+  guardHtmlPreviewNavigation(doc, frame);
+  frame.addEventListener(
+    "load",
+    () => {
+      const page = frame.contentDocument;
+      if (page && showsOwnSrcdoc(frame)) onReady(page);
+    },
+    FRAME_LOAD_OPTIONS,
+  );
+  frame.setAttribute(
+    "srcdoc",
+    `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="${LIVE_FIGURE_CSP}"><style>${sheet}</style><style id="llm-live-theme"></style><style id="llm-live-page"></style></head><body></body></html>`,
+  );
+  return frame;
 }
 
 /**

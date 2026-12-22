@@ -95,6 +95,7 @@ import {
   renderStreamingMarkdownInto,
 } from "../streamingMarkdown";
 import { sanitizeText } from "../../../utils/textSanitization";
+import { findOpenFigureFence } from "../../../utils/partialFigure";
 import { imageArtifactsToGeneratedImages } from "./imageArtifacts";
 import type { AnswerFigureIndex } from "../../../agent/figures/answerFigures";
 import {
@@ -7369,6 +7370,9 @@ export function renderAgentTrace({
         // Placed figures appear when the text finishes or their crops load.
         if (itemEntry.text.includes("[[figure:"))
           currentSignature += `:${message.streaming ? "streaming" : "done"}:${answerFiguresKey}`;
+        // A figure the text stopped inside of is drawn as stopped at the end.
+        else if (!message.streaming && findOpenFigureFence(itemEntry.text))
+          currentSignature += ":stopped";
       }
       const old = view.items.get(currentKey);
       if (
@@ -7381,10 +7385,13 @@ export function renderAgentTrace({
       // A node that changes between answer and step is rebuilt in its look.
       if (
         old &&
-        itemEntry.type === "inline_text" &&
         message.streaming &&
-        old.node.classList.contains(INLINE_ANSWER_CLASS) ===
-          Boolean(itemEntry.answer)
+        ((itemEntry.type === "inline_text" &&
+          old.node.classList.contains(INLINE_ANSWER_CLASS) ===
+            Boolean(itemEntry.answer)) ||
+          (itemEntry.type === "message" &&
+            itemEntry.markdown &&
+            itemEntry.agentMessage))
       ) {
         const streamed = planAgentTraceMarkdownForRender(
           itemEntry.text,
@@ -7404,7 +7411,9 @@ export function renderAgentTrace({
           planAgentTraceMarkdownForRender(itemEntry.text, message);
         bindQuoteRenderOccurrences(inlineEl, occurrences);
         try {
-          renderRenderedMarkdownInto(inlineEl, inlineText, doc);
+          renderRenderedMarkdownInto(inlineEl, inlineText, doc, {
+            openFigures: message.streaming ? "live" : undefined,
+          });
           if (!message.streaming)
             renderAnswerFigureTokens(inlineEl, answerFigures, doc);
         } catch {
@@ -7432,6 +7441,7 @@ export function renderAgentTrace({
           try {
             renderRenderedMarkdownInto(messageEl, markdownText, doc, {
               sideItems: false,
+              openFigures: message.streaming ? "live" : undefined,
             });
             if (!message.streaming)
               renderAnswerFigureTokens(messageEl, answerFigures, doc);

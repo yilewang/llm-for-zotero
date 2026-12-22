@@ -218,6 +218,7 @@ export function renderAssistantRichText(
     disposeStreamingMarkdown(params.bubble);
     renderRenderedMarkdownInto(params.bubble, source, doc, {
       onAsyncContentRendered: params.onContentRendered,
+      openFigures: params.assistantMessage.streaming ? "live" : undefined,
     });
     renderAnswerFigureTokens(params.bubble, params.answerFigures, doc, {
       onImageLoaded: params.onContentRendered,

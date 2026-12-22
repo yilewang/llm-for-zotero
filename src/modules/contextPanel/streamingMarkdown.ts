@@ -3,9 +3,12 @@ import {
   attachStreamingTailChrome,
   renderRenderedMarkdownInto,
 } from "./renderedMarkdown";
-import { copyFlatContentScope } from "./contentChrome";
+import { copyFlatContentScope, isInFlatContentScope } from "./contentChrome";
+import { mountLiveFigure, type LiveFigure } from "./liveFigure";
 import { isLiveDocument } from "./panelLiveness";
+import { isOutsideAnswerContent } from "./sidePanelItems";
 import { splitSettledMarkdownBlocks } from "../../utils/markdown";
+import { findOpenFigureFence } from "../../utils/partialFigure";
 import { createCoalescedFrameScheduler } from "./setupHandlers/controllers/uiSchedulingController";
 
 /**
@@ -16,6 +19,71 @@ import { createCoalescedFrameScheduler } from "./setupHandlers/controllers/uiSch
  */
 const STREAMING_BLOCK_CLASS = "llm-streaming-block";
 const STREAMING_END_CLASS = "llm-streaming-end";
+
+/** How long a live figure waits for its finished block before it leaves. */
+const FIGURE_HANDOVER_LIMIT_MS = 1000;
+/** A finished diagram may still have to be laid out. */
+const DIAGRAM_HANDOVER_LIMIT_MS = 5000;
+
+/**
+ * The finished figure loads its picture or page after it is mounted. It waits
+ * unseen, at its real width, while the live one stays; then they trade places
+ * in one step, so the reader never sees a gap.
+ */
+function handOverLiveFigure(
+  target: HTMLElement,
+  live: HTMLElement,
+  blocks: HTMLElement[],
+  onResize: () => void,
+): void {
+  const win = target.ownerDocument.defaultView;
+  const figure = blocks
+    .map((block) =>
+      block.querySelector<HTMLElement>(
+        ".llm-svg-preview > img, .llm-html-preview > iframe, .llm-mermaid-preview",
+      ),
+    )
+    .find(Boolean);
+  if (!win || !figure) {
+    live.remove();
+    return;
+  }
+  const width = `${target.clientWidth}px`;
+  for (const block of blocks) {
+    block.style.cssText = `display:block;position:absolute;visibility:hidden;width:${width}`;
+  }
+  let done = false;
+  const swap = () => {
+    if (done) return;
+    done = true;
+    if (!isLiveDocument(target.ownerDocument)) return;
+    withChatContentScrollGuard(target, () => {
+      live.remove();
+      for (const block of blocks) block.style.cssText = "display:contents";
+      onResize();
+    });
+  };
+  if (figure.classList.contains("llm-mermaid-preview")) {
+    const Observer = (
+      win as unknown as { MutationObserver: typeof MutationObserver }
+    ).MutationObserver;
+    const observer = new Observer(() => {
+      if (!/^(?:rendered|error)$/.test(figure.dataset.mermaidState || ""))
+        return;
+      observer.disconnect();
+      swap();
+    });
+    observer.observe(figure, {
+      attributes: true,
+      attributeFilter: ["data-mermaid-state"],
+    });
+    win.setTimeout(swap, DIAGRAM_HANDOVER_LIMIT_MS);
+    return;
+  }
+  // A frame's load reaches only capture listeners in Zotero's windows.
+  figure.addEventListener("load", () => win.requestAnimationFrame(swap), true);
+  win.setTimeout(swap, FIGURE_HANDOVER_LIMIT_MS);
+}
 
 /** Stable Markdown blocks share the normal renderer; only the unfinished tail is reparsed. */
 const streams = new WeakMap<
@@ -31,6 +99,8 @@ const streams = new WeakMap<
     end: HTMLElement | null;
     /** When each top-level element first appeared, by position. */
     appeared: number[];
+    /** The figure the text ends inside of; it takes new text by itself. */
+    live: LiveFigure | null;
     scheduler: ReturnType<typeof createCoalescedFrameScheduler>;
   }
 >();
@@ -44,6 +114,7 @@ export function renderStreamingMarkdownInto(
   let state = streams.get(target);
   if (!state || !source.startsWith(state.source ?? "")) {
     state?.scheduler.cancel();
+    state?.live?.dispose();
     const tail = doc.createElement("div");
     const next = {
       source: undefined as string | undefined,
@@ -54,6 +125,7 @@ export function renderStreamingMarkdownInto(
       end: null as HTMLElement | null,
       // A restart redraws content the reader already saw; keep it still.
       appeared: state?.appeared ?? [],
+      live: null as LiveFigure | null,
       scheduler: null! as ReturnType<typeof createCoalescedFrameScheduler>,
     };
     next.scheduler = createCoalescedFrameScheduler({
@@ -67,18 +139,28 @@ export function renderStreamingMarkdownInto(
           streams.get(target) !== next
         )
           return;
+        if (next.live) {
+          if (next.live.extend(next.pending.slice(next.committed.length)))
+            return;
+          next.live.dispose();
+        }
+        const wasLive = Boolean(next.live);
+        next.live = null;
         // Prepare off-DOM so a budget yield never exposes committed blocks
         // alongside the previous tail, or clears a restarted stream early.
         const now = () => doc.defaultView?.performance.now() ?? Date.now();
         const started = now();
         let committed = next.committed;
         const blocks: HTMLElement[] = [];
+        const sideItems = isOutsideAnswerContent(target) ? false : undefined;
+        let settledAll = true;
         const stable = splitSettledMarkdownBlocks(
           next.pending.slice(committed.length),
         );
         for (const raw of stable) {
           if (now() - started >= 8 && blocks.length) {
             next.scheduler.schedule();
+            settledAll = false;
             break;
           }
           const block = doc.createElement("div");
@@ -89,6 +171,7 @@ export function renderStreamingMarkdownInto(
           copyFlatContentScope(target, block);
           renderRenderedMarkdownInto(block, raw, doc, {
             onAsyncContentRendered: onResize,
+            sideItems,
           });
           blocks.push(block);
           committed += raw;
@@ -96,15 +179,17 @@ export function renderStreamingMarkdownInto(
         const tail = doc.createElement("div");
         tail.className = STREAMING_BLOCK_CLASS;
         copyFlatContentScope(target, tail);
-        renderRenderedMarkdownInto(
-          tail,
-          next.pending.slice(committed.length),
-          doc,
-          {
-            onAsyncContentRendered: onResize,
-            deferEnrichment: true,
-          },
-        );
+        const tailText = next.pending.slice(committed.length);
+        const openFigure =
+          settledAll && isInFlatContentScope(target)
+            ? findOpenFigureFence(tailText)
+            : null;
+        renderRenderedMarkdownInto(tail, tailText, doc, {
+          onAsyncContentRendered: onResize,
+          deferEnrichment: true,
+          openFigures: openFigure ? "live" : "code",
+          sideItems,
+        });
         attachStreamingTailChrome(tail, doc);
         const fresh = [...blocks, tail].flatMap((block) =>
           Array.from(block.children),
@@ -117,7 +202,12 @@ export function renderStreamingMarkdownInto(
         );
         withChatContentScrollGuard(target, () => {
           if (next.tail.parentElement === target) {
-            next.tail.replaceWith(...blocks, tail);
+            if (wasLive && blocks.length) {
+              next.tail.after(...blocks, tail);
+              handOverLiveFigure(target, next.tail, blocks, onResize);
+            } else {
+              next.tail.replaceWith(...blocks, tail);
+            }
           } else {
             target.replaceChildren(...blocks, tail);
           }
@@ -133,6 +223,20 @@ export function renderStreamingMarkdownInto(
           next.tail = tail;
           onResize();
         });
+        if (openFigure) {
+          next.live = mountLiveFigure({
+            root: tail,
+            text: tailText,
+            fence: openFigure,
+            doc,
+            resize: (change) =>
+              withChatContentScrollGuard(target, () => {
+                change();
+                onResize();
+              }),
+            onRefused: () => next.scheduler.schedule(),
+          });
+        }
       },
     });
     streams.set(target, next);
@@ -178,5 +282,6 @@ export function markStreamingEntrances(
 
 export function disposeStreamingMarkdown(target: HTMLElement): void {
   streams.get(target)?.scheduler.cancel();
+  streams.get(target)?.live?.dispose();
   streams.delete(target);
 }
