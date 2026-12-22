@@ -278,6 +278,12 @@ export class CodexAppServerProcess {
   }
   private turnQueues = new Map<string, Promise<void>>();
   private activeTurnCount = 0;
+  /**
+   * Turns Codex is running now, from their turn/started to turn/completed.
+   * Each is watched by its own inactivity timeout, which retires a process
+   * that stays silent.
+   */
+  private readonly startedTurns = new Set<string>();
   private destroyWhenIdleRequested = false;
   private serverVersion: [number, number, number] | null = null;
   private launchFingerprint: LaunchFingerprint | null = null;
@@ -294,7 +300,12 @@ export class CodexAppServerProcess {
         allConversations: true,
       }),
       onIncoming: (message) => this.handleIncoming(message),
+      // Codex answers nothing and writes nothing while it works through one
+      // slow request. A request that times out in such a freeze must not end
+      // the replies that resume when it is over.
+      hasWorkWithOwnDeadline: () => this.startedTurns.size > 0,
       onClosing: () => {
+        this.startedTurns.clear();
         for (const request of this.serverRequests.values())
           request.controller.abort();
         this.serverRequests.clear();
@@ -389,6 +400,16 @@ export class CodexAppServerProcess {
       const request = this.serverRequests.get(event.requestId);
       if (request && event.threadId === request.threadId)
         request.controller.abort();
+    }
+    if (method === "turn/started" || method === "turn/completed") {
+      const event = params as {
+        threadId?: string;
+        turnId?: string;
+        turn?: { id?: string };
+      };
+      const startedKey = `${event.threadId || ""}:${event.turn?.id || event.turnId || ""}`;
+      if (method === "turn/started") this.startedTurns.add(startedKey);
+      else this.startedTurns.delete(startedKey);
     }
     if (method === "turn/completed") {
       const event = params as {

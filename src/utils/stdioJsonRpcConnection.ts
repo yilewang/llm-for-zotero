@@ -69,6 +69,13 @@ export type StdioJsonRpcConnectionOptions = {
   onIncoming(message: StdioJsonRpcIncoming): void;
   /** Runs once, synchronously, when the connection starts closing. */
   onClosing?(): void;
+  /**
+   * True while the owner has work running on the child that watches the
+   * child's silence with its own, longer limit, as a turn does. A request
+   * that times out meanwhile fails alone and leaves that judgement to the
+   * work it would otherwise cut off.
+   */
+  hasWorkWithOwnDeadline?(): boolean;
 };
 
 export type StdioJsonRpcRequestOptions = {
@@ -78,8 +85,10 @@ export type StdioJsonRpcRequestOptions = {
    * What a timeout says about the child. By default a request that times out
    * while the child sent nothing at all closes the connection: the child is
    * taken for dead. A child that kept sending (another request's answer, a
-   * turn's events) is alive, so the request fails alone. False never closes
-   * the connection, for a request whose own short wait proves nothing.
+   * turn's events) is alive, so the request fails alone; so does a request
+   * that times out while the owner's `hasWorkWithOwnDeadline` holds. False
+   * never closes the connection, for a request whose own short wait proves
+   * nothing.
    */
   failOnTimeout?: boolean;
 };
@@ -171,14 +180,21 @@ export class StdioJsonRpcConnection {
           pending.reject(error);
           // Other requests and running turns share this connection. One
           // slow answer ends them only when the child has gone silent.
+          if (options.failOnTimeout === false) return;
           const childWentSilent = this.receivedChunks === receivedWhenSent;
-          if (options.failOnTimeout !== false && childWentSilent) {
+          const judgedByRunningWork =
+            this.options.hasWorkWithOwnDeadline?.() === true;
+          if (childWentSilent && !judgedByRunningWork) {
             this.close(error, true);
-          } else if (options.failOnTimeout !== false) {
-            appLogger.warn(
-              `[llm-for-zotero] ${this.options.label}: no response to ${method} after ${timeoutMs}ms; the process is still sending, so the connection stays open`,
-            );
+            return;
           }
+          appLogger.warn(
+            `[llm-for-zotero] ${this.options.label}: no response to ${method} after ${timeoutMs}ms; ${
+              childWentSilent
+                ? "running work decides whether the process is dead"
+                : "the process is still sending"
+            }, so the connection stays open`,
+          );
         }, timeoutMs);
       }
       try {

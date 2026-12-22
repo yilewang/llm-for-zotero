@@ -179,6 +179,42 @@ describe("workflow: a Codex reply that is cut off", function () {
     assert.equal(server.launches(), 1, "the app server was not restarted");
   });
 
+  it("a request that times out while Codex is frozen mid-reply does not stop the reply", async function () {
+    const SHOWN = "FROZEN-MID-ANSWER part one.";
+    const server = createFakeCodexAppServer({
+      answers: [`${SHOWN} And the rest.`],
+    });
+    const { panelId } = await openCodexPanel(server);
+    server.setPartialTurnChars(SHOWN.length);
+    const reply = sendTurn(panelId, "Write a long answer.", TIMEOUT_MS);
+    await until(
+      () => server.turnStarts().length === 1,
+      "the turn started on the app server",
+    );
+    await Zotero.Promise.delay(200);
+
+    // Codex freezes: it answers nothing and writes nothing, as it does while
+    // it works through one slow request. Another chat's request times out.
+    server.withhold("workflow/neverAnswered");
+    assert.match(
+      await api.sendCodexAppServerRequest({
+        method: "workflow/neverAnswered",
+        timeoutMs: 500,
+      }),
+      /Timed out waiting/,
+      "the request that waited through the freeze failed",
+    );
+
+    // The freeze ends and the reply carries on where it stopped.
+    server.setPartialTurnChars(null);
+    server.releaseTurns();
+    const answer = await reply;
+    assert.include(answer.text, SHOWN, JSON.stringify(answer.text));
+    assert.include(answer.text, "the rest", "the reply finished");
+    assert.notInclude(answer.text, "Error:");
+    assert.equal(server.launches(), 1, "the app server was not restarted");
+  });
+
   it("a request that times out while Codex says nothing still restarts Codex", async function () {
     const server = createFakeCodexAppServer({ answers: ["AFTER-RESTART"] });
     const { panelId } = await openCodexPanel(server);
