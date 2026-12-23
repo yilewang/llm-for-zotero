@@ -421,7 +421,9 @@ export async function exerciseStreamingReplay(
     )
       .map((node) => node?.textContent || "")
       .join("");
-    result.exactReasoning = displayed.trim() === expected.trim();
+    // Thoughts are drawn as Markdown, so line breaks become paragraphs.
+    const words = (text: string) => text.replace(/\s+/g, "");
+    result.exactReasoning = words(displayed) === words(expected);
     result.flushMsFirst = result.renderMs.slice(0, 5);
     result.flushMsLast = result.renderMs.slice(-5);
     measuring = false;
@@ -1038,4 +1040,134 @@ export async function startTaskProgressReplay(
       }
     },
   };
+}
+
+export type StreamFrameTiming = {
+  /** Gaps between painted frames while the text streamed, in ms. */
+  frameGapsMs: number[];
+  /** Main-thread time of each frame's work, estimated from a posted task. */
+  busyMs: number[];
+  /** Word spans in the message when the stream was half way, and at its end. */
+  spansMidway: number;
+  spansAtEnd: number;
+  /** Distance to the bottom after the stream came to rest. */
+  bottomGap: number;
+  answerExact: boolean;
+};
+
+/** Streams a long, realistic turn at a live pace while the chat follows it. */
+export async function measureStreamFrames(
+  panel: { body: HTMLElement; item: Zotero.Item },
+  input: { flushes: number; charsPerFlush: number; intervalMs: number },
+): Promise<StreamFrameTiming> {
+  const { body, item } = panel;
+  const win = body.ownerDocument.defaultView!;
+  const box = body.querySelector<HTMLDivElement>("#llm-chat-box")!;
+  const key = getConversationKey(item);
+  const runId = `stream-frames-${Date.now()}`;
+  const now = Date.now();
+  const message: Message = {
+    role: "assistant",
+    text: "",
+    timestamp: now + 1,
+    runMode: "agent",
+    agentRunId: runId,
+    streaming: true,
+  };
+  const records: AgentRunEventRecord[] = [];
+  const push = (payload: AgentEvent) =>
+    records.push({
+      runId,
+      seq: records.length + 1,
+      eventType: payload.type,
+      payload,
+      createdAt: Date.now(),
+    });
+  const sentence =
+    "The authors followed the same cells while the rats moved from the square room to the round one, and **most fields changed**. ";
+  const source = Array.from({ length: 400 }, (_, n) =>
+    n % 9 === 8
+      ? `\n\n## Part ${n}\n\n- one point\n- another point\n\n`
+      : sentence,
+  ).join("");
+  push({ type: "reasoning", round: 1, details: "Starting. " });
+  agentRunTraceCache.set(runId, records);
+  chatHistory.set(key, [
+    { role: "user", text: "Measure the stream", timestamp: now },
+    message,
+  ]);
+  const requestId = nextRequestId();
+  if (!tryBeginRequest(key, requestId, null))
+    throw new Error("Fixture request is already busy");
+  const helpers = buildAgentEngineDepsForTests(
+    item,
+    "upstream",
+    getConversationWriteGeneration(key),
+  );
+  const ui = helpers.getPanelRequestUI(body);
+  const panelHelpers = helpers.createPanelUpdateHelpers(body, item, key, ui);
+  const spans = () => box.querySelectorAll(".llm-streaming-word").length;
+  const result: StreamFrameTiming = {
+    frameGapsMs: [],
+    busyMs: [],
+    spansMidway: 0,
+    spansAtEnd: 0,
+    bottomGap: 0,
+    answerExact: false,
+  };
+  let sampling = true;
+  let last = win.performance.now();
+  const sample = () => {
+    const start = win.performance.now();
+    result.frameGapsMs.push(start - last);
+    last = start;
+    // Runs after this frame's style, layout and paint.
+    const channel = new win.MessageChannel();
+    channel.port1.onmessage = () =>
+      result.busyMs.push(win.performance.now() - start);
+    channel.port2.postMessage(0);
+    if (sampling) win.requestAnimationFrame(sample);
+  };
+  try {
+    refreshConversationPanels(body, item);
+    requestChatScrollFollowBottom(body, item, box);
+    await Zotero.Promise.delay(300);
+    last = win.performance.now();
+    win.requestAnimationFrame(sample);
+    const thinking = Math.floor(input.flushes / 2);
+    for (let n = 0; n < input.flushes; n++) {
+      if (n < thinking) {
+        const from = (n * input.charsPerFlush) % 8000;
+        push({
+          type: "reasoning",
+          round: 1,
+          details: sentence.repeat(80).slice(from, from + input.charsPerFlush),
+        });
+      } else {
+        message.text = source.slice(
+          0,
+          (n - thinking + 1) * input.charsPerFlush,
+        );
+      }
+      panelHelpers.refreshAssistantMessageSafely(message);
+      await Zotero.Promise.delay(input.intervalMs);
+      if (n === thinking) result.spansMidway = spans();
+    }
+    sampling = false;
+    await Zotero.Promise.delay(1500);
+    result.spansAtEnd = spans();
+    result.bottomGap = box.scrollHeight - box.clientHeight - box.scrollTop;
+    result.answerExact = Boolean(
+      box
+        .querySelector(".llm-assistant-answer")
+        ?.textContent?.includes("The authors followed the same cells while"),
+    );
+    return result;
+  } finally {
+    sampling = false;
+    finishRequest(key, requestId);
+    message.streaming = false;
+    panelHelpers.refreshChatSafely();
+    agentRunTraceCache.delete(runId);
+  }
 }

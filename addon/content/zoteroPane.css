@@ -1050,8 +1050,13 @@
   }
 }
 
-/* New blocks of a streaming answer fade in; streamingMarkdown.ts sets the delay. */
+/* New words and blocks of a streaming answer fade in; streamingWords.ts and
+   streamingMarkdown.ts set the delays. */
 @media (prefers-reduced-motion: no-preference) {
+  .llm-streaming-word {
+    animation: llm-streaming-fade-in 240ms ease-out both;
+  }
+
   .llm-streaming-fade-in {
     animation: llm-streaming-fade-in 600ms ease-out both;
   }
@@ -9168,10 +9173,29 @@
   padding-inline-start: 11px;
 }
 
+.llm-agent-activity,
+.llm-typing {
+  --trace-icon-column: max(16px, var(--llm-fs-12, 12px));
+}
+
+.llm-agent-activity-list:empty {
+  display: none;
+}
+
+/* A run without steps has nothing to unfold. */
+.llm-agent-activity-details:has(> .llm-agent-activity-list:empty)
+  > .llm-agent-activity-summary {
+  cursor: default;
+}
+
+.llm-agent-activity-details:has(> .llm-agent-activity-list:empty)
+  > .llm-agent-activity-summary::after {
+  content: none;
+}
+
 .llm-agent-activity-list {
   --trace-gap: 10px;
   --trace-stroke: var(--stroke-secondary, rgba(128, 128, 128, 0.4));
-  --trace-icon-column: max(16px, var(--llm-fs-12, 12px));
   display: flex;
   flex-direction: column;
   gap: var(--trace-gap);
@@ -9296,6 +9320,213 @@
   word-break: break-word;
 }
 
+/* A thought among a run's steps (thinkingText.ts). */
+.llm-trace-step .llm-agent-reasoning-text {
+  font-style: italic;
+  line-height: 1.55;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Slanted Chinese, Japanese and Korean is hard to read. */
+.llm-trace-step .llm-agent-reasoning-text.llm-thinking-upright {
+  font-style: normal;
+}
+
+.llm-trace-step
+  .llm-agent-reasoning-text
+  :is(h1, h2, h3, h4, h5, h6, p, li, blockquote, table) {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.llm-thinking-icon {
+  width: 16px;
+  height: 16px;
+  justify-self: center;
+  background-color: var(--fill-secondary);
+  mask: url("icons/action-reasoning-brain.svg") center / contain no-repeat;
+}
+
+/* In a run's steps the thought is the row: the brain stands beside its first
+   paragraph and a dot beside each later one, joined by the steps' line. */
+.llm-trace-step.llm-agent-reasoning {
+  --thought-line-x: calc(-6px - var(--trace-icon-column) / 2);
+  display: grid;
+  grid-template-columns: var(--trace-icon-column) minmax(0, 1fr);
+  gap: var(--trace-gap) 6px;
+}
+
+.llm-trace-step > :is(.llm-thought-more, .llm-thought-window) {
+  grid-column: 2;
+}
+
+/* A long thought keeps its latest lines in sight (thinkingText.ts). */
+.llm-thought-window {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+  font-size: var(--llm-fs-11);
+}
+
+.llm-thought-window > .llm-agent-reasoning-text {
+  flex: none;
+}
+
+/* Folded away by the chevron on its row. */
+.llm-thought-window.llm-thought-shut {
+  display: none;
+}
+
+/* A click on a long thought opens it, and a second click shortens it. */
+.llm-thought-window.llm-thought-long {
+  cursor: pointer;
+}
+
+.llm-thought-window.llm-thought-long:not(.llm-thought-open) {
+  height: calc(4.6 * 1.55em);
+  overflow: hidden;
+  mask: linear-gradient(transparent 0, #000 1.9em);
+}
+
+/* Room for the marks beside the paragraphs and the line to the next step,
+   which sit outside the text and would be cut off with it. */
+.llm-trace-step > .llm-thought-window.llm-thought-long:not(.llm-thought-open) {
+  box-sizing: content-box;
+  margin-inline-start: calc(-6px - var(--trace-icon-column));
+  padding-inline-start: calc(6px + var(--trace-icon-column));
+  margin-bottom: calc(-1 * var(--trace-gap));
+  padding-bottom: var(--trace-gap);
+}
+
+/* Only the newest lines show here, and they are the last to fade in: a
+   paragraph that arrives at once would leave the lines empty meanwhile. */
+.llm-thought-window.llm-thought-long:not(.llm-thought-open)
+  :is(.llm-streaming-word, .llm-streaming-fade-in) {
+  animation: none;
+}
+
+/* The thought's own row: its name and the chevron that folds it. The row is
+   as tall as the brain beside it, so the two share one centre line. */
+.llm-thought-more {
+  display: inline-flex;
+  position: relative;
+  justify-self: start;
+  align-items: center;
+  gap: 5px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  appearance: none;
+  color: var(--fill-secondary);
+  font: inherit;
+  font-size: var(--llm-fs-11);
+  font-weight: 600;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.llm-trace-step.llm-agent-reasoning > .llm-thinking-icon {
+  align-self: start;
+}
+
+.llm-thought-more:hover,
+.llm-thought-more:focus-visible {
+  color: var(--fill-primary);
+  outline: none;
+}
+
+.llm-thought-more::after {
+  content: "›";
+  font-size: var(--llm-fs-13, 13px);
+  line-height: 1;
+  transition: transform 120ms ease;
+}
+
+.llm-thought-more[aria-expanded="true"]::after {
+  transform: rotate(90deg);
+}
+
+/* With the button beside the brain, the first paragraph gets a dot too, and
+   the button carries the line down to it. */
+.llm-trace-step > .llm-thought-more::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--thought-line-x) - 0.5px);
+  top: 20px;
+  bottom: calc(-1 * var(--trace-gap));
+  width: 1px;
+  background: var(--trace-stroke);
+  pointer-events: none;
+}
+
+.llm-trace-step .llm-agent-reasoning-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--trace-gap);
+  min-width: 0;
+}
+
+.llm-trace-step .llm-agent-reasoning-text > .llm-streaming-block {
+  display: contents;
+}
+
+.llm-trace-step
+  :is(
+    .llm-agent-reasoning-text > :not(.llm-streaming-block),
+    .llm-agent-reasoning-text > .llm-streaming-block > *
+  ) {
+  position: relative;
+  margin-block: 0;
+}
+
+.llm-trace-step
+  :is(
+    .llm-agent-reasoning-text > p,
+    .llm-agent-reasoning-text > .llm-streaming-block > p
+  )::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--thought-line-x) - 3px);
+  top: calc(0.775em - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fill-tertiary);
+}
+
+/* The line from this paragraph's mark to the next one's. The last paragraph
+   draws it only when another step follows. */
+.llm-trace-step
+  :is(
+    .llm-agent-reasoning-text > :not(.llm-streaming-block),
+    .llm-agent-reasoning-text > .llm-streaming-block > *
+  )::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--thought-line-x) - 0.5px);
+  top: 20px;
+  bottom: calc(-1 * var(--trace-gap));
+  width: 1px;
+  background: var(--trace-stroke);
+  pointer-events: none;
+}
+
+.llm-trace-step.llm-agent-reasoning:is(
+    :not(:has(~ .llm-trace-step)),
+    :has(+ .llm-agent-inline-answer)
+  )
+  :is(
+    .llm-agent-reasoning-text > :last-child:not(.llm-streaming-block),
+    .llm-agent-reasoning-text > .llm-streaming-end > :last-child
+  )::after {
+  content: none;
+}
+
 .llm-agent-process-message {
   color: var(--fill-primary);
   font-size: var(--llm-fs-11);
@@ -9417,11 +9648,6 @@
   justify-self: center;
 }
 
-.llm-trace-step > .llm-agent-reasoning-summary::before {
-  flex-basis: var(--trace-icon-column);
-  mask-size: 16px;
-}
-
 /* Tool details extend the line between peer icons. An expanded stage turns
    toward its children instead, leaving the parent column clear below the elbow. */
 .llm-trace-step {
@@ -9432,7 +9658,6 @@
 
 .llm-trace-step.llm-agent-reasoning {
   margin-block: 0;
-  --trace-line-top: 20px;
 }
 
 .llm-trace-step
@@ -9447,6 +9672,7 @@
 .llm-agent-activity-list
   > :is(.llm-trace-step, .llm-trace-step ~ *):has(~ .llm-trace-step):not(
     .llm-agent-inline-answer,
+    .llm-agent-reasoning,
     :has(+ .llm-agent-inline-answer),
     .llm-agent-process-stage[open]:has(
         > .llm-agent-process-stage-body > .llm-trace-step
@@ -11748,6 +11974,44 @@ label.llm-search-results-item:hover {
   padding: 12px 16px;
 }
 
+.llm-typing-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--fill-tertiary);
+  border-radius: 50%;
+  animation: llm-typing-bounce 1.4s infinite ease-in-out both;
+  animation-delay: var(--llm-stable-animation-delay, 0ms);
+}
+
+.llm-typing-dot:nth-child(1) {
+  animation-delay: calc(var(--llm-stable-animation-delay, 0ms) - 320ms);
+}
+
+.llm-typing-dot:nth-child(2) {
+  animation-delay: calc(var(--llm-stable-animation-delay, 0ms) - 160ms);
+}
+
+@keyframes llm-typing-bounce {
+  0%,
+  80%,
+  100% {
+    transform: scale(0.6);
+    opacity: 0.5;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-typing-dot {
+    animation: none;
+    opacity: 0.7;
+    transform: none;
+  }
+}
+
 .llm-typing-text {
   color: var(--fill-secondary);
   font-size: var(--llm-fs-12);
@@ -11788,6 +12052,13 @@ label.llm-search-results-item:hover {
   }
 }
 
+/* In front of "Working": it must not change the line's height. */
+.llm-agent-activity-summary > .llm-rose-loader-inline {
+  width: 26px;
+  height: 26px;
+  margin: -6px -2px -6px -6px;
+}
+
 /* Zotero paints the panel from its own dark surfaces whenever the platform
    asks for a dark scheme, and it does that without setting `.window-is-dark`
    or the lightweight-theme attribute that the dark block near the top of this
@@ -11810,44 +12081,6 @@ label.llm-search-results-item:hover {
   /* A standalone window the user switched to light keeps a flat card. */
   #llmforzotero-standalone-chat-root[data-standalone-theme="light"] .llm-panel {
     --llm-task-progress-shadow: none;
-  }
-}
-
-.llm-typing-dot {
-  width: 6px;
-  height: 6px;
-  background: var(--fill-tertiary);
-  border-radius: 50%;
-  animation: llm-typing-bounce 1.4s infinite ease-in-out both;
-  animation-delay: var(--llm-stable-animation-delay, 0ms);
-}
-
-.llm-typing-dot:nth-child(1) {
-  animation-delay: calc(var(--llm-stable-animation-delay, 0ms) - 320ms);
-}
-
-.llm-typing-dot:nth-child(2) {
-  animation-delay: calc(var(--llm-stable-animation-delay, 0ms) - 160ms);
-}
-
-@keyframes llm-typing-bounce {
-  0%,
-  80%,
-  100% {
-    transform: scale(0.6);
-    opacity: 0.5;
-  }
-  40% {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .llm-typing-dot {
-    animation: none;
-    opacity: 0.7;
-    transform: none;
   }
 }
 

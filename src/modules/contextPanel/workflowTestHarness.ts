@@ -48,6 +48,7 @@ import {
 import { deliverPendingPlanDocumentMessage } from "../../agent/documents/publication";
 import {
   exerciseStreamingReplay,
+  measureStreamFrames,
   startTaskProgressReplay,
 } from "./streamingReplay";
 import {
@@ -14036,6 +14037,15 @@ export function installWorkflowTestHarness(targetAddon: {
       if (!root?.isConnected || !body || !item)
         throw new Error("Memory replay requires a mounted reader chat panel");
       return exerciseChatModeStreamingTurn({ body, item }, input);
+    },
+    measureStandaloneStreamFrames: async (input) => {
+      assertWorkflowTestEnabled();
+      const doc = await waitForStandaloneReady();
+      const body = doc.querySelector<HTMLElement>("#llm-main")?.parentElement;
+      const item = body && activeContextPanels.get(body)?.();
+      if (!body || !item) throw new Error("Standalone chat is not mounted");
+      await ensureConversationLoaded(item);
+      return measureStreamFrames({ body, item }, input);
     },
     exerciseNativeStreamingReplay: async (input) => {
       assertWorkflowTestEnabled();

@@ -53,7 +53,13 @@ import type { GeneratedChatImage } from "../../../shared/types";
 import { toFileUrl } from "../../../utils/pathFileUrl";
 import { normalizePublicWebUrl } from "../../../webAccess/tavilyClient";
 import { stripWebSourceMarkersForDisplay } from "../../../webAccess/attribution";
-import { agentReasoningExpandedCache } from "../agentState";
+import { createWorkingLoader } from "../workingLoader";
+import {
+  createThinkingIcon,
+  createWaitingRow,
+  keepLatestLines,
+  renderThought,
+} from "../thinkingText";
 import { copyTextToClipboard } from "../clipboard";
 import {
   createContextIcon,
@@ -135,6 +141,7 @@ import { getAgentRuntime } from "../../../agent";
 import { projectStageEvents } from "./stageProjection";
 import { resolveAgentToolPresentation } from "./toolPresentation";
 import {
+  NO_SIDE_ITEMS_ATTRIBUTE,
   SIDE_ITEM_KIND_ATTRIBUTE,
   appendMoveToSidePanelButton,
 } from "../sidePanelItems";
@@ -217,6 +224,12 @@ const agentActivityExpandedCache = new WeakMap<
   { open: boolean; wasWorking: boolean }
 >();
 
+/**
+ * An item that only marks where the run is: the request arrived, or the
+ * answer is being written. The "Thinking" row reads it to know the wait.
+ */
+type TraceBookkeeping = "request" | "answer";
+
 type AgentTraceDisplayItem =
   | {
       type: "message";
@@ -225,6 +238,7 @@ type AgentTraceDisplayItem =
       markdown?: boolean;
       /** A Codex agent message: always drawn in the answer's look. */
       agentMessage?: boolean;
+      bookkeeping?: TraceBookkeeping;
     }
   | {
       type: "action";
@@ -239,6 +253,12 @@ type AgentTraceDisplayItem =
        * landed. Its stage names itself after it rather than repeating it.
        */
       stageHeadline?: boolean;
+      /**
+       * The step is still going: until its result arrives, or, for a status
+       * the run reported, until anything else follows it.
+       */
+      running?: true | "untilNext";
+      bookkeeping?: TraceBookkeeping;
     }
   | {
       type: "stage";
@@ -410,8 +430,14 @@ function appendAgentActivityDisclosure(params: {
     let label = summary.querySelector(".llm-agent-activity-label");
     if (!label) {
       label = doc.createElement("span");
-      label.className = "llm-agent-activity-label llm-text-shimmer";
-      summary.replaceChildren(label);
+      label.className = "llm-agent-activity-label";
+      summary.replaceChildren(
+        createWorkingLoader(
+          doc,
+          message.waitingAnimationStartedAt || message.timestamp || Date.now(),
+        ),
+        label,
+      );
     }
     label.textContent =
       planPhase === "planning"
@@ -3384,12 +3410,15 @@ function joinReadingRow(ctx: AgentTraceAdapterContext, callId: string): void {
   if (open) {
     if (!open.callIds.includes(callId)) open.callIds.push(callId);
     open.item.row = readingRowSummary(ctx, open.callIds);
+    open.item.running = open.item.row.progress ? true : undefined;
     return;
   }
+  const row = readingRowSummary(ctx, [callId]);
   const item: ReadingRow["item"] = {
     type: "action",
-    row: readingRowSummary(ctx, [callId]),
+    row,
     detailKey: `reading:${callId}`,
+    running: row.progress ? true : undefined,
   };
   ctx.items.push(item);
   ctx.readingRow = { item, callIds: [callId] };
@@ -4698,6 +4727,7 @@ function replaceInlineTextWithDraftingAction(
         icon: NOTE_EDIT_PENCIL_ICON,
         text: "Drafting answer",
       },
+      bookkeeping: "answer",
     });
   }
   return result;
@@ -4951,6 +4981,7 @@ function appendLegacyAgentTraceEvent(
           icon: "…",
           text: statusText,
         },
+        running: "untilNext",
       });
       return true;
     }
@@ -4982,6 +5013,7 @@ function appendLegacyAgentTraceEvent(
         ),
         details: call.details,
         detailKey: `tool-call:${entry.payload.callId}`,
+        ...(resultEvent ? {} : { running: true as const }),
       });
       ctx.fallbackReasoningStep += 1;
       return true;
@@ -5165,6 +5197,9 @@ function appendCodexAgentTraceEvent(
         ],
         details,
         detailKey: `codex:${entry.payload.itemId}`,
+        ...(entry.payload.phase === "completed"
+          ? {}
+          : { running: true as const }),
       });
       if (entry.payload.phase === "completed" && entry.payload.ok !== false) {
         appendImageArtifactGrid(
@@ -5331,6 +5366,7 @@ function appendSharedAgentTraceEvent(
             icon: "✓",
             text: "Response ready",
           },
+          bookkeeping: "answer",
         });
       }
       return true;
@@ -6010,6 +6046,7 @@ function projectAgentTrace(
           : isCodexTrace
             ? "Request sent to Codex."
             : buildInitialAgentMessage(requestChips),
+    ...(planPhase ? {} : { bookkeeping: "request" as const }),
   });
   items.push({
     type: "action",
@@ -6031,6 +6068,7 @@ function projectAgentTrace(
     },
     chips: requestChips,
     detailKey: "request",
+    ...(planPhase ? {} : { bookkeeping: "request" as const }),
   });
 
   const stageGrouper = createTraceStageGrouper(items);
@@ -6180,12 +6218,18 @@ const AGENT_STAGE_STATUS_ICONS: Readonly<Record<AgentStageStatus, string>> = {
  * A stage with no rows of its own (a material announcement that became the
  * heading, for instance) is a plain row rather than an empty disclosure.
  */
+function hasDrawnChildren(
+  item: Extract<AgentTraceDisplayItem, { type: "stage" }>,
+): boolean {
+  return item.children.length > 0;
+}
+
 function renderAgentTraceStageShell(
   doc: Document,
   item: Extract<AgentTraceDisplayItem, { type: "stage" }>,
   runId: string,
 ): HTMLElement {
-  const expandable = item.children.length > 0;
+  const expandable = hasDrawnChildren(item);
   const node = doc.createElement(expandable ? "details" : "div") as HTMLElement;
   node.className = `llm-trace-step llm-agent-process-stage${
     expandable ? " llm-agent-process-stage-expandable" : ""
@@ -7023,8 +7067,8 @@ function renderPlanDocumentCard(params: {
 type TraceItemView = {
   signature: string;
   node: HTMLElement;
-  /** A thinking block's text node host, found once when it is built. */
-  reasoningText?: HTMLElement | null;
+  /** The element a thought's text is drawn into, found once when built. */
+  reasoningText?: HTMLElement;
 };
 type TraceView = {
   activityClock?: { startedAt: number; paint: () => void; stop: () => void };
@@ -7053,6 +7097,12 @@ type TraceView = {
   figures?: { signature: string; node: HTMLElement };
   /** Holds the item drawn as the answer, just below the disclosure. */
   answerHost?: HTMLElement;
+  /** How long the answer was when the last step arrived. */
+  textLengthAtStep: number;
+  /** The row shown while the run has nothing newer to show. */
+  waiting?: HTMLElement;
+  /** The running step's text, which shimmers. */
+  runningText?: HTMLElement;
 };
 const traceViews = new WeakMap<HTMLElement, TraceView>();
 
@@ -7067,35 +7117,57 @@ export function disposeAgentTrace(root: HTMLElement): void {
 }
 
 /**
- * The text each thinking block last committed to its DOM, so a refresh never
- * reads a growing block back out of the document to diff it.
+ * The one sign of life a working run shows: the step that is running, or
+ * else a waiting row. Growing text, a thought or the answer, is its own sign.
  */
-const committedReasoningText = new WeakMap<HTMLElement, string>();
-
-/**
- * A thought as its block shows it. Model reasoning may quote web source
- * markers, and a runtime may end every thought with blank lines (Antigravity
- * sends three newlines); neither is shown.
- */
-function shownReasoningText(raw: string): string {
-  return stripWebSourceMarkersForDisplay(raw).trimEnd();
+function readTraceProgress(
+  items: readonly AgentTraceDisplayItem[],
+  run: { streaming: boolean; planning: boolean; answerGrowing: boolean },
+): { runningKey?: string; waiting: boolean } {
+  if (!run.streaming || run.answerGrowing) return { waiting: false };
+  const leaves: { item: AgentTraceDisplayItem; key: string }[] = [];
+  const collect = (
+    source: readonly AgentTraceDisplayItem[],
+    prefix: string,
+  ) => {
+    source.forEach((item, index) => {
+      const key = prefix + traceItemKey(item, index);
+      if (item.type === "stage") collect(item.children, `${key}/`);
+      else leaves.push({ item, key });
+    });
+  };
+  collect(items, "");
+  for (let index = leaves.length - 1; index >= 0; index -= 1) {
+    const { item, key } = leaves[index];
+    const isLast = index === leaves.length - 1;
+    if (item.type === "reasoning" || item.type === "inline_text")
+      return { waiting: !isLast };
+    if (item.type === "message") {
+      if (item.agentMessage) return { waiting: !isLast };
+      break;
+    }
+    if (item.type === "steering") break;
+    if (item.type !== "action") continue;
+    if (item.bookkeeping === "answer") return { waiting: false };
+    if (item.bookkeeping) break;
+    // The planning row and a counted row's bar already move.
+    if (run.planning && /^planning\b/i.test(item.row.text.trim()))
+      return { waiting: false };
+    if (item.running === true || (isLast && item.running))
+      return item.row.progress
+        ? { waiting: false }
+        : { runningKey: key, waiting: false };
+  }
+  return { waiting: true };
 }
 
-function updateReasoningText(target: HTMLElement, rawNext: string): void {
-  const next = shownReasoningText(rawNext);
-  const previous =
-    committedReasoningText.get(target) ?? target.textContent ?? "";
-  if (previous === next) return;
-  const text = target.firstChild;
-  if (
-    text?.nodeType === 3 &&
-    target.childNodes.length === 1 &&
-    next.length > previous.length &&
-    next.startsWith(previous)
-  ) {
-    (text as Text).appendData(next.slice(previous.length));
-  } else target.textContent = next;
-  committedReasoningText.set(target, next);
+/** An item's place in the retained view, stable while the run grows. */
+function traceItemKey(item: AgentTraceDisplayItem, index: number): string {
+  if (item.type === "reasoning") return `reasoning:${item.key}`;
+  if (item.type === "stage") return item.key;
+  if (item.type === "action" && item.detailKey)
+    return `action:${item.detailKey}`;
+  return `${item.type}:${index}`;
 }
 
 /** Trace text that is the answer, drawn like the answer in the bubble. */
@@ -7122,6 +7194,8 @@ function renderSteeringTraceItem(doc: Document, text: string): HTMLElement {
 
 function traceItemSignature(item: AgentTraceDisplayItem): string {
   return JSON.stringify(item, (key, value) => {
+    // Whether a step still runs is shown by its shimmer, not by a rebuild.
+    if (key === "running") return undefined;
     if (key === "details" && Array.isArray(value)) {
       const id = memoizedTraceDetailIds.get(value);
       if (id !== undefined) return `#details:${id}`;
@@ -7160,10 +7234,12 @@ export function renderAgentTrace({
   onTraceMissing?.();
   if (!events.length && message.pendingAgentTraceEvents?.length)
     events = message.pendingAgentTraceEvents;
+  // A run that has just started has no events yet, and shows that it works.
   if (
     !events.length &&
     !message.pendingAgentTraceEvents?.length &&
-    !onTraceMissing
+    !onTraceMissing &&
+    !message.streaming
   ) {
     actionSummaryHost?.replaceChildren();
     return null;
@@ -7183,7 +7259,11 @@ export function renderAgentTrace({
     );
   const list = retained?.list || doc.createElement("div");
   list.className = "llm-agent-activity-list";
-  const view: TraceView = retained || { list, items: new Map() };
+  const view: TraceView = retained || {
+    list,
+    items: new Map(),
+    textLengthAtStep: 0,
+  };
   traceViews.set(wrap, view);
   const added =
     retained &&
@@ -7198,32 +7278,43 @@ export function renderAgentTrace({
     view.formattingVersion = (view.formattingVersion || 0) + 1;
   view.quoteCitations = message.quoteCitations;
   view.quoteOverride = message.quoteDisplayOverride;
+  const onlyTextAdded = added?.every(
+    (entry) =>
+      entry.payload.type === "reasoning" ||
+      entry.payload.type === "message_delta",
+  );
   const textOnly =
     view.streaming === message.streaming &&
     message.streaming !== false &&
     !formattingChanged &&
-    added &&
-    added.every(
-      (entry) =>
-        entry.payload.type === "reasoning" ||
-        entry.payload.type === "message_delta",
-    );
+    onlyTextAdded;
+  if (retained && !onlyTextAdded)
+    view.textLengthAtStep = (message.text || "").length;
   view.streaming = message.streaming;
   view.eventCount = events.length;
   view.lastEvent = events[events.length - 1];
 
   if (!events.length) {
     actionSummaryHost?.replaceChildren();
-    const loadingRow = doc.createElement("div");
-    loadingRow.className = "llm-at-row llm-at-row-plan";
-    const loadingIcon = doc.createElement("span");
-    loadingIcon.className = "llm-at-icon";
-    loadingIcon.textContent = "…";
-    const loadingText = doc.createElement("span");
-    loadingText.className = "llm-at-text llm-at-plan-text";
-    loadingText.textContent = "Loading agent activity...";
-    loadingRow.append(loadingIcon, loadingText);
-    list.appendChild(loadingRow);
+    if (message.streaming) {
+      list.replaceChildren(
+        createWaitingRow(
+          doc,
+          message.waitingAnimationStartedAt || message.timestamp,
+        ),
+      );
+    } else {
+      const loadingRow = doc.createElement("div");
+      loadingRow.className = "llm-at-row llm-at-row-plan";
+      const loadingIcon = doc.createElement("span");
+      loadingIcon.className = "llm-at-icon";
+      loadingIcon.textContent = "…";
+      const loadingText = doc.createElement("span");
+      loadingText.className = "llm-at-text llm-at-plan-text";
+      loadingText.textContent = "Loading agent activity...";
+      loadingRow.append(loadingIcon, loadingText);
+      list.appendChild(loadingRow);
+    }
     appendAgentActivityDisclosure({
       doc,
       wrap,
@@ -7231,8 +7322,6 @@ export function renderAgentTrace({
       message,
       userMessage,
       scan: createAgentTraceEventScan(),
-      // Loading a saved trace must not override the reader's disclosure state.
-      // A live run already opens by default through message.streaming.
     });
     return wrap;
   }
@@ -7284,7 +7373,7 @@ export function renderAgentTrace({
     let currentKey = "";
     let currentSignature = "";
     let currentIsAnswer = false;
-    const place = (node: HTMLElement, reasoningText?: HTMLElement | null) => {
+    const place = (node: HTMLElement, reasoningText?: HTMLElement) => {
       if (currentIsAnswer) {
         // The answer sits below the disclosure. A node already there is left
         // in place: moving it would restart its fade-in.
@@ -7311,15 +7400,7 @@ export function renderAgentTrace({
         keyPrefix === "" &&
         itemEntry.type === "inline_text" &&
         itemEntry.answer === true;
-      currentKey =
-        keyPrefix +
-        (itemEntry.type === "reasoning"
-          ? `reasoning:${itemEntry.key}`
-          : itemEntry.type === "stage"
-            ? itemEntry.key
-            : itemEntry.type === "action" && itemEntry.detailKey
-              ? `action:${itemEntry.detailKey}`
-              : `${itemEntry.type}:${itemIndex}`);
+      currentKey = keyPrefix + traceItemKey(itemEntry, itemIndex);
       if (itemEntry.type === "stage") {
         // The group's own signature covers its heading only: a row arriving
         // inside it must not rebuild the disclosure the reader has open.
@@ -7329,7 +7410,7 @@ export function renderAgentTrace({
           status: itemEntry.status,
           label: itemEntry.label,
           chips: itemEntry.chips,
-          expandable: itemEntry.children.length > 0,
+          expandable: hasDrawnChildren(itemEntry),
         });
         const previousStage = view.items.get(currentKey);
         const stageNode =
@@ -7345,19 +7426,18 @@ export function renderAgentTrace({
         continue;
       }
       if (itemEntry.type === "reasoning") {
-        // A thinking block only ever grows while it streams: its text is
-        // appended in place rather than reserialized into a signature.
+        // A thought only ever grows while it streams: its text is
+        // extended in place rather than reserialized into a signature.
         currentSignature = `reasoning:${itemEntry.key}`;
         const old = view.items.get(currentKey);
         const target = old?.reasoningText;
         if (old && target) {
-          updateReasoningText(
+          renderThought(
             target,
             itemEntry.summary || itemEntry.details || "",
+            doc,
+            message.streaming === true,
           );
-          const label = old.node.querySelector("summary");
-          if (label && label.textContent !== itemEntry.label)
-            label.textContent = itemEntry.label;
           place(old.node, target);
           continue;
         }
@@ -7509,63 +7589,22 @@ export function renderAgentTrace({
       }
 
       if (itemEntry.type === "reasoning") {
-        const details = doc.createElement("details") as HTMLDetailsElement;
-        details.className = "llm-trace-step llm-agent-reasoning";
-        const expansionKey = `${runId}:${itemEntry.key}`;
-        details.open = Boolean(agentReasoningExpandedCache.get(expansionKey));
-
-        const summary = doc.createElement("summary") as HTMLElement;
-        summary.className = "llm-agent-reasoning-summary";
-        summary.textContent = itemEntry.label;
-        let reasoningToggleHandled = false;
-        const toggleReasoning = (event: Event) => {
-          if (reasoningToggleHandled) return;
-          reasoningToggleHandled = true;
-          event.preventDefault();
-          event.stopPropagation();
-          const next = !details.open;
-          details.open = next;
-          agentReasoningExpandedCache.set(expansionKey, next);
-          doc.defaultView?.setTimeout(() => {
-            reasoningToggleHandled = false;
-          }, 0);
-        };
-        summary.addEventListener("pointerdown", toggleReasoning);
-        summary.addEventListener("mousedown", toggleReasoning);
-        summary.addEventListener("click", (event: Event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        summary.addEventListener("keydown", (event: KeyboardEvent) => {
-          if (event.key === "Enter" || event.key === " ") {
-            toggleReasoning(event);
-          }
-        });
-        details.appendChild(summary);
-
-        const bodyWrap = doc.createElement("div") as HTMLDivElement;
-        bodyWrap.className = "llm-agent-reasoning-body";
-
-        // Show only summary — details from most models duplicate the summary
-        const reasoningText = itemEntry.summary || itemEntry.details;
-        let reasoningTextNode: HTMLDivElement | null = null;
-        if (reasoningText) {
-          const summaryBlock = doc.createElement("div") as HTMLDivElement;
-          summaryBlock.className = "llm-agent-reasoning-block";
-          const text = doc.createElement("div") as HTMLDivElement;
-          text.className = "llm-agent-reasoning-text";
-          const shownText = shownReasoningText(reasoningText);
-          text.textContent = shownText;
-          committedReasoningText.set(text, shownText);
-          reasoningTextNode = text;
-          summaryBlock.appendChild(text);
-          bodyWrap.appendChild(summaryBlock);
-        }
-
-        // Details section removed — most models duplicate summary in details
-
-        details.appendChild(bodyWrap);
-        place(details, reasoningTextNode);
+        const thought = doc.createElement("div");
+        thought.className = "llm-trace-step llm-agent-reasoning";
+        const text = doc.createElement("div");
+        text.className = "llm-agent-reasoning-text";
+        text.setAttribute(NO_SIDE_ITEMS_ATTRIBUTE, "true");
+        thought.append(
+          createThinkingIcon(doc),
+          ...keepLatestLines(text, itemEntry.label),
+        );
+        renderThought(
+          text,
+          itemEntry.summary || itemEntry.details || "",
+          doc,
+          message.streaming === true,
+        );
+        place(thought, text);
         continue;
       }
 
@@ -7653,11 +7692,35 @@ export function renderAgentTrace({
     }
     while (cursor) {
       const next = cursor.nextSibling;
-      container.removeChild(cursor);
+      if (cursor !== view.waiting) container.removeChild(cursor);
       cursor = next;
     }
   };
   renderTraceItemsInto(list, processItems, "");
+  const progress = readTraceProgress(processItems, {
+    streaming: message.streaming === true && !pending,
+    planning: tracePlanPhase === "planning",
+    answerGrowing: (message.text || "").length > view.textLengthAtStep,
+  });
+  const runningText = progress.runningKey
+    ? nextViews
+        .get(progress.runningKey)
+        ?.node.querySelector<HTMLElement>(".llm-at-text")
+    : null;
+  if (view.runningText && view.runningText !== runningText)
+    view.runningText.classList.remove("llm-text-shimmer");
+  runningText?.classList.add("llm-text-shimmer");
+  view.runningText = runningText || undefined;
+  if (progress.waiting) {
+    view.waiting ||= createWaitingRow(
+      doc,
+      message.waitingAnimationStartedAt || message.timestamp,
+    );
+    if (list.lastChild !== view.waiting) list.appendChild(view.waiting);
+  } else {
+    view.waiting?.remove();
+    view.waiting = undefined;
+  }
   if (!answerPlaced) {
     view.answerHost?.remove();
     view.answerHost = undefined;

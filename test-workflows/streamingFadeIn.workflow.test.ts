@@ -37,52 +37,70 @@ describe("workflow: new streaming blocks fade in once", function () {
       (p) => p.textContent?.trim() === text,
     )!;
 
-  it("fades each new block, resumes it across redraws, and never replays it", async function () {
-    const reducedMotion = doc.defaultView!.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    )!.matches;
+  const WORD = "llm-streaming-word";
+  const fadingWords = (element: Element) =>
+    (Array.from(element.querySelectorAll(`.${WORD}`)) as HTMLElement[]).map(
+      (word) => word.textContent,
+    );
 
-    await render("Alpha");
-    const alpha = paragraph("Alpha");
-    assert.isTrue(alpha.classList.contains(FADE));
-    const computed = doc.defaultView!.getComputedStyle(alpha)!;
+  it("fades each new word in once, across redraws, and leaves plain text", async function () {
+    const win = doc.defaultView!;
+    if (win.matchMedia("(prefers-reduced-motion: reduce)")!.matches)
+      this.skip();
+    await render("Alpha one");
+    const alpha = paragraph("Alpha one");
+    assert.deepEqual(fadingWords(alpha), ["Alpha", "one"]);
     assert.equal(
-      computed.animationName,
-      reducedMotion ? "none" : FADE,
-      "the stylesheet animates the block unless motion is reduced",
+      win.getComputedStyle(alpha.querySelector(`.${WORD}`)!)!.animationName,
+      FADE,
     );
+    assert.isFalse(alpha.classList.contains(FADE), "the words fade, not both");
 
-    // Alpha moves from the redrawn tail into a committed block.
-    await render("Alpha\n\nBeta");
-    const committedAlpha = paragraph("Alpha");
-    const beta = paragraph("Beta");
-    assert.notStrictEqual(committedAlpha, alpha, "Alpha was redrawn");
-    assert.isTrue(committedAlpha.classList.contains(FADE));
-    assert.isBelow(
-      parseFloat(committedAlpha.style.animationDelay),
-      0,
-      "the redrawn block resumes its fade",
+    // The paragraph is redrawn, then moves into a committed block.
+    await delay(400);
+    await render("Alpha one two\n\nBeta");
+    assert.deepEqual(
+      fadingWords(paragraph("Alpha one two")),
+      ["two"],
+      "words the reader has seen do not fade again",
     );
-    assert.isTrue(beta.classList.contains(FADE));
+    assert.deepEqual(fadingWords(paragraph("Beta")), ["Beta"]);
 
+    await delay(800);
+    assert.lengthOf(answer.querySelectorAll(`.${WORD}`), 0);
+    const settled = paragraph("Alpha one two");
+    settled.normalize();
+    assert.equal(settled.childNodes.length, 1, "back to one run of text");
+  });
+
+  it("shows all of a lump at once in the document and within a second to the eye", async function () {
+    const lump = Array.from({ length: 120 }, (_, n) => `word${n}`).join(" ");
+    await render(lump);
+    assert.equal(answer.textContent?.trim(), lump);
+    assert.lengthOf(answer.querySelectorAll(`.${WORD}`), 120);
+    await delay(1600);
+    assert.lengthOf(answer.querySelectorAll(`.${WORD}`), 0);
+    assert.equal(answer.textContent?.trim(), lump);
+  });
+
+  it("shows a whole page that arrives at once without marking its words", async function () {
+    const page = Array.from({ length: 6000 }, (_, n) => `word${n}`).join(" ");
+    await render(page);
+    assert.lengthOf(answer.querySelectorAll(`.${WORD}`), 0);
+    await render(`${page} and more`);
+    assert.deepEqual(fadingWords(answer), ["and", "more"]);
+  });
+
+  it("keeps words still when the text is drawn again from its start", async function () {
+    await render("One two\n\nThree four\n\nFive");
     await delay(700);
-    await render("Alpha\n\nBeta\n\nGamma");
-    assert.isFalse(
-      paragraph("Beta").classList.contains(FADE),
-      "a block the reader has seen does not fade again",
-    );
-    assert.isTrue(paragraph("Gamma").classList.contains(FADE));
+    await render("One 2\n\nThree four\n\nFive six");
+    assert.deepEqual(fadingWords(answer), ["six"]);
+  });
 
-    // Positions keep counting past every block committed so far.
-    await render("Alpha\n\nBeta\n\nGamma\n\nDelta");
-    assert.isTrue(paragraph("Gamma").classList.contains(FADE));
-    assert.isBelow(parseFloat(paragraph("Gamma").style.animationDelay), 0);
-    assert.equal(paragraph("Delta").style.animationDelay, "0ms");
-    if (!reducedMotion) {
-      assert.isFalse(
-        paragraph("Alpha").classList.contains(FADE),
-        "the class is dropped when the fade ends",
-      );
-    }
+  it("fades a block without prose as one piece", async function () {
+    await render("```js\nconst a = 1;\n```\n\nAfter");
+    assert.lengthOf(answer.querySelectorAll(`pre .${WORD}`), 0);
+    assert.isNotNull(answer.querySelector(`.${FADE}`));
   });
 });

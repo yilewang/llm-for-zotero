@@ -1974,6 +1974,11 @@ export type WorkflowTestApi = {
     chunks: number;
     runMode?: "agent" | "chat";
   }) => Promise<import("./streamingReplay").StreamingReplayResult>;
+  measureStandaloneStreamFrames: (input: {
+    flushes: number;
+    charsPerFlush: number;
+    intervalMs: number;
+  }) => Promise<import("./streamingReplay").StreamFrameTiming>;
   exerciseBackgroundAgentPublication: (input: {
     panelId: string;
     paperBItemId: number;

@@ -7,6 +7,11 @@ import { copyFlatContentScope, isInFlatContentScope } from "./contentChrome";
 import { mountLiveFigure, type LiveFigure } from "./liveFigure";
 import { isLiveDocument } from "./panelLiveness";
 import { isOutsideAnswerContent } from "./sidePanelItems";
+import {
+  STREAMING_WORD_CLASS,
+  createWordEntrances,
+  type WordEntrances,
+} from "./streamingWords";
 import { splitSettledMarkdownBlocks } from "../../utils/markdown";
 import { findOpenFigureFence } from "../../utils/partialFigure";
 import { createCoalescedFrameScheduler } from "./setupHandlers/controllers/uiSchedulingController";
@@ -99,6 +104,8 @@ const streams = new WeakMap<
     end: HTMLElement | null;
     /** When each top-level element first appeared, by position. */
     appeared: number[];
+    /** When each word first appeared, by position. */
+    words: WordEntrances;
     /** The figure the text ends inside of; it takes new text by itself. */
     live: LiveFigure | null;
     scheduler: ReturnType<typeof createCoalescedFrameScheduler>;
@@ -115,6 +122,7 @@ export function renderStreamingMarkdownInto(
   if (!state || !source.startsWith(state.source ?? "")) {
     state?.scheduler.cancel();
     state?.live?.dispose();
+    state?.words.restart();
     const tail = doc.createElement("div");
     const next = {
       source: undefined as string | undefined,
@@ -125,6 +133,7 @@ export function renderStreamingMarkdownInto(
       end: null as HTMLElement | null,
       // A restart redraws content the reader already saw; keep it still.
       appeared: state?.appeared ?? [],
+      words: state?.words ?? createWordEntrances(),
       live: null as LiveFigure | null,
       scheduler: null! as ReturnType<typeof createCoalescedFrameScheduler>,
     };
@@ -191,6 +200,7 @@ export function renderStreamingMarkdownInto(
           sideItems,
         });
         attachStreamingTailChrome(tail, doc);
+        next.words.enter(blocks, tail, now());
         const fresh = [...blocks, tail].flatMap((block) =>
           Array.from(block.children),
         ) as HTMLElement[];
@@ -267,6 +277,8 @@ export function markStreamingEntrances(
     appeared[index] ??= now;
     const elapsed = now - appeared[index];
     if (elapsed >= STREAMING_FADE_IN_MS) return;
+    // Text fades in word by word instead (see streamingWords.ts).
+    if (element.querySelector(`.${STREAMING_WORD_CLASS}`)) return;
     element.classList.add("llm-streaming-fade-in");
     element.style.animationDelay = `${-Math.round(elapsed)}ms`;
     // Drop the class once done, or a hidden-then-shown panel replays it.
@@ -283,5 +295,6 @@ export function markStreamingEntrances(
 export function disposeStreamingMarkdown(target: HTMLElement): void {
   streams.get(target)?.scheduler.cancel();
   streams.get(target)?.live?.dispose();
+  streams.get(target)?.words.dispose();
   streams.delete(target);
 }
