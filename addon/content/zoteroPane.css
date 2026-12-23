@@ -14756,9 +14756,15 @@ label.llm-search-results-item:hover {
   position: relative;
 }
 
+/* A long list scrolls, so the message box always stays in view. The sidebar's
+   list takes up to a third of the pane (chatFloatingComposer.ts sets the
+   height). A composer moved into a message for editing is left as it is. */
+.llm-panel:not([data-standalone="true"])
+  > .llm-input-section
+  .llm-context-previews,
 [data-standalone="true"] .llm-context-previews {
   box-sizing: border-box;
-  max-height: 420px;
+  max-height: calc(var(--llm-pane-height, 100vh) / 3);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -14770,8 +14776,16 @@ label.llm-search-results-item:hover {
   container-type: normal;
 }
 
-/* Same inset and gap as the sidebar, measured from the input section: the
-   row starts one section padding below the section's top edge. */
+[data-standalone="true"] .llm-context-previews {
+  max-height: 420px;
+}
+
+/* The card sits 8px above the row, measured from the input section: the row
+   starts one section padding below the section's top edge. */
+.llm-panel:not([data-standalone="true"])
+  > .llm-input-section
+  .llm-context-previews
+  :is(.llm-selected-context-expanded, .llm-image-preview-expanded),
 [data-standalone="true"] .llm-context-previews .llm-selected-context-expanded,
 [data-standalone="true"] .llm-context-previews .llm-image-preview-expanded {
   left: var(--llm-input-section-padding, 10px);

@@ -1290,6 +1290,16 @@ export function refreshNoteChipPreview(noteChip: Element): void {
   }
 }
 
+/** Scrolls the sidebar's list of quotes just far enough to show `chip`. */
+function revealSelectedTextChip(list: HTMLElement, chip: Element): void {
+  const scroller = list.parentElement;
+  if (!scroller) return;
+  const overflow =
+    chip.getBoundingClientRect().bottom -
+    scroller.getBoundingClientRect().bottom;
+  if (overflow > 0) scroller.scrollTop += Math.ceil(overflow);
+}
+
 export function applySelectedTextPreview(body: Element, itemId: number) {
   const previewList = body.querySelector(
     "#llm-selected-context-list",
@@ -1324,6 +1334,13 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
     selectedContexts.length,
   );
   const isGlobalConversation = panelRoot?.dataset.conversationKind === "global";
+  // Only a quote added to the list on screen is brought into view, not the
+  // quotes of a chat that has just been opened.
+  const addedToShownList =
+    panelRoot?.dataset.standalone !== "true" &&
+    previewList.dataset.ownerId === `${itemId}` &&
+    selectedContexts.length > previewList.childElementCount;
+  previewList.dataset.ownerId = `${itemId}`;
   previewList.style.display = "contents";
   previewList.innerHTML = "";
 
@@ -1521,6 +1538,8 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
     previewBox.append(previewHeader, previewExpanded);
     previewList.appendChild(previewBox);
   }
+  if (addedToShownList && previewList.lastElementChild)
+    revealSelectedTextChip(previewList, previewList.lastElementChild);
 
   if (selectTextBtn) {
     selectTextBtn.classList.toggle(
