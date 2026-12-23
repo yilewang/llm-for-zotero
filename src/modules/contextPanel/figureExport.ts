@@ -3,6 +3,7 @@ import { escapeNoteHtml } from "../../utils/textSanitization";
 import { buildSvgExportMarkup } from "../../utils/previewTheme";
 import {
   importNoteImageAsset,
+  noteImageHtml,
   type NoteImageImporter,
   type NoteImageImportInput,
 } from "../../services/notes/noteImages";
@@ -266,7 +267,7 @@ export async function buildSvgFigureHtmlForNote(params: {
     saveOptions: params.saveOptions,
   });
   if (!imported?.key) return "";
-  return `<p><img data-attachment-key="${escapeNoteHtml(imported.key)}" alt="${escapeNoteHtml(params.alt)}" /></p>`;
+  return `<p>${noteImageHtml(imported, params.alt)}</p>`;
 }
 
 export async function replaceVisualFigureFencesWithNoteImages(

@@ -275,13 +275,17 @@ export async function readRecordedPostImage(params: {
     }
     if (
       Object.prototype.hasOwnProperty.call(record, "html") ||
-      Object.prototype.hasOwnProperty.call(record, "htmlChecksum")
+      Object.prototype.hasOwnProperty.call(record, "htmlChecksum") ||
+      Object.prototype.hasOwnProperty.call(record, "canonicalChecksum")
     ) {
       const html = item ? await readNativeNoteHtml(item) : "";
       if (Object.prototype.hasOwnProperty.call(record, "html"))
         current.html = html;
+      // Notes recorded before canonicalChecksum compare their raw HTML.
       if (Object.prototype.hasOwnProperty.call(record, "htmlChecksum"))
         current.htmlChecksum = await sha256Text(html);
+      if (Object.prototype.hasOwnProperty.call(record, "canonicalChecksum"))
+        current.canonicalChecksum = await sha256Text(canonicalNoteHtml(html));
     }
     if (Object.prototype.hasOwnProperty.call(record, "collections")) {
       current.collections = item?.getCollections?.() || [];

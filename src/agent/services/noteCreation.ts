@@ -718,7 +718,7 @@ export async function createdNoteOutcome(params: {
       itemId: note.id,
       exists: true,
       parentItemId: params.parentItemId || null,
-      htmlChecksum: await sha256Text(note.getNote()),
+      canonicalChecksum: await sha256Text(canonicalNoteHtml(note.getNote())),
       collections: params.collections || [],
     },
   };

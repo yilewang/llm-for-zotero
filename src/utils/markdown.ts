@@ -296,7 +296,11 @@ function renderSafeRawHtmlAttributes(
     const alt = attrs.alt || "";
     const attachmentKey = attrs["data-attachment-key"] || "";
     if (attachmentKey && /^[A-Za-z0-9_-]+$/.test(attachmentKey)) {
-      return ` data-attachment-key="${escapeAttribute(attachmentKey)}" alt="${escapeAttribute(alt)}"`;
+      const size = ["width", "height"]
+        .filter((name) => /^\d+(?:\.\d+)?$/.test(attrs[name] || ""))
+        .map((name) => ` ${name}="${attrs[name]}"`)
+        .join("");
+      return ` data-attachment-key="${escapeAttribute(attachmentKey)}" alt="${escapeAttribute(alt)}"${size}`;
     }
     const safeSrc = attrs.src ? sanitizeMarkdownUrl(attrs.src, "image") : null;
     if (!safeSrc) return null;
@@ -2750,6 +2754,14 @@ function createMarkedMarkdownRenderer(
       createLocalImageExtension(target),
     ],
     tokenizer: {
+      html(src) {
+        // A note picture is inline content: Zotero's editor always keeps it
+        // in a paragraph. Read as an HTML block it would stay bare, and the
+        // Markdown on the line below it, such as a caption, would not render.
+        if (target === "zotero-note" && /^ {0,3}<img\b/i.test(src))
+          return undefined;
+        return Tokenizer.prototype.html.call(this, src);
+      },
       lheading(src) {
         const heading = Tokenizer.prototype.lheading.call(this, src);
         if (!heading) return undefined;

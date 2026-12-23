@@ -13,6 +13,7 @@ import { appLogger } from "../../../core/logging";
 import { ensureMineruCacheDirForAttachment } from "../../../services/mineru/sync";
 import {
   importNoteImageAsset,
+  type ImportedNoteImage,
   type NoteImageImportInput,
 } from "../../../services/notes/noteImages";
 import { normalizeText } from "./internal/normalize";
@@ -719,7 +720,7 @@ export class AttachmentCapability {
    */
   async importNoteImage(
     params: NoteImageImportInput,
-  ): Promise<{ key: string } | null> {
+  ): Promise<ImportedNoteImage | null> {
     return importNoteImageAsset(params);
   }
 }

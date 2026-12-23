@@ -7,7 +7,10 @@ import {
   verifyNativeNoteHtml,
   type NativeNoteVerification,
 } from "../../services/notePersistence";
-import { importNoteImageAsset } from "../../services/notes/noteImages";
+import {
+  importNoteImageAsset,
+  noteImageHtml,
+} from "../../services/notes/noteImages";
 import { escapeNoteHtml } from "../../utils/textSanitization";
 import {
   prepareDocumentMarkdownExport,
@@ -94,8 +97,9 @@ export async function finalizeDocumentNoteHtml(
       warnings.push(`Figure ${asset.assetId} could not be embedded`);
       continue;
     }
+    // Zotero's note editor has no <figure>: it stores one as two paragraphs.
     blocks.push(
-      `<figure><img data-attachment-key="${escapeNoteHtml(imported.key)}" alt="${escapeNoteHtml(asset.caption)}" /><figcaption>${escapeNoteHtml(asset.caption)}</figcaption></figure>`,
+      `<p>${noteImageHtml(imported, asset.caption)}</p><p>${escapeNoteHtml(asset.caption)}</p>`,
     );
   }
   const html = blocks.length
