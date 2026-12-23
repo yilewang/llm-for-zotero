@@ -1456,7 +1456,9 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
       selectedSource === "note-edit",
     );
     previewMeta.textContent = contextLabel;
-    const isCorrupted = isLikelyCorruptedSelectedText(selectedText);
+    // The check looks for broken PDF extraction; an answer is not extracted.
+    const isCorrupted =
+      selectedSource !== "model" && isLikelyCorruptedSelectedText(selectedText);
     previewMeta.classList.toggle(
       "llm-selected-context-meta-corrupted",
       isCorrupted,

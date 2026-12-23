@@ -3001,6 +3001,16 @@ export type WorkflowTestApi = {
     sentDisplayQuestion: string;
     sentSelectedTexts: string[];
   }>;
+  exerciseRenderedAnswerQuote: (input: {
+    panelId: string;
+    assistantText: string;
+  }) => Promise<{
+    /** The quote's chip: its text, and whether it warns of corrupted text. */
+    chip: { text: string; warned: boolean };
+    sentQuestion: string;
+    /** The chip of the same text added as a PDF selection. */
+    pdfChip: { text: string; warned: boolean };
+  }>;
   exerciseAssistantSelectionNoteSave: (input: {
     panelId: string;
     assistantText: string;

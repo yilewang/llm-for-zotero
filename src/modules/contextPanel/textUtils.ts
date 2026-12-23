@@ -95,9 +95,11 @@ export function normalizeSelectedText(
 ): string {
   const sanitized = sanitizeText(text);
   // Editing needs the selected characters, including paragraph boundaries;
-  // a side-chat or Inline Ask transcript keeps its Q:/A: lines.
+  // a side-chat or Inline Ask transcript keeps its Q:/A: lines, and a quote
+  // from an answer is Markdown, whose line breaks and indentation matter.
   const isTranscript = source === "sidechat" || source === "inlineask";
-  const keepsLineBreaks = source === "note-edit" || isTranscript;
+  const keepsLineBreaks =
+    source === "note-edit" || source === "model" || isTranscript;
   const normalized = keepsLineBreaks
     ? sanitized.replace(/\r\n?/g, "\n")
     : sanitized.replace(/\s+/g, " ");

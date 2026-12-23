@@ -11137,6 +11137,99 @@ async function exerciseAssistantSelectionModEnterSend(
   }
 }
 
+/**
+ * Quotes a whole answer the chat rendered from Markdown, sends the quote with
+ * a question, and then adds the same text as a PDF selection to compare.
+ */
+async function exerciseRenderedAnswerQuote(
+  input: Parameters<WorkflowTestApi["exerciseRenderedAnswerQuote"]>[0],
+): ReturnType<WorkflowTestApi["exerciseRenderedAnswerQuote"]> {
+  assertWorkflowTestEnabled();
+  const panel = getPanel(input.panelId);
+  const doc = panel.body.ownerDocument;
+  const win = doc.defaultView;
+  if (!win) throw new Error("Workflow panel window is unavailable");
+  await seedPanelStoredTurn(input.panelId, "Explain it.", input.assistantText);
+  const findAnswer = () =>
+    panel.body.querySelector(
+      "#llm-chat-box .llm-bubble.assistant .llm-assistant-answer",
+    ) as HTMLElement | null;
+  const startedAt = Date.now();
+  while (!findAnswer()?.textContent && Date.now() - startedAt < 10000) {
+    await Zotero.Promise.delay(100);
+  }
+  const answer = findAnswer();
+  const selection = win.getSelection();
+  if (!answer || !selection) throw new Error("The answer was not rendered");
+  const readChip = () => {
+    const boxes = panel.body.querySelectorAll(
+      "#llm-selected-context-list .llm-selected-context",
+    );
+    const box = boxes[boxes.length - 1] as HTMLElement | undefined;
+    const warning = box?.querySelector(
+      ".llm-selected-context-warning",
+    ) as HTMLElement | null;
+    return {
+      text: box?.querySelector(".llm-selected-context-text")?.textContent || "",
+      warned:
+        warning?.style.display === "block" ||
+        Boolean(box?.querySelector(".llm-selected-context-meta-corrupted")),
+    };
+  };
+  const previousInterceptor = getWorkflowTestSendInterceptor();
+  try {
+    selection.selectAllChildren(answer);
+    answer.dispatchEvent(
+      new win.MouseEvent("mouseup", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      }),
+    );
+    await Zotero.Promise.delay(30);
+    const popup = panel.body.querySelector(".llm-assistant-selection-popup");
+    const quoteButton = popup?.querySelector(".llm-assistant-selection-action");
+    const promptInput = popup?.querySelector(
+      ".llm-assistant-selection-prompt-input",
+    ) as HTMLTextAreaElement | null;
+    if (!quoteButton || !promptInput) {
+      throw new Error("Assistant selection popup was not rendered");
+    }
+    quoteButton.dispatchEvent(
+      new win.MouseEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      }),
+    );
+    await Zotero.Promise.delay(30);
+    const chip = readChip();
+    installRecordingSendInterceptor();
+    promptInput.value = "What does this mean?";
+    promptInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...(Zotero.isMac ? { metaKey: true } : { ctrlKey: true }),
+      }),
+    );
+    await sentWithin(3000);
+    const send = lastSend as SendQuestionOptions | null;
+    const mountedItem = activeContextPanels.get(panel.body)?.() || panel.item;
+    addSelectedTextContext(
+      panel.body,
+      getConversationKey(mountedItem),
+      input.assistantText,
+      { source: "pdf", focusInput: false },
+    );
+    return { chip, sentQuestion: send?.question ?? "", pdfChip: readChip() };
+  } finally {
+    setWorkflowTestSendInterceptor(previousInterceptor);
+    selection.removeAllRanges();
+  }
+}
+
 /** Where `needle` sits in one drawn text node of `root` (maths left out). */
 function findDrawnTextPosition(
   root: Element,
@@ -14817,6 +14910,7 @@ export function installWorkflowTestHarness(targetAddon: {
     exerciseContextChipCardVisibility,
     exerciseAssistantSelectionInlinePrompt,
     exerciseAssistantSelectionModEnterSend,
+    exerciseRenderedAnswerQuote,
     exerciseModelQuoteChipShowInAnswer,
     exerciseAssistantSelectionShowInAnswer,
     exerciseAssistantSelectionNoteSave,
