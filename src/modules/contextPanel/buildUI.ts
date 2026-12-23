@@ -1174,6 +1174,13 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
         : t("Ready")
       : t("Select an item or open a PDF"),
   });
+  // A line cut short while an answer runs shows in full on hover.
+  statusLine.addEventListener("mouseenter", () => {
+    statusLine.title =
+      statusLine.scrollWidth > statusLine.clientWidth
+        ? statusLine.textContent || ""
+        : "";
+  });
   const footerControls = createElement(doc, "div", "llm-footer-controls");
   const permissionControl = createElement(
     doc,

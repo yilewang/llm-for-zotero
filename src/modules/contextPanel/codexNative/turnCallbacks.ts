@@ -71,6 +71,8 @@ import {
   isConversationWriteGenerationCurrent,
   areConversationWritesFrozen,
 } from "../state";
+import { t } from "../../../utils/i18n";
+import { usingSkillStatus } from "../footerStatus";
 import { setStatus } from "../textUtils";
 import { sanitizeText } from "../../../utils/textSanitization";
 import { renderPendingActionCard } from "../agentTrace/render";
@@ -86,7 +88,6 @@ import {
 import { mergeQuoteCitations } from "../../../services/quotes/quoteCitations";
 import { getAgentApi } from "../../../agent/index";
 import { createAgentRunEventJournal } from "../../../agent/store/traceStore";
-import { isEphemeralConversationKey } from "../../../shared/conversationKeySpace";
 import type {
   AgentConfirmationResolution,
   AgentEvent,
@@ -372,7 +373,7 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
             ),
           );
     try {
-      params.setStatusSafely("Codex is waiting for your approval", "sending");
+      params.setStatusSafely(t("Approval needed"), "attention");
       params.trace?.noteMcpConfirmationRequired?.(requestId, action);
       let resolution: AgentConfirmationResolution;
       try {
@@ -393,6 +394,10 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
       ) {
         return zoteroMcpToolApprovalResponse({ approved: false });
       }
+      params.setStatusSafely(
+        resolution.approved ? "Approval sent" : "Action denied",
+        "sending",
+      );
       params.trace?.noteMcpConfirmationResolved?.(requestId, resolution);
       return zoteroMcpToolApprovalResponse(resolution);
     } catch (error) {
@@ -445,7 +450,7 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
           ),
         );
   try {
-    params.setStatusSafely("Codex is waiting for your approval", "sending");
+    params.setStatusSafely(t("Approval needed"), "attention");
     params.trace?.noteMcpConfirmationRequired?.(requestId, action);
     let resolution: AgentConfirmationResolution;
     try {
@@ -470,6 +475,10 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
     if (params.isCurrent && !params.isCurrent()) {
       return defaultDecision.response;
     }
+    params.setStatusSafely(
+      resolution.approved ? "Approval sent" : "Action denied",
+      "sending",
+    );
     params.trace?.noteMcpConfirmationResolved?.(requestId, resolution);
     return buildCodexNativeApprovalResponseFromResolution(
       params.request,
@@ -493,7 +502,7 @@ export async function resolveCodexNativeApprovalWithOptionalReviewCard(params: {
   }
 }
 
-function formatCodexNativeDiagnosticsStatus(
+function formatCodexNativeDiagnostics(
   diagnostics: CodexNativeDiagnostics,
 ): string {
   const threadId = sanitizeText(diagnostics.threadId || "");
@@ -655,7 +664,7 @@ function buildCodexNativeTurnCallbacks(ctx: {
       if (!isLive()) return;
       flushResponseStream("event");
       codexActivityTrace?.noteSkillActivated(skillId);
-      setStatusSafely(`Codex skill activated: ${skillId}`, "sending");
+      setStatusSafely(usingSkillStatus(skillId), "sending");
     },
     onDelta: (delta) => {
       if (!isLive()) return;
@@ -756,12 +765,8 @@ function buildCodexNativeTurnCallbacks(ctx: {
     onDiagnostics: (diagnostics) => {
       if (!isLive()) return;
       flushResponseStream("event");
-      // A side chat's narrow footer keeps the plain progress text.
-      if (isEphemeralConversationKey(ctx.conversationKey)) return;
-      setStatusSafely(
-        formatCodexNativeDiagnosticsStatus(diagnostics),
-        "sending",
-      );
+      // For bug reports only; the footer keeps its progress text.
+      appLogger.debug(formatCodexNativeDiagnostics(diagnostics));
     },
     onHostInteraction: async (action) => {
       return resolveCodexNativeHostInteractionWithTrace({

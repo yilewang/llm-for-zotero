@@ -446,6 +446,12 @@ import {
   resolveDisplayConversationKind,
 } from "./portalScope";
 import { isGlobalPortalItem } from "../../services/context/portalItems";
+import {
+  contextPlanStatus,
+  failedAnswerStatus,
+  preparingStatus,
+  readingStatus,
+} from "./footerStatus";
 import { shouldShowForkActionForAssistantTurn } from "./forkActionVisibility";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import { resolveNoteEditingScope } from "../../services/notes/scope";
@@ -986,7 +992,7 @@ export async function runAutoCompactCommandInChat(params: {
     },
     storageSystem,
   );
-  // The send set "Preparing attached context…"; nothing else replaces it.
+  // The send set "Preparing…"; nothing else replaces it.
   panelUpdates.setStatusSafely("Ready", "ready");
 }
 
@@ -4392,7 +4398,7 @@ function setPendingRequestIdAndSync(
 export function beginPanelRequest(
   body: Element,
   item: Zotero.Item,
-  statusText = "Preparing attached context…",
+  statusText = preparingStatus(),
 ): {
   conversationKey: number;
   requestId: number;
@@ -5391,7 +5397,7 @@ function buildLightCodexNativeMcpContextPlan(params: {
     kind: Parameters<typeof setStatus>[2],
   ) => void;
 }): ContextPlanForRequest {
-  params.setStatusSafely("Using Codex native Zotero tools", "sending");
+  params.setStatusSafely(preparingStatus(), "sending");
   return {
     combinedContext: "",
     contextPlacement: "turn",
@@ -5451,9 +5457,7 @@ async function buildContextPlanForRequest(params: {
       ? {
           contextItem: explicitContextItem,
           paperContext: explicitPaperContext,
-          statusText: explicitPaperContext.attachmentTitle
-            ? `using the selected ${explicitPaperContext.attachmentTitle} as context`
-            : "using the selected attachment as context",
+          statusText: readingStatus(explicitPaperContext.title),
         }
       : resolveContextSourceItem(params.item));
   params.setStatusSafely(contextSource.statusText, "sending");
@@ -5514,25 +5518,7 @@ async function buildContextPlanForRequest(params: {
   });
 
   if (plan.selectedPaperCount > 0) {
-    const modeStatus =
-      plan.contextCache?.enabled && plan.contextCache.statusLabel
-        ? plan.strategy === "paper-cache-full"
-          ? `${plan.contextCache.statusLabel} (${plan.selectedPaperCount} papers)`
-          : plan.contextCache.statusLabel
-        : plan.strategy === "paper-first-full"
-          ? "Using full paper text (first turn)"
-          : plan.strategy === "paper-exhaustive-full"
-            ? plan.fullReadReceipt?.complete
-              ? `Read full text (${plan.fullReadReceipt.processedChunks} chunks)`
-              : `Full-text read partial (${plan.fullReadReceipt?.processedChunks || 0}/${
-                  plan.fullReadReceipt?.totalChunks || 0
-                } chunks)`
-            : plan.strategy === "paper-followup-retrieval"
-              ? `Retrieval (${plan.selectedChunkCount} chunks)`
-              : plan.mode === "full"
-                ? `Using full context (${plan.selectedPaperCount} papers)`
-                : `Retrieval (${plan.selectedPaperCount} papers, ${plan.selectedChunkCount} chunks)`;
-    params.setStatusSafely(modeStatus, "sending");
+    params.setStatusSafely(contextPlanStatus(plan), "sending");
   }
   appLogger.debug("LLM: Multi-context plan", {
     mode: plan.mode,
@@ -7029,9 +7015,9 @@ export async function retryLatestAssistantResponse(
   if (requestId !== undefined) {
     thisRequestId = requestId;
     if (!isRequestOwner(initialConversationKey, thisRequestId)) return;
-    setRequestUIBusy(body, ui, initialConversationKey, "Preparing retry...");
+    setRequestUIBusy(body, ui, initialConversationKey, preparingStatus());
   } else {
-    const claimed = beginPanelRequest(body, item, "Preparing retry...");
+    const claimed = beginPanelRequest(body, item, preparingStatus());
     if (!claimed) return;
     thisRequestId = claimed.requestId;
   }
@@ -9491,7 +9477,7 @@ export async function sendQuestion(
     thisRequestId = opts.requestId;
     if (!isRequestOwner(initialConversationKey, thisRequestId)) return;
   } else {
-    const claimed = beginPanelRequest(body, item, "Preparing request...");
+    const claimed = beginPanelRequest(body, item, preparingStatus());
     if (!claimed) return;
     thisRequestId = claimed.requestId;
   }
@@ -9633,7 +9619,7 @@ export async function sendQuestion(
   }
 
   // Show cancel, hide send
-  setRequestUIBusy(body, ui, initialConversationKey, "Preparing request...");
+  setRequestUIBusy(body, ui, initialConversationKey, preparingStatus());
 
   const shownQuestion = displayQuestion || question;
   try {
@@ -9709,10 +9695,7 @@ export async function sendQuestion(
     provisionalConversationKey,
     ui,
   );
-  optimisticHelpers.setStatusSafely(
-    "Checking the request against the attached context.",
-    "sending",
-  );
+  optimisticHelpers.setStatusSafely(preparingStatus(), "sending");
   optimisticHelpers.refreshChatSafely();
 
   const conversationKey = getConversationKey(item);
@@ -9910,7 +9893,7 @@ export async function sendQuestion(
         return;
       }
       await persistCompactError(errMsg);
-      setStatusSafely(`Error: ${errMsg.slice(0, 40)}`, "error");
+      setStatusSafely(failedAnswerStatus(errMsg, true), "error");
     } finally {
       if (
         clearPendingRequestIdAndSync(conversationKey, body, item, thisRequestId)
@@ -10800,7 +10783,10 @@ export async function sendQuestion(
     refreshChatSafely();
     await persistAssistantOnce();
 
-    setStatusSafely(`Error: ${`${errMsg}${retryHint}`.slice(0, 40)}`, "error");
+    setStatusSafely(
+      failedAnswerStatus(`${errMsg}${retryHint}`, !outcome.interrupted),
+      "error",
+    );
   } finally {
     // Same end of life as the retry flow: stop the trace and write the one
     // usage row (unawaited) before the request UI goes idle, so nothing the

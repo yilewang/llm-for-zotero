@@ -404,7 +404,7 @@ export function getAttachmentTypeLabel(entry: {
 export function setStatus(
   statusEl: HTMLElement,
   text: string,
-  variant: "ready" | "sending" | "error" | "warning",
+  variant: "ready" | "sending" | "attention" | "error" | "warning",
 ) {
   const idle = variant === "ready" && (text === "Ready" || text === t("Ready"));
   if (idle) {

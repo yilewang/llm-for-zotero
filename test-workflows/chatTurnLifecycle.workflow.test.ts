@@ -741,10 +741,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
         countsAsQuestion: true,
         tokenSource: "unreported",
       });
-      assert.equal(
-        await statusText(),
-        "Error: workflow upstream unavailable and this m",
-      );
+      assert.equal(await statusText(), "Failed. See the chat.");
     });
   });
 

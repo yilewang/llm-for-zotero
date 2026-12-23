@@ -18660,6 +18660,13 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   white-space: normal;
 }
 
+/* One line while an answer runs, so a message never moves the composer. */
+.llm-input-section[data-answering="true"] ~ .llm-status-bar .llm-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .llm-status-ready {
   color: var(--color-accent);
 }
@@ -18672,6 +18679,7 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   color: #e74c3c;
 }
 
+.llm-status-attention,
 .llm-status-warning {
   color: #f39c12;
 }

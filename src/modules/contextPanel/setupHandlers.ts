@@ -537,6 +537,7 @@ import {
 } from "./footerPermissionControl";
 import { resolveRuntimeBadgeState } from "./runtimeBadge";
 import { attachFooterQuotaControl } from "./footerQuotaControl";
+import { preparingStatus, readingStatus } from "./footerStatus";
 import { readFooterQuota } from "./footerQuotaReader";
 import { resolveQuotaTarget } from "../../providers/quota";
 import { createWebChatHistoryController } from "./setupHandlers/controllers/webChatHistoryController";
@@ -3948,9 +3949,7 @@ export function setupHandlers(
           : {
               contextItem: null,
               paperContext: selectedContext,
-              statusText: selectedContext.attachmentTitle
-                ? `using the selected ${selectedContext.attachmentTitle} as context`
-                : "using the selected attachment as context",
+              statusText: readingStatus(selectedContext.title),
               contentSourceMode: selectedContext.contentSourceMode,
             };
         setAutoLoadedContextSnapshot(
@@ -8584,7 +8583,7 @@ export function setupHandlers(
       );
       if (!newText && isRequestPending(getConversationKey(currentItem))) return;
       const inlineRequest = newText
-        ? beginPanelRequest(body, currentItem, "Preparing edited retry...")
+        ? beginPanelRequest(body, currentItem, preparingStatus())
         : null;
       if (newText && !inlineRequest) return;
       let providerDispatchStarted = false;

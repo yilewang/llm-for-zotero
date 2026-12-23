@@ -91,7 +91,7 @@ describe("workflow: /autocompact", function () {
       );
       assert.isFalse(set.reachedModel);
       assert.equal(set.composer, "");
-      // The send's "Preparing attached context…" does not stay behind.
+      // The send's "Preparing…" does not stay behind.
       assert.equal(set.statusText, "Ready");
       assert.match(
         lastDivider(set).label,

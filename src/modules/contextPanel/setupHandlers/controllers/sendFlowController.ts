@@ -1,3 +1,4 @@
+import { preparingStatus } from "../../footerStatus";
 import { PENDING_RESET_REFUSAL } from "../../runtimeSessionReset";
 import { isAutoCompactCommandText } from "../../autoCompactCommand";
 import { appLogger } from "../../../../core/logging";
@@ -299,11 +300,7 @@ export function createSendFlowController(deps: SendFlowControllerDeps): {
     const capturedDraft = deps.inputBox.value;
     const draftText = capturedDraft.trim();
     const rawSubmittedText = (options?.overrideText ?? draftText).trim();
-    const request = deps.beginRequest(
-      deps.body,
-      item,
-      "Preparing attached context…",
-    );
+    const request = deps.beginRequest(deps.body, item, preparingStatus());
     if (!request) {
       const preserveInputDraft = Boolean(options?.preserveInputDraft);
       const queued = rawSubmittedText

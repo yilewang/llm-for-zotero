@@ -2002,6 +2002,18 @@ const zhCN: Record<string, string> = {
   "{send} to send · {newline} for a new line · Esc to close":
     "{send} 发送 · {newline} 换行 · Esc 关闭",
   "Reading the selection…": "正在阅读选中文字…",
+  // The line under the composer while an answer runs.
+  "Preparing…": "正在准备…",
+  "Reading {title}": "正在阅读 {title}",
+  "Reading 1 paper": "正在阅读 1 篇论文",
+  "Reading {count} papers": "正在阅读 {count} 篇论文",
+  "Read the full text": "已读取全文",
+  "Read only part of the text": "仅读取了部分文本",
+  "No paper open. Type / to add papers.": "未打开论文。输入 / 添加论文。",
+  "Using skill: {skill}": "正在使用技能：{skill}",
+  "Approval needed": "需要你的批准",
+  "Retrying {attempt} of {limit}": "正在重试（{attempt}/{limit}）",
+  "Failed. See the chat.": "失败，详情见对话。",
   Discard: "丢弃",
   "Continue in sidebar": "在侧边栏中继续",
   "Save as annotation": "保存为注释",

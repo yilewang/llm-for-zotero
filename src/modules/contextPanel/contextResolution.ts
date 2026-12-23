@@ -5,6 +5,7 @@ import {
 } from "./textUtils";
 import { sanitizeText } from "../../utils/textSanitization";
 import { t } from "../../utils/i18n";
+import { readingStatus } from "./footerStatus";
 import {
   buildNoteContextIdentityKey,
   normalizeNoteContextRef,
@@ -347,6 +348,17 @@ function enrichResolvedContextSource(
   };
 }
 
+/** Names the paper, as its file is often just "Full Text PDF". */
+function readingContextStatus(contextItem: Zotero.Item): string {
+  const paper = contextItem.parentID
+    ? Zotero.Items.get(contextItem.parentID)
+    : null;
+  return readingStatus(
+    sanitizeText(paper?.getField("title") || "").trim() ||
+      getContextItemLabel(contextItem),
+  );
+}
+
 function resolveDirectContextSource(
   panelItem: Zotero.Item,
 ):
@@ -371,11 +383,10 @@ function resolveDirectContextSource(
       ? Zotero.Items.get(panelItem.parentID) || null
       : panelItem;
   if (resolveContextAttachmentSupport(panelItem)) {
-    const label = getContextItemLabel(panelItem);
     return {
       resolved: {
         contextItem: panelItem,
-        statusText: `using the selected ${label} as context`,
+        statusText: readingContextStatus(panelItem),
         sourceKind: "direct-attachment",
       },
     };
@@ -388,11 +399,10 @@ function resolveDirectContextSource(
       (panelParentItem &&
         selectedPanelAttachment.parentID === panelParentItem.id))
   ) {
-    const label = getContextItemLabel(selectedPanelAttachment);
     return {
       resolved: {
         contextItem: selectedPanelAttachment,
-        statusText: `using the selected ${label} as context`,
+        statusText: readingContextStatus(selectedPanelAttachment),
         sourceKind: "selected-child",
       },
     };
@@ -408,11 +418,10 @@ function resolveDirectContextSource(
       ? activeTabItem
       : null;
   if (activeItem) {
-    const label = getContextItemLabel(activeItem);
     return {
       resolved: {
         contextItem: activeItem,
-        statusText: `Using context: ${label} (active tab)`,
+        statusText: readingContextStatus(activeItem),
         sourceKind: "active-reader",
       },
     };
@@ -429,30 +438,16 @@ function resolveContextSourceItemBase(
   const parentItem = direct.panelParentItem;
   const firstPdfChild = getFirstPdfChildAttachment(parentItem);
   if (firstPdfChild && parentItem) {
-    const parentTitle =
-      sanitizeText(parentItem.getField("title") || "").trim() ||
-      `Item ${parentItem.id}`;
     return {
       contextItem: firstPdfChild,
-      statusText: `using first child item from ${parentTitle} as context`,
+      statusText: readingContextStatus(firstPdfChild),
       sourceKind: "first-child",
     };
   }
 
-  const selectedTab = getZoteroTabsState();
-  const selectedId =
-    selectedTab?.selectedID === undefined || selectedTab?.selectedID === null
-      ? ""
-      : `${selectedTab.selectedID}`;
-  const activeTab = Array.isArray(selectedTab?._tabs)
-    ? selectedTab!._tabs!.find((tab) => `${tab?.id || ""}` === selectedId)
-    : null;
-  const dataKeys = activeTab?.data
-    ? Object.keys(activeTab.data).slice(0, 6)
-    : [];
   return {
     contextItem: null,
-    statusText: `No active tab attachment context (tab=${selectedTab?.selectedID ?? "?"}, type=${selectedTab?.selectedType ?? "?"}, tabType=${activeTab?.type ?? "?"}, dataKeys=${dataKeys.join("|") || "-"})`,
+    statusText: t("No paper open. Type / to add papers."),
     sourceKind: "none",
   };
 }
@@ -466,20 +461,16 @@ async function resolveContextSourceItemAsyncBase(
   const bestAttachment =
     await getBestSupportedContextAttachment(panelParentItem);
   if (bestAttachment && panelParentItem) {
-    const parentTitle =
-      sanitizeText(panelParentItem.getField("title") || "").trim() ||
-      `Item ${panelParentItem.id}`;
-    const label = getContextItemLabel(bestAttachment);
     return {
       contextItem: bestAttachment,
-      statusText: `using Zotero best attachment ${label} from ${parentTitle} as context`,
+      statusText: readingContextStatus(bestAttachment),
       sourceKind: "best-attachment",
     };
   }
 
   return {
     contextItem: null,
-    statusText: "Parent item has no supported best attachment",
+    statusText: t("No paper open. Type / to add papers."),
     sourceKind: "none",
   };
 }

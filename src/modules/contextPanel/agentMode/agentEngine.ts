@@ -56,6 +56,12 @@ import {
   restoreRetryUserSnapshot,
   takeRetryUserSnapshot,
 } from "../retryUserSnapshot";
+import { t } from "../../../utils/i18n";
+import {
+  failedAnswerStatus,
+  footerStatusForAgentEvent,
+  preparingStatus,
+} from "../footerStatus";
 import {
   isGenericAgentStatusText,
   renderPendingActionCard,
@@ -491,10 +497,12 @@ export function createAgentTurnEventHandler(
             createdAt: Date.now(),
           });
         }
-        setStatusSafely(
-          isGenericAgentStatusText(event.text) ? "Working" : event.text,
-          "sending",
-        );
+        if (isGenericAgentStatusText(event.text)) {
+          setStatusSafely("Working", "sending");
+        } else {
+          const footer = footerStatusForAgentEvent(event.text);
+          if (footer) setStatusSafely(footer.text, footer.variant);
+        }
         if (isCompactingStatus) {
           assistantMessage.pendingAgentTraceEvents = undefined;
         }
@@ -546,7 +554,7 @@ export function createAgentTurnEventHandler(
             assistantMessage.quoteCitations,
           );
         }, 90);
-        setStatusSafely("Approval required", "sending");
+        setStatusSafely(t("Approval needed"), "attention");
         return;
       case "confirmation_resolved":
         applyTaskProgress(event);
@@ -986,7 +994,7 @@ async function handleAgentTurnFailure(ctx: {
     restorePreviousAssistant();
     await restorePairedUser?.();
     refreshChatSafely();
-    setStatusSafely(`Error: ${userFacingError.slice(0, 40)}`, "error");
+    setStatusSafely(failedAnswerStatus(userFacingError, false), "error");
     return;
   }
   assistantMessage.text = outcome.text;
@@ -999,7 +1007,10 @@ async function handleAgentTurnFailure(ctx: {
     await persistAssistantOnce();
     refreshChatSafely();
   } finally {
-    setStatusSafely(`Error: ${userFacingError.slice(0, 40)}`, "error");
+    setStatusSafely(
+      failedAnswerStatus(userFacingError, !finalText && !outcome.interrupted),
+      "error",
+    );
   }
 }
 
@@ -1056,7 +1067,7 @@ type PanelRequestUIShape = {
   tokenUsageEl: HTMLElement | null;
 };
 
-type StatusKind = "ready" | "sending" | "error" | "warning";
+type StatusKind = "ready" | "sending" | "attention" | "error" | "warning";
 
 type PanelUpdateHelpers = {
   refreshChatSafely: () => void;
@@ -1603,7 +1614,7 @@ export async function sendAgentTurn(
       return;
     }
   }
-  deps.setRequestUIBusy(body, ui, conversationKey, "Preparing agent...");
+  deps.setRequestUIBusy(body, ui, conversationKey, preparingStatus());
   if (ui.inputBox) ui.inputBox.disabled = true;
 
   const selectedTextContextsForMessage = synthesizeSelectedTextContexts({
@@ -1818,10 +1829,7 @@ export async function sendAgentTurn(
     scheduleQueueDrain,
     setStatusSafely,
   });
-  setStatusSafely(
-    "Checking the request against the attached context.",
-    "sending",
-  );
+  setStatusSafely(preparingStatus(), "sending");
   refreshChatSafely();
 
   await deps.ensureConversationLoaded(item);
@@ -2187,12 +2195,7 @@ export async function retryAgentTurn(
       return;
     }
   }
-  deps.setRequestUIBusy(
-    body,
-    ui,
-    initialConversationKey,
-    "Preparing agent retry...",
-  );
+  deps.setRequestUIBusy(body, ui, initialConversationKey, preparingStatus());
   if (ui.inputBox) ui.inputBox.disabled = true;
   try {
     await deps.ensureConversationLoaded(item);
