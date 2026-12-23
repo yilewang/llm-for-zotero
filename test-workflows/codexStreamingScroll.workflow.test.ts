@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { setStatus } from "../src/modules/contextPanel/textUtils";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
@@ -210,6 +211,38 @@ describe("workflow: reading a full Codex panel during native streaming", functio
       }
       saved.clear();
     }
+  });
+
+  it("keeps the answer and composer still when transient diagnostics and typing dots go away", async function () {
+    const status = body.querySelector<HTMLElement>("#llm-status")!;
+    const input = body.querySelector<HTMLElement>("#llm-input")!;
+    const dots = box.querySelector<HTMLElement>(".llm-typing")!;
+    assert.exists(dots);
+    setStatus(status, "Thinking…", "sending");
+    await delay(150);
+    const reference = findReading("当前限制 18：")!;
+    const lineTop = reference.getBoundingClientRect().top;
+    const inputTop = input.getBoundingClientRect().top;
+    const checkLayout = () => {
+      assert.closeTo(input.getBoundingClientRect().top, inputTop, 1);
+      assert.closeTo(reference.getBoundingClientRect().top, lineTop, 1);
+    };
+    const detail = "Codex app-server " + "diagnostics ".repeat(12);
+    setStatus(status, detail, "sending");
+    await delay(150);
+    assert.isAbove(status.scrollWidth, status.clientWidth);
+    assert.equal(status.title, detail);
+    checkLayout();
+    dots.remove();
+    await delay(150);
+    checkLayout();
+    setStatus(status, "Ready", "ready");
+    await delay(150);
+    assert.equal(status.title, "Ready");
+    checkLayout();
+    setStatus(status, detail, "error");
+    assert.isEmpty(status.title);
+    assert.equal(win.getComputedStyle(status)?.whiteSpace, "normal");
   });
 
   for (const marker of ["历史证据 08：", "当前证据 08："]) {

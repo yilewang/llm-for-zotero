@@ -413,12 +413,15 @@ export function setStatus(
   }
   statusEl.textContent = text;
   statusEl.className = `llm-status llm-status-${variant}`;
+  if (variant === "sending") statusEl.title = text;
+  else statusEl.removeAttribute("title");
 }
 
 /** A steady status label in the plain (mounted-panel) style. */
 export function setNeutralStatus(statusEl: HTMLElement, text: string) {
   statusEl.textContent = text;
   statusEl.className = "llm-status";
+  statusEl.title = text;
 }
 
 export function formatTokenCount(tokens: number): string {

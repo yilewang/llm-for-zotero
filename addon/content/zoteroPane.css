@@ -8543,6 +8543,12 @@
   padding: 0 4px;
 }
 
+.llm-message-meta > .llm-typing {
+  padding: 0;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
 .llm-message-time {
   font-size: var(--llm-fs-10);
   color: var(--fill-tertiary);
@@ -17882,8 +17888,20 @@ details.llm-agent-action-row[open] > summary .llm-agent-action-row-marker {
   align-self: baseline;
   color: var(--fill-tertiary);
   min-width: 0;
+  /* Neither transient diagnostics nor the idle label should resize the
+     composer. Keep messages that need attention visible in full. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-status-ready,
+.llm-status-warning,
+.llm-status-error,
+.llm-status-context-missing {
   overflow-wrap: anywhere;
   white-space: normal;
+  overflow: visible;
 }
 
 .llm-status-ready {

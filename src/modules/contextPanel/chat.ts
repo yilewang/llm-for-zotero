@@ -11330,7 +11330,7 @@ function updateMountedAssistantViews(
       updateStreamingTurnNavigator(body, message);
       if (message.text) {
         view.bubble.classList.toggle("streaming", Boolean(message.streaming));
-        view.bubble.querySelector(".llm-typing")?.remove();
+        view.wrapper.querySelector(".llm-message-meta > .llm-typing")?.remove();
       }
     }
     if (view.answer) view.answer.hidden = interleaved;
@@ -11807,6 +11807,13 @@ function renderChatForPanel(
     if (!isUser && msg.compactMarker) {
       wrapper.classList.add("llm-compact-marker-wrapper");
     }
+
+    const meta = doc.createElement("div") as HTMLDivElement;
+    meta.className = "llm-message-meta";
+    const time = doc.createElement("span") as HTMLSpanElement;
+    time.className = "llm-message-time";
+    time.textContent = formatTime(msg.timestamp);
+    meta.appendChild(time);
 
     const bubble = doc.createElement("div") as HTMLDivElement;
     bubble.className = `llm-bubble ${isUser ? "user" : "assistant"}`;
@@ -13106,7 +13113,9 @@ function renderChatForPanel(
         typing.className = "llm-typing";
         typing.innerHTML =
           '<span class="llm-typing-dot"></span><span class="llm-typing-dot"></span><span class="llm-typing-dot"></span>';
-        bubble.appendChild(typing);
+        // Native agent text can live in the trace for the entire turn. Keep
+        // the dots beside the timestamp so completion never removes a row.
+        (msg.streaming ? meta : bubble).appendChild(typing);
       }
 
       if (!msg.compactMarker && !agentTraceReplacesAssistantTurn) {
@@ -13180,13 +13189,6 @@ function renderChatForPanel(
       if (agentTraceEl) bubble.appendChild(actionSummaryHost);
     }
 
-    const meta = doc.createElement("div") as HTMLDivElement;
-    meta.className = "llm-message-meta";
-
-    const time = doc.createElement("span") as HTMLSpanElement;
-    time.className = "llm-message-time";
-    time.textContent = formatTime(msg.timestamp);
-    meta.appendChild(time);
     if (
       isUser &&
       (shouldShowUserFooterCopyAction(msg) || startPromptInlineEdit)

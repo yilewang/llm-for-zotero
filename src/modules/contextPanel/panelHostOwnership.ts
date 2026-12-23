@@ -515,6 +515,7 @@ export function renderPanelOwnershipBlocked(
   const status = body.querySelector("#llm-status") as HTMLElement | null;
   if (status) {
     status.textContent = "Chat not available";
+    status.title = status.textContent;
     status.className = "llm-status llm-status-sending";
   }
   for (const control of Array.from(
