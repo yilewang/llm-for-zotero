@@ -146,6 +146,11 @@ function openNoteEditors(noteId?: number): OpenNoteEditor[] {
   );
 }
 
+/** Whether one of Zotero's note editors holds this note. */
+export function isNoteOpenInEditor(noteId: number): boolean {
+  return openNoteEditors(noteId).length > 0;
+}
+
 async function waitForEditorSave(noteId: number, html: string): Promise<void> {
   const note = Zotero.Items.get(noteId) as Zotero.Item | false;
   if (!note) return;

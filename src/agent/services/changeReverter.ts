@@ -75,6 +75,8 @@ type NoteHtmlInverse = {
   noteId: number;
   html?: string;
   payload?: RecoveryPayload;
+  /** The pictures stored with the note before a change that added some. */
+  imageKeys?: string[];
 };
 
 type FileInverse = {
@@ -2124,6 +2126,23 @@ export async function revertActions(params: {
               }),
             ).catch(() => undefined);
             continue;
+          }
+          if (inverse.kind === "note_html" && inverse.imageKeys) {
+            // The note itself is back, so a picture that cannot be removed is
+            // something left over, not a failed undo.
+            await service
+              .getGateway()
+              .removeAddedNoteImages({
+                noteId: inverse.noteId,
+                keptKeys: inverse.imageKeys,
+              })
+              .catch((error: unknown) => {
+                actionResidualReasons.add(
+                  `A picture this change added is still stored with the note: ${
+                    error instanceof Error ? error.message : String(error)
+                  }`,
+                );
+              });
           }
           // Own transaction; see the note above revertActions.
           await inJournalTransaction(() =>

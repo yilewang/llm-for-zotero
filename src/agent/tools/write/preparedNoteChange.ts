@@ -17,6 +17,7 @@ import {
   appendNoteHtml,
   noteHtmlToModelText,
 } from "../../../services/notes/noteRendering";
+import { storedNoteImages } from "../../../services/notes/noteImages";
 import { invalidateCachedContextText } from "../../../services/paperContent/pdfContext";
 import {
   executeExternalMutation,
@@ -50,6 +51,8 @@ type PreparedNoteChange = {
   mode: "edit" | "append";
   before: RecoveryPayload;
   after: RecoveryPayload;
+  /** For a change that adds pictures: the pictures the note already had. */
+  imageKeys?: string[];
 };
 
 const pending = new Map<number, Promise<unknown>>();
@@ -175,6 +178,9 @@ async function execute(
       mode,
       before: await storeRecoveryText(current.html),
       after: await storeRecoveryText(compose(current.html, html)),
+      ...(params.finalizeHtml
+        ? { imageKeys: storedNoteImages(note).map((image) => image.key) }
+        : {}),
     };
   }
   const before = await readRecoveryText(prepared.before);
@@ -288,16 +294,14 @@ async function execute(
         kind: "note_html",
         noteId: note.id,
         payload: prepared.before,
+        ...(prepared.imageKeys ? { imageKeys: prepared.imageKeys } : {}),
       },
       precondition: {
         kind: "note_html",
         noteId: note.id,
         checksum: prepared.before.checksum,
       },
-      reversibility: params.finalizeHtml ? "partial" : "full",
-      reason: params.finalizeHtml
-        ? "Imported image attachments may remain after restoring the original note"
-        : undefined,
+      reversibility: "full",
     },
     execute: write,
     reconcileAfterError: async (): Promise<ExternalMutationOutcome<

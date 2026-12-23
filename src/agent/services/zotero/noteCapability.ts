@@ -20,6 +20,7 @@ import {
 } from "../../../services/notes/noteSnapshot";
 import { invalidateCachedContextText } from "../../../services/paperContent/pdfContext";
 import {
+  isNoteOpenInEditor,
   persistVerifiedNoteHtml,
   saveOpenNoteEditors,
 } from "../../../services/notePersistence";
@@ -28,6 +29,7 @@ import {
   writeAssistantStandaloneNote,
   type AssistantNoteWriteResult,
 } from "../../../services/notes/assistantNoteWriterBridge";
+import { storedNoteImages } from "../../../services/notes/noteImages";
 import type { GeneratedChatImage } from "../../../shared/types";
 import type { AgentRuntimeRequest } from "../../types";
 import { resolveRegularItem } from "./internal/itemResolution";
@@ -215,6 +217,29 @@ export class NoteCapability {
       typeof params.html === "string" ? params.html : "",
     );
     invalidateCachedContextText(Math.floor(params.noteId));
+  }
+
+  /**
+   * After an undo, remove the pictures the undone change stored with the
+   * note: those that are not in `keptKeys` and that the note does not show.
+   *
+   * While the note is open they stay, because the editor's own undo can bring
+   * them back into view. Zotero removes a note's unused pictures itself when
+   * its last editor closes.
+   */
+  async removeAddedNoteImages(params: {
+    noteId: number;
+    keptKeys: readonly string[];
+  }): Promise<void> {
+    if (isNoteOpenInEditor(params.noteId)) return;
+    const note = this.deps.getItem(params.noteId);
+    if (!note?.isNote()) return;
+    const html = note.getNote();
+    for (const image of storedNoteImages(note)) {
+      if (params.keptKeys.includes(image.key) || html.includes(image.key))
+        continue;
+      await image.eraseTx();
+    }
   }
 
   /**

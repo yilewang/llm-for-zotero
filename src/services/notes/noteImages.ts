@@ -45,6 +45,13 @@ export function noteImageHtml(image: ImportedNoteImage, alt: string): string {
   return `<img data-attachment-key="${escapeNoteHtml(image.key)}" alt="${escapeNoteHtml(alt)}"${size} />`;
 }
 
+/** The pictures stored with a note, whether or not its text shows them. */
+export function storedNoteImages(note: Zotero.Item): Zotero.Item[] {
+  return Zotero.Items.get(note.getAttachments(true)).filter((item) =>
+    item.isEmbeddedImageAttachment(),
+  );
+}
+
 /** The size the note editor will read, measured as it does: by drawing. */
 async function naturalImageSize(
   blob: Blob,

@@ -519,6 +519,14 @@ export class ZoteroGateway {
     return this.noteCapability.restoreNoteHtml(params);
   }
 
+  /** See `NoteCapability.removeAddedNoteImages`. */
+  async removeAddedNoteImages(params: {
+    noteId: number;
+    keptKeys: readonly string[];
+  }): Promise<void> {
+    return this.noteCapability.removeAddedNoteImages(params);
+  }
+
   /** See `ItemCapability.getEditableArticleMetadata`. */
   getEditableArticleMetadata(
     item: Zotero.Item | null | undefined,

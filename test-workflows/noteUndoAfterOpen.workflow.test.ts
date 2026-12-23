@@ -145,6 +145,22 @@ describe("workflow: what the agent adds to a note is in the editor's form", func
     });
   }
 
+  function assertFullyUndone(outcome: Awaited<ReturnType<typeof undo>>) {
+    assert.deepEqual(outcome.residuals, []);
+    assert.equal(outcome.partiallyReverted, 0);
+    assert.equal(outcome.reverted, 1);
+  }
+
+  /** A picture stored with the note, as when the user pastes one. */
+  async function embed(bytes: Uint8Array): Promise<any> {
+    return Zotero.Attachments.importEmbeddedImage({
+      blob: new (Zotero.getMainWindow() as any).Blob([bytes], {
+        type: "image/png",
+      }),
+      parentItemID: note.id,
+    });
+  }
+
   /** The user types a word at the end of the open note, and it is saved. */
   async function editByHand(target: any) {
     const html = target.getNote();
@@ -180,9 +196,77 @@ describe("workflow: what the agent adds to a note is in the editor's form", func
         assert.match(note.getNote(), /data-attachment-key=/);
         const outcome = await undo(context);
         assert.deepEqual(outcome.conflicts, [], note.getNote());
+        assertFullyUndone(outcome);
         await note.reload(["note"], true);
         assert.isTrue(noteHtmlMatches(note.getNote(), original));
       });
+
+  it("removes the picture file when the undone note is closed", async function () {
+    const context = contextFor("closed");
+    // Kept by the undo: one the note shows, and one it no longer uses.
+    const shown = await embed((await picture()).bytes);
+    const unused = await embed((await picture()).bytes);
+    note.setNote(
+      `${original}<p><img data-attachment-key="${shown.key}" width="61" height="40"></p>`,
+    );
+    await note.saveTx();
+    await write(
+      {
+        mode: "append",
+        targetNoteId: note.id,
+        content: `![Figure](${(await picture()).url})`,
+      },
+      context,
+    );
+    assert.lengthOf(note.getAttachments(true), 3);
+    assertFullyUndone(await undo(context));
+    assert.sameMembers(note.getAttachments(true), [shown.id, unused.id]);
+  });
+
+  it("leaves the picture file to Zotero while the undone note is open", async function () {
+    const context = contextFor("still-open");
+    await write(
+      {
+        mode: "append",
+        targetNoteId: note.id,
+        content: `![Figure](${(await picture()).url})`,
+      },
+      context,
+    );
+    await open(note);
+    assertFullyUndone(await undo(context));
+    // The user can still bring the picture back with the editor's own undo.
+    assert.lengthOf(note.getAttachments(true), 1);
+    await api.renderPanelForItem(fixture.parentItemId);
+    for (const editor of [...Zotero.Notes._editorInstances])
+      if (editor.itemID === note.id) await editor.uninit();
+    assert.lengthOf(note.getAttachments(true), 0);
+  });
+
+  it("says what is left when the picture file cannot be removed", async function () {
+    const context = contextFor("stuck");
+    await write(
+      {
+        mode: "append",
+        targetNoteId: note.id,
+        content: `![Figure](${(await picture()).url})`,
+      },
+      context,
+    );
+    const [added] = Zotero.Items.get(note.getAttachments(true));
+    added.eraseTx = async () => {
+      throw new Error("The file is locked");
+    };
+    try {
+      const outcome = await undo(context);
+      assert.equal(outcome.partiallyReverted, 1);
+      assert.include(outcome.residuals[0].reason, "The file is locked");
+    } finally {
+      delete added.eraseTx;
+    }
+    await note.reload(["note"], true);
+    assert.isTrue(noteHtmlMatches(note.getNote(), original));
+  });
 
   const contents: Array<[string, string]> = [
     ["a table", "Added.\n\n| A | B |\n|---|:-:|\n| **a** | $x$ |\n| | b |"],
@@ -310,6 +394,7 @@ describe("workflow: what the agent adds to a note is in the editor's form", func
         if (edited) await editByHand(created);
         const outcome = await undo(context);
         assert.lengthOf(outcome.conflicts, edited ? 1 : 0, created.getNote());
+        if (!edited) assertFullyUndone(outcome);
         assert.equal(Boolean(created.deleted), !edited);
       },
     );
