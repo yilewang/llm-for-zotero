@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import { createInlineMermaidSvgElement } from "../src/modules/contextPanel/mermaidSvg";
+import { getSelectedTextWithinBubble } from "../src/modules/contextPanel/textUtils";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
@@ -152,6 +153,104 @@ describe("workflow: Mermaid layout", function () {
       assert.isAbove(seq.viewBox.baseVal.width, 100);
       assert.isAbove(seq.viewBox.baseVal.height, 100);
     } finally {
+      await api.cleanupFixture(fixture);
+      await api.reset();
+    }
+  });
+  it("quotes a diagram as its source when a drag covers it, and only the picked boxes otherwise", async function () {
+    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    await api.reset();
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Diagram quote",
+    });
+    const win = Zotero.getMainWindow();
+    const doc = win.document;
+    const selection = win.getSelection()!;
+    try {
+      const panel = await api.renderPanelForItem(fixture.parentItemId);
+      const host = doc.querySelector<HTMLElement>(
+        '[data-workflow-panel-id="' + panel.panelId + '"]',
+      )!;
+      const labelled = chart.replace("C --> D", "C -->|左分支| D");
+      const fence = (source: string) => "```mermaid\n" + source + "\n```";
+      await api.seedPanelStoredTurn(
+        panel.panelId,
+        "Two diagrams",
+        [
+          "Opening words.",
+          fence(chart),
+          "Middle words.",
+          fence(labelled),
+          "Closing words.",
+        ].join("\n\n"),
+      );
+      const svgs = await waitFor(() => {
+        const found = Array.from(
+          host.querySelectorAll(".llm-mermaid-preview svg"),
+        ) as SVGSVGElement[];
+        return found.length === 2 ? found : null;
+      }, "Missing diagrams");
+      const answer = svgs[0].closest<HTMLElement>(".llm-assistant-answer")!;
+      const firstText = (root: Node) => {
+        const walker = doc.createTreeWalker(root, 4);
+        for (let n = walker.nextNode(); n; n = walker.nextNode())
+          if (n.nodeValue?.trim()) return n as Text;
+        throw new Error("No text");
+      };
+      const prose = (words: string) =>
+        firstText(
+          (Array.from(answer.querySelectorAll("p")) as HTMLElement[]).find(
+            (p) => p.textContent === words,
+          )!,
+        );
+      const quote = (from: Text, to: Text, end = to.length, start = 0) => {
+        selection.setBaseAndExtent(from, start, to, end);
+        return getSelectedTextWithinBubble(doc, answer);
+      };
+      const opening = prose("Opening words.");
+      const middle = prose("Middle words.");
+      for (const [i, source] of [chart, labelled].entries()) {
+        const boxes = nodes(svgs[i]).map(firstText);
+        const last = boxes[boxes.length - 1];
+        const code = fence(source);
+        assert.equal(quote(boxes[0], last), code, "first box to last box");
+        const two = boxes[0].data + "\n" + boxes[1].data;
+        assert.equal(quote(boxes[0], boxes[1]), two, "two boxes");
+        assert.equal(quote(boxes[1], boxes[1]), boxes[1].data, "one box");
+        const before = i ? middle : opening;
+        const above = before.data + "\n\n";
+        assert.equal(quote(before, last), above + code, "text to last box");
+        if (!i)
+          assert.equal(
+            quote(before, boxes[1]),
+            above + two,
+            "text to second box",
+          );
+        const after = i ? prose("Closing words.") : middle;
+        assert.equal(
+          quote(boxes[0], after),
+          code + "\n\n" + after.data,
+          "first box to text below",
+        );
+        assert.equal(
+          quote(last, after),
+          last.data + "\n\n" + after.data,
+          "last box to text below",
+        );
+      }
+      const first = firstText(svgs[0]);
+      assert.equal(
+        quote(opening, first, 0),
+        opening.data,
+        "a drag that picks nothing in the diagram leaves it out",
+      );
+      assert.equal(
+        quote(firstText(nodes(svgs[0])[0]), firstText(nodes(svgs[1])[5])),
+        [fence(chart), middle.data, fence(labelled)].join("\n\n"),
+        "one diagram into the next",
+      );
+    } finally {
+      selection.removeAllRanges();
       await api.cleanupFixture(fixture);
       await api.reset();
     }

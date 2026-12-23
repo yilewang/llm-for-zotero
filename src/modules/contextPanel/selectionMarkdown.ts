@@ -6,6 +6,10 @@
  * fragment, and `selectionFragmentToMarkdown` walks what remains.
  */
 
+/** The drawing of a code block; the block's source sits hidden beside it. */
+const FIGURE_PREVIEW_SELECTOR =
+  ".llm-svg-preview, .llm-mermaid-preview, .llm-html-preview";
+
 /** Controls and labels that are interface, not answer content. */
 export const SELECTION_CHROME_SELECTOR = [
   "button",
@@ -20,9 +24,7 @@ export const SELECTION_CHROME_SELECTOR = [
   ".llm-codeblock-header",
   ".llm-render-copy-btn",
   ".llm-mermaid-viewer",
-  ".llm-svg-preview",
-  ".llm-mermaid-preview",
-  ".llm-html-preview",
+  FIGURE_PREVIEW_SELECTOR,
 ].join(", ");
 
 const BLOCK_TAGS = new Set([
@@ -77,6 +79,93 @@ export function stripSelectionChrome(root: Element): void {
   for (const el of queryAll(root, SELECTION_CHROME_SELECTOR)) {
     el.remove();
   }
+}
+
+/** The boxes, arrow words and images a selection picks in a drawing. */
+function readFigureSelection(
+  range: Range,
+  preview: Element,
+): { texts: string[]; whole: boolean } {
+  const picked = new Map<Element, string>();
+  const boxes = new Set<Element>();
+  const others = new Set<Element>();
+  for (const label of queryAll(preview, "text, foreignObject")) {
+    const box = label.closest(".node");
+    const part = box || label;
+    const walker = preview.ownerDocument.createTreeWalker(label, 4);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!(node.nodeValue || "").trim()) continue;
+      (box ? boxes : others).add(part);
+      if (!range.intersectsNode(node)) continue;
+      const text = (node.nodeValue || "").slice(
+        node === range.startContainer ? range.startOffset : 0,
+        node === range.endContainer ? range.endOffset : undefined,
+      );
+      if (!text.trim()) continue;
+      const before = picked.get(part);
+      picked.set(part, before ? `${before} ${text.trim()}` : text.trim());
+    }
+  }
+  for (const media of queryAll(preview, "img, iframe")) {
+    others.add(media);
+    if (range.intersectsNode(media)) picked.set(media, "");
+  }
+  // Mermaid puts the words on arrows before the boxes, so a drag over every
+  // box can miss them. They count only in a drawing without boxes.
+  const needed = Array.from(boxes.size ? boxes : others);
+  return {
+    texts: Array.from(picked.values()).filter(Boolean),
+    whole: needed.length > 0 && needed.every((part) => picked.has(part)),
+  };
+}
+
+/**
+ * Handles a range end that lies inside a drawing. A drag over the whole
+ * drawing quotes its source, arrows included. A drag over some of it quotes
+ * only the words picked, one box per line, so the quote stays as precise as
+ * the selection. Returns those words for the side they were picked on, and
+ * moves the range to the edge of the drawing's code block.
+ */
+export function snapRangeToFigures(range: Range): {
+  before: string;
+  after: string;
+} {
+  const figureAt = (node: Node) => {
+    const el = isElement(node) ? node : node.parentElement;
+    const shell = el?.closest(".llm-codeblock-shell");
+    const preview = shell?.querySelector(FIGURE_PREVIEW_SELECTOR);
+    if (!shell || !preview || el?.closest(".llm-codeblock-body")) return null;
+    // The copy wrapper around the shell counts as a code block on its own.
+    const block = shell.closest(".llm-copyable") || shell;
+    const { texts, whole } = readFigureSelection(range, preview);
+    return { block, whole, single: texts.length < 2, text: texts.join("\n") };
+  };
+  const start = figureAt(range.startContainer);
+  const end = figureAt(range.endContainer);
+  const words = { before: "", after: "" };
+  if (start && start.block === end?.block) {
+    if (start.single) return words;
+    if (start.whole) {
+      range.selectNode(start.block);
+    } else {
+      words.before = start.text;
+      range.collapse(true);
+    }
+    return words;
+  }
+  if (start?.whole) {
+    range.setStartBefore(start.block);
+  } else if (start) {
+    words.before = start.text;
+    range.setStartAfter(start.block);
+  }
+  if (end?.whole) {
+    range.setEndAfter(end.block);
+  } else if (end) {
+    words.after = end.text;
+    range.setEndBefore(end.block);
+  }
+  return words;
 }
 
 function queryAll(root: Element, selector: string): Element[] {

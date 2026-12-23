@@ -35,6 +35,7 @@ import {
 } from "../../shared/attachedFilesPromptText";
 import {
   selectionFragmentToMarkdown,
+  snapRangeToFigures,
   stripSelectionChrome,
 } from "./selectionMarkdown";
 
@@ -675,7 +676,7 @@ function cloneRangeForMarkdown(
  * selection into several ranges around nodes that cannot be selected (such as
  * a code block's hover bar), so every range is read. Neighbouring ranges with
  * only chrome between them become one segment; other gaps become a blank line.
- * KaTeX-rendered math returns as its LaTeX source.
+ * KaTeX-rendered math returns as its LaTeX source, and a drawing as its code.
  */
 export function getSelectedTextWithinBubble(
   doc: Document,
@@ -745,11 +746,16 @@ export function getSelectedTextWithinBubble(
     }
 
     const parts = segments
-      .map((range) =>
-        selectionFragmentToMarkdown(
-          cloneRangeForMarkdown(doc, container, range),
-        ),
-      )
+      .flatMap((range) => {
+        const { before, after } = snapRangeToFigures(range);
+        return [
+          before,
+          selectionFragmentToMarkdown(
+            cloneRangeForMarkdown(doc, container, range),
+          ),
+          after,
+        ];
+      })
       .filter(Boolean);
     return sanitizeText(parts.join("\n\n").replace(/\n{3,}/g, "\n\n")).trim();
   } catch (err) {
