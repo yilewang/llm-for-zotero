@@ -76,6 +76,14 @@ describe("workflow: plugin in-place update", function () {
     return link?.sheet?.cssRules.length || 0;
   }
 
+  /** Every stylesheet `sheet` imports, at any depth. */
+  function importedSheets(sheet: CSSStyleSheet): CSSStyleSheet[] {
+    return Array.from(sheet.cssRules).flatMap((rule) => {
+      const imported = (rule as CSSImportRule).styleSheet;
+      return imported ? [imported, ...importedSheets(imported)] : [];
+    });
+  }
+
   async function stopPlugin(addon: any): Promise<any> {
     const previous = pluginGlobal();
     await addon.disable();
@@ -246,7 +254,23 @@ describe("workflow: plugin in-place update", function () {
         `the versioned stylesheets load: ${message}`,
         10000,
       );
+      // Gecko caches an imported sheet by its own URL, so a versioned main
+      // sheet still gets the previous release's copy of an unversioned import.
+      const imported = importedSheets(
+        (win.document.getElementById(STYLE_ID) as HTMLLinkElement).sheet!,
+      ).map((sheet) => sheet.href || "");
+      assert.isAtLeast(imported.length, 2, "the picker and provider icons");
+      for (const href of imported) assert.include(href, `?v=${version}`);
     }
+    // Settings imports its sheet from markup, not through a link element.
+    const settings = await (
+      await Zotero.getMainWindow().fetch(
+        `chrome://${config.addonRef}/content/preferences.xhtml`,
+      )
+    ).text();
+    const settingsImports = settings.match(/@import[^;]+;/g) || [];
+    assert.isNotEmpty(settingsImports);
+    for (const rule of settingsImports) assert.include(rule, `?v=${version}`);
   });
 
   // Not covered here: a startup that finds an old version's section element

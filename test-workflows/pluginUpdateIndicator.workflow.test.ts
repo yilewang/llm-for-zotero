@@ -327,6 +327,24 @@ describe("workflow: plugin update indicator", function () {
     await until(() => Boolean(popover()), "beta confirm opens");
     assert.include(popover()!.textContent!, "Try beta v99.1.0-beta.1?");
     assert.isOk(popover()!.querySelector('[data-update-action="beta-notes"]'));
+    // The buttons stay inside the card at every text size.
+    const root = standaloneDoc().getElementById(
+      "llmforzotero-standalone-chat-root",
+    )!;
+    const savedScale = root.style.getPropertyValue("--llm-font-scale");
+    for (const scale of ["1", "1.3", "1.8"]) {
+      root.style.setProperty("--llm-font-scale", scale);
+      const card = popover()!;
+      card.scrollTop = card.scrollHeight;
+      assert.isAtMost(
+        card
+          .querySelector(".llm-standalone-update-actions")!
+          .getBoundingClientRect().bottom,
+        card.getBoundingClientRect().bottom,
+        `the buttons are inside the card at text size ${scale}`,
+      );
+    }
+    root.style.setProperty("--llm-font-scale", savedScale);
     (
       popover()!.querySelector('[data-update-action="confirm"]') as HTMLElement
     ).click();

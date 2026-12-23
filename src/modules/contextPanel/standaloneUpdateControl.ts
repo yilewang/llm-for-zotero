@@ -210,7 +210,11 @@ export function createStandaloneUpdateControl(args: {
     const viewportWidth = win.innerWidth || 600;
     const viewportHeight = win.innerHeight || 600;
     card.style.left = `${Math.max(8, Math.round(rect.left))}px`;
-    card.style.bottom = `${Math.max(8, Math.round(viewportHeight - rect.top + 6))}px`;
+    const bottom = Math.max(8, Math.round(viewportHeight - rect.top + 6));
+    card.style.bottom = `${bottom}px`;
+    // As tall as its text at any text size; scrolls only when the window is
+    // too short for it.
+    card.style.maxHeight = `calc(100vh - ${bottom + 8}px)`;
     card.style.width = `${Math.min(300, viewportWidth - 48)}px`;
     // The font-scale variables live on the standalone root, not the window.
     (

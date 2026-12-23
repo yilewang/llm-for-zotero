@@ -1,4 +1,4 @@
-@import url("providerIcons.css");
+@import url("providerIcons.css?v=__buildVersion__");
 
 /* Loaded with the picker in Zotero's panel, PDF reader and note editor. */
 .llm-model-menu-stack,
