@@ -9,17 +9,18 @@ import {
 } from "../src/agent/store/changeJournal";
 import { sha256Bytes } from "../src/agent/store/journalRecoveryBlobStore";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
-import { noteHtmlMatches } from "../src/utils/noteHtml";
+import { editorNoteHtml, noteHtmlMatches } from "../src/utils/noteHtml";
 
 declare const Zotero: any;
 
 /**
- * Zotero's note editor rewrites a picture that is not in its own stored form
- * as soon as the note is open: it fills in a missing size and puts a picture
- * of its own in a paragraph. A picture the agent adds must already be in that
- * form, or the rewrite reads as the user's edit and undo is refused.
+ * Zotero's note editor rewrites content that is not in its own stored form as
+ * soon as the note is open: it sizes pictures, puts table cells and bare text
+ * in paragraphs, and drops the markup it has no place for. What the agent
+ * adds must already be in that form, or the rewrite reads as another change:
+ * the write is reported as failed and its undo is refused.
  */
-describe("workflow: undo of a picture the agent added to a note", function () {
+describe("workflow: what the agent adds to a note is in the editor's form", function () {
   this.timeout(60000);
 
   const original = "<p>User text.</p>";
@@ -182,6 +183,92 @@ describe("workflow: undo of a picture the agent added to a note", function () {
         await note.reload(["note"], true);
         assert.isTrue(noteHtmlMatches(note.getNote(), original));
       });
+
+  const contents: Array<[string, string]> = [
+    ["a table", "Added.\n\n| A | B |\n|---|:-:|\n| **a** | $x$ |\n| | b |"],
+    ["a table in a quote", "> | A | B |\n> |---|---|\n> | 1 | 2 |"],
+    ["a code block", "Added.\n\n```js\nlet a = 1;\n\nlet b = 2;\n```"],
+    ["a nested list", "1. One\n   - Two\n   - Three\n2. Four"],
+    ["a list item with code", "- One\n  ```\n  code\n  ```"],
+    ["a checklist", "- [ ] To do\n- [x] Done"],
+    ["struck text", "Some ~~old~~ new *text*."],
+    [
+      "nested formatting",
+      "# Title with `code` and **bold**\n\nSee [**bold link**](https://example.org), **bold `code` after**, ***both*** and *a **b** c*, `a  b`, **$x$**, cafe\u0301.",
+    ],
+    ["a heading with an equation", "## The value of $x$ here\n\nText."],
+    ["raw HTML", "Added.\n\n<div>In a div</div>\n\n<b>bold</b><br> next"],
+  ];
+
+  for (const [what, content] of contents)
+    for (const when of ["before", "after"] as const)
+      it(`adds and undoes ${what} when the note is opened ${when} the change`, async function () {
+        const context = contextFor(`${what}:${when}`);
+        if (when === "before") await open(note);
+        const result = await write(
+          { mode: "append", targetNoteId: note.id, content },
+          context,
+        );
+        assert.equal(result.content.status, "appended", note.getNote());
+        await open(note);
+        const outcome = await undo(context);
+        assert.deepEqual(outcome.conflicts, [], note.getNote());
+        await note.reload(["note"], true);
+        assert.isTrue(noteHtmlMatches(note.getNote(), original));
+      });
+
+  it("keeps a hand edit made after a table was added", async function () {
+    const context = contextFor("table-hand-edit");
+    await write(
+      { mode: "append", targetNoteId: note.id, content: contents[0][1] },
+      context,
+    );
+    await open(note);
+    await editByHand(note);
+    const outcome = await undo(context);
+    assert.lengthOf(outcome.conflicts, 1);
+    await note.reload(["note"], true);
+    assert.include(note.getNote(), "Mine.");
+    assert.include(note.getNote(), "<table>");
+  });
+
+  // The structures the editor rewrites, as stored by the editor itself.
+  const structures = [
+    '<h2>The value of <span class="math">$x$</span> here</h2><p>t</p>',
+    '<h3><span class="math">$x$</span> first</h3>',
+    "bare <strong>b</strong> text<p>para</p>tail",
+    "<div>a<p>b</p>c</div>",
+    '<div class="x"><div>in</div>ner</div>',
+    "<blockquote>a<p>b</p></blockquote><blockquote></blockquote>",
+    "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>",
+    "<table><tr><td><p>a</p><p>b</p></td><td>a<p>b</p></td><td><ul><li>x</li></ul></td><td></td></tr></table>",
+    "<ul><li>a<p>b</p></li><li><p>c</p>d</li><li></li></ul>",
+    '<pre class="lang-js"><code>a &lt; b\n  c</code></pre>',
+    "<section><p>s</p></section><figure><p>x</p><figcaption>c</figcaption></figure>",
+    "<p>a <b>b</b> <i>i</i> <s>s</s><br> next</p>",
+    '<p><a href="https://example.org"><b>b</b></a> <i>a <b>b <code>c  d</code> e</b></i> <kbd>k</kbd> <mark>m</mark></p>',
+    '<p class="x"><span style="color: red; font-weight: bold">r</span> <u>u</u> x<sup>2</sup></p>',
+    "<pre>\n\n  a\n    b</pre>",
+  ];
+
+  it("knows the form the editor stores", async function () {
+    await open(note);
+    for (const html of structures) {
+      note.setNote(`<div data-schema-version="9"><p>S</p>${html}</div>`);
+      await note.saveTx();
+      await Zotero.Promise.delay(1200);
+      await note.reload(["note"], true);
+      const stored = note.getNote();
+      assert.isTrue(
+        noteHtmlMatches(
+          stored,
+          `<div data-schema-version="9"><p>S</p>${html}</div>`,
+        ),
+        `${html}\n${stored}`,
+      );
+      assert.equal(editorNoteHtml(stored), stored);
+    }
+  });
 
   it("keeps a hand edit made after the picture was added", async function () {
     const context = contextFor("hand-edit");

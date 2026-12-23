@@ -1,5 +1,5 @@
 import { fnv1a32 } from "../../utils/fnv1a";
-import { noteHtmlMatches } from "../../utils/noteHtml";
+import { editorNoteHtml, noteHtmlMatches } from "../../utils/noteHtml";
 import type {
   AgentActionProposal,
   AgentToolActionDescriptor,
@@ -326,7 +326,7 @@ export async function verifyNoteWriteTarget(
   }
   if (proposal.parameters?.expectedText?.trim()) {
     const actual = normalizeNotePlainText(
-      stripNoteHtml(String(note.getNote?.() || "")),
+      stripNoteHtml(editorNoteHtml(String(note.getNote?.() || ""))),
     );
     const expected = normalizeNotePlainText(proposal.parameters.expectedText);
     const textMatches =

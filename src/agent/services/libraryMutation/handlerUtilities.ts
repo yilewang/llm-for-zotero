@@ -1,6 +1,7 @@
 import type { LibraryMutationOperation } from "./contracts";
 import type { MutationStateView } from "./stateView";
 import { renderMarkdownForNote } from "../../../utils/markdown";
+import { editorNoteHtml } from "../../../utils/noteHtml";
 import { normalizeNotePlainText, stripNoteHtml } from "../../../utils/noteText";
 import {
   citationSignatures,
@@ -61,9 +62,11 @@ export const noteContentMatches = (
   actual: string | undefined,
   expected: string,
 ): boolean => {
-  const actualText = normalizeNotePlainText(stripNoteHtml(actual || ""));
+  const actualText = normalizeNotePlainText(
+    stripNoteHtml(editorNoteHtml(actual || "")),
+  );
   const expectedText = normalizeNotePlainText(
-    stripNoteHtml(renderMarkdownForNote(expected)),
+    stripNoteHtml(editorNoteHtml(renderMarkdownForNote(expected))),
   );
   return Boolean(
     expectedText &&

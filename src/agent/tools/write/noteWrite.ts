@@ -25,7 +25,11 @@ import {
   type NoteRangeReplacement,
 } from "../../../utils/noteEdit";
 import { synthesizeSelectedTextContexts } from "../../../services/context/normalizers";
-import { canonicalNoteHtml, noteHtmlMatches } from "../../../utils/noteHtml";
+import {
+  editorNoteHtml,
+  noteHtmlMatches,
+  noteUndoIdentity,
+} from "../../../utils/noteHtml";
 import {
   adoptRetypedNoteEmbedLabels,
   collectNoteEmbeds,
@@ -843,14 +847,16 @@ export function createNoteWriteTool(
           targetNoteId: input.targetNoteId || input.noteId,
           expectedText: input.content
             ? stripNoteHtml(
-                input._patchedHtml ??
-                  (input._isHtml
-                    ? sanitizeNoteHtml(
-                        replaceNoteEmbedTokensWithLabels(input.content),
-                      )
-                    : renderRawNoteHtml(
-                        replaceNoteEmbedTokensWithLabels(input.content),
-                      )),
+                editorNoteHtml(
+                  input._patchedHtml ??
+                    (input._isHtml
+                      ? sanitizeNoteHtml(
+                          replaceNoteEmbedTokensWithLabels(input.content),
+                        )
+                      : renderRawNoteHtml(
+                          replaceNoteEmbedTokensWithLabels(input.content),
+                        )),
+                ),
               )
             : undefined,
         },
@@ -1504,7 +1510,7 @@ export function createNoteWriteTool(
                 exists: true,
                 parentItemId: standalone ? null : input.targetItemId!,
                 canonicalChecksum: await sha256Text(
-                  canonicalNoteHtml(note.getNote()),
+                  noteUndoIdentity(note.getNote()),
                 ),
                 ...(standalone
                   ? { collections: note.getCollections?.() || [] }

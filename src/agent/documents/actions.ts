@@ -1,5 +1,5 @@
 import { appLogger } from "../../core/logging";
-import { canonicalNoteHtml } from "../../utils/noteHtml";
+import { canonicalNoteHtml, editorNoteHtml } from "../../utils/noteHtml";
 import { sha256Text } from "../store/journalRecoveryBlobStore";
 import {
   createFinalizedZoteroNote,
@@ -45,7 +45,9 @@ import { restoreNoteEmbedTokensInHtml } from "../../utils/noteEmbeds";
  */
 export function documentNoteHtml(html: string, libraryID: number): string {
   const parts = documentNoteParts(html, libraryID);
-  return mergeNoteCitationItems(parts.html, parts.citationItems);
+  return editorNoteHtml(
+    mergeNoteCitationItems(parts.html, parts.citationItems),
+  );
 }
 
 /**

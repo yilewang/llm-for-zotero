@@ -1,4 +1,4 @@
-import { canonicalNoteHtml } from "../../utils/noteHtml";
+import { noteUndoIdentity } from "../../utils/noteHtml";
 import { readNativeNoteHtml } from "../../services/notePersistence";
 import type {
   LibraryMutationOperation,
@@ -285,7 +285,7 @@ export async function readRecordedPostImage(params: {
       if (Object.prototype.hasOwnProperty.call(record, "htmlChecksum"))
         current.htmlChecksum = await sha256Text(html);
       if (Object.prototype.hasOwnProperty.call(record, "canonicalChecksum"))
-        current.canonicalChecksum = await sha256Text(canonicalNoteHtml(html));
+        current.canonicalChecksum = await sha256Text(noteUndoIdentity(html));
     }
     if (Object.prototype.hasOwnProperty.call(record, "collections")) {
       current.collections = item?.getCollections?.() || [];
@@ -306,7 +306,7 @@ export async function readRecordedPostImage(params: {
         kind: "note_html",
         noteId,
         canonicalChecksum: await sha256Text(
-          canonicalNoteHtml(await readNativeNoteHtml(item)),
+          noteUndoIdentity(await readNativeNoteHtml(item)),
         ),
       };
     }

@@ -5,7 +5,11 @@ import {
   type FinalizedNoteBuildContext,
   type FinalizedNoteBuildResult,
 } from "../../services/notePersistence";
-import { canonicalNoteHtml, noteHtmlMatches } from "../../utils/noteHtml";
+import {
+  canonicalNoteHtml,
+  noteHtmlMatches,
+  noteUndoIdentity,
+} from "../../utils/noteHtml";
 import {
   executeExternalMutation,
   MutationNoEffectError,
@@ -718,7 +722,7 @@ export async function createdNoteOutcome(params: {
       itemId: note.id,
       exists: true,
       parentItemId: params.parentItemId || null,
-      canonicalChecksum: await sha256Text(canonicalNoteHtml(note.getNote())),
+      canonicalChecksum: await sha256Text(noteUndoIdentity(note.getNote())),
       collections: params.collections || [],
     },
   };

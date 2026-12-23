@@ -2,6 +2,7 @@ import type { LibraryMutationOperation } from "./contracts";
 import { canonicalJsonEqual } from "./canonicalJson";
 import { normalizeWebAddress } from "./valueTypes";
 import { renderMarkdownForNote } from "../../../utils/markdown";
+import { editorNoteHtml } from "../../../utils/noteHtml";
 import { stripNoteHtml } from "../../../utils/noteText";
 import {
   defineHandler,
@@ -932,7 +933,9 @@ export const libraryMutationHandlers = {
     actionParameters: (operation) => ({
       noteMode: "create",
       targetItemId: operation.targetItemId,
-      expectedText: stripNoteHtml(renderMarkdownForNote(operation.content)),
+      expectedText: stripNoteHtml(
+        editorNoteHtml(renderMarkdownForNote(operation.content)),
+      ),
     }),
     stateSections: ["items"],
     deferredInverse: () => true,

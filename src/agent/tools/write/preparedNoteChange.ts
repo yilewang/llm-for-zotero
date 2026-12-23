@@ -1,4 +1,9 @@
-import { noteHtmlMatches, canonicalNoteHtml } from "../../../utils/noteHtml";
+import {
+  canonicalNoteHtml,
+  editorNoteHtml,
+  noteHtmlMatches,
+  noteUndoIdentity,
+} from "../../../utils/noteHtml";
 import {
   mergeNoteCitationItems,
   type NoteCitationItem,
@@ -50,18 +55,20 @@ type PreparedNoteChange = {
 const pending = new Map<number, Promise<unknown>>();
 
 /**
- * The note after an append: the new part joins the note's root, and the works
- * its new chips cite are registered in that root.
+ * The note after an append, as it is stored: the new part joins the note's
+ * root, and the works its new chips cite are registered in that root.
  */
 export function composeNoteAppend(
   base: string,
   next: string,
   citationItems: readonly NoteCitationItem[] = [],
 ): string {
-  return mergeNoteCitationItems(
-    appendNoteHtml(base, next),
-    citationItems.filter((item) =>
-      item.uris.some((uri) => next.includes(encodeURIComponent(uri))),
+  return editorNoteHtml(
+    mergeNoteCitationItems(
+      appendNoteHtml(base, next),
+      citationItems.filter((item) =>
+        item.uris.some((uri) => next.includes(encodeURIComponent(uri))),
+      ),
     ),
   );
 }
@@ -205,7 +212,7 @@ async function execute(
         kind: "note_html",
         noteId: note.id,
         canonicalChecksum: await sha256Text(
-          canonicalNoteHtml(verification.html),
+          noteUndoIdentity(verification.html),
         ),
       },
       effect: changed ? ("applied" as const) : ("none" as const),

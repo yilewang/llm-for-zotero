@@ -1,4 +1,4 @@
-import { noteHtmlMatches } from "../utils/noteHtml";
+import { editorNoteHtml, noteHtmlMatches } from "../utils/noteHtml";
 import { createZoteroMetadataResolver } from "./zoteroMetadata/resolver";
 import type { ResolvedNoteMetadata } from "./zoteroMetadata/types";
 
@@ -236,7 +236,9 @@ async function persistAndVerifyNoteHtml(
 ): Promise<NativeNoteVerification> {
   let saveError: unknown;
   if (!alreadySaved) {
-    note.setNote(expectedHtml);
+    // Written in the editor's own form, so an editor that has the note open
+    // does not save it again in another one.
+    note.setNote(editorNoteHtml(expectedHtml));
     try {
       await note.saveTx(saveOptions as never);
     } catch (error) {
