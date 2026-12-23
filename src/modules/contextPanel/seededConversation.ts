@@ -21,11 +21,7 @@ import type {
   SelectedTextContext,
 } from "../../shared/types";
 import { assertNeverConversationSystem } from "../../core/conversations/conversationSystems";
-import { SIDECHAT_SELECTED_TEXT_MAX_LENGTH } from "./constants";
-import {
-  buildSideChatTranscriptContext,
-  buildTranscriptContext,
-} from "./sideChatContext";
+import { buildSideChatTranscriptContext } from "./sideChatContext";
 
 /** The model that wrote the answers, stored on each answer. */
 export type SeededConversationModel = {
@@ -231,12 +227,6 @@ export function seededConversationNeedsHandover(
   }
 }
 
-/** Leads the handover when its oldest turns were cut for length. */
-export const INLINE_ASK_OMITTED_MARKER = "[Earlier Inline Ask turns omitted]";
-
-/** The passage keeps at most this many characters in the handover. */
-const HANDOVER_PASSAGE_MAX_LENGTH = 6000;
-
 function handoverHeader(context: SelectedTextContext): string {
   const lines: string[] = [];
   const paper = context.paperContext;
@@ -255,12 +245,9 @@ function handoverHeader(context: SelectedTextContext): string {
     context.pageIndex >= 0
   )
     lines.push(`Page: ${context.pageIndex + 1}`);
-  let passage = String(context.text || "")
+  const passage = String(context.text || "")
     .replace(/\r\n?/g, "\n")
     .trim();
-  if (passage.length > HANDOVER_PASSAGE_MAX_LENGTH) {
-    passage = `${passage.slice(0, HANDOVER_PASSAGE_MAX_LENGTH - 1).trimEnd()}…`;
-  }
   if (passage) lines.push("Selected passage:", passage);
   return lines.join("\n");
 }
@@ -268,8 +255,7 @@ function handoverHeader(context: SelectedTextContext): string {
 /**
  * The handover chip, as a selected-text chip of the origin's source:
  * - inlineask: the paper, page and selected passage, then the turns as
- *   "Q: ..." / "A: ..." blocks, the oldest cut first behind an Inline Ask
- *   omission marker when they do not fit the chip's cap;
+ *   "Q: ..." / "A: ..." blocks;
  * - sidechat: the turns, as "Add side chat" attaches them.
  */
 export function buildSeededConversationHandover(
@@ -278,22 +264,15 @@ export function buildSeededConversationHandover(
   },
 ): { text: string; source: SeededConversationOrigin } {
   const turns = normalizeSeededTurns(input.turns);
+  const transcript = buildSideChatTranscriptContext(turns);
   if (input.origin === "sidechat") {
-    return { text: buildSideChatTranscriptContext(turns), source: "sidechat" };
+    return { text: transcript, source: "sidechat" };
   }
   const header = input.selectedTextContext
     ? handoverHeader(input.selectedTextContext)
     : "";
-  const separator = header ? "\n\n" : "";
-  const room =
-    SIDECHAT_SELECTED_TEXT_MAX_LENGTH - header.length - separator.length;
-  const transcript = buildTranscriptContext(
-    turns,
-    Math.max(0, room),
-    INLINE_ASK_OMITTED_MARKER,
-  );
   return {
-    text: transcript ? `${header}${separator}${transcript}` : header,
+    text: [header, transcript].filter(Boolean).join("\n\n"),
     source: "inlineask",
   };
 }

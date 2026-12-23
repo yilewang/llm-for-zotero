@@ -8,14 +8,12 @@
  *   chat's model as background (never shown as a chip or a user message).
  *
  * Both write one "Q: ..." or "A: ..." block per message, separated by a blank
- * line, skip empty, streaming, and compaction-marker messages, and keep the
- * newest turns when the text is longer than the cap: the oldest text is cut
- * at a line boundary and a leading marker says that turns were omitted.
+ * line, and skip empty, streaming, and compaction-marker messages. The side
+ * chat is attached whole. The background keeps the newest turns when the text
+ * is longer than its cap: the oldest text is cut at a line boundary and a
+ * leading marker says that turns were omitted.
  */
-import {
-  MAIN_CHAT_BACKGROUND_CONTEXT_MAX_LENGTH,
-  SIDECHAT_SELECTED_TEXT_MAX_LENGTH,
-} from "./constants";
+import { MAIN_CHAT_BACKGROUND_CONTEXT_MAX_LENGTH } from "./constants";
 
 /** The fields the builders read from a chat message. */
 export type TranscriptMessage = {
@@ -25,7 +23,6 @@ export type TranscriptMessage = {
   compactMarker?: boolean;
 };
 
-export const SIDE_CHAT_OMITTED_MARKER = "[Earlier side chat turns omitted]";
 export const MAIN_CHAT_OMITTED_MARKER = "[Earlier main chat turns omitted]";
 
 /**
@@ -70,27 +67,11 @@ function keepNewest(text: string, maxChars: number, marker: string): string {
   return `${prefix}${kept.replace(/^\n+/, "")}`;
 }
 
-/**
- * A chat's turns as "Q: ..." / "A: ..." text of at most `maxChars`
- * characters, newest kept, with `marker` leading when turns were omitted.
- */
-export function buildTranscriptContext(
-  messages: readonly TranscriptMessage[],
-  maxChars: number,
-  marker: string,
-): string {
-  return keepNewest(formatTurns(messages), maxChars, marker);
-}
-
-/**
- * The side chat as text for the main chat's next message, at most
- * `maxChars` characters (default: the "sidechat" selected-text cap).
- */
+/** The side chat, whole, as text for the main chat's next message. */
 export function buildSideChatTranscriptContext(
   messages: readonly TranscriptMessage[],
-  maxChars: number = SIDECHAT_SELECTED_TEXT_MAX_LENGTH,
 ): string {
-  return keepNewest(formatTurns(messages), maxChars, SIDE_CHAT_OMITTED_MARKER);
+  return formatTurns(messages);
 }
 
 /**

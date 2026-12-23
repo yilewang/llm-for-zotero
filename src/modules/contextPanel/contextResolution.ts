@@ -15,7 +15,6 @@ import {
   normalizeSelectedTextSource,
   normalizeSelectedTextUserQuery,
 } from "../../services/context/normalizers";
-import { MAX_SELECTED_TEXT_CONTEXTS } from "./constants";
 import { recentReaderSelectionCache } from "./state";
 import { composeContextStore } from "./contexts/composeContextStore";
 import type {
@@ -779,14 +778,10 @@ export function setSelectedTextContextEntries(
 /**
  * Result of adding selected text as a chip: "duplicate" means a chip with the
  * same text, source, paper, note, attachment, and page index already exists
- * (the same text from another page is a new chip); "full" means the chip limit
- * is reached; "empty" means nothing was left after normalization.
+ * (the same text from another page is a new chip); "empty" means nothing was
+ * left after normalization.
  */
-export type AppendSelectedTextOutcome =
-  | "added"
-  | "duplicate"
-  | "full"
-  | "empty";
+export type AppendSelectedTextOutcome = "added" | "duplicate" | "empty";
 
 /** Identity of a chip for duplicate detection, page index included. */
 function buildSelectedTextDedupeKey(entry: SelectedTextContext): string {
@@ -841,7 +836,6 @@ export function appendSelectedTextContextForItemDetailed(
   ) {
     return "duplicate";
   }
-  if (existingContexts.length >= MAX_SELECTED_TEXT_CONTEXTS) return "full";
   setSelectedTextContextEntries(itemId, [...existingContexts, incomingEntry]);
   composeContextStore.selectedTextExpandedIndex.delete(itemId);
   return "added";
@@ -1152,10 +1146,7 @@ export function addSelectedTextContext(
     if (status) setStatus(status, t("Selected text already included"), "ready");
     return outcome;
   }
-  if (outcome !== "added") {
-    if (status) setStatus(status, "Text Context up to 5", "error");
-    return outcome;
-  }
+  if (outcome !== "added") return outcome;
   applySelectedTextPreview(body, itemId);
   if (status && options.successStatusText) {
     setStatus(status, options.successStatusText, "ready");

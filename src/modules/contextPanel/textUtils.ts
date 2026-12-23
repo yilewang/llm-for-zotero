@@ -1,8 +1,4 @@
 import { appLogger } from "../../core/logging";
-import {
-  SELECTED_TEXT_MAX_LENGTH,
-  SIDECHAT_SELECTED_TEXT_MAX_LENGTH,
-} from "./constants";
 import { synthesizeSelectedTextContexts } from "../../services/context/normalizers";
 import type {
   PaperContextRef,
@@ -104,14 +100,7 @@ export function normalizeSelectedText(
   const normalized = keepsLineBreaks
     ? sanitized.replace(/\r\n?/g, "\n")
     : sanitized.replace(/\s+/g, " ");
-  return normalized
-    .trim()
-    .slice(
-      0,
-      isTranscript
-        ? SIDECHAT_SELECTED_TEXT_MAX_LENGTH
-        : SELECTED_TEXT_MAX_LENGTH,
-    );
+  return normalized.trim();
 }
 
 export function isLikelyCorruptedSelectedText(text: string): boolean {

@@ -29,8 +29,6 @@ export type IncludeReaderSelectedTextOutcome =
   /** The same text is already a chip on the same page; nothing changed. */
   | "duplicate"
   | "no-selection"
-  /** The chip limit is reached. */
-  | "not-added"
   | "invalid-target";
 
 export type IncludeReaderSelectedTextResult = {
@@ -247,20 +245,6 @@ export async function includeReaderSelectedText(
       locationEnriched: false,
     };
   }
-  if (appendOutcome !== "added") {
-    if (status) {
-      setStatus(status, t("Text Context up to 5"), "error");
-    }
-    input.log?.("LLM addText: selected text was not added");
-    return {
-      outcome: "not-added",
-      added: false,
-      selectedText,
-      location: initialLocation,
-      locationEnriched: false,
-    };
-  }
-
   // Commit and repaint before any asynchronous locator work so both entry
   // points provide the same immediate feedback.
   refreshSelectedTextPanels(input.body, conversationKey);

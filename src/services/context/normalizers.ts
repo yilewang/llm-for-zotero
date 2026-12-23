@@ -17,13 +17,10 @@ function normalizeText(value: unknown, sanitize?: TextSanitizer): string {
   return (sanitize ? sanitize(raw) : raw).trim();
 }
 
-/** Longest question a selected-text chip keeps (D1). */
-export const SELECTED_TEXT_USER_QUERY_MAX_LENGTH = 2000;
-
 /**
  * Normalizes a chip's question: sanitized, runs of spaces and tabs collapsed
  * to one space, each line trimmed, three or more newlines collapsed to two,
- * trimmed, and capped. Line breaks stay. Returns "" when nothing is left, so
+ * and trimmed. Line breaks stay. Returns "" when nothing is left, so
  * callers omit the field.
  */
 export function normalizeSelectedTextUserQuery(
@@ -39,8 +36,6 @@ export function normalizeSelectedTextUserQuery(
     .map((line) => line.trim())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, SELECTED_TEXT_USER_QUERY_MAX_LENGTH)
     .trim();
 }
 
