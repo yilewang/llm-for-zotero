@@ -53,12 +53,16 @@ describe("workflow: frame timing of a long streamed answer", function () {
         busiest: Math.max(...timing.busyMs),
         spans: [timing.spansMidway, timing.spansAtEnd],
         bottomGap: timing.bottomGap,
+        readerInputs: timing.readerInputs,
       };
       const path = `${Zotero.DataDirectory.dir}/stream-frames.jsonl`;
       const io = (win as any).IOUtils;
       const before = (await io.exists(path)) ? await io.readUTF8(path) : "";
       await io.writeUTF8(path, `${before}${JSON.stringify(summary)}\n`);
       assert.isTrue(timing.answerExact);
+      // Someone scrolled or clicked in the test window: the chat then stays
+      // where they put it, as it should, so this run says nothing.
+      if (timing.readerInputs > 0) this.skip();
       assert.isAtMost(timing.bottomGap, 1, "the chat comes to rest at the end");
       assert.equal(timing.spansAtEnd, 0, "no per-word markup is left behind");
       assert.isBelow(Math.max(...timing.busyMs), 500, "no frame stalls");

@@ -1052,6 +1052,12 @@ export type StreamFrameTiming = {
   spansAtEnd: number;
   /** Distance to the bottom after the stream came to rest. */
   bottomGap: number;
+  /**
+   * Real mouse, trackpad or keyboard input that reached the chat while it
+   * streamed. The test window is on the screen of whoever uses the computer,
+   * and a reader's scroll rightly stops the chat following the answer.
+   */
+  readerInputs: number;
   answerExact: boolean;
 };
 
@@ -1113,8 +1119,14 @@ export async function measureStreamFrames(
     spansMidway: 0,
     spansAtEnd: 0,
     bottomGap: 0,
+    readerInputs: 0,
     answerExact: false,
   };
+  const inputTypes = ["wheel", "pointerdown", "keydown", "touchstart"];
+  const onInput = (event: Event) => {
+    if (event.isTrusted) result.readerInputs += 1;
+  };
+  for (const type of inputTypes) box.addEventListener(type, onInput, true);
   let sampling = true;
   let last = win.performance.now();
   const sample = () => {
@@ -1165,6 +1177,7 @@ export async function measureStreamFrames(
     return result;
   } finally {
     sampling = false;
+    for (const type of inputTypes) box.removeEventListener(type, onInput, true);
     finishRequest(key, requestId);
     message.streaming = false;
     panelHelpers.refreshChatSafely();
