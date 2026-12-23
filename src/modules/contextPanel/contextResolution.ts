@@ -1465,7 +1465,10 @@ export function applySelectedTextPreview(body: Element, itemId: number) {
       selectedSource === "note-edit",
     );
     previewMeta.textContent = contextLabel;
-    const isCorrupted = isLikelyCorruptedSelectedText(selectedText);
+    const isCorrupted = isLikelyCorruptedSelectedText(
+      selectedText,
+      selectedSource,
+    );
     previewMeta.classList.toggle(
       "llm-selected-context-meta-corrupted",
       isCorrupted,

@@ -1,4 +1,5 @@
 import { appLogger } from "../../core/logging";
+import { MERMAID_PREVIEW_MAX_CHARS } from "../../shared/contextLimits";
 import {
   SELECTED_TEXT_MAX_LENGTH,
   SIDECHAT_SELECTED_TEXT_MAX_LENGTH,
@@ -34,8 +35,10 @@ import {
   type PromptAttachedFile,
 } from "../../shared/attachedFilesPromptText";
 import {
+  hasMermaidFence,
   selectionFragmentToMarkdown,
   stripSelectionChrome,
+  tidySelectionMarkdown,
 } from "./selectionMarkdown";
 
 export const DEFAULT_SELECTED_TEXT_PROMPT =
@@ -97,26 +100,32 @@ export function normalizeSelectedText(
   // Editing needs the selected characters, including paragraph boundaries;
   // a side-chat or Inline Ask transcript keeps its Q:/A: lines.
   const isTranscript = source === "sidechat" || source === "inlineask";
-  const keepsLineBreaks = source === "note-edit" || isTranscript;
+  // A diagram needs its fences and statement boundaries. Allow one full
+  // preview plus the usual space for surrounding prose.
+  const hasDiagram = source === "model" && hasMermaidFence(sanitized);
+  const keepsLineBreaks = source === "note-edit" || isTranscript || hasDiagram;
   const normalized = keepsLineBreaks
     ? sanitized.replace(/\r\n?/g, "\n")
     : sanitized.replace(/\s+/g, " ");
-  return normalized
-    .trim()
-    .slice(
-      0,
-      isTranscript
-        ? SIDECHAT_SELECTED_TEXT_MAX_LENGTH
-        : SELECTED_TEXT_MAX_LENGTH,
-    );
+  const limit = isTranscript
+    ? SIDECHAT_SELECTED_TEXT_MAX_LENGTH
+    : hasDiagram
+      ? MERMAID_PREVIEW_MAX_CHARS + SELECTED_TEXT_MAX_LENGTH
+      : SELECTED_TEXT_MAX_LENGTH;
+  return normalized.trim().slice(0, limit);
 }
 
-export function isLikelyCorruptedSelectedText(text: string): boolean {
+export function isLikelyCorruptedSelectedText(
+  text: string,
+  source?: SelectedTextSource,
+): boolean {
   const sample = sanitizeText(text || "");
   if (!sample) return false;
 
   // Most common hard signal of broken extraction/encoding.
-  if (sample.includes("\uFFFD") || sample.includes("�")) return true;
+  if (sample.includes("\uFFFD")) return true;
+  // Model replies contain real Unicode text, not glyphs extracted from a PDF.
+  if (source === "model") return false;
   if (/[□▢▣▤▥▦▧▨▩▯]/u.test(sample)) return true;
 
   // Typical UTF-8/Latin-1 mojibake markers.
@@ -625,6 +634,74 @@ const RANGE_START_TO_END = 1;
 const RANGE_END_TO_END = 2;
 const RANGE_END_TO_START = 3;
 
+/** Mouse drags usually start and end inside the SVG's first and last labels.
+ * Never expand a single label (including a one-node graph) into a diagram. */
+function coversMermaidDiagram(range: Range, svg: SVGSVGElement): boolean {
+  if (
+    range.comparePoint(svg, 0) === 0 &&
+    range.comparePoint(svg, svg.childNodes.length) === 0
+  )
+    return true;
+  const walker = svg.ownerDocument.createTreeWalker(svg, 4);
+  let first: Text | undefined;
+  let last: Text | undefined;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const label = node.parentElement?.closest("text, foreignObject");
+    if (!label || label.closest("defs") || !node.nodeValue?.trim()) continue;
+    first ??= node as Text;
+    last = node as Text;
+  }
+  if (!first || !last || first === last) return false;
+  const group =
+    first.parentElement?.closest(".node") ??
+    first.parentElement?.closest("text, foreignObject");
+  return (
+    !group?.contains(last) &&
+    range.comparePoint(first, first.data.search(/\S/)) === 0 &&
+    range.comparePoint(last, last.data.trimEnd().length) === 0
+  );
+}
+
+/** A full answer already includes each diagram's source beside its preview.
+ * When a selection ends inside the preview, include that same code block so
+ * the existing Markdown serializer emits it once. Leave the live range alone. */
+function includeSelectedDiagramSource(
+  container: HTMLElement,
+  range: Range,
+): Range {
+  if (
+    range.startContainer === range.endContainer &&
+    range.startContainer.nodeType === 3
+  )
+    return range;
+  const previewAt = (node: Node) => {
+    const element =
+      node.nodeType === 1 ? (node as Element) : node.parentElement;
+    if (element?.classList.contains("llm-codeblock-shell"))
+      return element.querySelector(".llm-mermaid-preview");
+    return element?.closest(".llm-mermaid-preview");
+  };
+  let result = range;
+  const start = previewAt(range.startContainer);
+  const end = previewAt(range.endContainer);
+  if (!start && !end) return range;
+  for (const preview of new Set([start, end])) {
+    const shell = preview?.closest(".llm-codeblock-shell");
+    const svg = preview?.querySelector("svg");
+    if (
+      !shell ||
+      !svg ||
+      !container.contains(shell) ||
+      !coversMermaidDiagram(range, svg)
+    )
+      continue;
+    if (result === range) result = range.cloneRange();
+    if (preview === start) result.setStartBefore(shell);
+    if (preview === end) result.setEndAfter(shell);
+  }
+  return result;
+}
+
 /**
  * Clones one selected range into a detached box, with UI chrome removed.
  * A range that sits inside one code block gets a code wrapper, because the
@@ -633,8 +710,9 @@ const RANGE_END_TO_START = 3;
 function cloneRangeForMarkdown(
   doc: Document,
   container: HTMLElement,
-  range: Range,
+  selected: Range,
 ): HTMLElement {
+  const range = includeSelectedDiagramSource(container, selected);
   const box = doc.createElement("div");
   const host = range.commonAncestorContainer;
   const hostEl = (
@@ -749,7 +827,7 @@ export function getSelectedTextWithinBubble(
         ),
       )
       .filter(Boolean);
-    return sanitizeText(parts.join("\n\n").replace(/\n{3,}/g, "\n\n")).trim();
+    return tidySelectionMarkdown(sanitizeText(parts.join("\n\n")));
   } catch (err) {
     appLogger.warn("LLM: Selected text extraction failed:", err);
     return "";

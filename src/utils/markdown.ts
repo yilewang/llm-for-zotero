@@ -40,6 +40,7 @@ import {
 } from "./previewTheme";
 import { isAbsoluteLocalPath, toFileUrl } from "./localPath";
 import { collapseWhitespace, escapeRegExp } from "../core/values";
+import { MERMAID_PREVIEW_MAX_CHARS } from "../shared/contextLimits";
 
 // =============================================================================
 // Types
@@ -123,7 +124,6 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
 
 const HARD_BREAK_TOKEN = "@@LLMHARDBREAK@@";
 const SVG_PREVIEW_MAX_CHARS = 80_000;
-const MERMAID_PREVIEW_MAX_CHARS = 50_000;
 
 // =============================================================================
 // Utility Functions

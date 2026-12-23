@@ -1,5 +1,9 @@
 import { assert } from "chai";
 import { createInlineMermaidSvgElement } from "../src/modules/contextPanel/mermaidSvg";
+import {
+  getSelectedTextWithinBubble,
+  isLikelyCorruptedSelectedText,
+} from "../src/modules/contextPanel/textUtils";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
@@ -55,6 +59,101 @@ function checkDiagram(svg: SVGSVGElement) {
 describe("workflow: Mermaid layout", function () {
   this.timeout(60000);
   usePlainChatMode();
+  it("quotes the rendered diagram as a single fenced source but keeps a label selection local", async function () {
+    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    await api.reset();
+    const fixture = await api.createPaperWithPdfFixture({
+      title: "Diagram quote",
+    });
+    const win = Zotero.getMainWindow();
+    const doc = win.document;
+    const selection = win.getSelection()!;
+    try {
+      const panel = await api.renderPanelForItem(fixture.parentItemId);
+      // A source longer than the ordinary 4,000-character quote limit.
+      const source = chart.replace(
+        "  B -->",
+        "  %% " + "Detail ".repeat(600) + "\n\n\n  B -->",
+      );
+      const fenced = "```mermaid\n" + source + "\n```";
+      await api.seedPanelStoredTurn(
+        panel.panelId,
+        "Flow",
+        message.replace(chart, source),
+      );
+      const host = doc.querySelector<HTMLElement>(
+        '[data-workflow-panel-id="' + panel.panelId + '"]',
+      )!;
+      const svg = await waitFor(
+        () => host.querySelector<SVGSVGElement>(".llm-mermaid-preview svg"),
+        "Missing quote diagram",
+      );
+      const answer = svg.closest<HTMLElement>(".llm-assistant-answer")!;
+      const labels = nodes(svg).map(
+        (node) => node.querySelector("text, foreignObject")!,
+      );
+      const range = doc.createRange();
+      const selectedText = () => {
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return getSelectedTextWithinBubble(doc, answer);
+      };
+      range.selectNodeContents(labels[0]);
+      assert.equal(selectedText(), labels[0].textContent?.trim());
+      range.setEndAfter(labels[1]);
+      assert.notInclude(selectedText(), "flowchart TD");
+      range.setEndAfter(labels[labels.length - 1]);
+      assert.equal(selectedText(), fenced);
+      assert.equal(
+        range.startContainer,
+        labels[0],
+        "the selection did not move",
+      );
+      range.selectNodeContents(answer);
+      assert.equal(selectedText(), message.replace(chart, source));
+
+      range.selectNodeContents(svg);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      svg.dispatchEvent(
+        new win.MouseEvent("mouseup", { button: 0, bubbles: true }),
+      );
+      const quote = await waitFor(
+        () =>
+          host.querySelector<HTMLElement>(
+            ".llm-assistant-selection-popup.is-visible .llm-assistant-selection-action",
+          ),
+        "Missing Quote action",
+      );
+      quote.click();
+      const chip = await waitFor(
+        () =>
+          host.querySelector<HTMLElement>(
+            ".llm-selected-context-expanded .llm-selected-context-text",
+          ),
+        "Missing diagram quote",
+      );
+      assert.equal(chip.textContent, fenced);
+      assert.equal(
+        host.querySelector<HTMLElement>(".llm-selected-context-warning")!.style
+          .display,
+        "none",
+      );
+      const mixed = "Model A + B 在实验中表现 normal.";
+      assert.isFalse(isLikelyCorruptedSelectedText(mixed, "model"));
+      assert.isTrue(
+        isLikelyCorruptedSelectedText("Φ(刺j, 组 + Bj, 组)", "pdf"),
+      );
+      assert.isTrue(
+        isLikelyCorruptedSelectedText("Broken \uFFFD label", "model"),
+      );
+    } finally {
+      selection.removeAllRanges();
+      await api.cleanupFixture(fixture);
+      await api.reset();
+    }
+  });
+
   it("rejects a collapsed graph before caching but allows empty edge labels", function () {
     const doc = Zotero.getMainWindow().document;
     const parse = (body: string) =>

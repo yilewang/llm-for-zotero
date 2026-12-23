@@ -1,4 +1,5 @@
 import { config } from "../../../package.json";
+import { MERMAID_PREVIEW_MAX_CHARS } from "../../shared/contextLimits";
 import {
   buildSafeSvgMarkup,
   svgMarkupToDataUri,
@@ -209,7 +210,7 @@ const MERMAID_BASE_CONFIG = {
     "secure",
   ],
   htmlLabels: true,
-  maxTextSize: 50_000,
+  maxTextSize: MERMAID_PREVIEW_MAX_CHARS,
   maxEdges: 1_000,
   theme: "base" as const,
   flowchart: MERMAID_FLOWCHART_CONFIG,

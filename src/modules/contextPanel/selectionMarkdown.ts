@@ -315,12 +315,21 @@ function walkChildren(parent: Node, depth: number): string {
   return parts.join("\n\n");
 }
 
+export function hasMermaidFence(markdown: string): boolean {
+  return /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:mermaid|mmd)\b/im.test(markdown);
+}
+
+/** Blank lines inside the source of a diagram belong to the selection. */
+export function tidySelectionMarkdown(markdown: string): string {
+  return (
+    hasMermaidFence(markdown) ? markdown : markdown.replace(/\n{3,}/g, "\n\n")
+  ).trim();
+}
+
 /**
  * Markdown for a chrome-free fragment. A selection of plain text inside one
  * paragraph comes back unchanged.
  */
 export function selectionFragmentToMarkdown(root: Element): string {
-  return walkChildren(root, 0)
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return tidySelectionMarkdown(walkChildren(root, 0));
 }
