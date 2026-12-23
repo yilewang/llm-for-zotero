@@ -3292,7 +3292,7 @@ export async function buildPaperRetrievalCandidates(
     sections: buildSectionSummaries(chunkMeta),
     sectionIds: options?.sectionIds,
     chunkIndexes: options?.chunkIndexes,
-    hasSignal: bm25Scores.some((score) => score > 0),
+    hasSignal: ranked.some((candidate) => candidate.bm25Score > 0),
   });
   const selectionOrder = new Map(
     selected.map((candidate, index) => [candidate, index] as const),

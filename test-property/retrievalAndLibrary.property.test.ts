@@ -19,6 +19,7 @@ import {
 } from "../src/services/retrieval/retrievalTokenizer";
 import {
   buildChunkIndex,
+  buildPaperRetrievalCandidates,
   buildTruncatedFullPaperContext,
   scoreChunkBM25,
 } from "../src/services/paperContent/pdfContext";
@@ -165,6 +166,33 @@ test("F21 / Bugs #15, #33: porterStem survives 20k 'y's; CJK bigrams stay contig
   assert.equal(typeof normalizeRetrievalText("Hello"), "string");
   assert.ok(toRetrievalIndexTerms(["neural"]).length >= 1);
   assert.ok(tokenizeRetrievalQuery("protein folding").length >= 2);
+});
+
+test("a match outside the requested sections does not disable diverse fallback", async () => {
+  const paper = { itemId: 1, contextItemId: 1, title: "Demo" };
+  const chunks = ["alpha", "bravo", "charlie", "delta", "echo", "quartz"];
+  const ctx = {
+    title: paper.title,
+    chunks,
+    ...buildChunkIndex(chunks),
+    fullLength: chunks.join("\n\n").length,
+    chunkMeta: chunks.map((text, chunkIndex) => ({
+      chunkIndex,
+      text,
+      normalizedText: text,
+      sectionIndex: [0, 0, 1, 2, 3, 4][chunkIndex],
+      chunkKind: "body" as const,
+    })),
+  };
+  const options = { topK: 4, sectionIds: ["s0", "s1", "s2", "s3"] };
+  const search = async (query: string) =>
+    (await buildPaperRetrievalCandidates(paper, ctx, query, options)).map(
+      (candidate) => candidate.chunkIndex,
+    );
+
+  assert.deepEqual(await search("absent"), [0, 2, 3, 4]);
+  assert.deepEqual(await search("quartz"), [0, 2, 3, 4]);
+  assert.equal((await search("bravo"))[0], 1);
 });
 
 // F22 + Bug #34: BM25 non-negative prototype-safe scores & section evidence policy.
