@@ -12462,7 +12462,8 @@ function renderChatForPanel(
             // One card, no bar: the source icon and "Selected text" label,
             // the clamped selection, a divider, and the question.
             const questionCard = doc.createElement("div") as HTMLDivElement;
-            questionCard.className = "llm-user-selected-text-expanded";
+            questionCard.className =
+              "llm-user-selected-text-expanded has-question";
             questionCard.dataset.contextSource = selectedSource;
             questionCard.dataset.contextIndex = String(contextIndex);
             const cardIcon = createSelectedTextSourceIcon(
@@ -12486,6 +12487,9 @@ function renderChatForPanel(
               const unclamped =
                 selectedTextExpandedIndices.includes(contextIndex);
               selectionBlock.classList.toggle("is-unclamped", unclamped);
+              // Closed, the quote shows its first lines, not where it was
+              // scrolled to.
+              if (!unclamped) selectionBlock.scrollTop = 0;
               selectionBlock.setAttribute(
                 "aria-expanded",
                 unclamped ? "true" : "false",

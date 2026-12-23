@@ -8041,11 +8041,19 @@
   cursor: pointer;
 }
 
-/* A click on the sent card's selection shows it in full. */
+/* A sent card with a question grows until the question shows in full. */
+.llm-user-selected-text-expanded.has-question {
+  max-height: none;
+  overflow: visible;
+}
+
+/* A click on the sent card's selection opens it; a long one scrolls by
+   itself, so the question stays in view below it. */
 .llm-user-selected-text-expanded .llm-selected-context-text.is-unclamped {
   display: block;
   -webkit-line-clamp: unset;
-  overflow: visible;
+  max-height: 220px;
+  overflow: auto;
 }
 
 .llm-user-context-badges {

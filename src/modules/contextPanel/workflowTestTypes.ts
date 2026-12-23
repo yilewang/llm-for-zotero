@@ -1334,6 +1334,24 @@ export type WorkflowTestDocumentContextRequest = {
   images?: string[];
 };
 
+/** One state of a sent chip card, in CSS pixels. */
+export type WorkflowTestSentQuestionCardState = {
+  cardHeight: number;
+  /** Card content out of sight below its edge. */
+  cardHiddenHeight: number;
+  quoteHeight: number;
+  quoteHiddenHeight: number;
+  quoteScrollTop: number;
+};
+
+export type WorkflowTestSentQuestionCard = {
+  asSent: WorkflowTestSentQuestionCardState;
+  /** After a click on the quote, scrolled to its end. */
+  opened: WorkflowTestSentQuestionCardState;
+  /** After a second click. */
+  closedAgain: WorkflowTestSentQuestionCardState;
+};
+
 export type WorkflowTestApi = {
   /**
    * The plugin's own Antigravity storage (a test bundle cannot import it: its
@@ -2980,6 +2998,8 @@ export type WorkflowTestApi = {
     sentBubbleBodyText: string;
     sentBubbleChipQuestions: string[];
     sentBubbleBarCount: number;
+    /** The sent chip card that holds the question, as drawn. */
+    sentQuestionCard: WorkflowTestSentQuestionCard | null;
   }>;
   exerciseAssistantSelectionModEnterSend: (input: {
     panelId: string;

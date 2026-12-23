@@ -209,6 +209,7 @@ import type {
   WorkflowTestSidePanel,
   WorkflowTestStandaloneSidePanelControl,
   WorkflowTestStandaloneSidePanelSlideFrame,
+  WorkflowTestSentQuestionCard,
   WorkflowTestStandaloneSidePanelDiagnostics,
   WorkflowTestStandaloneSlashMenuState,
   WorkflowTestStandalonePinnedPapers,
@@ -7310,6 +7311,39 @@ function installRenderingSendInterceptor(): () => void {
     setWorkflowTestFinalRequestInterceptor(previousFinalRequestInterceptor);
 }
 
+/** Measures a sent card with a question as sent, opened and closed again. */
+async function measureSentQuestionCard(
+  wrapper: HTMLElement,
+): Promise<WorkflowTestSentQuestionCard | null> {
+  const card = wrapper
+    .querySelector(
+      ".llm-user-selected-text-expanded .llm-selected-context-question",
+    )
+    ?.closest(".llm-user-selected-text-expanded") as HTMLElement | null;
+  const quote = card?.querySelector(
+    ".llm-selected-context-text",
+  ) as HTMLElement | null;
+  if (!card || !quote) return null;
+  const read = () => ({
+    cardHeight: card.clientHeight,
+    cardHiddenHeight: card.scrollHeight - card.clientHeight,
+    quoteHeight: quote.clientHeight,
+    quoteHiddenHeight: quote.scrollHeight - quote.clientHeight,
+    quoteScrollTop: quote.scrollTop,
+  });
+  const click = async () => {
+    wrapper.ownerDocument?.defaultView?.getSelection()?.removeAllRanges();
+    quote.click();
+    await Zotero.Promise.delay(50);
+  };
+  const asSent = read();
+  await click();
+  quote.scrollTop = quote.scrollHeight;
+  const opened = read();
+  await click();
+  return { asSent, opened, closedAgain: read() };
+}
+
 /**
  * Waits for the newest user turn that shows `selectedText` as a chip, then
  * reads its visible body text and the questions in its expanded chip bars.
@@ -7322,6 +7356,7 @@ async function readSentUserBubble(
   sentBubbleBodyText: string;
   sentBubbleChipQuestions: string[];
   sentBubbleBarCount: number;
+  sentQuestionCard: WorkflowTestSentQuestionCard | null;
 }> {
   const win = body.ownerDocument?.defaultView;
   const isShown = (element: Element | null): element is HTMLElement => {
@@ -7380,6 +7415,7 @@ async function readSentUserBubble(
   ).filter((bar) => questionChipIndices.has(bar.dataset.contextIndex)).length;
   return {
     sentBubbleBarCount,
+    sentQuestionCard: await measureSentQuestionCard(wrapper),
     sentBubbleBodyText: isShown(bubble)
       ? (bubble.textContent || "").trim()
       : "",

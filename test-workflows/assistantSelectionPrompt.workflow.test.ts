@@ -90,6 +90,47 @@ describe("workflow: assistant selection inline prompt", function () {
     assert.strictEqual(result.sentBubbleBarCount, 0, message);
   });
 
+  it("shows a long question in full in the sent card, and lets only an opened quote scroll", async function () {
+    fixture = await api.createPaperWithPdfFixture({
+      title: "Long Question Paper",
+      pdfTitle: "Long Question PDF",
+      pages: ["Long question page."],
+    });
+    const panel = await api.renderPanelForItem(fixture.parentItemId);
+    const quote = Array.from(
+      { length: 40 },
+      (_, index) => `Quoted sentence number ${index + 1} of this answer.`,
+    ).join(" ");
+    const result = await api.exerciseAssistantSelectionInlinePrompt({
+      panelId: panel.panelId,
+      assistantText: quote,
+      selectedText: quote,
+      prompt: Array.from(
+        { length: 20 },
+        (_, index) => `Question line ${index + 1}.`,
+      ).join("\n"),
+    });
+    const card = result.sentQuestionCard;
+    const message = JSON.stringify(card);
+    if (!card) throw new Error("The sent card was not rendered");
+    // The card grows with the question; the quote stays at three lines.
+    assert.isAtMost(card.asSent.cardHiddenHeight, 1, message);
+    assert.isAbove(card.asSent.cardHeight, 220, message);
+    assert.isBelow(card.asSent.quoteHeight, 100, message);
+    // Opened, the quote scrolls by itself and the question stays in view.
+    assert.isAtMost(card.opened.cardHiddenHeight, 1, message);
+    assert.isAbove(card.opened.quoteHeight, card.asSent.quoteHeight, message);
+    assert.isAtMost(card.opened.quoteHeight, 220, message);
+    assert.isAbove(card.opened.quoteScrollTop, 0, message);
+    // Closed again, the quote starts from its first line.
+    assert.equal(card.closedAgain.quoteScrollTop, 0, message);
+    assert.equal(
+      card.closedAgain.quoteHeight,
+      card.asSent.quoteHeight,
+      message,
+    );
+  });
+
   it("sends the quote and question at once on Cmd/Ctrl+Enter, as Add Text does", async function () {
     fixture = await api.createPaperWithPdfFixture({
       title: "Inline Prompt Mod Enter Paper",
