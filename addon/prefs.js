@@ -28,7 +28,7 @@ pref("systemPrompt", "");
 pref("memoryEnabled", true);
 pref("showPopupAddText", true);
 pref("showPopupInlineAsk", true);
-pref("shortcutOpenStandalone", "Accel+Shift+L");
+pref("shortcutOpenStandalone", "Accel+Shift+J");
 pref("shortcutScreenshotAsk", "Accel+Shift+X");
 pref("shortcutZoomIn", "Accel+=");
 pref("shortcutZoomOut", "Accel+-");

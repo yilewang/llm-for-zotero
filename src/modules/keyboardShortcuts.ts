@@ -55,7 +55,7 @@ export const SHORTCUT_DEFINITIONS: Readonly<
 > = {
   openStandalone: {
     pref: "shortcutOpenStandalone",
-    defaultValue: "Accel+Shift+L",
+    defaultValue: "Accel+Shift+J",
     scope: "window",
     label: "Open standalone window",
     where: "Anywhere in Zotero",
