@@ -64,6 +64,7 @@ import {
   clearAllState,
   initFontScale,
 } from "./modules/contextPanel/state";
+import { disposeQuoteValidationWorkers } from "./modules/contextPanel/quoteValidation/workerClient";
 import { disposeSetupHandlers } from "./modules/contextPanel/setupHandlers";
 import { clearQueuedFollowUpState } from "./modules/contextPanel/queuedFollowUps";
 import { clearTurnSteeringState } from "./agent/steering/turnSteering";
@@ -915,6 +916,10 @@ async function shutdownPlugin(reason: PluginLifecycleReason): Promise<void> {
   }
   // Each step is isolated: one failure must not leave the rest running into
   // the next plugin instance.
+  await runShutdownStep(
+    "quote validation workers",
+    disposeQuoteValidationWorkers,
+  );
   await runShutdownStep("standalone reopen marker", () => {
     const standaloneWindow = addon.data.standaloneWindow;
     if (!reason.isUpgrade || !standaloneWindow || standaloneWindow.closed) {
