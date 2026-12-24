@@ -1,3 +1,5 @@
+import { isOnScreen } from "../../utils/domHelpers";
+
 function positionSourceCard(wrapper: HTMLElement, popover: HTMLElement): void {
   const doc = wrapper.ownerDocument;
   const win = doc.defaultView;
@@ -176,6 +178,7 @@ export function createSourcePopover(
     };
     const scrollHost = wrapper.closest(".llm-messages");
     doc.addEventListener("mousedown", onOutsideMouseDown, true);
+    doc.addEventListener("keydown", handleEscape, true);
     scrollHost?.addEventListener("scroll", reposition, { passive: true });
     doc.defaultView?.addEventListener("resize", reposition);
     const MutationObserverCtor = doc.defaultView?.MutationObserver;
@@ -193,6 +196,7 @@ export function createSourcePopover(
     });
     removeOpenListeners = () => {
       doc.removeEventListener("mousedown", onOutsideMouseDown, true);
+      doc.removeEventListener("keydown", handleEscape, true);
       scrollHost?.removeEventListener("scroll", reposition);
       doc.defaultView?.removeEventListener("resize", reposition);
       connectionObserver?.disconnect();
@@ -207,11 +211,13 @@ export function createSourcePopover(
     }, 0);
   };
   const handleEscape = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || !popover.isConnected) return;
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (!isOnScreen(popover)) return;
     event.preventDefault();
     event.stopPropagation();
     pinned = false;
-    chip.focus();
+    // A card opened by the pointer leaves the keyboard where it was.
+    if (focusIsInside()) chip.focus();
     close();
   };
   wrapper.addEventListener("mouseenter", () => {
@@ -236,8 +242,6 @@ export function createSourcePopover(
   }
   wrapper.addEventListener("focusout", handleFocusOut);
   popover.addEventListener("focusout", handleFocusOut);
-  wrapper.addEventListener("keydown", handleEscape);
-  popover.addEventListener("keydown", handleEscape);
   chip.addEventListener("keydown", (event: KeyboardEvent) => {
     if (event.key !== "ArrowDown") return;
     event.preventDefault();

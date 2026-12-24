@@ -54,3 +54,12 @@ export function iconBtn(
   btn.setAttribute("aria-label", title);
   return btn;
 }
+
+/**
+ * Whether an element is in view: false once it is removed, and false in the
+ * panel of a tab that is not the open one. Zotero hides such a panel with
+ * `visibility` and keeps its layout, so its size says nothing.
+ */
+export function isOnScreen(element: Element): boolean {
+  return element.checkVisibility({ visibilityProperty: true });
+}

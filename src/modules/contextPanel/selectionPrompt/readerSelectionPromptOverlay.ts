@@ -225,6 +225,15 @@ export function openReaderSelectionPromptOverlay(
     submit();
   };
   const stop = (e: Event) => e.stopPropagation();
+  // Escape while the keyboard is on the PDF page, not in the box.
+  const onDocKeyDown = (e: Event) => {
+    if (classifySelectionPromptKey(e as KeyboardEvent) !== "close") return;
+    const target = e.target as Node | null;
+    if (target && root.contains(target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
 
   function close() {
     if (closed) return;
@@ -236,6 +245,7 @@ export function openReaderSelectionPromptOverlay(
     for (const pointerDoc of pointerDocs) {
       try {
         pointerDoc.removeEventListener("pointerdown", onDocPointerDown, true);
+        pointerDoc.removeEventListener("keydown", onDocKeyDown, true);
       } catch {
         // The reader recreated that view; its listeners are gone with it.
       }
@@ -259,6 +269,7 @@ export function openReaderSelectionPromptOverlay(
   pointerDocs = collectPointerDocuments(doc);
   for (const pointerDoc of pointerDocs) {
     pointerDoc.addEventListener("pointerdown", onDocPointerDown, true);
+    pointerDoc.addEventListener("keydown", onDocKeyDown, true);
   }
   // On the root, so Escape and Enter also work with focus on the button.
   root.addEventListener("keydown", onKeyDown);

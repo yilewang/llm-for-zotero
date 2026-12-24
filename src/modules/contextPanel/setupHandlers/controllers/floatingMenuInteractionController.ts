@@ -1,3 +1,4 @@
+import { isOnScreen } from "../../../../utils/domHelpers";
 import { copyTextToClipboard, refreshConversationPanels } from "../../chat";
 import { openWebSourceLink } from "../../webSourcesSidePanel";
 import { closeShortcutMenu, isShortcutMenuVisible } from "../../shortcuts";
@@ -12,10 +13,12 @@ import {
   setFloatingMenuOpen,
 } from "./menuController";
 import { holdDocumentHandlers } from "./documentHandlers";
+import type { MenuRegistry } from "./menuRegistry";
 
 type FloatingMenuInteractionControllerDeps = {
   body: Element;
   panelDoc: Document;
+  menus: MenuRegistry;
   chatBox: HTMLDivElement | null;
   modelBtn: HTMLButtonElement | null;
   modelMenu: HTMLDivElement | null;
@@ -48,9 +51,14 @@ type FloatingMenuInteractionControllerDeps = {
   isElementNode: (value: unknown) => value is Element;
 };
 
+/** Parts of a menu that answer Escape themselves (they clear a search). */
+const OWN_ESCAPE_SELECTOR =
+  "#llm-model-menu, #llm-retry-model-menu, .llm-history-menu-search-input";
+
 /**
  * Wires the panel's floating menus. Returns the panel's release of the
- * document-wide listener that closes open menus on an outside click.
+ * document-wide listeners that close open menus on an outside click and on
+ * Escape.
  */
 export function attachFloatingMenuInteractionController(
   deps: FloatingMenuInteractionControllerDeps,
@@ -341,158 +349,184 @@ export function attachFloatingMenuInteractionController(
     });
   }
 
-  return holdDocumentHandlers(panelDoc, "floatingMenuDismiss", () => {
-    const onMouseDown = (event: Event) => {
-      const mouseEvent = event as MouseEvent;
-      const modelMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-model-menu"),
-      ) as HTMLDivElement[];
-      const target = event.target as Node | null;
-      const retryButtonTarget = deps.isElementNode(target)
-        ? (target.closest(".llm-retry-latest") as HTMLButtonElement | null)
-        : null;
-      const retryModelMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-retry-model-menu"),
-      ) as HTMLDivElement[];
-      const responseMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-response-menu"),
-      ) as HTMLDivElement[];
-      const promptMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-prompt-menu"),
-      ) as HTMLDivElement[];
-      const exportMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-export-menu"),
-      ) as HTMLDivElement[];
-      const slashMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-slash-menu"),
-      ) as HTMLDivElement[];
-      const historyMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-history-menu"),
-      ) as HTMLDivElement[];
-      const historyNewMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-history-new-menu"),
-      ) as HTMLDivElement[];
-      const historyRowMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-history-row-menu"),
-      ) as HTMLDivElement[];
-      const shortcutMenus = Array.from(
-        panelDoc.querySelectorAll("#llm-shortcut-menu"),
-      ) as HTMLDivElement[];
+  // On the document, because a click that opens a menu need not move the
+  // keyboard into it: a menu that listened for Escape itself would miss it.
+  const closeMenuOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    // Another tab's panel may still have a menu open, out of sight.
+    if (!isOnScreen(deps.body)) return;
+    const target = event.target as Node | null;
+    if (deps.isElementNode(target) && target.closest(OWN_ESCAPE_SELECTOR))
+      return;
+    // A dialog over the menu closes first.
+    if (panelDoc.querySelector(".llm-modal-overlay")) return;
+    if (!deps.menus.closeInnermost()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  panelDoc.addEventListener("keydown", closeMenuOnEscape, true);
 
-      for (const modelMenuEl of modelMenus) {
-        if (!isFloatingMenuOpen(modelMenuEl)) continue;
-        const panelRoot = modelMenuEl.closest("#llm-main");
-        const modelButtonEl = panelRoot?.querySelector(
-          "#llm-model-toggle",
-        ) as HTMLButtonElement | null;
-        if (
-          !target ||
-          (!modelMenuEl.contains(target) && !modelButtonEl?.contains(target))
-        ) {
-          setFloatingMenuOpen(modelMenuEl, MODEL_MENU_OPEN_CLASS, false);
+  const releaseOutsideClick = holdDocumentHandlers(
+    panelDoc,
+    "floatingMenuDismiss",
+    () => {
+      const onMouseDown = (event: Event) => {
+        const mouseEvent = event as MouseEvent;
+        const modelMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-model-menu"),
+        ) as HTMLDivElement[];
+        const target = event.target as Node | null;
+        const retryButtonTarget = deps.isElementNode(target)
+          ? (target.closest(".llm-retry-latest") as HTMLButtonElement | null)
+          : null;
+        const retryModelMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-retry-model-menu"),
+        ) as HTMLDivElement[];
+        const responseMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-response-menu"),
+        ) as HTMLDivElement[];
+        const promptMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-prompt-menu"),
+        ) as HTMLDivElement[];
+        const exportMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-export-menu"),
+        ) as HTMLDivElement[];
+        const slashMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-slash-menu"),
+        ) as HTMLDivElement[];
+        const historyMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-history-menu"),
+        ) as HTMLDivElement[];
+        const historyNewMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-history-new-menu"),
+        ) as HTMLDivElement[];
+        const historyRowMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-history-row-menu"),
+        ) as HTMLDivElement[];
+        const shortcutMenus = Array.from(
+          panelDoc.querySelectorAll("#llm-shortcut-menu"),
+        ) as HTMLDivElement[];
+
+        for (const modelMenuEl of modelMenus) {
+          if (!isFloatingMenuOpen(modelMenuEl)) continue;
+          const panelRoot = modelMenuEl.closest("#llm-main");
+          const modelButtonEl = panelRoot?.querySelector(
+            "#llm-model-toggle",
+          ) as HTMLButtonElement | null;
+          if (
+            !target ||
+            (!modelMenuEl.contains(target) && !modelButtonEl?.contains(target))
+          ) {
+            setFloatingMenuOpen(modelMenuEl, MODEL_MENU_OPEN_CLASS, false);
+          }
         }
-      }
-      for (const retryModelMenuEl of retryModelMenus) {
-        if (!isFloatingMenuOpen(retryModelMenuEl)) continue;
-        const panelRoot = retryModelMenuEl.closest("#llm-main");
-        const clickedRetryButtonInSamePanel = Boolean(
-          retryButtonTarget &&
-          panelRoot &&
-          panelRoot.contains(retryButtonTarget),
-        );
-        if (
-          !target ||
-          (!retryModelMenuEl.contains(target) && !clickedRetryButtonInSamePanel)
-        ) {
-          setFloatingMenuOpen(
-            retryModelMenuEl,
-            RETRY_MODEL_MENU_OPEN_CLASS,
-            false,
+        for (const retryModelMenuEl of retryModelMenus) {
+          if (!isFloatingMenuOpen(retryModelMenuEl)) continue;
+          const panelRoot = retryModelMenuEl.closest("#llm-main");
+          const clickedRetryButtonInSamePanel = Boolean(
+            retryButtonTarget &&
+            panelRoot &&
+            panelRoot.contains(retryButtonTarget),
           );
+          if (
+            !target ||
+            (!retryModelMenuEl.contains(target) &&
+              !clickedRetryButtonInSamePanel)
+          ) {
+            setFloatingMenuOpen(
+              retryModelMenuEl,
+              RETRY_MODEL_MENU_OPEN_CLASS,
+              false,
+            );
+          }
         }
-      }
 
-      for (const shortcutMenuEl of shortcutMenus) {
-        if (!isShortcutMenuVisible(shortcutMenuEl)) continue;
-        if (target && shortcutMenuEl.contains(target)) continue;
-        closeShortcutMenu(shortcutMenuEl);
-      }
+        for (const shortcutMenuEl of shortcutMenus) {
+          if (!isShortcutMenuVisible(shortcutMenuEl)) continue;
+          if (target && shortcutMenuEl.contains(target)) continue;
+          closeShortcutMenu(shortcutMenuEl);
+        }
 
-      if (mouseEvent.button !== 0) return;
+        if (mouseEvent.button !== 0) return;
 
-      for (const responseMenuEl of responseMenus) {
-        if (responseMenuEl.style.display === "none") continue;
-        if (target && responseMenuEl.contains(target)) continue;
-        responseMenuEl.style.display = "none";
-        clearResponseMenuTargetsContaining(responseMenuEl);
-      }
+        for (const responseMenuEl of responseMenus) {
+          if (responseMenuEl.style.display === "none") continue;
+          if (target && responseMenuEl.contains(target)) continue;
+          responseMenuEl.style.display = "none";
+          clearResponseMenuTargetsContaining(responseMenuEl);
+        }
 
-      for (const promptMenuEl of promptMenus) {
-        if (promptMenuEl.style.display === "none") continue;
-        if (target && promptMenuEl.contains(target)) continue;
-        promptMenuEl.style.display = "none";
-        clearPromptMenuTargetsContaining(promptMenuEl);
-      }
+        for (const promptMenuEl of promptMenus) {
+          if (promptMenuEl.style.display === "none") continue;
+          if (target && promptMenuEl.contains(target)) continue;
+          promptMenuEl.style.display = "none";
+          clearPromptMenuTargetsContaining(promptMenuEl);
+        }
 
-      for (const exportMenuEl of exportMenus) {
-        if (exportMenuEl.style.display === "none") continue;
-        if (target && exportMenuEl.contains(target)) continue;
-        const panelRoot = exportMenuEl.closest("#llm-main");
-        const exportButtonEl = panelRoot?.querySelector(
-          "#llm-export",
-        ) as HTMLButtonElement | null;
-        if (target && exportButtonEl?.contains(target)) continue;
-        exportMenuEl.style.display = "none";
-      }
+        for (const exportMenuEl of exportMenus) {
+          if (exportMenuEl.style.display === "none") continue;
+          if (target && exportMenuEl.contains(target)) continue;
+          const panelRoot = exportMenuEl.closest("#llm-main");
+          const exportButtonEl = panelRoot?.querySelector(
+            "#llm-export",
+          ) as HTMLButtonElement | null;
+          if (target && exportButtonEl?.contains(target)) continue;
+          exportMenuEl.style.display = "none";
+        }
 
-      for (const slashMenuEl of slashMenus) {
-        if (slashMenuEl.style.display === "none") continue;
-        if (target && slashMenuEl.contains(target)) continue;
-        const panelRoot = slashMenuEl.closest("#llm-main");
-        const slashButtonEl = panelRoot?.querySelector(
-          "#llm-upload-file",
-        ) as HTMLButtonElement | null;
-        if (target && slashButtonEl?.contains(target)) continue;
-        slashMenuEl.style.display = "none";
-        slashButtonEl?.setAttribute("aria-expanded", "false");
-      }
+        for (const slashMenuEl of slashMenus) {
+          if (slashMenuEl.style.display === "none") continue;
+          if (target && slashMenuEl.contains(target)) continue;
+          const panelRoot = slashMenuEl.closest("#llm-main");
+          const slashButtonEl = panelRoot?.querySelector(
+            "#llm-upload-file",
+          ) as HTMLButtonElement | null;
+          if (target && slashButtonEl?.contains(target)) continue;
+          slashMenuEl.style.display = "none";
+          slashButtonEl?.setAttribute("aria-expanded", "false");
+        }
 
-      for (const historyMenuEl of historyMenus) {
-        if (historyMenuEl.style.display === "none") continue;
-        if (target && historyMenuEl.contains(target)) continue;
-        const panelRoot = historyMenuEl.closest("#llm-main");
-        const historyToggleEl = panelRoot?.querySelector(
-          "#llm-history-toggle",
-        ) as HTMLButtonElement | null;
-        const historyNewEl = panelRoot?.querySelector(
-          "#llm-history-new",
-        ) as HTMLButtonElement | null;
-        if (target && historyToggleEl?.contains(target)) continue;
-        if (target && historyNewEl?.contains(target)) continue;
-        historyMenuEl.style.display = "none";
-        historyToggleEl?.setAttribute("aria-expanded", "false");
-      }
+        for (const historyMenuEl of historyMenus) {
+          if (historyMenuEl.style.display === "none") continue;
+          if (target && historyMenuEl.contains(target)) continue;
+          const panelRoot = historyMenuEl.closest("#llm-main");
+          const historyToggleEl = panelRoot?.querySelector(
+            "#llm-history-toggle",
+          ) as HTMLButtonElement | null;
+          const historyNewEl = panelRoot?.querySelector(
+            "#llm-history-new",
+          ) as HTMLButtonElement | null;
+          if (target && historyToggleEl?.contains(target)) continue;
+          if (target && historyNewEl?.contains(target)) continue;
+          historyMenuEl.style.display = "none";
+          historyToggleEl?.setAttribute("aria-expanded", "false");
+        }
 
-      for (const historyNewMenuEl of historyNewMenus) {
-        if (historyNewMenuEl.style.display === "none") continue;
-        if (target && historyNewMenuEl.contains(target)) continue;
-        const panelRoot = historyNewMenuEl.closest("#llm-main");
-        const historyNewEl = panelRoot?.querySelector(
-          "#llm-history-new",
-        ) as HTMLButtonElement | null;
-        if (target && historyNewEl?.contains(target)) continue;
-        historyNewMenuEl.style.display = "none";
-        historyNewEl?.setAttribute("aria-expanded", "false");
-      }
+        for (const historyNewMenuEl of historyNewMenus) {
+          if (historyNewMenuEl.style.display === "none") continue;
+          if (target && historyNewMenuEl.contains(target)) continue;
+          const panelRoot = historyNewMenuEl.closest("#llm-main");
+          const historyNewEl = panelRoot?.querySelector(
+            "#llm-history-new",
+          ) as HTMLButtonElement | null;
+          if (target && historyNewEl?.contains(target)) continue;
+          historyNewMenuEl.style.display = "none";
+          historyNewEl?.setAttribute("aria-expanded", "false");
+        }
 
-      for (const historyRowMenuEl of historyRowMenus) {
-        if (historyRowMenuEl.style.display === "none") continue;
-        if (target && historyRowMenuEl.contains(target)) continue;
-        deps.closeHistoryRowMenu();
-        break;
-      }
-    };
-    panelDoc.addEventListener("mousedown", onMouseDown);
-    return () => panelDoc.removeEventListener("mousedown", onMouseDown);
-  });
+        for (const historyRowMenuEl of historyRowMenus) {
+          if (historyRowMenuEl.style.display === "none") continue;
+          if (target && historyRowMenuEl.contains(target)) continue;
+          deps.closeHistoryRowMenu();
+          break;
+        }
+      };
+      panelDoc.addEventListener("mousedown", onMouseDown);
+      return () => panelDoc.removeEventListener("mousedown", onMouseDown);
+    },
+  );
+  return () => {
+    panelDoc.removeEventListener("keydown", closeMenuOnEscape, true);
+    releaseOutsideClick();
+  };
 }

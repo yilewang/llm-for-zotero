@@ -131,7 +131,7 @@ export function bindHoverCard(
   host.addEventListener("mouseleave", onLeave, true);
   host.addEventListener("focus", onFocus, true);
   host.addEventListener("blur", onBlur, true);
-  doc.addEventListener("keydown", onKey);
+  doc.addEventListener("keydown", onKey, true);
   win.addEventListener("blur", hide);
   return () => {
     hide();
@@ -139,7 +139,7 @@ export function bindHoverCard(
     host.removeEventListener("mouseleave", onLeave, true);
     host.removeEventListener("focus", onFocus, true);
     host.removeEventListener("blur", onBlur, true);
-    doc.removeEventListener("keydown", onKey);
+    doc.removeEventListener("keydown", onKey, true);
     win.removeEventListener("blur", hide);
     card.remove();
   };

@@ -2532,15 +2532,23 @@ export function setupHandlers(
   const closeRetryModelMenu = () => {
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, false);
   };
-  menus.register("response", closeResponseMenu);
-  menus.register("prompt", closePromptMenu);
-  menus.register("export", closeExportMenu);
-  menus.register("historyRow", closeHistoryRowMenu);
+  const isSlashMenuOpen = () => isFloatingMenuOpen(slashMenu);
+  const isModelMenuOpen = () => isFloatingMenuOpen(modelMenu);
+  const isShown = (menu: HTMLElement | null) =>
+    Boolean(menu && menu.style.display !== "none");
+  menus.register("response", closeResponseMenu, () => isShown(responseMenu));
+  menus.register("prompt", closePromptMenu, () => isShown(promptMenu));
+  menus.register("export", closeExportMenu, () => isShown(exportMenu));
+  menus.register("historyRow", closeHistoryRowMenu, () =>
+    isShown(historyRowMenu),
+  );
   menus.register("historyNew", closeHistoryNewMenu, isHistoryNewMenuOpen);
   menus.register("history", closeHistoryMenu, isHistoryMenuOpen);
-  menus.register("slash", closeSlashMenu);
-  menus.register("model", closeModelMenu);
-  menus.register("retryModel", closeRetryModelMenu);
+  menus.register("slash", closeSlashMenu, isSlashMenuOpen);
+  menus.register("model", closeModelMenu, isModelMenuOpen);
+  menus.register("retryModel", closeRetryModelMenu, () =>
+    isFloatingMenuOpen(retryModelMenu),
+  );
 
   // The Stacked header's More menu; its items click the Task progress, Open
   // in window, Settings, Export and Delete buttons, so their handlers stay
@@ -3421,6 +3429,10 @@ export function setupHandlers(
     paperChipMenuTarget = null;
     paperChipMenuSticky = false;
   };
+  menus.register("paperChipCache", closePaperChipMineruCacheMenu, () =>
+    isShown(paperChipMineruCacheMenu),
+  );
+  menus.register("paperChip", closePaperChipMenu, () => isShown(paperChipMenu));
   const buildPaperMetaText = (paper: {
     firstCreator?: string;
     year?: string;
@@ -3847,24 +3859,6 @@ export function setupHandlers(
       void handleShowMineruCacheInFileSystem();
     });
     menu.appendChild(showCacheButton);
-
-    ownerDoc.addEventListener(
-      "keydown",
-      (event: Event) => {
-        const keyboardEvent = event as KeyboardEvent;
-        if (
-          keyboardEvent.key !== "Escape" ||
-          !paperChipMineruCacheMenu ||
-          paperChipMineruCacheMenu.style.display === "none"
-        ) {
-          return;
-        }
-        closePaperChipMineruCacheMenu();
-        event.preventDefault();
-        event.stopPropagation();
-      },
-      true,
-    );
 
     body.appendChild(menu);
     paperChipMineruCacheMenu = menu;
@@ -7955,6 +7949,7 @@ export function setupHandlers(
     addZoteroItemsAsPaperContext,
   } = paperPickerController;
   closePaperPicker = closePaperPickerFromController;
+  menus.register("paperPicker", closePaperPicker, isPaperPickerOpen);
   const getActiveActionToken = (): ActiveActionToken | null => {
     const caretEnd =
       typeof inputBox.selectionStart === "number"
@@ -8039,7 +8034,8 @@ export function setupHandlers(
     consumeActiveActionToken,
   } = actionCommandController;
   closeSlashMenu = closeActionSlashMenu;
-  menus.register("slash", closeSlashMenu);
+  menus.register("slash", closeSlashMenu, isSlashMenuOpen);
+  menus.register("actionPicker", closeActionPicker, isActionPickerOpen);
   clearForcedSkill = clearForcedSkillFromActionController;
 
   if (inputSection && inputBox) {
@@ -9092,12 +9088,6 @@ export function setupHandlers(
         moveSlashMenuSelection(-1);
         return;
       }
-      if (ke.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeSlashMenu();
-        return;
-      }
       if (ke.key === "Enter" || ke.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
@@ -9116,12 +9106,6 @@ export function setupHandlers(
         e.preventDefault();
         e.stopPropagation();
         moveActionPickerSelection(-1);
-        return;
-      }
-      if (ke.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeActionPicker();
         return;
       }
       if (ke.key === "Enter" || ke.key === "Tab") {
@@ -9154,12 +9138,6 @@ export function setupHandlers(
         e.preventDefault();
         e.stopPropagation();
         handlePaperPickerArrowLeft();
-        return;
-      }
-      if (ke.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closePaperPicker();
         return;
       }
       if (ke.key === "Enter" || ke.key === "Tab") {
@@ -9394,7 +9372,7 @@ export function setupHandlers(
   closeModelMenu = () => {
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
   };
-  menus.register("model", closeModelMenu);
+  menus.register("model", closeModelMenu, isModelMenuOpen);
 
   const openRetryModelMenu = (anchor: HTMLButtonElement) => {
     if (!item || !retryModelMenu) return;
@@ -9406,6 +9384,7 @@ export function setupHandlers(
   const releaseFloatingMenuDismiss = attachFloatingMenuInteractionController({
     body,
     panelDoc,
+    menus,
     chatBox,
     modelBtn,
     modelMenu,

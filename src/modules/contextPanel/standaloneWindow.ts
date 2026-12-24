@@ -2407,11 +2407,6 @@ function openChatWindowInstance(
         if (convCtxMenu.style.display === "none") return;
         if (!convCtxMenu.contains(e.target as Node)) hideConvCtxMenu();
       });
-      doc.addEventListener("keydown", (e: KeyboardEvent) => {
-        if (e.key === "Escape" && convCtxMenu.style.display !== "none") {
-          hideConvCtxMenu();
-        }
-      });
 
       const ensureConversationCatalogEntry = async (params: {
         conversationKey?: number;
@@ -3428,14 +3423,6 @@ function openChatWindowInstance(
         }
       });
       sidebarView.historySortMenu.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          const key = sidebarSortMenuKey;
-          setSidebarSortMenuOpen(false);
-          sidebarSortButtonFor(key)?.focus();
-          return;
-        }
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
         event.preventDefault();
         const items = Array.from(
@@ -4824,14 +4811,39 @@ function openChatWindowInstance(
         if (e.target === skillOverlay) closeSkillPopup();
       });
 
-      // Escape key — attached at document level so it works regardless of focus
-      doc.addEventListener("keydown", (e: Event) => {
-        if (skillOverlay.style.display === "none") return;
-        if ((e as KeyboardEvent).key === "Escape") {
-          e.preventDefault();
+      // Escape closes this window's own menus and pop-ups, one per press. It
+      // is taken on the document, before the chat acts on it, so it works
+      // wherever the keyboard is.
+      const closeInnermostWindowLayer = (): boolean => {
+        if (skillCtxMenu.style.display !== "none") {
+          skillCtxMenu.style.display = "none";
+        } else if (convCtxMenu.style.display !== "none") {
+          hideConvCtxMenu();
+        } else if (!sidebarView.historySortMenu.hidden) {
+          const key = sidebarSortMenuKey;
+          setSidebarSortMenuOpen(false);
+          sidebarSortButtonFor(key)?.focus();
+        } else if (exportPopup.style.display !== "none") {
+          exportPopup.style.display = "none";
+        } else if (skillOverlay.style.display !== "none") {
           closeSkillPopup();
+        } else {
+          return false;
         }
-      });
+        return true;
+      };
+      doc.addEventListener(
+        "keydown",
+        (e: KeyboardEvent) => {
+          if (e.key !== "Escape" || e.defaultPrevented) return;
+          // A dialog over the pop-up closes first.
+          if (doc.querySelector(".llm-modal-overlay")) return;
+          if (!closeInnermostWindowLayer()) return;
+          e.preventDefault();
+          e.stopPropagation();
+        },
+        true,
+      );
 
       // Context menu: Show in file system
       skillCtxShowInFs.addEventListener("click", async () => {

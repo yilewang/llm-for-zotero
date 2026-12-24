@@ -99,6 +99,22 @@ type ScreenshotCapture = {
   rect: { left: number; top: number; width: number; height: number };
 };
 
+/** Every open window: Zotero's, the chat windows, Settings and the rest. */
+function openWindows(): Window[] {
+  const { wm } = Services as unknown as {
+    wm: {
+      getEnumerator(type: string | null): {
+        hasMoreElements(): boolean;
+        getNext(): Window;
+      };
+    };
+  };
+  const windows: Window[] = [];
+  const enumerator = wm.getEnumerator(null);
+  while (enumerator.hasMoreElements()) windows.push(enumerator.getNext());
+  return windows;
+}
+
 /**
  * Screenshot selection overlay for capturing regions from the PDF reader
  */
@@ -206,11 +222,19 @@ async function captureScreenshotSelection(
     let isReady = false;
     let resolved = false;
 
+    // The key goes to the window the user last clicked, which need not be the
+    // one the overlay is on: the chat window's button starts a capture on the
+    // Zotero window. So Escape is taken in every open window, before anything
+    // else there acts on it.
+    const keyWindows = openWindows();
+
     const cleanup = () => {
       if (overlay.parentNode) {
         overlay.remove();
       }
-      doc.removeEventListener("keydown", onKeyDown);
+      for (const keyWindow of keyWindows) {
+        keyWindow.removeEventListener("keydown", onKeyDown, true);
+      }
     };
 
     const safeResolve = (value: ScreenshotCapture | null, reason: string) => {
@@ -227,13 +251,15 @@ async function captureScreenshotSelection(
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      appLogger.debug("Screenshot: Key pressed:", e.key);
-      if (e.key === "Escape") {
-        safeResolve(null, "Escape pressed");
-      }
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      safeResolve(null, "Escape pressed");
     };
 
-    doc.addEventListener("keydown", onKeyDown);
+    for (const keyWindow of keyWindows) {
+      keyWindow.addEventListener("keydown", onKeyDown, true);
+    }
 
     cancelBtn.addEventListener("click", (e: MouseEvent) => {
       appLogger.debug("Screenshot: Cancel button clicked");

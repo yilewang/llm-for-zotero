@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { pressRealEscape } from "./helpers/realKeys";
 
 /**
  * Every menu, pop-up and hover card of the chat must stay inside the window
@@ -17,7 +18,10 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
  *   on the layer itself;
  * - none of its content sticks out of it, except content its own scroll
  *   area scrolls to, and an outline it draws around itself (which still
- *   counts toward the window and pane edges).
+ *   counts toward the window and pane edges);
+ * - a real Escape press closes it (a menu over another first), even while
+ *   the keyboard is in none of the window's controls, as after a click on a
+ *   blank part of the menu.
  *
  * Every problem in one place is collected and reported together, so one
  * run shows the whole picture. A menu whose button a narrow layout folds
@@ -348,6 +352,26 @@ async function closeAll(place: Place): Promise<void> {
     await Zotero.Promise.delay(50);
 }
 
+/** Presses Escape once per open layer; what stays open is a problem. */
+async function checkEscape(
+  place: Place,
+  layers: HTMLElement[],
+): Promise<string[]> {
+  place.win.focus();
+  (globalThis as any).Services.focus.clearFocus(place.win);
+  let open = layers.filter(isShown);
+  for (let press = 0; press < layers.length && open.length; press++) {
+    const before = open.length;
+    pressRealEscape();
+    for (let i = 0; i < 20 && open.length === before; i++) {
+      await Zotero.Promise.delay(40);
+      open = layers.filter(isShown);
+    }
+  }
+  if (place.win.closed) return ["Escape closed the whole window"];
+  return open.map((layer) => `Escape does not close ${describe_(layer)}`);
+}
+
 async function waitFor<T>(
   read: () => T,
   label: string,
@@ -514,6 +538,11 @@ const SCENARIOS: Scenario[] = [
     name: "Permission menu",
     open: async (place) =>
       clickShown(place, "#llm-permission-toggle", "The permission switch"),
+  },
+  {
+    name: "Paper chip source menu",
+    open: async (place) =>
+      clickShown(place, ".llm-paper-context-chip", "The paper chip"),
   },
   {
     name: "Shortcut button right-click menu",
@@ -888,6 +917,8 @@ describe("workflow: every menu stays inside the window and pane", function () {
         for (const line of checkLayer(place, layer))
           problems.push(`${scenario.name}: ${line}`);
       }
+      for (const line of await checkEscape(place, layers))
+        problems.push(`${scenario.name}: ${line}`);
       clearComposer(place);
     }
     await closeAll(place);

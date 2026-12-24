@@ -1,4 +1,4 @@
-import { createElement } from "../../../../utils/domHelpers";
+import { createElement, isOnScreen } from "../../../../utils/domHelpers";
 import { t } from "../../../../utils/i18n";
 import {
   addSelectedTextContext,
@@ -719,12 +719,13 @@ export function attachAssistantSelectionPopup(
     }, 0);
   };
   // Escape closes the open popup and nothing else: the selection stays, and
-  // the key does not reach the panel's own Escape handlers. The expanded
-  // question box handles its own keys.
+  // the key does not reach the panel's own Escape handlers. The question
+  // box handles its own keys while the keyboard is in it.
   const onDocKeyDown = (e: Event) => {
     if ((e as KeyboardEvent).key !== "Escape") return;
-    if (promptExpanded || !selectionPopup.classList.contains("is-visible"))
-      return;
+    if (e.target === promptInput) return;
+    if (!selectionPopup.classList.contains("is-visible")) return;
+    if (!isOnScreen(selectionPopup)) return;
     e.preventDefault();
     e.stopPropagation();
     // The keyup of this key must not reopen it over the kept selection.
