@@ -7,12 +7,14 @@ export type { WebAccessProviderId } from "./types";
 export const TAVILY_API_KEY_PREF = `${config.prefsPrefix}.tavilyApiKey`;
 export const OPENALEX_API_KEY_PREF = `${config.prefsPrefix}.openalexApiKey`;
 export const ANYSEARCH_API_KEY_PREF = `${config.prefsPrefix}.anysearchApiKey`;
+export const SPECSTREAM_API_KEY_PREF = `${config.prefsPrefix}.specstreamApiKey`;
 export const WEB_ACCESS_PROVIDER_PREF = `${config.prefsPrefix}.webAccessProvider`;
 
 const PROVIDERS: readonly WebAccessProviderId[] = [
   "tavily",
   "anysearch",
   "deepseek",
+  "specstream",
 ];
 
 /** The saved choice; unknown values (including an old "auto") read as "tavily". */
@@ -39,6 +41,8 @@ export function isWebAccessConfigured(): boolean {
       return true;
     case "deepseek":
       return Boolean(getDeepSeekSearchCredential());
+    case "specstream":
+      return Boolean(getSpecStreamApiKey());
     default:
       return hasTavilyApiKey();
   }
@@ -46,7 +50,7 @@ export function isWebAccessConfigured(): boolean {
 
 /**
  * Deliberately no environment, model-key, or cross-provider fallback for
- * Tavily and AnySearch. DeepSeek is the one exception: its key comes from an
+ * Tavily, AnySearch and SpecStream. DeepSeek is the one exception: its key comes from an
  * official DeepSeek model profile (see deepseekSearchKey.ts).
  */
 export function getAnysearchApiKey(): string {
@@ -59,6 +63,18 @@ export function getAnysearchApiKey(): string {
 
 export function setAnysearchApiKey(value: string): void {
   Zotero.Prefs.set(ANYSEARCH_API_KEY_PREF, value.trim(), true);
+}
+
+export function getSpecStreamApiKey(): string {
+  try {
+    return String(Zotero.Prefs.get(SPECSTREAM_API_KEY_PREF, true) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setSpecStreamApiKey(value: string): void {
+  Zotero.Prefs.set(SPECSTREAM_API_KEY_PREF, value.trim(), true);
 }
 
 export function getTavilyApiKey(): string {

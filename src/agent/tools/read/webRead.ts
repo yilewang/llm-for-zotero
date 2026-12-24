@@ -63,7 +63,7 @@ export const WEB_READ_DEFAULT_MAX_CHARS = 12_000;
 const WEB_READ_MIN_MAX_CHARS = 2_000;
 const WEB_READ_MAX_MAX_CHARS = 40_000;
 
-/** Tavily alone extracts the passages that match a query. */
+/** Tavily and SpecStream extract the passages that match a query. */
 function readsPassages(): boolean {
   const provider = getWebAccessProvider();
   return provider !== "anysearch" && provider !== "deepseek";
@@ -114,8 +114,16 @@ export function validateWebReadInput(
       );
     }
   }
+  if (
+    provider === "specstream" &&
+    ["depth", "chunksPerSource"].some((key) => args[key] !== undefined)
+  ) {
+    return fail(
+      "SpecStream reads accept urls, mode, query, sections, offset and maxChars; depth and chunksPerSource are not supported.",
+    );
+  }
   const value: WebReadInput = { urls: uniqueUrls, mode };
-  if (passages) {
+  if (passages && provider !== "specstream") {
     if (args.depth !== "basic" && args.depth !== "advanced") {
       return fail("depth must be one of: basic, advanced");
     }
@@ -132,6 +140,7 @@ export function validateWebReadInput(
     if (!query) return fail("query is required");
     if (query.length > 2_000)
       return fail("query must be 2,000 characters or less");
+    if (provider === "specstream") return ok({ ...value, query });
     const chunksRaw = args.chunksPerSource ?? 3;
     const chunksPerSource = Number(chunksRaw);
     if (
@@ -309,6 +318,26 @@ const PAGE_ONLY_SCHEMA = {
       items: { type: "string" },
     },
     mode: { ...MODE_PROPERTY, enum: ["outline", "sections", "full"] },
+    ...PAGE_READ_PROPERTIES,
+  },
+};
+
+const SPECSTREAM_READ_SCHEMA = {
+  type: "object",
+  required: ["urls"],
+  additionalProperties: false,
+  properties: {
+    urls: PAGE_ONLY_SCHEMA.properties.urls,
+    mode: {
+      ...MODE_PROPERTY,
+      enum: [...READ_MODES],
+      description: `passages = the parts of each page that match query (default); ${MODE_PROPERTY.description}`,
+    },
+    query: {
+      type: "string",
+      description:
+        "For mode 'passages' (required there): what information to extract from the pages.",
+    },
     ...PAGE_READ_PROPERTIES,
   },
 };
@@ -491,6 +520,7 @@ export function createWebReadTool(
           mode && mode !== "passages" ? MODE_SUMMARIES[mode] : "Read web pages";
         if (result.provider === "anysearch") return `${label} · AnySearch`;
         if (result.provider === "deepseek") return `${label} · DeepSeek`;
+        if (result.provider === "specstream") return `${label} · SpecStream`;
         const depth = validateObject<Record<string, unknown>>(args)
           ? args.depth
           : undefined;
@@ -580,6 +610,15 @@ export function createWebReadTool(
             "Read public URLs returned by web_search in this run with DeepSeek Fetch, which returns each page as Markdown. mode 'full' (default) reads one to five whole pages in pieces, continued with offset; mode 'outline' returns a page's headings with section ids and sizes; mode 'sections' reads the chosen sections of one page. No query-focused extraction or depth. " +
             READING_STRATEGY,
           inputSchema: PAGE_ONLY_SCHEMA,
+        };
+      }
+      if (provider === "specstream") {
+        return {
+          ...tool.spec,
+          description:
+            "Read public web pages returned by web_search in this run, with SpecStream. mode 'passages' (default) returns the parts of one to five pages that match a query: enough for a quick fact. mode 'outline' returns a page's headings with section ids and sizes; mode 'sections' reads the chosen sections of one page; mode 'full' reads a whole page in pieces, continued with offset. No depth or chunksPerSource. " +
+            READING_STRATEGY,
+          inputSchema: SPECSTREAM_READ_SCHEMA,
         };
       }
       if (provider !== "anysearch") return tool.spec;
