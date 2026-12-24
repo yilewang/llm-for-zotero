@@ -255,6 +255,9 @@ export function createActionCommandController(
     slashMenuActiveIndex = 0;
     setFloatingMenuOpen(slashMenu, SLASH_MENU_OPEN_CLASS, true);
     updateSlashMenuSelection();
+    // The menu's arrow, Enter and Tab keys are the composer's, so the
+    // keyboard goes there however the menu was opened (the + button too).
+    inputBox.focus({ preventScroll: true });
   };
 
   const closeSlashMenu = () => {

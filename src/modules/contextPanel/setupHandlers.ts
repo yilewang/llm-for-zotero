@@ -39,7 +39,7 @@ import {
 import { resolveTaskPaperScopeItemIds } from "../../agent/context/taskPaperScopeListing";
 import { libraryIndexService } from "../../services/libraryIndexService";
 /* eslint-disable @typescript-eslint/no-require-imports */
-import { createElement } from "../../utils/domHelpers";
+import { createElement, isOnScreen } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
 import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
 import { effortGaugeLevel } from "./effortGauge";
@@ -9602,13 +9602,21 @@ export function setupHandlers(
     });
   }
 
-  body.addEventListener("keydown", (e: Event) => {
+  // Escape cancels the review card on screen. The key is heard on the
+  // document, after everything nearer to it has had its turn: in the chat
+  // window from wherever the keyboard is (a click on a history row or on
+  // nothing leaves it outside the panel), in a Zotero window only while the
+  // keyboard is in this panel, where Escape elsewhere belongs to Zotero.
+  const onReviewCardEscape = (e: Event) => {
     const ke = e as KeyboardEvent;
     if (ke.key !== "Escape" || ke.defaultPrevented) return;
+    if (!isStandalonePanel && !body.contains(e.target as Node | null)) return;
+    if (!isOnScreen(body)) return;
     if (!cancelActiveAgentAction({ requireVisibleReviewCard: true })) return;
     e.preventDefault();
     e.stopPropagation();
-  });
+  };
+  runtimeMenuDoc.addEventListener("keydown", onReviewCardEscape);
 
   // Delete conversation button
   if (clearBtn) {
@@ -9656,6 +9664,7 @@ export function setupHandlers(
       true,
     );
     runtimeMenuDoc.removeEventListener("keydown", onRuntimeMenuEscape, true);
+    runtimeMenuDoc.removeEventListener("keydown", onReviewCardEscape);
     cleanupMineruPaperSourceObservers?.();
     cleanupClaudeFastModeReports?.();
     cleanupClaudeFastModeReports = null;
