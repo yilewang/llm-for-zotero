@@ -31,12 +31,13 @@ const SOURCE_DIRS = [
 ];
 const EXTRA_FILES = ["zotero-plugin.config.ts"];
 // Entry points inside src/: everything they declare or re-export is
-// reachable. The first two are bundle entries. extensionApi.ts is the public
+// reachable. The first three are bundle entries. extensionApi.ts is the public
 // API other Zotero plugins import, so its users are outside this repository.
 // Every file outside src/ (tests, scripts) is an entry point too.
 const SOURCE_ENTRY_FILES = [
   "src/index.ts",
   "src/utils/pdfSplitterWorker.ts",
+  "src/services/quotes/quoteValidationWorker.ts",
   "src/agent/extensionApi.ts",
 ];
 

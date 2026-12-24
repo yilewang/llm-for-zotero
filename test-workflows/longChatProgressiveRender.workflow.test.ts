@@ -138,6 +138,48 @@ describe("workflow: long chat draws the reading position first", function () {
     if (fixture) await api.cleanupFixture(fixture);
   });
 
+  it("defers older messages while the reader pane has no width", async function () {
+    // A collapsed reader retains its height, but adding messages cannot
+    // increase the scroll range until its shell has a usable width.
+    const style = doc().createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "style",
+    );
+    style.textContent = `
+      .llm-standalone-content .llm-chat-shell {
+        width: 0 !important;
+        min-width: 0 !important;
+        max-width: 0 !important;
+      }
+      .llm-standalone-content .llm-messages > * { display: none !important; }
+    `;
+    doc().documentElement.appendChild(style);
+    try {
+      await switchTo(keyA, "A", turns - 1);
+      assert.strictEqual(chatBox().parentElement!.clientWidth, 0);
+      assert.isAbove(chatBox().clientHeight, 0);
+      const initial = wrappers().length;
+      assert.isBelow(initial, turns * 2);
+      for (let frame = 0; frame < 5; frame += 1) await nextFrame();
+      assert.strictEqual(wrappers().length, initial, "no hidden fill loop");
+    } finally {
+      style.remove();
+    }
+    await waitUntil(
+      () => chatBox().parentElement!.clientWidth > 0,
+      "a visible chat",
+    );
+    chatBox().scrollTop = 0;
+    await waitUntil(
+      () => Boolean(wrapperAt(turns * 2 - 3)),
+      "older messages after expansion",
+    );
+    chatBox().scrollTop = chatBox().scrollHeight;
+    await nextFrame();
+    await Zotero.Promise.delay(150);
+    await switchTo(keyB, "B", turns - 1);
+  });
+
   it("keeps the newest message still while older messages wait", async function () {
     await switchTo(keyA, "A", turns - 1);
     assert.isBelow(

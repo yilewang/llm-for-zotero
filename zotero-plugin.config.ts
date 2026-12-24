@@ -119,6 +119,13 @@ export default defineConfig({
         outfile: ".scaffold/build/addon/content/scripts/pdfSplitterWorker.js",
       },
       {
+        entryPoints: ["src/services/quotes/quoteValidationWorker.ts"],
+        bundle: true,
+        target: "firefox115",
+        outfile:
+          ".scaffold/build/addon/content/scripts/quoteValidationWorker.js",
+      },
+      {
         // Packs, reads and hashes the sync files off Zotero's main thread.
         entryPoints: ["src/services/sync/syncWorker.ts"],
         bundle: true,

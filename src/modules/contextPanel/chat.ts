@@ -13479,6 +13479,11 @@ function renderChatForPanel(
     return { parent: chatBox, before };
   };
 
+  // A collapsed Zotero context pane can still report a positive chat height
+  // (and width from padding) while its enclosing shell has no layout width.
+  const viewport = chatBox.parentElement ?? chatBox;
+  const canMeasureViewport = () =>
+    viewport.clientWidth > 0 && chatBox.clientHeight > 0;
   const renderMessagesProgressively = (): void => {
     const anchorIndex =
       baselineSnapshot.mode === "manual"
@@ -13538,21 +13543,21 @@ function renderChatForPanel(
       if (!last || top === null) return Number.POSITIVE_INFINITY;
       return last.getBoundingClientRect().bottom - top;
     };
+    // Zotero can mount a reader before the panel has laid out its children.
+    // In that state scrollHeight stays equal to clientHeight even after many
+    // pages are appended. Bound this synchronous pass, then let the existing
+    // frame scheduler fill any remaining space after layout.
+    const fillStart = Date.now();
+    const canFill = () =>
+      Date.now() - fillStart < PROGRESSIVE_CHAT_RENDER_FRAME_BUDGET_MS &&
+      canMeasureViewport();
     const wanted = () => chatBox.clientHeight * 2;
-    while (
-      drawnTo < total &&
-      chatBox.clientHeight > 0 &&
-      heightBelow() < wanted()
-    ) {
+    while (drawnTo < total && canFill() && heightBelow() < wanted()) {
       const to = Math.min(total, drawnTo + PROGRESSIVE_CHAT_RENDER_FILL_STEP);
       if (!drawRange(drawnTo, to, "below")) break;
       drawnTo = to;
     }
-    while (
-      drawnFrom > 0 &&
-      chatBox.clientHeight > 0 &&
-      heightAbove() < wanted()
-    ) {
+    while (drawnFrom > 0 && canFill() && heightAbove() < wanted()) {
       const from = Math.max(0, drawnFrom - PROGRESSIVE_CHAT_RENDER_FILL_STEP);
       if (!drawRange(from, drawnFrom, "above")) break;
       drawnFrom = from;
@@ -13579,11 +13584,13 @@ function renderChatForPanel(
       ...history.slice(drawnTo),
     ]);
     let frameHandle: number | null = null;
+    let layoutObserver: ResizeObserver | undefined;
     let done = false;
     const stop = () => {
       done = true;
       if (frameHandle !== null) win?.cancelAnimationFrame(frameHandle);
       frameHandle = null;
+      layoutObserver?.disconnect();
       waiting.clear();
       chatBox.removeEventListener("scroll", schedule);
       clearPendingChatRender(chatBox, pending);
@@ -13610,6 +13617,22 @@ function renderChatForPanel(
         const redraw = isStillShown();
         stop();
         if (redraw) refreshChat(body, item);
+        return;
+      }
+      // Hidden reader tabs must not drain the whole history a frame at a
+      // time. Resume when the shell gains usable dimensions. Explicit
+      // navigation (all) always keeps its synchronous access to every turn.
+      if (!all && win?.ResizeObserver && !canMeasureViewport()) {
+        if (!layoutObserver) {
+          layoutObserver = new win.ResizeObserver(() => {
+            if (!canMeasureViewport()) return;
+            layoutObserver?.disconnect();
+            layoutObserver = undefined;
+            schedule();
+          });
+          layoutObserver.observe(viewport);
+          layoutObserver.observe(chatBox);
+        }
         return;
       }
       const drawBelow = drawnTo < total && (all || nearDrawnBottom());

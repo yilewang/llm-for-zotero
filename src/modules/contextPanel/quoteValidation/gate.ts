@@ -5,12 +5,14 @@
  * allowed to display comes out: which citations survive, which are demoted,
  * and what secondary evidence an open PDF could still supply.
  */
+import {
+  finalizeQuoteCitationsOffMainThread,
+  collectLiveRequestsOffMainThread,
+} from "./workerClient";
 import { getAllOpenReaders } from "../../../services/pdf/zoteroReaderTabs";
 import {
   buildQuoteSourceIndex,
-  collectDisplayedQuoteVerificationRequests,
   finalizeAssistantQuoteCitations,
-  finalizeAssistantQuoteCitationsCooperatively,
   hasVerifiedQuoteLocation,
   locateParagraphCitationOnPageText,
   locateParagraphCitationOnPageTextCooperatively,
@@ -244,7 +246,7 @@ export async function applyAssistantMessageQuoteGate(
     );
     if (paragraphCitations === null) return false;
     finalized = cooperativeOptions
-      ? await finalizeAssistantQuoteCitationsCooperatively(
+      ? await finalizeQuoteCitationsOffMainThread(
           {
             markdown: reviewMarkdown,
             quoteCitations: paragraphCitations,
@@ -311,10 +313,15 @@ export async function collectLivePdfQuoteSecondaryEvidence(params: {
     }
   }
   if (!readersByItemId.size) return [];
-  const requests = collectDisplayedQuoteVerificationRequests({
-    markdown: params.markdown,
-    sourceIndex: params.sourceIndex,
-  }).filter((request) => readersByItemId.has(request.contextItemId));
+  const requests = (
+    await collectLiveRequestsOffMainThread(
+      {
+        markdown: params.markdown,
+        sourceIndex: params.sourceIndex,
+      },
+      params.shouldContinue,
+    )
+  ).filter((request) => readersByItemId.has(request.contextItemId));
   const out: QuoteSecondaryEvidence[] = [];
   for (const request of requests) {
     if (!params.shouldContinue()) break;
