@@ -79,6 +79,7 @@ pref("tavilyApiKey", "");
 pref("openalexApiKey", "");
 pref("webAccessProvider", "tavily");
 pref("anysearchApiKey", "");
+pref("keenableApiKey", "");
 pref("conversationSystem", "upstream");
 pref("enableCodexAppServerMode", false);
 pref("codexAppServerModel", "");
