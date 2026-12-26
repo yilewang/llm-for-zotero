@@ -625,7 +625,11 @@ import {
 } from "../../claudeCode/runtimeRetention";
 import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
 import { installChatShellResizeBehavior } from "./chatShellResize";
-import { classifySendBoxKey, sendKeyLabels } from "../keyboardShortcuts";
+import {
+  classifySendBoxKey,
+  matchesShortcut,
+  sendKeyLabels,
+} from "../keyboardShortcuts";
 import {
   createCodexDirectModelReasoningController,
   type CodexDirectModelReasoningController,
@@ -2609,7 +2613,7 @@ export function setupHandlers(
     isElementNode,
   });
 
-  attachMenuActionController({
+  const { saveChatAsNoteFromKey } = attachMenuActionController({
     body,
     status,
     responseMenu,
@@ -9618,6 +9622,27 @@ export function setupHandlers(
   };
   runtimeMenuDoc.addEventListener("keydown", onReviewCardEscape);
 
+  // The save key (Cmd/Ctrl+S by default) saves the chat the keyboard is in.
+  // With the keyboard in no chat, the chat window saves its main chat, not a
+  // side chat, and a Zotero window leaves the key alone.
+  const isMainWindowChat = Boolean(
+    body.closest(".llm-standalone-content-wrapper"),
+  );
+  const onSaveChatKey = (e: Event) => {
+    const ke = e as KeyboardEvent;
+    if (ke.defaultPrevented || !matchesShortcut("saveChatNote", ke)) return;
+    const target = e.target as Element | null;
+    const inThisChat = body.contains(target);
+    const inAnotherChat =
+      !inThisChat && Boolean(target?.closest?.("#llm-main"));
+    if (!inThisChat && (!isMainWindowChat || inAnotherChat)) return;
+    if (!isOnScreen(body)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!ke.repeat) saveChatAsNoteFromKey();
+  };
+  runtimeMenuDoc.addEventListener("keydown", onSaveChatKey);
+
   // Delete conversation button
   if (clearBtn) {
     clearBtn.addEventListener("click", (e: Event) => {
@@ -9665,6 +9690,7 @@ export function setupHandlers(
     );
     runtimeMenuDoc.removeEventListener("keydown", onRuntimeMenuEscape, true);
     runtimeMenuDoc.removeEventListener("keydown", onReviewCardEscape);
+    runtimeMenuDoc.removeEventListener("keydown", onSaveChatKey);
     cleanupMineruPaperSourceObservers?.();
     cleanupClaudeFastModeReports?.();
     cleanupClaudeFastModeReports = null;

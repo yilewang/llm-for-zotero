@@ -442,6 +442,7 @@ const zhCN: Record<string, string> = {
   "Open original conversation": "打开原始对话",
   "No chat history detected.": "未检测到对话历史。",
   "Copied chat as md": "已复制对话为 Markdown",
+  "Already saved as a note": "已保存为笔记",
   "Saved chat history to new note": "已将对话历史保存为新笔记",
   "Saved chat history to new note with warnings":
     "已将对话历史保存为新笔记，但有警告",

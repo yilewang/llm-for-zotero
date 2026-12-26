@@ -2164,6 +2164,20 @@
   font-weight: 500;
 }
 
+/* The key that does the same as a menu item, at the item's end. */
+.llm-standalone-popup-item:has(> .llm-menu-item-keys) {
+  display: flex;
+  align-items: baseline;
+}
+
+.llm-menu-item-keys {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  padding-inline-start: 22px;
+  color: var(--fill-secondary);
+  white-space: nowrap;
+}
+
 /* Export popup — anchored below the standalone content-title action */
 .llm-standalone-export-popup {
   display: none;

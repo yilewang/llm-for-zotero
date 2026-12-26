@@ -288,6 +288,7 @@ import {
   createZoteroNavigationHost,
   navigateToLibraryObject,
 } from "./agentTrace/actionCardNavigation";
+import { showShortcutInMenuItem } from "../keyboardShortcuts";
 import { formatPaperCreatorYearLabel } from "./setupHandlers/controllers/composeContextController";
 import { resolvePaperContextRefFromItem } from "../../services/paperContent/paperAttribution";
 import {
@@ -5827,6 +5828,7 @@ function openChatWindowInstance(
       // The export popup opens under `anchor`, flush with its right edge, or
       // with its left edge under the title.
       const openExportPopup = (anchor: HTMLElement) => {
+        showShortcutInMenuItem(exportPopupNoteBtn, "saveChatNote");
         const iconRect = anchor.getBoundingClientRect();
         exportPopup.style.position = "fixed";
         if (anchor === titleTrigger) {

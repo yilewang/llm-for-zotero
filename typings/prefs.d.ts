@@ -42,6 +42,7 @@ declare namespace _ZoteroTypes {
       "shortcutZoomIn": string;
       "shortcutZoomOut": string;
       "shortcutZoomReset": string;
+      "shortcutSaveChatNote": string;
       "shortcutSteer": string;
       "sendKey": string;
       "noteIncludeUserPrompt": boolean;

@@ -15,6 +15,7 @@ import {
 import { isGlobalPortalItem } from "../../../../services/context/portalItems";
 import { isAnyRuntimeGlobalPortalItem } from "../../../../services/context/runtimePortalItems";
 import { positionMenuBelowButton } from "../../menuPositioning";
+import { showShortcutInMenuItem } from "../../../keyboardShortcuts";
 import { renderMermaidSourceToSvg } from "../../renderedMarkdown";
 import { setStatus } from "../../textUtils";
 import type { ConversationSystem } from "../../../../shared/types";
@@ -485,9 +486,97 @@ export async function runResponseMenuAction(
   }
 }
 
-export function attachMenuActionController(
+/**
+ * The note each conversation was last saved to and what it held, so the save
+ * key can tell that nothing is new. Kept until Zotero closes.
+ */
+const lastChatNotes = new Map<number, { noteId: number; text: string }>();
+const inFlightChatNoteSaves = new Set<number>();
+
+function isChatAlreadySaved(conversationKey: number, text: string): boolean {
+  const last = lastChatNotes.get(conversationKey);
+  if (!last || last.text !== text) return false;
+  const note = Zotero.Items.get(last.noteId);
+  return Boolean(note && !note.deleted);
+}
+
+/**
+ * Saves the whole chat as a new note. With `skipUnchanged` (the save key,
+ * which people press out of habit) a chat with nothing new since its last
+ * note is left alone, and so is one whose save is still running.
+ */
+async function saveChatAsNote(
   deps: MenuActionControllerDeps,
-): void {
+  setStatusMessage: (
+    message: string,
+    level: "ready" | "warning" | "error",
+  ) => void,
+  options: { skipUnchanged?: boolean } = {},
+): Promise<void> {
+  const currentItem = deps.getItem();
+  const currentLibraryID = deps.getCurrentLibraryID();
+  if (!currentItem) return;
+  const ownership = captureMenuActionOwnership(deps, "export-note");
+  if (!ownership) return;
+  const conversationKey = deps.getConversationKey(currentItem);
+  if (options.skipUnchanged && inFlightChatNoteSaves.has(conversationKey)) {
+    return;
+  }
+  inFlightChatNoteSaves.add(conversationKey);
+  try {
+    await deps.ensureConversationLoaded(currentItem);
+    if (!isMenuActionOwnershipCurrent(deps, ownership, "export-note-commit")) {
+      return;
+    }
+    const history = await deps.getWholeHistory(conversationKey);
+    const payload = buildChatHistoryNotePayload(history);
+    if (!payload.noteText) {
+      setStatusMessage(t("No chat history detected."), "ready");
+      return;
+    }
+    if (
+      options.skipUnchanged &&
+      isChatAlreadySaved(conversationKey, payload.noteText)
+    ) {
+      setStatusMessage(t("Already saved as a note"), "ready");
+      return;
+    }
+    const answerFigures = getConversationAnswerFiguresForKey(conversationKey);
+    const noteOptions = {
+      figureRender: buildNoteFigureRenderOptions(deps),
+      answerFigures,
+    };
+    const result = deps.isGlobalMode()
+      ? await createStandaloneNoteFromChatHistory(
+          currentLibraryID,
+          history,
+          noteOptions,
+        )
+      : await createNoteFromChatHistory(currentItem, history, noteOptions);
+    lastChatNotes.set(conversationKey, {
+      noteId: result.noteId,
+      text: payload.noteText,
+    });
+    setStatusMessage(
+      t(
+        result.warnings?.length
+          ? "Saved chat history to new note with warnings"
+          : "Saved chat history to new note",
+      ),
+      result.warnings?.length ? "warning" : "ready",
+    );
+  } catch (err) {
+    deps.logError("Save chat history note failed:", err);
+    setStatusMessage(t("Failed to save chat history"), "error");
+  } finally {
+    inFlightChatNoteSaves.delete(conversationKey);
+  }
+}
+
+/** Attaches the menus' actions; returns what the save key runs. */
+export function attachMenuActionController(deps: MenuActionControllerDeps): {
+  saveChatAsNoteFromKey: () => void;
+} {
   const setStatusMessage = (
     message: string,
     level: "ready" | "warning" | "error",
@@ -630,56 +719,11 @@ export function attachMenuActionController(
       setStatusMessage(t("Copied chat as md"), "ready");
       deps.closeExportMenu();
     });
-    deps.exportMenuNoteBtn.addEventListener("click", async (e: Event) => {
+    deps.exportMenuNoteBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      const currentItem = deps.getItem();
-      const currentLibraryID = deps.getCurrentLibraryID();
       deps.closeExportMenu();
-      if (!currentItem) return;
-      const ownership = captureMenuActionOwnership(deps, "export-note");
-      if (!ownership) return;
-      try {
-        await deps.ensureConversationLoaded(currentItem);
-        if (
-          !isMenuActionOwnershipCurrent(deps, ownership, "export-note-commit")
-        ) {
-          return;
-        }
-        const conversationKey = deps.getConversationKey(currentItem);
-        const history = await deps.getWholeHistory(conversationKey);
-        const payload = buildChatHistoryNotePayload(history);
-        if (!payload.noteText) {
-          setStatusMessage(t("No chat history detected."), "ready");
-          return;
-        }
-        const answerFigures =
-          getConversationAnswerFiguresForKey(conversationKey);
-        const result = deps.isGlobalMode()
-          ? await createStandaloneNoteFromChatHistory(
-              currentLibraryID,
-              history,
-              {
-                figureRender: buildNoteFigureRenderOptions(deps),
-                answerFigures,
-              },
-            )
-          : await createNoteFromChatHistory(currentItem, history, {
-              figureRender: buildNoteFigureRenderOptions(deps),
-              answerFigures,
-            });
-        setStatusMessage(
-          t(
-            result.warnings?.length
-              ? "Saved chat history to new note with warnings"
-              : "Saved chat history to new note",
-          ),
-          result.warnings?.length ? "warning" : "ready",
-        );
-      } catch (err) {
-        deps.logError("Save chat history note failed:", err);
-        setStatusMessage(t("Failed to save chat history"), "error");
-      }
+      void saveChatAsNote(deps, setStatusMessage);
     });
   }
 
@@ -707,6 +751,9 @@ export function attachMenuActionController(
       moreBtn?.getBoundingClientRect().width
         ? moreBtn
         : exportBtn;
+    if (deps.exportMenuNoteBtn) {
+      showShortcutInMenuItem(deps.exportMenuNoteBtn, "saveChatNote");
+    }
     positionMenuBelowButton(deps.body, exportMenu, anchor);
   });
 
@@ -750,4 +797,9 @@ export function attachMenuActionController(
       setStatusMessage(t("Could not open plugin settings"), "error");
     }
   });
+
+  return {
+    saveChatAsNoteFromKey: () =>
+      void saveChatAsNote(deps, setStatusMessage, { skipUnchanged: true }),
+  };
 }

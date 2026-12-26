@@ -29,6 +29,7 @@ export type ShortcutId =
   | "zoomIn"
   | "zoomOut"
   | "zoomReset"
+  | "saveChatNote"
   | "steer";
 
 export type ShortcutScope = "window" | "panel" | "composer";
@@ -86,6 +87,13 @@ export const SHORTCUT_DEFINITIONS: Readonly<
     defaultValue: "Accel+0",
     scope: "panel",
     label: "Reset zoom",
+    where: "While the chat panel or standalone window is focused",
+  },
+  saveChatNote: {
+    pref: "shortcutSaveChatNote",
+    defaultValue: "Accel+S",
+    scope: "panel",
+    label: "Save chat as note",
     where: "While the chat panel or standalone window is focused",
   },
   steer: {
@@ -267,6 +275,25 @@ export function shortcutText(id: ShortcutId): string {
   return shortcut ? formatShortcut(shortcut) : "";
 }
 
+/**
+ * Shows the current shortcut at the end of a menu item, or nothing when it is
+ * off. Call it as the menu opens, so it follows the setting.
+ */
+export function showShortcutInMenuItem(item: HTMLElement, id: ShortcutId) {
+  item.querySelector(".llm-menu-item-keys")?.remove();
+  const text = shortcutText(id);
+  if (!text) return;
+  const keys = item.ownerDocument!.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "span",
+  ) as HTMLSpanElement;
+  keys.className = "llm-menu-item-keys";
+  // The item's name stays its label; the keys are for the eye.
+  keys.setAttribute("aria-hidden", "true");
+  keys.textContent = text;
+  item.appendChild(keys);
+}
+
 type KeyEventLike = Pick<
   KeyboardEvent,
   "code" | "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey"
@@ -333,7 +360,12 @@ export function matchesShortcut(
   const pressed = shortcutFromKeyEvent(event, isMac);
   if (!pressed) return false;
   if (sameShortcut(pressed, shortcut)) return true;
-  if (SHORTCUT_DEFINITIONS[id].scope !== "panel" || !isDefaultShortcut(id))
+  // Shift with a letter is a different shortcut (Cmd/Ctrl+Shift+S is Zotero's).
+  if (
+    SHORTCUT_DEFINITIONS[id].scope !== "panel" ||
+    /^[A-Z]$/.test(shortcut.key) ||
+    !isDefaultShortcut(id)
+  )
     return false;
   const withoutShift = {
     ...pressed,
