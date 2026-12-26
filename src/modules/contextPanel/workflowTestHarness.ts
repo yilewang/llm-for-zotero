@@ -10576,7 +10576,10 @@ async function exerciseAssistantSelectionKeyboardCopy(input: {
   if (!selection) throw new Error("Workflow panel selection is unavailable");
   // A press in the answer takes the focus out of any text field, so the copy
   // goes to the selection rather than to that field.
+  // Gecko sends a copy to the active window only, and another one (the test
+  // runner's) may be active.
   const select = () => {
+    win.focus();
     (doc.activeElement as HTMLElement | null)?.blur?.();
     const range = doc.createRange();
     range.setStartBefore(first);

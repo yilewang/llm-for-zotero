@@ -198,10 +198,12 @@ describe("workflow: behavior audit shared-owner regressions", function () {
     },
     {
       name: "inline boundaries",
-      html: "<p>alpha <em>beta</em> gamma.</p>",
+      // The emphasis keeps some of its words: Zotero's own note editor drops
+      // an emptied one when the note is open, whatever the edit wrote.
+      html: "<p>alpha <em>beta two</em> gamma.</p>",
       find: "alpha beta",
       replacement: "delta",
-      text: "delta gamma.",
+      text: "delta two gamma.",
     },
   ]) {
     it(`edits native visible text across ${example.name} while preserving its structure`, async function () {
@@ -261,7 +263,7 @@ describe("workflow: behavior audit shared-owner regressions", function () {
             example.attribute,
           );
         if (example.name === "inline boundaries")
-          assert.match(note.getNote(), /<em><\/em>/);
+          assert.match(note.getNote(), /<p>delta<em> two<\/em> gamma\.<\/p>/);
         assert.equal(
           applied.execution.result.actionReceipts?.[0].verification,
           "verified",
