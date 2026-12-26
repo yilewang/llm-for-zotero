@@ -25,6 +25,10 @@ const ANSWER = [
   "```python",
   "value = 1",
   "```",
+  "",
+  "#### What remains uncertain",
+  "",
+  "A paragraph under a deep heading.",
 ].join("\n");
 
 describe("workflow: answer typography", function () {
@@ -72,6 +76,7 @@ describe("workflow: answer typography", function () {
           body!.querySelectorAll<HTMLElement>(":scope > p"),
         ) as HTMLElement[];
         const heading = body!.querySelector("h3")!;
+        const subheading = body!.querySelector("h5")!;
         const items = Array.from(
           body!.querySelectorAll<HTMLElement>(":scope > ul > li"),
         ) as HTMLElement[];
@@ -89,6 +94,12 @@ describe("workflow: answer typography", function () {
             top: px(heading, "margin-top"),
             bottom: px(heading, "margin-bottom"),
             weight: px(heading, "font-weight"),
+          },
+          subheading: {
+            size: px(subheading, "font-size"),
+            top: px(subheading, "margin-top"),
+            bottom: px(subheading, "margin-bottom"),
+            weight: px(subheading, "font-weight"),
           },
           itemGap:
             items[1].getBoundingClientRect().top -
@@ -117,6 +128,14 @@ describe("workflow: answer typography", function () {
       near(base.heading.top, 1.3 * base.heading.size, "room above a heading");
       near(base.heading.bottom, 0.45 * base.heading.size, "short gap below");
       assert.equal(base.heading.weight, 600);
+      near(base.subheading.size, base.text, "deep headings stay at text size");
+      near(base.subheading.top, 1.3 * base.text, "space before a subheading");
+      near(
+        base.subheading.bottom,
+        0.45 * base.text,
+        "short gap to its paragraph",
+      );
+      assert.equal(base.subheading.weight, 600);
       near(
         base.itemGap,
         0.25 * base.text,
@@ -134,6 +153,7 @@ describe("workflow: answer typography", function () {
         const scaled = measure();
         near(scaled.text, base.text * 1.5, "text follows the font scale");
         near(scaled.heading.size, base.heading.size * 1.5, "headings follow");
+        near(scaled.subheading.size, scaled.text, "deep headings follow");
         near(scaled.itemGap, base.itemGap * 1.5, "list gaps follow");
         near(scaled.blockCode, base.blockCode * 1.5, "code blocks follow");
       } finally {

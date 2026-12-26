@@ -1847,7 +1847,10 @@
   --llm-standalone-text-edge: calc(
     var(--llm-standalone-box-edge) + var(--llm-standalone-text-inset)
   );
-  --llm-standalone-content-indent: 1.25em;
+  --llm-standalone-indent-factor: 1.25;
+  --llm-standalone-content-indent: calc(
+    1em * var(--llm-standalone-indent-factor)
+  );
   --llm-font-scale: 1;
   --llm-fs-10: calc(10px * var(--llm-font-scale));
   --llm-fs-11: calc(11px * var(--llm-font-scale));
@@ -5760,21 +5763,13 @@
   padding-left: calc(var(--llm-standalone-content-indent) - 3px);
 }
 
-/* The quote card's box hangs into the gutter by its 10px content padding,
-   so its rail lands on L like a plain quote. Its citation sits under the
-   quote, on the quote text's indent, instead of at the far right. */
+/* Hang the rail in the gutter. Measure the shared indent in answer text
+   so the preview, full quote and smaller caption all start on one line. */
 [data-standalone="true"] .llm-quote-card {
+  --llm-quote-indent: calc(
+    var(--llm-fs-13) * var(--llm-standalone-indent-factor)
+  );
   margin-inline: -10px;
-}
-
-[data-standalone="true"] .llm-quote-card-preview,
-[data-standalone="true"] .llm-quote-card-body {
-  padding-left: calc(var(--llm-standalone-content-indent) - 3px);
-}
-
-[data-standalone="true"] .llm-quote-card-citation {
-  justify-content: flex-start;
-  padding-left: calc(10px + var(--llm-standalone-content-indent));
 }
 
 /* ---- Chat start page (shared layout for all modes) ---- */
@@ -8968,7 +8963,7 @@
 
 .llm-message-time {
   font-size: var(--llm-fs-10);
-  color: var(--fill-tertiary);
+  color: var(--fill-secondary);
 }
 
 /* Footer actions grow with the chat's font size, as the time beside them
@@ -8995,11 +8990,10 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--fill-tertiary);
+  color: var(--fill-secondary);
   font-size: var(--llm-fs-11);
   line-height: 1;
   cursor: pointer;
-  opacity: 0.75;
   transition:
     color 120ms ease,
     background 120ms ease,
@@ -9103,7 +9097,6 @@
 .llm-message-action:focus-visible {
   color: var(--fill-primary);
   background: var(--fill-quaternary);
-  opacity: 1;
 }
 
 .llm-message-action:disabled {
@@ -9138,7 +9131,7 @@
   gap: 7px;
   padding: 2px 0;
   list-style: none;
-  color: var(--fill-tertiary);
+  color: var(--fill-secondary);
   font-size: var(--llm-fs-11);
   font-weight: 500;
   cursor: pointer;
@@ -9163,7 +9156,6 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
-  color: var(--fill-tertiary);
 }
 
 .llm-agent-activity-details[open] > .llm-agent-activity-summary::after {
@@ -9172,7 +9164,7 @@
 
 .llm-agent-activity-summary:hover,
 .llm-agent-activity-summary:focus-visible {
-  color: var(--fill-secondary);
+  color: var(--fill-primary);
   outline: none;
 }
 
@@ -12096,19 +12088,13 @@ label.llm-search-results-item:hover {
 /* Headings scale with the message text. A heading opens a new section, so
    it keeps about 1.5 lines of the message text above it and half a line
    below, which ties it to the text it introduces. */
-.llm-rendered-markdown h1,
-.llm-rendered-markdown h2,
-.llm-rendered-markdown h3,
-.llm-rendered-markdown h4 {
+.llm-rendered-markdown :is(h1, h2, h3, h4, h5, h6) {
   margin: 1.3em 0 0.45em 0;
   font-weight: 600;
   line-height: 1.35;
 }
 
-.llm-rendered-markdown h1:first-child,
-.llm-rendered-markdown h2:first-child,
-.llm-rendered-markdown h3:first-child,
-.llm-rendered-markdown h4:first-child {
+.llm-rendered-markdown :is(h1, h2, h3, h4, h5, h6):first-child {
   margin-top: 0;
 }
 
@@ -12124,8 +12110,12 @@ label.llm-search-results-item:hover {
   font-size: 1.08em;
 }
 
-.llm-rendered-markdown h4 {
+.llm-rendered-markdown :is(h4, h5, h6) {
   font-size: 1em;
+}
+
+.llm-rendered-markdown :is(h5, h6) {
+  text-wrap: balance;
 }
 
 .llm-rendered-markdown p {
@@ -12147,17 +12137,11 @@ label.llm-search-results-item:hover {
 /* A streaming answer draws each block in its own wrapper (see
    streamingMarkdown.ts). Give the wrappers' edges the same spacing as the
    final answer, so nothing moves when streaming ends. */
-.llm-streaming-block > h1:first-child,
-.llm-streaming-block > h2:first-child,
-.llm-streaming-block > h3:first-child,
-.llm-streaming-block > h4:first-child {
+.llm-streaming-block > :is(h1, h2, h3, h4, h5, h6):first-child {
   margin-top: 1.3em;
 }
 
-.llm-streaming-block:first-child > h1:first-child,
-.llm-streaming-block:first-child > h2:first-child,
-.llm-streaming-block:first-child > h3:first-child,
-.llm-streaming-block:first-child > h4:first-child {
+.llm-streaming-block:first-child > :is(h1, h2, h3, h4, h5, h6):first-child {
   margin-top: 0;
 }
 
@@ -14212,6 +14196,7 @@ label.llm-search-results-item:hover {
 
 .llm-quote-card {
   --llm-quote-card-rail: var(--color-accent);
+  --llm-quote-indent: 12px;
   margin: 10px 0;
   border: none;
   border-radius: 6px;
@@ -14258,19 +14243,23 @@ label.llm-search-results-item:hover {
   outline-offset: -2px;
 }
 
+.llm-quote-card-preview,
+.llm-quote-card-body {
+  border-left: 3px solid var(--llm-quote-card-rail);
+  padding-left: calc(var(--llm-quote-indent) - 3px);
+  color: var(--fill-primary);
+  font-style: normal;
+  line-height: 1.5;
+  user-select: text;
+}
+
 .llm-quote-card-preview {
   display: none;
   min-width: 0;
-  border-left: 3px solid var(--llm-quote-card-rail);
-  padding-left: 9px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: normal;
-  color: var(--fill-secondary);
-  font-size: var(--llm-fs-11);
-  font-style: italic;
-  line-height: 1.42;
-  user-select: text;
+  font-size: var(--llm-fs-12, calc(12em / 13));
 }
 
 .llm-quote-card[data-expanded="false"] .llm-quote-card-preview {
@@ -14290,31 +14279,20 @@ label.llm-search-results-item:hover {
 }
 
 .llm-quote-card-citation {
-  display: flex;
-  justify-content: flex-end;
-  min-width: 0;
-  padding: 0 9px 7px;
+  display: block;
+  padding: 0 8px 3px calc(10px + var(--llm-quote-indent));
+  color: var(--fill-secondary);
+  font-size: var(--llm-fs-11, calc(11em / 13));
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .llm-quote-card-body {
-  border-left: 3px solid var(--llm-quote-card-rail);
-  padding: 0 0 0 10px;
-  color: var(--fill-secondary);
-  font-style: italic;
-  line-height: 1.5;
   white-space: pre-wrap;
-  user-select: text;
 }
 
 .llm-quote-card[data-expanded="false"] .llm-quote-card-body {
   display: none;
-}
-
-.llm-quote-card[data-quote-status="not-source"] .llm-quote-card-preview,
-.llm-quote-card[data-quote-status="not-source"] .llm-quote-card-body,
-.llm-quote-card[data-quote-status="unresolved"] .llm-quote-card-preview,
-.llm-quote-card[data-quote-status="unresolved"] .llm-quote-card-body {
-  font-style: normal;
 }
 
 .llm-rendered-markdown strong {
@@ -14363,6 +14341,32 @@ label.llm-search-results-item:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 260px;
+}
+
+/* Let the author line wrap inside a quote. Keep the page and jump button
+   together at the end, without changing inline references in prose. */
+.llm-quote-card-citation .llm-citation-row {
+  display: block;
+  white-space: normal;
+}
+
+.llm-quote-card-citation .llm-citation-text {
+  overflow: visible;
+  max-width: none;
+}
+
+/* Include the adjacent button in the page's line-breaking width. It stays
+   a separate focus target and doesn't become part of the selected text. */
+.llm-quote-card-citation .llm-citation-page {
+  display: inline-block;
+  white-space: nowrap;
+  padding-inline-end: 17px;
+}
+
+.llm-quote-card-citation
+  .llm-citation-row:has(.llm-citation-page)
+  .llm-citation-icon {
+  margin-left: -14px;
 }
 
 .llm-citation-text[role="button"] {
@@ -14418,6 +14422,11 @@ label.llm-search-results-item:hover {
   -webkit-mask-position: center;
   -webkit-mask-size: contain;
   pointer-events: none;
+}
+
+:where(.llm-quote-card-citation) .llm-citation-icon {
+  color: var(--fill-secondary);
+  margin-left: 3px;
 }
 
 .llm-citation-icon:hover {
@@ -20423,8 +20432,7 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   display: block;
   border-left: 2px solid
     var(--llm-popup-surface-border, rgba(128, 128, 128, 0.3));
-  color: var(--fill-primary);
-  font-style: normal;
+  padding-left: 10px;
   line-height: inherit;
 }
 .llm-paper-source-popover .llm-quote-card-citation {

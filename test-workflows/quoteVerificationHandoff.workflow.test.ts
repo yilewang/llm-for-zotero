@@ -194,6 +194,40 @@ describe("workflow: independently verify saved quote anchors", function () {
           cards[0].querySelector<HTMLElement>(".llm-citation-icon")!,
         );
         assert.isTrue(navigation.finished, JSON.stringify(navigation));
+
+        // The located page must still be readable in a narrow quote, both
+        // after the first lookup and when reopening its saved location.
+        const card = readCards()[0];
+        const row = card.querySelector<HTMLElement>(".llm-citation-row")!;
+        const page = row.querySelector<HTMLElement>(".llm-citation-page")!;
+        const icon = row.querySelector<HTMLElement>(".llm-citation-icon")!;
+        const preview = card.querySelector<HTMLElement>(
+          ".llm-quote-card-preview",
+        )!;
+        assert.equal(win.getComputedStyle(preview)!.fontStyle, "normal");
+        assert.include(page.textContent!, "page 1");
+        assert.include(icon.getAttribute("aria-label")!, "page 1");
+        const line = parseFloat(win.getComputedStyle(row)!.lineHeight);
+        const fullWidth = row.getBoundingClientRect().width;
+        assert.isAbove(fullWidth, 0);
+        for (const width of [9, 10, 11, 12, 13, 14, 15]) {
+          card.style.width = `${width}em`;
+          const pageRect = page.getBoundingClientRect();
+          const jump = icon.getBoundingClientRect();
+          assert.isAtMost(row.scrollWidth, row.clientWidth + 1, "no clipping");
+          assert.isTrue(
+            jump.top < pageRect.bottom && jump.bottom > pageRect.top,
+            "the icon stays on the page number's line",
+          );
+          if (width === 9) {
+            assert.isAbove(
+              row.getBoundingClientRect().height,
+              line * 1.5,
+              "the label wraps instead of losing the page",
+            );
+          }
+        }
+        card.style.removeProperty("width");
       }
     } finally {
       Zotero.Debug.removeListener(onDebug);

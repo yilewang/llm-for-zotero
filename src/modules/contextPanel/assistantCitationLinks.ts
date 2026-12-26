@@ -412,17 +412,16 @@ export function formatUnverifiedCitationChipLabel(
     .trim();
 }
 
-function formatCitationDisplayTextWithPage(
+function citationLabelParts(
   displayCitationLabel: string,
   pageLabel?: string,
-): string {
-  const cleanCitation = formatUnverifiedCitationChipLabel(displayCitationLabel);
-  const cleanPage = sanitizeText(pageLabel || "").trim();
-  if (!cleanPage) return cleanCitation;
-  if (cleanCitation.endsWith(")")) {
-    return cleanCitation.replace(/\)$/, `, page ${cleanPage})`);
-  }
-  return `${cleanCitation}, page ${cleanPage}`;
+): [source: string, page: string] {
+  const label = formatUnverifiedCitationChipLabel(displayCitationLabel);
+  const page = sanitizeText(pageLabel || "").trim();
+  if (!page) return [label, ""];
+  return label.endsWith(")")
+    ? [`${label.slice(0, -1)}, `, `page ${page})`]
+    : [`${label}, `, `page ${page}`];
 }
 
 function setCitationButtonLabel(
@@ -430,28 +429,25 @@ function setCitationButtonLabel(
   displayCitationLabel: string,
   pageLabel?: string,
 ): void {
-  const labelText = formatCitationDisplayTextWithPage(
-    displayCitationLabel,
-    pageLabel,
-  );
-  // In the new icon-based layout the text span is a sibling of the button
-  // inside a shared .llm-citation-row / .llm-citation-inline-wrap container.
   const container = button.parentElement;
-  const textSpan = container?.querySelector(
-    ".llm-citation-text",
-  ) as HTMLSpanElement | null;
+  const textSpan =
+    container?.querySelector<HTMLSpanElement>(".llm-citation-text");
   if (textSpan) {
-    const rawText = textSpan.dataset.rawText;
-    if (rawText) {
-      textSpan.textContent = formatCitationDisplayTextWithPage(
-        rawText,
-        pageLabel,
-      );
+    const [source, page] = citationLabelParts(
+      textSpan.dataset.rawText || displayCitationLabel,
+      pageLabel,
+    );
+    if (page && container?.classList.contains("llm-citation-row")) {
+      const locator = textSpan.ownerDocument.createElement("span");
+      locator.className = "llm-citation-page";
+      locator.textContent = page;
+      textSpan.replaceChildren(source, locator);
     } else {
-      textSpan.textContent = labelText;
+      textSpan.textContent = source + page;
     }
   }
-  button.setAttribute("aria-label", `Jump to cited source: ${labelText}`);
+  const label = citationLabelParts(displayCitationLabel, pageLabel).join("");
+  button.setAttribute("aria-label", `Jump to cited source: ${label}`);
 }
 
 function getCitationBaseLabelForRefresh(textSpan: Element): string {
@@ -1503,30 +1499,6 @@ function updateCitationButtonPage(
   if (!button || !pageLabel) return;
   if (!button.isConnected) return;
   setCitationButtonLabel(button, displayCitationLabel, pageLabel);
-  // Direct DOM fallback: if setCitationButtonLabel didn't update the text
-  // (e.g. DOM structure mismatch), force-update the text span directly.
-  try {
-    const container = button.parentElement;
-    const textSpan = container?.querySelector(
-      ".llm-citation-text",
-    ) as HTMLElement | null;
-    if (textSpan) {
-      const current = textSpan.textContent || "";
-      if (current && !current.includes(`page ${pageLabel}`)) {
-        const stripped = current.replace(/,?\s*page\s+\S+/i, "").trim();
-        if (stripped.endsWith(")")) {
-          textSpan.textContent = stripped.replace(
-            /\)$/,
-            `, page ${pageLabel})`,
-          );
-        } else {
-          textSpan.textContent = `${stripped}, page ${pageLabel}`;
-        }
-      }
-    }
-  } catch {
-    /* best-effort */
-  }
 
   const syncKey = sanitizeText(button.dataset.citationSyncKey || "").trim();
   if (!syncKey) return;
@@ -3108,11 +3080,6 @@ function createCitationButton(params: {
   textSpan.setAttribute("tabindex", "0");
   const navigationDisplayCitationLabel =
     matchedDisplayLabel || displayCitationLabel;
-  const labelText = formatCitationDisplayTextWithPage(
-    baseLabelText,
-    verifiedPageLabel,
-  );
-  textSpan.textContent = labelText;
   container.appendChild(textSpan);
 
   // --- Icon button (label and icon both activate the same jump) ---
@@ -3167,11 +3134,6 @@ function createCitationButton(params: {
       ? `Jump to: ${paperTitle}`
       : "Jump to cited source";
   }
-  citationButton.setAttribute(
-    "aria-label",
-    `Jump to cited source: ${navigationDisplayCitationLabel}`,
-  );
-
   const handleCitationClick = (anchorElement?: Element | null) => {
     persistPendingChatScrollRestoreForElement(
       params.body,
@@ -3226,6 +3188,11 @@ function createCitationButton(params: {
   citationButton.addEventListener("keydown", handleCitationKeyDown);
 
   container.appendChild(citationButton);
+  setCitationButtonLabel(
+    citationButton,
+    navigationDisplayCitationLabel,
+    verifiedPageLabel,
+  );
 
   return container;
 }
