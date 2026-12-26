@@ -313,7 +313,6 @@ export function mountTaskProgressStrip(params: {
       Boolean(current) &&
       shouldShowTaskProgress({
         ...input!.visibility,
-        userChoice: undefined,
         planSeen: Boolean(current?.planSeen),
         readInDepth: taskReadInDepth(current),
       });

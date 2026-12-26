@@ -237,7 +237,7 @@ export function openMiscSidePanelTab(
 
 /**
  * The Task progress tab: from the New tab page's "Task progress" row (the
- * New tab tab becomes it) or the →| button on the chat's Task progress row.
+ * New tab tab becomes it) or the Task progress button.
  * There is one; with one open, it is focused and a shown New tab tab goes.
  */
 export function openTaskProgressSidePanelTab(

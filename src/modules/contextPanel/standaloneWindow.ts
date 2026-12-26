@@ -1642,7 +1642,7 @@ function openChatWindowInstance(
       ) as HTMLDivElement;
       contentTitleBarSpacer.className = "llm-standalone-content-title-actions";
 
-      // Shows or hides the Task progress row for the conversation on screen;
+      // Opens or closes the Task progress list in the side panel;
       // bound to the chat panel below, once the content area exists.
       const iconTaskProgress = createTaskProgressToggleButton(doc);
 

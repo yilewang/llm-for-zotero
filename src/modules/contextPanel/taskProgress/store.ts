@@ -199,8 +199,6 @@ export type TaskProgressRecord = {
    * the row then stays for the conversation.
    */
   planSeen: boolean;
-  /** Bumped when the answer starts streaming; open drawers collapse. */
-  collapseSeq: number;
   /** True once the persisted history was folded in. */
   hydrated: boolean;
   /**
@@ -237,22 +235,20 @@ let nextEpoch = 1;
 const listeners = new Set<(conversationKey: number) => void>();
 
 /**
- * How the user left a conversation's Task progress card: the drawer open or
- * closed, the papers expanded, how far the list was windowed and scrolled.
- * Every view of the conversation takes it up when it mounts (a panel rebuilt
- * on a tab switch, the reader's sidebar, the standalone window). Session
+ * How the user left a conversation's Task progress list: the papers
+ * expanded, how far the list was windowed and scrolled. Every view of the
+ * conversation takes it up when it mounts. Session
  * memory only, never persisted; it lives and dies with the conversation's
  * record, and a write never repaints a view.
  */
 export type TaskProgressViewMemo = {
-  open: boolean;
   /** Paper row keys. */
   expanded: string[];
   /** Unused-paper folds the user opened, by fold key (question scope and group). */
   openFolds: string[];
   /** Rows the list had grown to. */
   limit: number;
-  /** Earlier questions unrolled in the drawer's history, by section id. */
+  /** Earlier questions unrolled, by section id. */
   questions: string[];
   /** Current questions folded, by section id. */
   foldedCurrent: string[];
@@ -260,16 +256,14 @@ export type TaskProgressViewMemo = {
   closedCards: string[];
   /** Groups showing all their rows, by fold key. */
   showAllFolds: string[];
-  /** The drawer body's scroll offset while open. */
+  /** The list's scroll offset. */
   scrollTop: number;
   /**
-   * What was at the top of the list while open, and how far its top sat
-   * from the list's: the chat's card and the side panel tab differ in width,
-   * so the same place is the same row, not the same offset.
+   * What was at the top of the list, and how far its top sat from the
+   * list's: views differ in width, so the same place is the same row, not
+   * the same offset.
    */
   top?: { id: string; offset: number };
-  /** The record's collapseSeq when this was written: an answer started since closes it. */
-  collapseSeq: number;
 };
 
 const viewMemos = new Map<number, TaskProgressViewMemo>();
@@ -318,7 +312,6 @@ function emptyRecord(conversationKey: number): TaskProgressRecord {
     checklist: null,
     questions: [],
     planSeen: false,
-    collapseSeq: 0,
     hydrated: false,
     epoch: nextEpoch++,
   };
@@ -710,10 +703,7 @@ export function applyTaskOutsideEvent(
   changed(record);
 }
 
-/**
- * The answer started streaming. Returns true on the transition, which also
- * asks every open drawer for this conversation to collapse.
- */
+/** The answer started streaming. Returns true on the transition. */
 export function markTaskAnswering(
   conversationKey: number,
   runId?: string,
@@ -723,7 +713,6 @@ export function markTaskAnswering(
     return false;
   writable(conversationKey);
   record.runState = "answering";
-  record.collapseSeq += 1;
   changed(record);
   return true;
 }
@@ -1633,11 +1622,9 @@ export function rememberTaskProgressView(
   patch: Partial<TaskProgressViewMemo>,
 ): void {
   const key = positiveIntOrZero(conversationKey);
-  const record = key ? records.get(key) : undefined;
-  if (!record) return;
+  if (!key || !records.has(key)) return;
   const previous = viewMemos.get(key);
   viewMemos.set(key, {
-    open: patch.open ?? previous?.open ?? false,
     expanded: [...(patch.expanded ?? previous?.expanded ?? [])],
     openFolds: [...(patch.openFolds ?? previous?.openFolds ?? [])],
     limit: patch.limit ?? previous?.limit ?? 0,
@@ -1649,8 +1636,6 @@ export function rememberTaskProgressView(
     ...((patch.top ?? previous?.top)
       ? { top: { ...(patch.top ?? previous!.top!) } }
       : {}),
-    collapseSeq:
-      patch.collapseSeq ?? previous?.collapseSeq ?? record.collapseSeq,
   });
 }
 

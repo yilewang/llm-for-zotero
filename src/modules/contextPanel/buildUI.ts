@@ -41,7 +41,6 @@ import {
 } from "./sideChatSlashItem";
 import { MORE_BUTTON_GLYPH } from "./selectionPrompt/textSizeMenu";
 import { createTaskProgressStrip } from "./taskProgress/strip";
-import { createTaskProgressCurtain } from "./taskProgress/view";
 
 function createActionDropdown(doc: Document, spec: ActionDropdownSpec) {
   const slot = createElement(
@@ -412,14 +411,7 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   const chatBox = createElement(doc, "div", "llm-messages", {
     id: "llm-chat-box",
   });
-  // The Task progress card sits at the top of the shell: its header row, and
-  // the drawer that unrolls inside the same card. It lowers from under the
-  // header in its curtain once it has something to show, and rises back.
-  chatShell.append(
-    createTaskProgressCurtain(doc),
-    chatBox,
-    createChatLatestButton(doc),
-  );
+  chatShell.append(chatBox, createChatLatestButton(doc));
   container.appendChild(chatShell);
 
   // Shortcuts row

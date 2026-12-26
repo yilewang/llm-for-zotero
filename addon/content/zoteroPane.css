@@ -211,8 +211,6 @@
     --stroke-secondary,
     rgba(120, 120, 120, 0.26)
   );
-  /* Task progress card: the border sets it apart in light themes. */
-  --llm-task-progress-shadow: none;
   --llm-popup-overlay-bg: rgba(0, 0, 0, 0.22);
   --llm-history-paper-chip-text: #1d4ed8;
   --llm-history-paper-chip-bg: rgba(59, 130, 246, 0.12);
@@ -424,8 +422,6 @@
     black 8%
   );
   --llm-popup-surface-border: rgba(255, 255, 255, 0.12);
-  /* Task progress card: lifted off the dark pane. */
-  --llm-task-progress-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
   --llm-popup-overlay-bg: rgba(0, 0, 0, 0.48);
   --llm-history-paper-chip-text: #93c5fd;
   --llm-history-paper-chip-bg: rgba(59, 130, 246, 0.15);
@@ -1885,8 +1881,7 @@
      chat's title by the title lift, so the title's middle meets New chat's
      and the chat starts on the Search history row. */
   --llm-standalone-nav-lift: 8px;
-  /* The chat starts this much lower, on the Search history row, so the
-     Task progress card needs no offset of its own. */
+  /* The chat starts this much lower, on the Search history row. */
   --llm-standalone-task-progress-drop: 6px;
   --llm-standalone-title-lift: 4px;
   --llm-standalone-title-chat-gap: calc(
@@ -1921,8 +1916,6 @@
     --stroke-secondary,
     rgba(120, 120, 120, 0.26)
   );
-  /* Task progress card: the border sets it apart in light themes. */
-  --llm-task-progress-shadow: none;
   --llm-popup-overlay-bg: rgba(0, 0, 0, 0.22);
   --llm-history-paper-chip-text: #1d4ed8;
   --llm-history-paper-chip-bg: rgba(59, 130, 246, 0.12);
@@ -1941,8 +1934,6 @@
     black 8%
   );
   --llm-popup-surface-border: rgba(255, 255, 255, 0.12);
-  /* Task progress card: lifted off the dark pane. */
-  --llm-task-progress-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
   --llm-popup-overlay-bg: rgba(0, 0, 0, 0.48);
   --llm-history-paper-chip-text: #93c5fd;
   --llm-history-paper-chip-bg: rgba(59, 130, 246, 0.15);
@@ -6172,9 +6163,8 @@
   mask-image: linear-gradient(to bottom, transparent, #000 70px);
 }
 
-/* With no task-progress card, the chat box starts just below the actions row
-   buttons, as it does under the standalone title row. The
-   card keeps its own offset (-8px sidebar, -12px independent pane). */
+/* The chat box starts just below the actions row
+   buttons, as it does under the standalone title row. */
 .llm-panel .llm-messages {
   padding-top: 0;
 }
@@ -6182,7 +6172,7 @@
 /* A little air between the title row and the first message. It is padding
    inside the chat box, so it scrolls away with the chat and the top fade
    still starts at the box's top edge. */
-.llm-panel .llm-chat-shell:not(.llm-task-progress-present) > .llm-messages {
+.llm-panel .llm-chat-shell > .llm-messages {
   padding-top: 8px;
 }
 
@@ -12192,12 +12182,6 @@ label.llm-search-results-item:hover {
     --llm-diff-remove-bg: rgba(226, 88, 88, 0.13);
     --llm-diff-remove-strong: rgba(226, 88, 88, 0.34);
     --llm-diff-remove-fg: #ea7c7c;
-    --llm-task-progress-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-  }
-
-  /* A standalone window the user switched to light keeps a flat card. */
-  #llmforzotero-standalone-chat-root[data-standalone-theme="light"] .llm-panel {
-    --llm-task-progress-shadow: none;
   }
 }
 
@@ -20401,102 +20385,25 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 }
 
 /* ── Task progress ────────────────────────────────────────────────────────
-   The one task-progress view: a row under the header and a drawer that
-   unrolls from it at the top of the chat shell. The drawer is in the flow:
-   the messages below shrink (never below a strip of chat) and stay mounted.
-   Theme tokens only; they follow Zotero's light and dark hooks. */
+   The list in the standalone window's side panel (view.ts): the tab's title
+   and, under it, one block per question. Theme tokens only; they follow
+   Zotero's light and dark hooks. */
 
-/* One container: a rounded card at the top of the chat shell. Collapsed it is
-   just its header; clicking the header unrolls the drawer inside the same
-   card. It has the pane's own colour: border and, in dark themes, shadow. */
 .llm-task-progress-card {
   --llm-task-progress-ease: cubic-bezier(0.23, 1, 0.32, 1);
   position: relative;
   z-index: 8;
   display: flex;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   flex-direction: column;
   box-sizing: border-box;
   min-height: 0;
-  margin: 0 2px 6px;
-  /* The chat box overhangs the panel on the right; the card keeps to the
-     panel's column. */
-  margin-right: calc(2px + var(--llm-shell-overhang, 0px));
   overflow: clip;
-  /* The plugin's popup-surface stroke: themed light and dark, in the panel
-     and the standalone window (--stroke-secondary is unset in Zotero 10). */
-  border: 1px solid var(--llm-popup-surface-border);
-  border-radius: 12px;
-  /* The pane's own colour; the border (and, in dark themes, the shadow)
-     sets the card apart. The drawer shares this one surface. */
-  background: var(--material-sidepane, var(--material-background));
-  box-shadow: var(--llm-task-progress-shadow, none);
   color: var(--fill-primary);
 }
 
 .llm-task-progress-card[hidden] {
   display: none;
-}
-
-/* The row lowers from under the header and rises back like a curtain, with
-   the motion of the sidebar header's mode switch: 300 ms on its ease, the
-   card fading in over 200 ms and out over 180 ms. */
-.llm-chat-shell {
-  --llm-task-progress-curtain-duration: 300ms;
-  --llm-task-progress-curtain-ease: cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* At rest the curtain makes no box: the card is the shell's own flex item.
-   view.ts moves its height (inline) between measured heights. */
-.llm-task-progress-curtain {
-  display: contents;
-  transition: height var(--llm-task-progress-curtain-duration)
-    var(--llm-task-progress-curtain-ease);
-}
-
-.llm-task-progress-curtain[hidden] {
-  display: none !important;
-}
-
-/* Moving, a box as tall as the part of the card shown, clipped at its top
-   edge only (the dark theme's shadow still falls on the chat). The card
-   keeps its height inside and slides by it, its lower edge on the
-   curtain's. */
-.llm-task-progress-curtain:not([data-curtain="open"]) {
-  position: relative;
-  z-index: 8;
-  display: flow-root;
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  min-height: 0;
-  clip-path: inset(0 -24px -24px -24px);
-}
-
-.llm-task-progress-curtain[data-curtain="closed"] > .llm-task-progress-card,
-.llm-task-progress-curtain[data-curtain="closing"] > .llm-task-progress-card {
-  opacity: 0;
-  transform: translateY(-100%);
-}
-
-.llm-task-progress-curtain[data-curtain="opening"] > .llm-task-progress-card {
-  transition:
-    transform var(--llm-task-progress-curtain-duration)
-      var(--llm-task-progress-curtain-ease),
-    opacity 200ms ease;
-}
-
-.llm-task-progress-curtain[data-curtain="closing"] > .llm-task-progress-card {
-  transition:
-    transform var(--llm-task-progress-curtain-duration)
-      var(--llm-task-progress-curtain-ease),
-    opacity 180ms ease;
-}
-
-/* The shell's gap under the header moves with the row. */
-.llm-chat-shell[data-task-progress-curtain="opening"],
-.llm-chat-shell[data-task-progress-curtain="closing"] {
-  transition: margin-top var(--llm-task-progress-curtain-duration)
-    var(--llm-task-progress-curtain-ease);
 }
 
 /* A cited sentence's mark uses the shared source chip and its accessible popover. */
@@ -20598,9 +20505,7 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   height: 38px;
   min-height: 38px;
   margin: 0;
-  /* The chevron's mark ends as far in from the card's right edge as the
-     status ring starts from its left edge (about 10px). */
-  padding: 0 6px 0 9px;
+  padding: 0 6px 0 12px;
   border: 0;
   border-radius: 0;
   outline: none;
@@ -20610,37 +20515,13 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   font-size: var(--llm-fs-12);
   line-height: 1.2;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   user-select: none;
-  transition: background-color 200ms ease;
-}
-
-.llm-task-progress[hidden] {
-  display: none !important;
-}
-
-.llm-task-progress:hover {
-  background: color-mix(in srgb, var(--fill-primary) 4%, transparent);
-}
-
-/* Keyboard focus tints the header; no outline box. */
-.llm-task-progress:focus-visible {
-  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 
 .llm-task-progress-label {
   flex: 0 0 auto;
   font-weight: 600;
-  white-space: nowrap;
-}
-
-.llm-task-progress-count {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--fill-secondary);
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -20668,9 +20549,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   stroke: var(--fill-secondary);
 }
 
-.llm-task-progress[data-state="working"] .llm-task-progress-ring-arc,
-.llm-task-progress[data-state="answering"] .llm-task-progress-ring-arc,
-.llm-task-progress[data-state="waiting"] .llm-task-progress-ring-arc,
 .llm-task-progress-dock-question[data-state="working"]
   .llm-task-progress-ring-arc,
 .llm-task-progress-dock-question[data-state="answering"]
@@ -20680,9 +20558,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   display: inline;
 }
 
-.llm-task-progress[data-state="working"] .llm-task-progress-ring-track,
-.llm-task-progress[data-state="answering"] .llm-task-progress-ring-track,
-.llm-task-progress[data-state="waiting"] .llm-task-progress-ring-track,
 .llm-task-progress-dock-question[data-state="working"]
   .llm-task-progress-ring-track,
 .llm-task-progress-dock-question[data-state="answering"]
@@ -20693,9 +20568,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   animation-delay: var(--llm-stable-animation-delay, 0ms);
 }
 
-.llm-task-progress[data-state="cancelled"] .llm-task-progress-ring-base,
-.llm-task-progress[data-state="interrupted"] .llm-task-progress-ring-base,
-.llm-task-progress[data-state="blocked"] .llm-task-progress-ring-base,
 .llm-task-progress-dock-question[data-state="cancelled"]
   .llm-task-progress-ring-base,
 .llm-task-progress-dock-question[data-state="interrupted"]
@@ -20723,10 +20595,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   background: var(--llm-diff-remove-fg);
 }
 
-.llm-task-progress[data-state="completed"] .llm-task-progress-badge-done,
-.llm-task-progress[data-state="completed_with_exceptions"]
-  .llm-task-progress-badge-done,
-.llm-task-progress[data-state="failed"] .llm-task-progress-badge-failed,
 .llm-task-progress-dock-question[data-state="completed"]
   .llm-task-progress-badge-done,
 .llm-task-progress-dock-question[data-state="completed_with_exceptions"]
@@ -20737,10 +20605,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   animation: llm-task-progress-pop 300ms var(--llm-task-progress-ease) both;
 }
 
-.llm-task-progress[data-state="completed"] .llm-task-progress-ring-track,
-.llm-task-progress[data-state="completed_with_exceptions"]
-  .llm-task-progress-ring-track,
-.llm-task-progress[data-state="failed"] .llm-task-progress-ring-track,
 .llm-task-progress-dock-question[data-state="completed"]
   .llm-task-progress-ring-track,
 .llm-task-progress-dock-question[data-state="completed_with_exceptions"]
@@ -20748,63 +20612,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 .llm-task-progress-dock-question[data-state="failed"]
   .llm-task-progress-ring-track {
   display: none;
-}
-
-.llm-task-progress-pill {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  color: var(--fill-secondary);
-  background: color-mix(in srgb, var(--fill-primary) 7%, transparent);
-  font-size: var(--llm-fs-11);
-  font-weight: 500;
-  white-space: nowrap;
-  animation: llm-task-progress-fade 200ms ease-out both;
-}
-
-.llm-task-progress-pill[hidden] {
-  display: none;
-}
-
-.llm-task-progress-pill[data-tone="completed"] {
-  color: var(--llm-diff-add-fg);
-  background: color-mix(in srgb, var(--llm-diff-add-fg) 16%, transparent);
-}
-
-.llm-task-progress-pill[data-tone="failed"] {
-  color: var(--llm-diff-remove-fg);
-  background: color-mix(in srgb, var(--llm-diff-remove-fg) 16%, transparent);
-}
-
-/* A run that ended short of everything it set out to do, or waits on the
-   user: the amber the plan's partial status and interrupted badge use in
-   both themes. */
-.llm-task-progress-pill[data-tone="completed_with_exceptions"],
-.llm-task-progress-pill[data-tone="blocked"],
-.llm-task-progress-pill[data-tone="waiting"],
-.llm-task-progress-pill[data-tone="interrupted"] {
-  color: #d58a22;
-  background: color-mix(in srgb, #d58a22 16%, transparent);
-}
-
-.llm-task-progress-chevron {
-  display: inline-flex;
-  flex: 0 0 16px;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  color: var(--fill-tertiary);
-}
-
-.llm-task-progress-chevron svg {
-  transition: transform 300ms var(--llm-task-progress-ease);
-}
-
-.llm-task-progress[aria-expanded="true"] .llm-task-progress-chevron svg {
-  transform: rotate(180deg);
 }
 
 @keyframes llm-task-progress-pop {
@@ -20839,181 +20646,33 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .llm-task-progress-curtain,
   .llm-task-progress-card,
-  .llm-task-progress-card *,
-  .llm-chat-shell[data-task-progress-curtain] {
+  .llm-task-progress-card * {
     animation: none !important;
     transition: none !important;
   }
 }
 
-/* While the card is in the shell, the shell stacks it over the messages; the
-   messages give up height, down to a strip of chat. */
-.llm-chat-shell.llm-task-progress-present {
-  --llm-task-progress-chat-strip: 96px;
-  display: flex;
-  flex-direction: column;
-}
-
-/* The card is the third header row: the same gap under the actions row as
-   between the toggle and the actions (the panel's own gap is taken back).
-   Only while the row lowers or is down: the gap moves with the row. */
-.llm-panel:not([data-standalone="true"])
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
-.llm-panel:not([data-standalone="true"])
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: -8px;
-}
-
-[data-standalone="true"]
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
-[data-standalone="true"]
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: calc(1px - var(--llm-standalone-task-progress-drop, 0px));
-}
-
-.llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
-.llm-panel[data-standalone="true"]:not([data-start-page-active="true"])
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: calc(6px - var(--llm-standalone-task-progress-drop, 0px));
-}
-
-:root:not([data-llm-pane-view="stacked"])
-  .llm-dedicated-chat-pane
-  .llm-panel:not([data-standalone="true"])
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="opening"],
-:root:not([data-llm-pane-view="stacked"])
-  .llm-dedicated-chat-pane
-  .llm-panel:not([data-standalone="true"])
-  .llm-chat-shell.llm-task-progress-present[data-task-progress-curtain="open"] {
-  margin-top: -12px;
-}
-
-/* The card's dark-theme shadow reaches ~20px past it: where the shell has
-   no native resize grip (the independent pane, the standalone window), let
-   it paint past the shell's edges instead of being cut off. */
-:root:not([data-llm-pane-view="stacked"])
-  .llm-dedicated-chat-pane
-  .llm-chat-shell.llm-task-progress-present {
-  overflow: clip;
-  overflow-clip-margin: 24px;
-}
-
-/* In the chat window the margin also keeps the turn navigator showing. */
-[data-standalone="true"] .llm-chat-shell.llm-task-progress-present {
-  overflow-clip-margin: max(24px, var(--llm-turn-navigator-shift));
-}
-
-.llm-chat-shell.llm-task-progress-present > .llm-messages {
-  flex: 1 1 0;
-  height: auto;
-  /* Down through the shell's part under the chips and composer; the strip
-     is what shows above them. */
-  margin-bottom: calc(-1 * var(--llm-chat-floor, 0px));
-  min-height: calc(
-    var(--llm-task-progress-chat-strip) + var(--llm-chat-floor, 0px)
-  );
-  max-height: none;
-}
-
-/* The turn rail stays centred on the chat below the open drawer. */
-.llm-chat-shell.llm-task-progress-shown > .llm-turn-navigator {
-  top: calc(
-    var(--llm-task-progress-inset, 0px) +
-      (
-        100% - var(--llm-task-progress-inset, 0px) - var(--llm-chat-floor, 0px)
-      ) /
-      2
-  );
-  height: calc(
-    100% - var(--llm-task-progress-inset, 0px) - var(--llm-chat-floor, 0px) -
-      24px
-  );
-}
-
-/* The drawer unrolls inside the card, under a hairline. Its height is its
-   content, up to the dragged height and the space above the chat strip. */
 .llm-task-progress-drawer {
   position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   flex-direction: column;
   box-sizing: border-box;
   min-height: 0;
-  max-height: var(--llm-task-progress-drawer-max, none);
   overflow: clip;
-  border-top: 1px solid
-    color-mix(in srgb, var(--llm-popup-surface-border) 80%, transparent);
   font-size: var(--llm-fs-12);
   user-select: text;
-  transition:
-    height 300ms var(--llm-task-progress-ease),
-    opacity 300ms var(--llm-task-progress-ease);
-}
-
-.llm-task-progress-drawer[hidden] {
-  display: none;
-}
-
-.llm-task-progress-drawer[data-state="opening"] {
-  opacity: 1;
-  animation: llm-task-progress-fade 300ms var(--llm-task-progress-ease) both;
-}
-
-.llm-task-progress-drawer[data-state="closing"] {
-  opacity: 0;
 }
 
 .llm-task-progress-drawer-body {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   box-sizing: border-box;
   min-height: 0;
-  padding: 6px 0 12px;
+  padding: 0 0 12px;
   overflow-x: clip;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-}
-
-/* The drag handle: a thin strip on the bottom edge, drawn only on hover,
-   focus or while held. */
-.llm-task-progress-drawer-grip {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 8px;
-  cursor: ns-resize;
-  outline: none;
-  user-select: none;
-  touch-action: none;
-}
-
-.llm-task-progress-drawer-grip::before {
-  position: absolute;
-  bottom: 3px;
-  left: 50%;
-  width: 36px;
-  height: 3px;
-  margin-left: -18px;
-  border-radius: 2px;
-  background: var(--stroke-primary, var(--fill-secondary, #7a7a7a));
-  content: "";
-  opacity: 0;
-  transition: opacity 0.15s ease;
-}
-
-.llm-task-progress-drawer-grip:hover::before,
-.llm-task-progress-drawer-grip:focus-visible::before,
-.llm-task-progress-resizing .llm-task-progress-drawer-grip::before {
-  opacity: 1;
-}
-
-.llm-task-progress-resizing,
-.llm-task-progress-resizing * {
-  cursor: ns-resize !important;
-  user-select: none !important;
 }
 
 .llm-task-progress-head[hidden] {
@@ -22484,122 +22143,8 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   color: var(--llm-diff-remove-fg);
 }
 
-/* The row's →| button (the chat's card, standalone window only) and, in the
- * tab, the |← button that puts the row back in the chat. They sit at the
- * row's end, after its chevron. */
-.llm-task-progress-card[data-movable="true"] > .llm-task-progress {
-  padding-right: 38px;
-}
-
-.llm-task-progress-move {
-  appearance: none;
-  -moz-appearance: none;
-  position: absolute;
-  top: 7px;
-  right: 8px;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fill-tertiary);
-  cursor: pointer;
-}
-
-.llm-task-progress-move::before {
-  content: "";
-  display: block;
-  width: 15px;
-  height: 15px;
-  background-color: currentColor;
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h13M11 6l6 6-6 6M21 5v14'/%3E%3C/svg%3E");
-  mask-repeat: no-repeat;
-  mask-position: center;
-  mask-size: contain;
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h13M11 6l6 6-6 6M21 5v14'/%3E%3C/svg%3E");
-  -webkit-mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-  -webkit-mask-size: contain;
-}
-
-.llm-task-progress-back::before {
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12H8M13 6l-6 6 6 6M3 5v14'/%3E%3C/svg%3E");
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12H8M13 6l-6 6 6 6M3 5v14'/%3E%3C/svg%3E");
-}
-
-/* In the chat, the card spans the chat and composer's width. Its →| keeps
- * the card's padding rule: the mark ends as far in from the right edge as
- * the status ring starts from the left (about 10px), and the chevron sits
- * the same distance before it as the status pill sits before the chevron. */
-.llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked) {
-  margin-inline: 0;
-  margin-right: var(--llm-shell-overhang, 0px);
-}
-
-.llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
-  > .llm-task-progress {
-  padding-right: 31px;
-}
-
-.llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
-  > .llm-task-progress-move {
-  right: 3.5px;
-}
-
-/* In the chat window the card stands the box inset in from B, like the
-   composer, and its status ring starts on L (see the alignment grid on
-   #llmforzotero-standalone-chat-root). The →| and chevron move in by the
-   same amount as the ring, so the padding rule above still holds. */
-[data-standalone="true"]
-  .llm-task-progress-card:not(.llm-task-progress-docked) {
-  --llm-task-progress-start: calc(
-    var(--llm-standalone-text-inset) - var(--llm-standalone-box-inset) - 1px
-  );
-  margin-left: var(--llm-standalone-box-inset);
-  margin-right: calc(
-    var(--llm-standalone-box-inset) + var(--llm-shell-overhang, 0px)
-  );
-}
-
-[data-standalone="true"]
-  .llm-task-progress-card:not(.llm-task-progress-docked)
-  > .llm-task-progress {
-  padding-left: var(--llm-task-progress-start);
-}
-
-[data-standalone="true"]
-  .llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
-  > .llm-task-progress {
-  padding-right: calc(31px + var(--llm-task-progress-start) - 9px);
-}
-
-[data-standalone="true"]
-  .llm-task-progress-card[data-movable="true"]:not(.llm-task-progress-docked)
-  > .llm-task-progress-move {
-  right: calc(3.5px + var(--llm-task-progress-start) - 9px);
-}
-
-.llm-task-progress-move:hover,
-.llm-task-progress-move:focus-visible {
-  background: color-mix(in srgb, var(--fill-primary) 9%, transparent);
-  color: var(--fill-primary);
-}
-
-.llm-task-progress-move:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 0;
-}
-
-/* The tab: the chat's card, flat (no border, shadow or rounded box). Its row
- * is the tab's title ("Task progress" and |←, as Miscellaneous names its
- * list); its drawer is always open and fills the tab. The tokens and font
+/* The tab: its title ("Task progress", as Miscellaneous names its list) and
+ * the list, which fills the tab. The tokens and font
  * scale come from the .llm-panel blocks above (the tab is outside the chat
  * panel). Its title row starts at the view's top, so it sits on the main
  * title row's line, centred on the chat's title buttons, and the questions
@@ -22612,20 +22157,6 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
   background: transparent;
 }
 
-.llm-task-progress-card.llm-task-progress-docked {
-  flex: 1 1 auto;
-  min-height: 0;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.llm-task-progress-docked > .llm-task-progress {
-  padding-left: 12px;
-  cursor: default;
-}
 /* In the main window its title sits as high as the chat's title, which is
  * close under the switch; the row keeps its height. */
 #llmforzotero-standalone-chat-root[data-window-role="leader"]
@@ -22644,44 +22175,11 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
       2 * var(--llm-standalone-title-lift)
   );
 }
-#llmforzotero-standalone-chat-root[data-window-role="leader"]
-  .llm-task-progress-docked
-  > .llm-task-progress-back {
-  top: calc(
-    (var(--llm-standalone-title-trigger-height) - 24px) / 2 -
-      var(--llm-standalone-title-lift)
-  );
-}
-
-.llm-task-progress-docked > .llm-task-progress:hover,
-.llm-task-progress-docked > .llm-task-progress:focus-visible {
-  background: transparent;
-}
-
 /* The tab's title sits on the main chat's title row ("Library chat"): the
  * same size and weight, so the row reads as one line of titles. */
 .llm-task-progress-docked > .llm-task-progress .llm-task-progress-label {
   font-size: var(--llm-standalone-ui-font-size, var(--llm-fs-12));
   font-weight: 500;
-}
-
-.llm-task-progress-docked > .llm-task-progress > .llm-task-progress-ring,
-.llm-task-progress-docked > .llm-task-progress .llm-task-progress-count,
-.llm-task-progress-docked > .llm-task-progress .llm-task-progress-pill,
-.llm-task-progress-docked .llm-task-progress-chevron,
-.llm-task-progress-docked .llm-task-progress-drawer-grip {
-  display: none;
-}
-
-.llm-task-progress-docked > .llm-task-progress-drawer {
-  flex: 1 1 auto;
-  max-height: none;
-  border-top: 0;
-}
-
-.llm-task-progress-docked .llm-task-progress-drawer-body {
-  flex: 1 1 auto;
-  padding-top: 0;
 }
 
 /* One block per question, newest first: ring | words (two lines at most) |

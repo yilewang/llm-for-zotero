@@ -397,15 +397,13 @@ type UsageSummary = {
   outputTokens: number;
 };
 
-/** The Task progress row of the driven panel, as the user sees it. */
+/** Task progress above the driven panel's chat box, as the user sees it. */
 type TaskProgressRowView = {
-  /** The row is down: its curtain open and the row not hidden. */
+  /** Its chip or its block shows. */
   shown: boolean;
-  curtain: string;
-  hidden: boolean;
-  /** The row's status word (idle, working, done, ...). */
+  /** The run's state (idle, working, completed, ...). */
   state: string;
-  /** Its count text ("2/3 steps"). */
+  /** The chip's or the block's words ("Done · 5 papers read"). */
   count: string;
 };
 
@@ -748,11 +746,7 @@ async function gatherScenarioData(params: {
   };
 }
 
-/**
- * The driven panel's Task progress row, read from its own elements once the
- * row settles (it may still be lowering when the turn ends): down means the
- * curtain is open and the row is not hidden.
- */
+/** The driven panel's Task progress, read from its own elements once it shows. */
 async function readTaskProgressRow(
   panelId: string,
 ): Promise<TaskProgressRowView | null> {
@@ -761,24 +755,20 @@ async function readTaskProgressRow(
     const root = Zotero.getMainWindow()?.document?.querySelector(
       `[data-workflow-panel-id="${panelId}"]`,
     );
-    const row = root?.querySelector("#llm-task-progress") as
-      | HTMLElement
-      | null
-      | undefined;
-    if (!root || !row) return null;
-    const curtain = root.querySelector(".llm-task-progress-curtain") as
-      | HTMLElement
-      | null
-      | undefined;
-    const state = curtain?.dataset.curtain || "";
+    if (!root) return null;
+    const node = [
+      "#llm-shortcuts > .llm-task-chip",
+      "#llm-task-strip .llm-task-strip-head",
+    ]
+      .map((selector) => root.querySelector(selector) as HTMLElement | null)
+      .find((entry) => entry && entry.getClientRects().length > 0);
+    const key = Number(
+      (root.querySelector("#llm-main") as HTMLElement | null)?.dataset.itemId,
+    );
     return {
-      shown: !row.hidden && state === "open",
-      curtain: state,
-      hidden: row.hidden,
-      state: row.dataset.state || "",
-      count:
-        root.querySelector(".llm-task-progress-count")?.textContent?.trim() ||
-        "",
+      shown: Boolean(node),
+      state: api.getTaskProgressSnapshot(key)?.runState || "",
+      count: node?.textContent?.trim() || "",
     };
   };
   const deadline = Date.now() + 5_000;
@@ -1144,13 +1134,10 @@ function checkWholeLibrary(data: ScenarioData, check: Check): void {
   const known = new Set(papers.map(targetOf));
   const list = (items: SeededPaper[]) => items.map(describePaper).join("; ");
 
-  // The row the user sees is down: with nothing attached it shows the
-  // papers read in depth, whether or not the run declared steps.
-  check(data.row, "the panel has no Task progress row element");
-  check(
-    data.row?.shown,
-    `the Task progress row is not shown after the run (curtain "${data.row?.curtain ?? ""}", hidden ${data.row?.hidden})`,
-  );
+  // Task progress shows: with nothing attached, the papers read in depth
+  // are enough, whether or not the run declared steps.
+  check(data.row, "the panel is not mounted");
+  check(data.row?.shown, "Task progress does not show after the run");
   const declared = (data.snapshot?.checklist?.steps || []).filter(
     (step) => step.outcome && !step.outcome.host,
   );

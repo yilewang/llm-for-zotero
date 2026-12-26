@@ -1769,8 +1769,6 @@ const zhCN: Record<string, string> = {
   // ── Task progress ───────────────────────────────────────────────────────
   "Task progress": "任务进度",
   "Task progress details": "任务进度详情",
-  "Drag to resize Task progress": "拖动以调整任务进度的高度",
-  "Resize Task progress": "调整任务进度的高度",
   "Show task progress": "显示任务进度",
   "Hide task progress": "隐藏任务进度",
   "Move task progress back to chat": "将任务进度移回对话",

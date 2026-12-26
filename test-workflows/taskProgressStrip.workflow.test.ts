@@ -496,9 +496,10 @@ describe("workflow: task progress above the chat box", function () {
         "the chat makes room for the block",
       );
       // Nothing lowers over the chat.
-      assert.isTrue(
-        (root.querySelector("#llm-task-progress") as HTMLElement).hidden,
-        "the old row stays out of the chat",
+      assert.lengthOf(
+        root.querySelectorAll("#llm-chat-shell .llm-task-progress-card"),
+        0,
+        "no row in the chat",
       );
 
       // The block stands in the shortcut row's place; the edge stays, to

@@ -2031,7 +2031,7 @@ export function setupHandlers(
         paperTitle: webChatSite ? webChatModeTabTitle : "",
       });
     }
-    // The Task progress row follows the conversation and mode shown.
+    // Task progress follows the conversation and mode shown.
     syncTaskProgressPanel(body);
   };
   const syncConversationIdentity = () => {

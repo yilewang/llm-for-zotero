@@ -15,8 +15,8 @@
  *   and the panel drops them when it closes.
  * - The History tab: the Search history field and list; a picked chat
  *   replaces it with that chat's read-only tab.
- * - The Task progress tab: the main chat's Task progress, docked. While it is
- *   open the row leaves the main chat (`registerTaskProgressDock`).
+ * - The Task progress tab: the main chat's Task progress list
+ *   (`registerTaskProgressDock`).
  * The "+" button shows the new-tab page: a "Side chat" row and a "History"
  * row, which turns the New tab tab into the History tab.
  *
@@ -2981,9 +2981,8 @@ export function createStandaloneSidePanel(
     setTabsState(result.state);
   };
   // -- Task progress tab --------------------------------------------------------
-  // The main chat's Task progress, docked: the chat's own card (row and
-  // drawer), flat, with the drawer always open and filling the tab. It follows
-  // the main chat's conversation; the run's state shows on the tab's icon.
+  // The main chat's Task progress list. It follows the main chat's
+  // conversation; the run's state shows on the tab's icon.
   const buildTaskProgressView = (id: string): TaskProgressTabView => {
     const root = createElement(
       doc,
@@ -2993,16 +2992,10 @@ export function createStandaloneSidePanel(
     root.dataset.sideView = "progress";
     root.dataset.sideTabId = id;
     const card = createTaskProgressCard(doc);
-    card.classList.add("llm-task-progress-docked");
     const row = card.querySelector(".llm-task-progress") as HTMLButtonElement;
     const drawer = card.querySelector(
       ".llm-task-progress-drawer",
     ) as HTMLElement;
-    // The ids belong to the main chat's own card.
-    row.removeAttribute("id");
-    row.removeAttribute("aria-controls");
-    drawer.removeAttribute("id");
-    row.tabIndex = -1;
     root.appendChild(card);
     // The question list sizes its text as the chat does.
     applyPanelFontScale(root);
@@ -3061,10 +3054,6 @@ export function createStandaloneSidePanel(
       doc,
       row,
       drawer,
-      shell: root,
-      chatBox: root,
-      keyTarget: root,
-      docked: true,
       deps: {
         setTimeout: (callback, ms) => win.setTimeout(callback, ms),
         clearTimeout: (handle) => win.clearTimeout(handle as number),
@@ -3170,7 +3159,7 @@ export function createStandaloneSidePanel(
     }
     setTabsState(result.state);
     const view = result.tabId ? views.get(result.tabId) : null;
-    // Shown now: the list takes the place the chat's card was left at.
+    // Shown now: the list takes the place it was left at.
     if (result.opened && view?.kind === "progress") view.view.resume();
     return view?.kind === "progress" ? view : null;
   };

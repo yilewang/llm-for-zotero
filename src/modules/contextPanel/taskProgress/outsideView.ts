@@ -1768,32 +1768,6 @@ export function createTaskShowAll(
   return line;
 }
 
-export function createTaskGroupNote(
-  doc: Document,
-  className: string,
-  text: string,
-): HTMLElement {
-  return el(doc, "div", className, text);
-}
-
-/** A group's heading: its name and, when it lists rows, how many. */
-export function createTaskGroupHeading(
-  doc: Document,
-  label: string,
-  count?: number,
-): HTMLElement {
-  const heading = el(
-    doc,
-    "div",
-    "llm-task-progress-papers-title llm-task-group-title",
-  );
-  heading.append(doc.createTextNode(label));
-  if (count) {
-    heading.append(el(doc, "span", "llm-task-group-count", String(count)));
-  }
-  return heading;
-}
-
 export function createTaskWhyOutside(doc: Document, why: string): HTMLElement {
   const line = el(doc, "div", "llm-task-group-why");
   line.append(
