@@ -20,6 +20,7 @@
  * a tail pointing at it, stays while the pointer is on it, and a click on
  * the square keeps it open until a second click, its ✕ or Escape.
  */
+import { isOnScreen } from "../../../utils/domHelpers";
 import { t } from "../../../utils/i18n";
 import {
   el,
@@ -915,14 +916,16 @@ export function mountTaskPaperMap(
   // The pointer on the pop-up card keeps it, so its links can be pressed.
   const onCardEnter = () => stopLeaving();
   const onCardLeave = () => leaveSoon();
-  const onCardKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || !pinned) return;
-    event.preventDefault();
-    event.stopPropagation();
+  // Escape closes the card through the panel's menus (`menuRegistry.ts`), so
+  // it works wherever the keyboard is. Focus inside the card goes back to its
+  // square; anywhere else it stays.
+  const closeCard = () => {
+    if (!pinned) return;
     const button = squares.get(pinned)?.button;
+    const inside = root.contains(doc.activeElement);
     unpin();
     params.onChange();
-    focusQuietly(button);
+    if (inside) focusQuietly(button);
   };
   // The handle on the card's top edge: a drag up shows more of a long card,
   // a drag down less; a double-click goes back to the usual height.
@@ -1011,18 +1014,33 @@ export function mountTaskPaperMap(
     tip.addEventListener("mouseenter", onCardEnter);
     tip.addEventListener("mouseleave", onCardLeave);
     tip.addEventListener("focusin", onCardEnter);
-    root.addEventListener("keydown", onCardKey);
     for (const grip of [cardGrip, ...sideGrips]) {
       grip.addEventListener("mousedown", onGripDown);
       grip.addEventListener("dblclick", onGripReset);
     }
   }
+  // An open card is fitted to its pane again when the pane's width changes.
+  const Observer = params.card
+    ? (
+        doc.defaultView as unknown as {
+          ResizeObserver?: typeof ResizeObserver;
+        } | null
+      )?.ResizeObserver
+    : undefined;
+  const cardResize = Observer
+    ? new Observer(() => {
+        if (!tip.hidden) paintTip();
+      })
+    : null;
+  cardResize?.observe(root);
 
   return {
     root,
     findButton,
     paint,
     isFinding: () => finding,
+    isCardOpen: () => Boolean(pinned) && isOnScreen(tip),
+    closeCard,
     reset: () => {
       finding = false;
       query = "";
@@ -1059,7 +1077,7 @@ export function mountTaskPaperMap(
         grip.removeEventListener("dblclick", onGripReset);
       }
       onGripUp();
-      root.removeEventListener("keydown", onCardKey);
+      cardResize?.disconnect();
       stopLeaving();
       root.remove();
       findButton.remove();

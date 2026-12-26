@@ -638,6 +638,15 @@ export function toggleTaskProgressPanel(body: Element): void {
   toggleTaskProgressDock(body);
 }
 
+/** Whether a click keeps a paper's pop-up card open in this panel. */
+export function isTaskPaperCardOpen(body: Element): boolean {
+  return panels.get(body)?.strip?.isCardOpen() ?? false;
+}
+
+export function closeTaskPaperCard(body: Element): void {
+  panels.get(body)?.strip?.closeCard();
+}
+
 /**
  * Let a Task progress button (the standalone title bar's or the sidebar
  * header's) drive this panel body's Task progress, and keep it pressed while

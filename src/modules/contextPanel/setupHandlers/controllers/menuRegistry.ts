@@ -13,7 +13,8 @@ export type MenuId =
   | "actionPicker"
   | "paperPicker"
   | "paperChip"
-  | "paperChipCache";
+  | "paperChipCache"
+  | "taskPaperCard";
 
 /** Menus that close, in this order, before the model menu opens. */
 export const MENUS_CLOSED_BY_MODEL_MENU: readonly MenuId[] = [
@@ -62,6 +63,7 @@ const MENUS_CLOSED_BY_ESCAPE: readonly MenuId[] = [
   "model",
   "historyNew",
   "history",
+  "taskPaperCard",
 ];
 
 export type MenuRegistry = {

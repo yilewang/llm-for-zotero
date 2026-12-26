@@ -18,6 +18,7 @@
 import { assert } from "chai";
 import { executionCheckpointEvent } from "../src/agent/execution/checkpointEvents";
 import type { ExecutionCheckpoint } from "../src/agent/types";
+import { clickWithRealMouse, pressRealEscape } from "./helpers/realKeys";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
@@ -896,6 +897,39 @@ describe("workflow: task progress above the chat box", function () {
       assert.lengthOf(card().querySelectorAll(".llm-task-map-card-link"), 0);
       strip.grid().dispatchEvent(new win.MouseEvent("mouseleave"));
       await Zotero.Promise.delay(400);
+
+      // A click with the mouse leaves the keyboard on the panel, not on the
+      // square: Escape still closes the card, and typing in the chat box is
+      // not interrupted by it.
+      win.focus();
+      clickWithRealMouse(strip.squares()[1]);
+      await until(() => shown(card()), "a click opens the card");
+      pressRealEscape();
+      await until(() => !shown(card()), "Escape closes it", 1000);
+      clickWithRealMouse(strip.squares()[1]);
+      await until(() => shown(card()), "the card opens again");
+      const input = root.querySelector("#llm-input") as HTMLTextAreaElement;
+      input.focus();
+      pressRealEscape();
+      await until(() => !shown(card()), "Escape closes it from the box", 1000);
+      assert.equal(win.document.activeElement, input, "the keyboard stays");
+
+      // An open card is fitted again when its pane gets narrower.
+      clickWithRealMouse(strip.squares()[1]);
+      await until(() => shown(card()), "the card opens for the resize");
+      strip.host.style.maxWidth = "290px";
+      await until(
+        () =>
+          card().getBoundingClientRect().right <=
+            strip.host.getBoundingClientRect().right + 0.5 &&
+          card().getBoundingClientRect().left >=
+            strip.host.getBoundingClientRect().left - 0.5,
+        "the card stays inside the narrower block",
+        2000,
+      );
+      strip.host.style.maxWidth = "";
+      pressRealEscape();
+      await until(() => !shown(card()), "Escape closes the fitted card", 1000);
 
       // The search takes the line's place and fades what does not match.
       strip.find().click();

@@ -3,7 +3,9 @@ import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
 import { appLogger } from "../../core/logging";
 import {
   bindTaskProgressToggle,
+  closeTaskPaperCard,
   disposeTaskProgressPanel,
+  isTaskPaperCardOpen,
   syncTaskProgressPanel,
 } from "./taskProgress/panel";
 import {
@@ -2555,6 +2557,11 @@ export function setupHandlers(
   menus.register("model", closeModelMenu, isModelMenuOpen);
   menus.register("retryModel", closeRetryModelMenu, () =>
     isFloatingMenuOpen(retryModelMenu),
+  );
+  menus.register(
+    "taskPaperCard",
+    () => closeTaskPaperCard(body),
+    () => isTaskPaperCardOpen(body),
   );
 
   // The Stacked header's More menu; its items click the Task progress, Open

@@ -186,6 +186,9 @@ export type TaskProgressStrip = {
   /** Repaint now, skipping the coalescing delay. */
   flush: () => void;
   isVisible: () => boolean;
+  /** Whether a click keeps a paper's pop-up card open. */
+  isCardOpen: () => boolean;
+  closeCard: () => void;
   dispose: () => void;
 };
 
@@ -718,6 +721,8 @@ export function mountTaskProgressStrip(params: {
     },
     flush,
     isVisible: () => visible,
+    isCardOpen: map.isCardOpen,
+    closeCard: map.closeCard,
     dispose: () => {
       if (disposed) return;
       disposed = true;

@@ -1747,6 +1747,9 @@ export type TaskPaperMapHandle = {
     options: { open: boolean },
   ) => TaskPaperMapFacts | null;
   isFinding: () => boolean;
+  /** Whether a click keeps a paper's pop-up card open. */
+  isCardOpen: () => boolean;
+  closeCard: () => void;
   /** Another conversation: nothing is picked, filtered or searched. */
   reset: () => void;
   dispose: () => void;
