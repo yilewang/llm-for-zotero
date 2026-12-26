@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { clickWithRealMouse, pressRealKey } from "./helpers/realKeys";
 
 /**
  * The chat composer's More ("⋯") button and its Text size menu, in the real
@@ -258,6 +259,67 @@ describe("workflow: composer text size menu", function () {
     );
   });
 
+  it("steps the text size from the panel beside a PDF while the library's panel is in the window too", async function () {
+    const library = await openPanel();
+    const reader = (await Zotero.Reader.open(fixture.pdfAttachmentId, {
+      pageIndex: 0,
+    })) as any;
+    const contextPane = win.document.getElementById("zotero-context-pane");
+    const paneWidth = contextPane.style.width;
+    try {
+      await reader._initPromise;
+      win.ZoteroContextPane.collapsed = false;
+      contextPane.style.width = "460px";
+      const panel = await until(
+        () =>
+          (
+            Array.from(
+              win.document.querySelectorAll("#llm-main"),
+            ) as HTMLElement[]
+          ).find(
+            (node) =>
+              node !== library &&
+              node.dataset.handlersInitialized &&
+              node.getBoundingClientRect().width > 300,
+          ),
+        "the chat beside the PDF",
+      );
+      assert.equal(
+        win.document.querySelector("#llm-main"),
+        library,
+        "the library's hidden panel comes first in the window",
+      );
+      // The PDF may take the keyboard again as it loads: click the chat box
+      // until it keeps it, as a person would.
+      await reader._waitForReader?.();
+      const input = panel.querySelector("#llm-input") as HTMLElement;
+      win.focus();
+      let held = false;
+      for (let attempt = 0; attempt < 20 && !held; attempt += 1) {
+        input.scrollIntoView({ block: "center" });
+        clickWithRealMouse(input);
+        await Zotero.Promise.delay(250);
+        held = win.document.activeElement === input;
+      }
+      assert.isTrue(held, "the chat box has the keyboard");
+      const before = Number(fontScale(panel));
+      const mod = Zotero.isMac ? { metaKey: true } : { ctrlKey: true };
+      pressRealKey("=", { code: "Equal", keyCode: 187, ...mod });
+      await until(
+        () => Number(fontScale(panel)) > before,
+        "the zoom key makes the text larger",
+      );
+      pressRealKey("-", { code: "Minus", keyCode: 189, ...mod });
+      await until(
+        () => Number(fontScale(panel)) === before,
+        "the zoom key makes it smaller again",
+      );
+    } finally {
+      contextPane.style.width = paneWidth;
+      win.Zotero_Tabs.close(reader.tabID);
+    }
+  });
+
   it("hides More first when the row runs short, and never next to collapsed labels", async function () {
     const panel = await openPanel();
     const wide = await rowAt(panel, "");
@@ -447,6 +509,11 @@ describe("workflow: composer text size menu", function () {
       () => Zotero.Prefs.get(TYPOGRAPHY_PREFS[3], true) === "serif",
       "the font to be saved",
     );
+
+    // In a window that has the keyboard the list really opened, and Escape
+    // would close only the list: let it go first.
+    (dropdown!.querySelector("menupopup") as any)?.hidePopup?.();
+    await until(() => !(dropdown as any).open, "the font list to close");
 
     panel.ownerDocument.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),

@@ -12,21 +12,14 @@ export function attachFontScaleShortcutController(
 }
 
 function attachToDocument(panelDoc: Document): () => void {
-  const isEventWithinActivePanel = (event: Event) => {
-    const panel = panelDoc.querySelector("#llm-main") as HTMLElement | null;
-    if (!panel) return null;
-    const standaloneRoot = panelDoc.getElementById(
-      "llmforzotero-standalone-chat-root",
-    ) as HTMLElement | null;
-    if (standaloneRoot) return panel;
-    const target = event.target as Node | null;
-    const activeEl = panelDoc.activeElement;
-    const inPanel = Boolean(
-      (target && panel.contains(target)) ||
-      (activeEl && panel.contains(activeEl)),
-    );
-    return inPanel ? panel : null;
-  };
+  // Zotero's main window holds several panels at once (the library's and one
+  // per PDF tab), so ask the event's own place, not the document's first one.
+  const isInPanel = (node: EventTarget | null) =>
+    Boolean((node as Element | null)?.closest?.("#llm-main"));
+  const isEventWithinActivePanel = (event: Event) =>
+    panelDoc.getElementById("llmforzotero-standalone-chat-root")
+      ? Boolean(panelDoc.querySelector("#llm-main"))
+      : isInPanel(event.target) || isInPanel(panelDoc.activeElement);
 
   /** 1 larger, -1 smaller, 0 back to the default; every panel follows. */
   const applyStep = (event: Event, direction: number) => {
