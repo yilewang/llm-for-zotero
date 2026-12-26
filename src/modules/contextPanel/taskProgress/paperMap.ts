@@ -65,6 +65,8 @@ const CARD_HEIGHT_SHARE = 0.6;
 const CARD_WIDTH_SHARE = 0.9;
 const CARD_MIN_WIDTH_PX = 260;
 const CARD_MAX_WIDTH_PX = 560;
+/** What each side of the pop-up card keeps of its lower edge for its tail. */
+const CARD_TAIL_ROOM_PX = 20;
 /** The shortest a drag makes the pop-up card. */
 const CARD_MIN_PX = 72;
 /**
@@ -261,9 +263,15 @@ export function mountTaskPaperMap(
   }
   /** The drag of the card's handle in progress. */
   let cardDrag: {
+    /** The square whose card it is. */
+    key: string;
     edge: "top" | "left" | "right";
     y: number;
     height: number;
+    /** The card's edges as the drag began, and the pointer's gap to its own. */
+    left: number;
+    right: number;
+    grab: number;
   } | null = null;
   // The card's side edges: a drag makes it wider or narrower.
   const sideGrips = (["left", "right"] as const).map((side) => {
@@ -276,9 +284,11 @@ export function mountTaskPaperMap(
     return grip;
   });
   if (params.card) tip.append(...sideGrips);
-  /** The open card's owner's width, and where a card of a width starts. */
-  let cardSpan = 0;
-  let cardLeftFor: ((width: number) => number) | null = null;
+  /**
+   * Where a side drag left the card of one square, as the gap from its
+   * owner's left edge: that card stays there, any other is centred.
+   */
+  let cardPlace: { key: string; left: number } | null = null;
   root.append(findLine, grid, key, note, tip, tail);
 
   const squares = new Map<string, Square>();
@@ -593,7 +603,6 @@ export function mountTaskPaperMap(
           ),
         )
       : Math.min(250, Math.max(120, box.width));
-    cardSpan = span;
     tip.style.width = `${width}px`;
     if (params.card) {
       // A passage longer than its few lines says it can be opened.
@@ -612,15 +621,17 @@ export function mountTaskPaperMap(
       // on its straight lower edge, clear of its round corners, at the first
       // and the last square too.
       const outer = (root.parentElement || root).getBoundingClientRect();
-      const leftFor = (wide: number) => {
-        const min = outer.left - box.left;
-        const max = outer.right - box.left - wide;
-        const within = Math.max(min, Math.min(max, centre - wide / 2));
-        return Math.max(centre + 20 - wide, Math.min(within, centre - 20));
-      };
-      left = leftFor(width);
-      // In the window's coordinates, for a drag of a side edge.
-      cardLeftFor = (wide) => leftFor(wide) + box.left;
+      const placed = cardPlace?.key === shownKey ? cardPlace.left : null;
+      const min = outer.left - box.left;
+      const max = outer.right - box.left - width;
+      const within = Math.max(
+        min,
+        Math.min(max, placed === null ? centre - width / 2 : min + placed),
+      );
+      left = Math.max(
+        centre + CARD_TAIL_ROOM_PX - width,
+        Math.min(within, centre - CARD_TAIL_ROOM_PX),
+      );
     }
     tip.style.left = `${left}px`;
     if (params.card) {
@@ -933,21 +944,38 @@ export function mountTaskPaperMap(
     if (!cardDrag) return;
     event.preventDefault();
     if (cardDrag.edge !== "top") {
-      // The dragged edge follows the pointer. The card stays over its
-      // square, so its other edge may move too: settle on the width that
-      // puts this edge at the pointer.
-      const leftFor = cardLeftFor;
-      if (!leftFor) return;
-      const limit = (wide: number) =>
-        Math.max(CARD_MIN_WIDTH_PX, Math.min(cardSpan, wide));
-      let wide = tip.offsetWidth;
-      for (let round = 0; round < 12; round += 1) {
-        wide = limit(
-          cardDrag.edge === "right"
-            ? event.clientX - leftFor(wide)
-            : wide + (leftFor(wide) - event.clientX),
-        );
-      }
+      // The dragged edge follows the pointer and the other edge stays. The
+      // card keeps its tail, so neither edge passes its square.
+      const button = squares.get(cardDrag.key)?.button;
+      if (!button) return;
+      const outer = (root.parentElement || root).getBoundingClientRect();
+      const at = button.getBoundingClientRect();
+      const centre = at.left + at.width / 2;
+      const { left, right } = cardDrag;
+      const leftEdge =
+        cardDrag.edge === "left"
+          ? Math.max(
+              outer.left,
+              Math.min(
+                event.clientX - cardDrag.grab,
+                centre - CARD_TAIL_ROOM_PX,
+                right - CARD_MIN_WIDTH_PX,
+              ),
+            )
+          : left;
+      const rightEdge =
+        cardDrag.edge === "right"
+          ? Math.min(
+              outer.right,
+              Math.max(
+                event.clientX - cardDrag.grab,
+                centre + CARD_TAIL_ROOM_PX,
+                left + CARD_MIN_WIDTH_PX,
+              ),
+            )
+          : right;
+      cardPlace = { key: cardDrag.key, left: leftEdge - outer.left };
+      const wide = rightEdge - leftEdge;
       rememberedCardWidth = Math.round(wide);
       paintTip();
       return;
@@ -973,11 +1001,18 @@ export function mountTaskPaperMap(
     event.preventDefault();
     event.stopPropagation();
     stopLeaving();
+    const key = hovered || pinned;
+    if (!key) return;
     const side = (event.currentTarget as HTMLElement | null)?.dataset?.side;
+    const card = tip.getBoundingClientRect();
     cardDrag = {
+      key,
       edge: side === "left" || side === "right" ? side : "top",
       y: event.clientY,
       height: tip.offsetHeight,
+      left: card.left,
+      right: card.right,
+      grab: event.clientX - (side === "right" ? card.right : card.left),
     };
     root.classList.add("llm-task-map-card-resizing");
     doc.addEventListener("mousemove", onGripMove, true);
@@ -986,9 +1021,10 @@ export function mountTaskPaperMap(
   const onGripReset = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
-    if ((event.currentTarget as HTMLElement | null)?.dataset?.side)
+    if ((event.currentTarget as HTMLElement | null)?.dataset?.side) {
       rememberedCardWidth = null;
-    else rememberedCardHeight = null;
+      cardPlace = null;
+    } else rememberedCardHeight = null;
     paintTip();
   };
 

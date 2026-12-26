@@ -24303,14 +24303,17 @@ button.llm-task-map-icon:focus-visible {
   flex-wrap: wrap;
   gap: 4px;
   box-sizing: border-box;
-  max-height: 72px;
-  padding: 2px 2px 3px;
+  max-height: 73px;
+  /* Room for a square's outline (2px, 1px off it), which this scroll area
+     would cut; the margin keeps the squares where they are. */
+  margin: -1px -1px 0;
+  padding: 3px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
 
 #llmforzotero-standalone-chat-root .llm-task-map-grid {
-  max-height: 120px;
+  max-height: 121px;
 }
 
 .llm-task-map-grid-many {

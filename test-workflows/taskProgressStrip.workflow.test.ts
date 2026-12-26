@@ -801,6 +801,52 @@ describe("workflow: task progress above the chat box", function () {
           1,
           "a double-click resets the width",
         );
+        // The first square's outline has its room inside the scrolling map,
+        // which would cut it.
+        {
+          const map = strip.grid().getBoundingClientRect();
+          const first = strip.squares()[0].getBoundingClientRect();
+          assert.isAtLeast(first.left - map.left, 3, "room at the left");
+          assert.isAtLeast(first.top - map.top, 3, "room above");
+        }
+        // The left edge follows the pointer step by step, also where the card
+        // rests against the block's left side; the right edge stays.
+        strip.squares()[4].click();
+        pull("right", blockBox.right + 20);
+        const start = card().getBoundingClientRect();
+        assert.closeTo(start.left, blockBox.left, 1.5, "as wide as the block");
+        const edge = side("left").getBoundingClientRect();
+        const move = (type: string, clientX: number, target: EventTarget) =>
+          target.dispatchEvent(
+            new win.MouseEvent(type, {
+              bubbles: true,
+              button: 0,
+              clientX,
+              clientY: edge.top + 10,
+            }),
+          );
+        move("mousedown", edge.left + 3, side("left"));
+        for (const step of [2, 6, 12, 16, 9]) {
+          move("mousemove", edge.left + 3 + step, win.document);
+          const now = card().getBoundingClientRect();
+          assert.closeTo(now.left, start.left + step, 1.5, `left at ${step}`);
+          assert.closeTo(now.right, start.right, 1.5, `right at ${step}`);
+        }
+        move("mouseup", edge.left + 12, win.document);
+        assert.closeTo(
+          card().getBoundingClientRect().left,
+          start.left + 9,
+          1.5,
+          "the card stays where the drag left it",
+        );
+        side("left").dispatchEvent(
+          new win.MouseEvent("dblclick", { bubbles: true }),
+        );
+        assert.closeTo(card().getBoundingClientRect().width, wide, 1);
+        strip.squares()[4].click();
+        strip
+          .squares()[0]
+          .dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
       }
       // The pointer moves up into the card: it stays, so its links work.
       strip.grid().dispatchEvent(new win.MouseEvent("mouseleave"));
@@ -1164,11 +1210,11 @@ describe("workflow: task progress above the chat box", function () {
         await Zotero.Promise.delay(200);
       }
       assert.isAtLeast(
-        strip.grid().getBoundingClientRect().top -
+        strip.squares()[0].getBoundingClientRect().top -
           (
             root.querySelector(".llm-task-strip .llm-task-todo") as HTMLElement
           ).getBoundingClientRect().bottom,
-        6,
+        8,
         "the to-do list is clear of the paper map",
       );
       assert.isNotOk(chip(), "the chip is gone while the block is open");
