@@ -103,6 +103,26 @@ export function transformParagraphCitations(
   return out + markdown.slice(cursor);
 }
 
+/**
+ * A block's words without its citation runs, and the runs as one footer
+ * token. A quote block may end "… persistently [[cite:Q_1]].": the token
+ * supports the quoted words and is not one of them.
+ */
+export function splitParagraphCitations(markdown: string): {
+  words: string;
+  footer: string;
+} {
+  const cited = new Set<string>();
+  const words = transformParagraphCitations(markdown, (ids) => {
+    for (const id of ids) cited.add(id);
+    return "";
+  });
+  return {
+    words,
+    footer: cited.size ? `[[cite:${[...cited].join(",")}]]` : "",
+  };
+}
+
 export function paragraphCitationIds(markdown: string): Set<string> {
   return new Set(iterateCitationRuns(markdown).flatMap((run) => run.ids));
 }

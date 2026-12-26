@@ -2,6 +2,7 @@ import { fnv1a32, fnv1a32Raw } from "../../utils/fnv1a";
 import {
   paragraphCitationIds,
   normalizeParagraphCitations,
+  splitParagraphCitations,
 } from "./paragraphCitations";
 import type {
   PaperContextRef,
@@ -4549,6 +4550,8 @@ function finalizeSourceBackedQuoteBlock(params: {
 function finalizeQuoteSourceCandidate(params: {
   quoteText: string;
   citationRemainder?: string;
+  /** The block's own citations; a matched quote's card names its source. */
+  citationFooter?: string;
   sourceIndex: QuoteSourceIndex;
   secondarySourceIndex?: QuoteSourceIndex;
   sourceEvidenceComplete: boolean;
@@ -4583,7 +4586,9 @@ function finalizeQuoteSourceCandidate(params: {
       kind: "absent",
       markdown: `${formatPlainQuoteMarkdown(quoteText)}
 >
-> Not a source quote${citationRemainder ? `\n\n${citationRemainder}` : ""}`,
+> Not a source quote${
+        params.citationFooter ? `\n\n${params.citationFooter}` : ""
+      }${citationRemainder ? `\n\n${citationRemainder}` : ""}`,
     };
   }
   return { kind: "defer" };
@@ -4801,7 +4806,9 @@ export function collectDisplayedQuoteVerificationRequests(params: {
       quoteTexts.push(structuredBinding.quoteText);
     } else {
       const candidate = parseSourceBackedBlockquoteCandidate({
-        quoteLines,
+        quoteLines: splitParagraphCitations(quoteLines.join("\n")).words.split(
+          "\n",
+        ),
         markdownLines: lines,
         followingLineStartIndex: index,
       });
@@ -5038,8 +5045,13 @@ function* finalizeAssistantQuoteCitationSteps(
       index -= 1;
       continue;
     }
+    // The displayed answer's review compares the quoted words alone. A quote
+    // that is not from the source keeps its citations below it.
+    const cited = params.quoteSourceReview
+      ? splitParagraphCitations(quoteLines.join("\n"))
+      : { words: quoteLines.join("\n"), footer: "" };
     const candidate = parseSourceBackedBlockquoteCandidate({
-      quoteLines,
+      quoteLines: cited.words.split("\n"),
       markdownLines: lines,
       followingLineStartIndex: index,
     });
@@ -5103,6 +5115,7 @@ function* finalizeAssistantQuoteCitationSteps(
         const finalized = finalizeQuoteSourceCandidate({
           quoteText,
           citationRemainder: candidate.citationRemainder,
+          citationFooter: cited.footer,
           sourceIndex: finalizedSourceIndex,
           secondarySourceIndex: sourceIndex,
           sourceEvidenceComplete:
@@ -5163,6 +5176,7 @@ function* finalizeAssistantQuoteCitationSteps(
     if (params.quoteSourceReview) {
       const finalized = finalizeQuoteSourceCandidate({
         quoteText,
+        citationFooter: cited.footer,
         sourceIndex: finalizedSourceIndex,
         secondarySourceIndex: sourceIndex,
         sourceEvidenceComplete: params.quoteSourceReview.sourceEvidenceComplete,

@@ -598,11 +598,27 @@ export function buildQuoteRenderPlan(
 
     finishPassages();
     const blockStart = index;
+    // The block's citations are not words of its quote: a card shows them
+    // below itself, unless it names its own verified source.
     const quoteLines: string[] = [];
+    const citedIds = new Set<string>();
     while (index < lines.length && /^[ \t]*>/.test(lines[index])) {
-      quoteLines.push(stripBlockquoteMarker(lines[index]));
+      quoteLines.push(
+        stripBlockquoteMarker(lines[index]).replace(
+          PARAGRAPH_CITATION_WITH_SPACE_PATTERN,
+          (_token, hex: string) => {
+            for (const id of paragraphCitationPlaceholderIds(hex))
+              citedIds.add(id);
+            return "";
+          },
+        ),
+      );
       index += 1;
     }
+    const pushFooter = () => {
+      if (citedIds.size)
+        out.push("", paragraphCitationPlaceholder([...citedIds]), "");
+    };
 
     const blockquoteMarkdown = quoteLines.join("\n");
     const adjacentAnchor = !containsStructuredQuoteAnchor(blockquoteMarkdown)
@@ -672,6 +688,7 @@ export function buildQuoteRenderPlan(
             .map((line) => `> ${line}`)
             .join("\n"),
         );
+        pushFooter();
         index -= 1;
         continue;
       }
@@ -679,6 +696,7 @@ export function buildQuoteRenderPlan(
         replaceStructuredAnchors(blockquoteMarkdown),
       );
       if (replacedBlockquote) out.push(replacedBlockquote);
+      pushFooter();
       index -= 1;
       continue;
     }
@@ -693,6 +711,7 @@ export function buildQuoteRenderPlan(
           }),
         ),
       );
+      pushFooter();
       index -= 1;
       continue;
     }
@@ -724,6 +743,7 @@ export function buildQuoteRenderPlan(
         citationLabel: occurrence.citationLabel,
       });
       out.push(pushOccurrence(occurrence));
+      if (occurrence.trust !== "verified-source") pushFooter();
       index -= 1;
       continue;
     }
@@ -758,6 +778,7 @@ export function buildQuoteRenderPlan(
         citationLabel: occurrence.citationLabel,
       });
       out.push(pushOccurrence(occurrence));
+      if (occurrence.trust !== "verified-source") pushFooter();
       if (leading.remainder) out.push(leading.remainder);
       index = cursor;
       continue;
@@ -786,6 +807,7 @@ export function buildQuoteRenderPlan(
         quoteCitationId: containing.id,
       });
       out.push(pushOccurrence(occurrence));
+      if (occurrence.trust !== "verified-source") pushFooter();
       index -= 1;
       continue;
     }

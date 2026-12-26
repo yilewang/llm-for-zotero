@@ -52,11 +52,13 @@ import {
 import {
   buildQuoteCitationId,
   buildQuoteSourceIndex,
+  finalizeAssistantQuoteCitations,
   normalizeQuoteCitations,
   resolveExactDisplayedQuoteCitation,
   stripQuoteCitationAnchorsFromDisplayText,
 } from "../src/services/quotes/quoteCitations";
 import {
+  buildQuoteExpandedMarkdown,
   buildQuoteRenderPlan,
   paragraphCitationPlaceholder,
   paragraphCitationPlaceholderIds,
@@ -409,5 +411,78 @@ test("Bug #32: windowBodyRanges skips heading lines even when body repeats headi
   assert.ok(sents.length >= 1);
   for (let i = 1; i < sents.length; i += 1) {
     assert.ok(sents[i].start >= sents[i - 1].end);
+  }
+});
+
+// A quote block may end with the citation of its own passage. The token is
+// not part of the quoted words: an exact quote stays verified, and no card
+// shows the token or its internal placeholder.
+test("a quote block that carries its citation token still matches its source", () => {
+  const quote =
+    "By probing the rat analog of the ventral stream with movies, we uncovered a hierarchy of temporal scales";
+  const passage = `Earlier words of the page. ${quote}. Later words of the page.`;
+  const citation = {
+    id: "Q_01s2oml",
+    quoteText: passage,
+    citationLabel: "(Piasini et al., 2021)",
+    sourceMatchText: passage,
+    sourceMatchKind: "exact",
+    sourceMatchSource: "pdf-page-text",
+    contextItemId: 160,
+    itemId: 1,
+    pageHintIndex: 0,
+    sourceMatchPageOccurrence: 0,
+  } as any;
+  const sourceIndex = buildQuoteSourceIndex({
+    sourceTexts: [
+      {
+        sourceText: passage,
+        contextItemId: 160,
+        itemId: 1,
+        citationLabel: citation.citationLabel,
+        pageIndex: 0,
+      } as any,
+    ],
+  });
+  const token = "[[cite:Q_01s2oml]]";
+  const invented =
+    "The authors never recorded a neuron and invented every number in this long table";
+  const label = "(Piasini et al., 2021)";
+  for (const shape of [
+    (words: string) => `> ${words} ${token}.`,
+    (words: string) => `> ${words}. ${token}\n\nNext.`,
+    (words: string) => `> "${words}." ${token}`,
+    (words: string) => `> ${words}.\n>\n> ${token}`,
+    (words: string) => `> ${words} ${token}.\n>\n> ${label}`,
+    (words: string) => `> ${words} ${token}.\n\n${label}`,
+  ]) {
+    for (const words of [quote, invented]) {
+      const markdown = shape(words);
+      const review = buildQuoteExpandedMarkdown(
+        { markdown, quoteCitations: [citation] },
+        { paragraphCitations: "preserve" },
+      );
+      const final = finalizeAssistantQuoteCitations({
+        markdown: review,
+        quoteCitations: [citation],
+        sourceIndex: { ...sourceIndex, quoteCitations: [] },
+        quoteSourceReview: { sourceEvidenceComplete: true },
+      });
+      const label = `${JSON.stringify(markdown)} -> ${JSON.stringify(final.markdown)}`;
+      assert.equal(
+        final.markdown.includes("Not a source quote"),
+        words === invented,
+        label,
+      );
+      if (words === invented)
+        assert.ok(final.markdown.includes(token), `keeps its mark: ${label}`);
+      for (const plan of [
+        buildQuoteRenderPlan({ markdown, quoteCitations: [citation] }),
+        buildQuoteRenderPlan(final),
+      ]) {
+        for (const { displayText } of plan.occurrences)
+          assert.doesNotMatch(displayText, /LLMPAPERCITE|\[\[cite:/, label);
+      }
+    }
   }
 });
