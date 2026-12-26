@@ -37,6 +37,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   standalonePinnedPapers: "device",
   standaloneSidebarSectionOptions: "device",
   standaloneSidebarPinnedCollapsed: "device",
+  taskProgressStripShown: "device",
   standaloneSidebarGroupOrder: "device",
   standaloneSidebarCollapsedGroups: "device",
 

@@ -9,17 +9,21 @@
  * so the row never spins after its request is gone. Every request that ends
  * names its question (number and words) for the drawer's history.
  *
- * And the Task progress button (`toggleButton.ts`): a click shows or
- * hides the row for the conversation the panel shows. The choice belongs to
- * that panel and that conversation, in memory only: a new run in the
- * conversation leaves it as it is, and the panel showing another
- * conversation drops it, back to the automatic rule.
+ * Nothing lowers over the chat: the row and its drawer stay out of it. Where
+ * Task progress shows depends on the panel:
  *
- * And the dock (`registerTaskProgressDock`): the standalone window's side
- * panel can show Task progress in a tab of its own. While that tab is open the
- * row leaves the chat and the row's "Move to side panel" button (→|) opens
- * the tab. The Task progress button only says whether the row is in the chat:
- * not pressed while the tab is open, and a click brings the row back.
+ * - A sidebar panel shows the strip on its chat box's top edge (`strip.ts`): the
+ *   running step, the to-do list and the paper map. Its Task progress button
+ *   (`toggleButton.ts`) folds the strip into its chip and opens it again.
+ *   A square of the map opens the standalone window on the same chat, with
+ *   its Task progress list at that paper.
+ * - The standalone window shows no block above its chat box. Its button, and
+ *   the strip's chip in the shortcut row, open and close the Task progress
+ *   list in its side panel (`registerTaskProgressDock`): the to-do list, the
+ *   paper map and the paper rows.
+ *
+ * While the agent works, the button is a ring that fills as papers are read
+ * (in the sidebar only while the strip is hidden).
  */
 import {
   listTaskPaperScope,
@@ -27,8 +31,11 @@ import {
 } from "../../../agent/context/taskPaperScopeListing";
 import { isRuntimeConversationSystem } from "../../../core/conversations/conversationSystems";
 import { libraryIndexService } from "../../../services/libraryIndexService";
-import { t } from "../../../utils/i18n";
 import { reconcileChatScroll } from "../chatScrollSnapshots";
+import {
+  getTaskProgressStripShownPref,
+  setTaskProgressStripShownPref,
+} from "../prefHelpers";
 import {
   chatHistory,
   getCancelledRequestId,
@@ -46,6 +53,7 @@ import { resolveMineruHint } from "./mineruHint";
 import {
   beginTaskRun,
   completeTaskRun,
+  isTaskRunLive,
   endTaskRun,
   getTaskProgress,
   noteTaskQuestion,
@@ -55,9 +63,13 @@ import {
   taskReadInDepth,
   taskTurnIndexFor,
 } from "./store";
+import { mountTaskProgressStrip, type TaskProgressStrip } from "./strip";
 import { applyTaskProgressToggleState } from "./toggleButton";
 import {
+  buildTaskProgressPaperRows,
+  countTaskProgress,
   mountTaskProgressView,
+  TASK_PROGRESS_REPAINT_MS,
   type TaskProgressView,
   type TaskProgressViewInput,
 } from "./view";
@@ -65,11 +77,23 @@ import {
   resolveTaskProgressTurnScope,
   shouldShowTaskProgress,
   type TaskProgressTurnContexts,
-  type TaskProgressUserChoice,
 } from "./visibility";
 
 type MountedPanel = {
   view: TaskProgressView;
+  /**
+   * The strip on the chat box's top edge (`strip.ts`). In the standalone
+   * window it is only ever a chip that opens the side panel.
+   */
+  strip: TaskProgressStrip | null;
+  /** The panel is the standalone window's: its details are in the dock. */
+  inWindow: boolean;
+  /** The button's ring waits to be painted again. */
+  ringTimer: unknown;
+  timers: {
+    setTimeout: (callback: () => void, ms: number) => unknown;
+    clearTimeout: (handle: unknown) => void;
+  };
   /** The input last resolved, before the dock hides the row. */
   input: TaskProgressViewInput | null;
   /** The row the view is bound to; a rebuilt panel has a new one. */
@@ -77,19 +101,17 @@ type MountedPanel = {
   conversationKey: number | null;
   /** The row can show in the conversation and mode shown (`toggleApplies`). */
   toggleApplies: boolean;
-  /** A side panel tab showed it at the last sync. */
-  docked?: boolean;
 };
 
 const panels = new Map<Element, MountedPanel>();
 
-/** A side panel that can show this panel body's Task progress in a tab. */
+/** The standalone window's Task progress list, in its side panel. */
 export type TaskProgressDock = {
-  /** Its Task progress tab is open: the row stays out of the chat. */
+  /** The list is open. */
   isDocked: () => boolean;
-  /** Open the panel if closed, then the Task progress tab (the →| button). */
+  /** Open the list (the Task progress button, or a square of a map). */
   open: () => void;
-  /** Close the tab: the row comes back to the chat (the button's click). */
+  /** Close the list (the Task progress button). */
   close: () => void;
   /** The input resolved for the conversation the body shows. */
   onInput: (input: TaskProgressViewInput) => void;
@@ -97,11 +119,10 @@ export type TaskProgressDock = {
 
 const docks = new WeakMap<Element, TaskProgressDock>();
 
-const MOVE_BUTTON_CLASS = "llm-task-progress-move";
-
 /**
- * Let a side panel show this body's Task progress. Returns the unregistering;
- * the body syncs again either way, so the row and its button follow.
+ * Let the standalone window's side panel show this body's Task progress list.
+ * Returns the unregistering; the body syncs again either way, so its button
+ * follows.
  */
 export function registerTaskProgressDock(
   body: Element,
@@ -112,10 +133,6 @@ export function registerTaskProgressDock(
   return () => {
     if (docks.get(body) !== dock) return;
     docks.delete(body);
-    const button = body.querySelector(`.${MOVE_BUTTON_CLASS}`);
-    const card = button?.closest(".llm-task-progress-card") as HTMLElement;
-    if (card) delete card.dataset.movable;
-    button?.remove();
     if (panels.has(body) && !isGone(body)) syncTaskProgressPanel(body);
   };
 }
@@ -127,59 +144,10 @@ export function getTaskProgressPanelInput(
   return panels.get(body)?.input || null;
 }
 
-/** The row's →| button, in its card, while a dock is registered. */
-function ensureMoveButton(body: Element, row: HTMLElement): void {
-  const card = row.closest(".llm-task-progress-card") as HTMLElement | null;
-  if (!card) return;
-  if (
-    Array.from(card.children).some((child) =>
-      child.classList.contains(MOVE_BUTTON_CLASS),
-    )
-  )
-    return;
-  const doc = body.ownerDocument;
-  if (!doc) return;
-  const button = doc.createElement("button") as HTMLButtonElement;
-  button.type = "button";
-  button.className = MOVE_BUTTON_CLASS;
-  const label = t("Move to side panel");
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  button.addEventListener("click", (event: Event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    docks.get(body)?.open();
-  });
-  card.insertBefore(button, row.nextSibling);
-  card.dataset.movable = "true";
-}
-
-/**
- * The user's choice per panel body, for one conversation. Keyed by the body,
- * not the mounted view, so a panel rebuilt for the same conversation keeps
- * it; a closed window's body is collected with its entry.
- */
-const userChoices = new WeakMap<
-  Element,
-  { conversationKey: number; choice: TaskProgressUserChoice }
->();
-
 /** The Task progress button, per panel body it drives. */
 const toggleButtons = new WeakMap<Element, HTMLButtonElement>();
 
-/** The choice for the conversation shown; another one drops it. */
-function userChoiceFor(
-  body: Element,
-  conversationKey: number,
-): TaskProgressUserChoice | undefined {
-  const stored = userChoices.get(body);
-  if (!stored) return undefined;
-  if (stored.conversationKey === conversationKey) return stored.choice;
-  userChoices.delete(body);
-  return undefined;
-}
-
-/** Whether the row can show at all: a conversation, not WebChat. */
+/** Whether Task progress can show at all: a conversation, not WebChat. */
 function toggleApplies(input: TaskProgressViewInput): boolean {
   const { conversationKind, isWebChat } = input.visibility;
   return (
@@ -349,6 +317,10 @@ export function installTaskProgressRequestLifecycle(): void {
   // added, included): its panels sync once so the scope lists.
   const stepsSeen = new Set<number>();
   subscribeTaskProgress((conversationKey) => {
+    for (const [body, mounted] of panels) {
+      if (mounted.conversationKey === conversationKey)
+        scheduleTaskProgressRing(body, mounted);
+    }
     const record = getTaskProgress(conversationKey);
     if (!record) {
       stepsSeen.delete(conversationKey);
@@ -422,14 +394,12 @@ function resolvePanelInput(body: Element): TaskProgressViewInput | null {
     libraryID,
     basePaperItemId,
   });
-  const userChoice = userChoiceFor(body, conversationKey);
   const visibility = {
     conversationKind,
     isWebChat,
     collectionCount: scope.collectionCount,
     tagCount: scope.tagCount,
     paperCount: scope.paperCount,
-    ...(userChoice ? { userChoice } : {}),
   };
   const record = getTaskProgress(conversationKey);
   if (
@@ -527,11 +497,37 @@ export function mountTaskProgressPanel(body: Element): TaskProgressView | null {
   if (existing?.row === row) return existing.view;
   if (existing) {
     existing.view.dispose();
+    existing.strip?.dispose();
     panels.delete(body);
   }
   const win = body.ownerDocument?.defaultView;
+  const timers = {
+    setTimeout: (callback: () => void, ms: number) =>
+      (win || globalThis).setTimeout(callback, ms),
+    clearTimeout: (handle: unknown) =>
+      (win || globalThis).clearTimeout(handle as number),
+    now: () => win?.performance?.now?.() ?? Date.now(),
+  };
+  const stripHost = body.querySelector("#llm-task-strip") as HTMLElement | null;
+  const inWindow = panelRoot.dataset.standalone === "true";
+  const strip = stripHost
+    ? mountTaskProgressStrip({
+        doc: body.ownerDocument as Document,
+        host: stripHost,
+        shortcutRow: body.querySelector("#llm-shortcuts"),
+        deps: timers,
+        onOpen: inWindow ? () => toggleTaskProgressDock(body) : undefined,
+        onDismiss: () => setTaskProgressPresent(false),
+        onVisibilityChange: () => paintTaskProgressToggle(body),
+      })
+    : null;
+  strip?.setPresent(getTaskProgressStripShownPref());
   const mounted: MountedPanel = {
     view: null as never,
+    strip,
+    inWindow,
+    ringTimer: null,
+    timers,
     input: null,
     row,
     conversationKey: null,
@@ -545,11 +541,7 @@ export function mountTaskProgressPanel(body: Element): TaskProgressView | null {
     chatBox,
     keyTarget: panelRoot,
     deps: {
-      setTimeout: (callback, ms) =>
-        (win || globalThis).setTimeout(callback, ms),
-      clearTimeout: (handle) =>
-        (win || globalThis).clearTimeout(handle as number),
-      now: () => win?.performance?.now?.() ?? Date.now(),
+      ...timers,
       resolveMineru: resolveMineruHint,
       // The row came or went without a sync (a run's steps, a paper read in
       // depth): the button follows.
@@ -596,49 +588,61 @@ export function syncTaskProgressPanel(body: Element): void {
   mounted.conversationKey = input.conversationKey;
   mounted.toggleApplies = toggleApplies(input);
   mounted.input = input;
-  const dock = docks.get(body);
-  if (dock) ensureMoveButton(body, mounted.row);
-  dock?.onInput(input);
-  const docked = Boolean(dock?.isDocked());
-  const movedBack = Boolean(mounted.docked) && !docked;
-  mounted.docked = docked;
-  // Docked, the row stays out of the chat: the tab shows it.
-  view.setInput(
-    docked
-      ? { ...input, visibility: { ...input.visibility, userChoice: "hidden" } }
-      : input,
-  );
-  // Back from the tab: the card opens as the tab's list was left.
-  if (movedBack) view.resume();
+  docks.get(body)?.onInput(input);
+  // The row stays out of the chat: the strip or the dock shows the run.
+  view.setInput({
+    ...input,
+    visibility: { ...input.visibility, userChoice: "hidden" },
+  });
+  mounted.strip?.setInput(input);
   paintTaskProgressToggle(body);
 }
 
 /**
- * The button's click: hide the row if it shows (by either rule), show it
- * otherwise, for the conversation the panel shows. The row moves as for any
- * change made in the conversation on screen.
+ * Task progress is on screen above the chat box (its chip, and in a sidebar
+ * panel its block), or taken away. One choice for every panel, remembered
+ * by Zotero: the chip's x takes it away, the Task progress button brings it
+ * back.
+ */
+function setTaskProgressPresent(present: boolean): void {
+  setTaskProgressStripShownPref(present);
+  for (const [other, entry] of Array.from(panels)) {
+    if (!entry.strip || isGone(other)) continue;
+    entry.strip.setPresent(present);
+    paintTaskProgressToggle(other);
+  }
+}
+
+/** The standalone window's Task progress list in the side panel: open or close. */
+function toggleTaskProgressDock(body: Element): void {
+  const dock = docks.get(body);
+  if (!dock) return;
+  if (dock.isDocked()) dock.close();
+  else dock.open();
+  paintTaskProgressToggle(body);
+}
+
+/**
+ * The Task progress button's click. In a sidebar panel it takes the chip
+ * and the block away, or brings them back. In the standalone window it
+ * brings a removed chip back; with the chip there, it opens or closes the
+ * Task progress list in the side panel.
  */
 export function toggleTaskProgressPanel(body: Element): void {
   const mounted = panels.get(body);
   const conversationKey = mounted?.conversationKey;
   if (!mounted || !conversationKey || !mounted.toggleApplies) return;
-  // Docked, the click brings the row back to the chat.
-  const dock = docks.get(body);
-  if (dock?.isDocked()) {
-    dock.close();
-    return;
-  }
-  userChoices.set(body, {
-    conversationKey,
-    choice: mounted.view.isVisible() ? "hidden" : "shown",
-  });
-  syncTaskProgressPanel(body);
+  const present = getTaskProgressStripShownPref();
+  if (!mounted.inWindow) return setTaskProgressPresent(!present);
+  if (!present) return setTaskProgressPresent(true);
+  toggleTaskProgressDock(body);
 }
 
 /**
  * Let a Task progress button (the standalone title bar's or the sidebar
- * header's) drive this panel body's row, and keep it pressed while the row
- * shows. Returns the unbinding, for the panel's close (before its teardown).
+ * header's) drive this panel body's Task progress, and keep it pressed while
+ * Task progress shows. Returns the unbinding, for the panel's close (before
+ * its teardown).
  */
 export function bindTaskProgressToggle(
   body: Element,
@@ -663,13 +667,42 @@ function paintTaskProgressToggle(body: Element): void {
   if (!button || isGone(body)) return;
   const mounted = panels.get(body);
   const applies = Boolean(mounted?.toggleApplies);
-  const docked = applies && Boolean(docks.get(body)?.isDocked());
-  applyTaskProgressToggleState(button, {
-    applies,
-    // Pressed only while the row is in the chat.
-    shown: !docked && applies && Boolean(mounted?.view.isVisible()),
-    docked,
-  });
+  const shown =
+    applies &&
+    (mounted && !mounted.inWindow
+      ? getTaskProgressStripShownPref()
+      : Boolean(docks.get(body)?.isDocked()));
+  // The ring: while the agent works, how many of the papers are read. A
+  // sidebar panel's strip says so itself while it shows.
+  let progress: { read: number; total: number } | null = null;
+  const record =
+    applies && mounted?.conversationKey && !(!mounted.inWindow && shown)
+      ? getTaskProgress(mounted.conversationKey)
+      : null;
+  if (record && isTaskRunLive(record)) {
+    const rows = buildTaskProgressPaperRows(record);
+    if (rows.length) {
+      const counts = countTaskProgress(record, rows);
+      progress = {
+        read: counts.read,
+        total: Math.max(counts.total, rows.length),
+      };
+    }
+  }
+  applyTaskProgressToggleState(button, { applies, shown, progress });
+}
+
+/** The run moved on: the button's ring follows, at most four times a second. */
+function scheduleTaskProgressRing(body: Element, mounted: MountedPanel): void {
+  if (mounted.ringTimer !== null || !toggleButtons.has(body)) return;
+  try {
+    mounted.ringTimer = mounted.timers.setTimeout(() => {
+      mounted.ringTimer = null;
+      if (panels.get(body) === mounted) paintTaskProgressToggle(body);
+    }, TASK_PROGRESS_REPAINT_MS);
+  } catch {
+    // The window is gone; its button is never seen again.
+  }
 }
 
 /**
@@ -707,6 +740,7 @@ export function flushTaskProgressPanels(): void {
     }
     syncTaskProgressPanel(body);
     mounted.view.flush();
+    mounted.strip?.flush();
   }
 }
 
@@ -715,6 +749,15 @@ export function disposeTaskProgressPanel(body: Element): void {
   const mounted = panels.get(body);
   if (!mounted) return;
   mounted.view.dispose();
+  mounted.strip?.dispose();
+  if (mounted.ringTimer !== null) {
+    try {
+      mounted.timers.clearTimeout(mounted.ringTimer);
+    } catch {
+      // The window is gone, and its timers with it.
+    }
+    mounted.ringTimer = null;
+  }
   panels.delete(body);
   // No panel, nothing to show or hide.
   paintTaskProgressToggle(body);

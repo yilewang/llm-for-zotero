@@ -581,6 +581,7 @@ export async function executePaperDigest(
         ...(deps.wait ? { wait: deps.wait } : {}),
         // The MCP server records the rows once the call returns; as each
         // paper lands it moves the call's progress and its Task progress row.
+        onStart: (itemId) => progress.begin(itemId),
         onDigest: async (digest) => {
           await progress.settle(digest.itemId, true);
           await publishLanded(digest.itemId, { digest });

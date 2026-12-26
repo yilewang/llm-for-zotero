@@ -30,6 +30,7 @@ import {
 } from "../../../codexAppServer/nativeQuestions";
 import {
   applyTaskPaperUpdate,
+  setTaskReading,
   beginTaskRun,
   completeTaskRun,
   syncTaskAnswerCitations,
@@ -639,6 +640,14 @@ function buildCodexNativeTurnCallbacks(ctx: {
       case "paper_delta":
         applyTaskPaperUpdate(ctx.conversationKey, effect.delta, runId);
         return;
+      case "reading":
+        setTaskReading(
+          ctx.conversationKey,
+          runId,
+          effect.callId,
+          effect.itemIds,
+        );
+        return;
       case "codex_checklist":
         if (runId) {
           setTaskChecklist(ctx.conversationKey, {
@@ -735,6 +744,13 @@ function buildCodexNativeTurnCallbacks(ctx: {
       codexActivityTrace?.noteMcpToolActivity(event);
       const ledgerUpdate = paperLedgerUpdateFromMcpActivity(event);
       if (ledgerUpdate) applyTaskProgress(ledgerUpdate);
+      // The papers a running call is on, for Task progress's paper map.
+      if (event.phase === "progress")
+        applyTaskProgress({
+          type: "tool_progress",
+          callId: event.requestId,
+          ...event.progress,
+        });
       assistantMessage.quoteCitations = mergeQuoteCitations(
         assistantMessage.quoteCitations,
         event.quoteCitations,

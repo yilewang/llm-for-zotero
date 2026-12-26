@@ -16,6 +16,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { taskProgressTabOf } from "./helpers/taskProgressList";
 
 const QUESTION = "How stable are place fields over weeks?";
 const QUOTE_A1 = "Place fields drift slowly over several weeks of recording.";
@@ -504,48 +505,14 @@ describe("workflow: task progress library paper in the answer", function () {
     return { win, root };
   }
 
-  async function openDrawer(root: () => HTMLElement) {
-    const row = () =>
-      root().querySelector("#llm-task-progress") as HTMLButtonElement;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(row()) && !row().hidden;
-    }, "the Task progress row shows");
-    const drawer = () =>
-      root().querySelector("#llm-task-progress-drawer") as HTMLElement;
-    if (drawer().hidden) row().click();
-    const head = () =>
-      drawer().querySelector(
-        ".llm-task-progress-dock-question",
-      ) as HTMLButtonElement | null;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(head());
-    }, "the question lists");
-    if (head()!.getAttribute("aria-expanded") !== "true") head()!.click();
-    return drawer;
-  }
-
-  async function dock(win: any, root: () => HTMLElement) {
-    const move = () =>
-      root().querySelector(".llm-task-progress-move") as HTMLElement | null;
-    await until(() => Boolean(move()), "the drawer offers to move to the side");
-    win.focus();
-    move()!.click();
+  /** The list, in the side panel's Task progress tab. */
+  async function dock(win: any) {
+    const list = taskProgressTabOf(api, win);
+    await list.openList();
     const docked = () =>
       win.document.querySelector(
         ".llm-task-progress-docked",
       ) as HTMLElement | null;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(docked()) && docked()!.getBoundingClientRect().width > 0;
-    }, "Task progress shows in the side panel tab");
-    await until(
-      () => docked()!.getBoundingClientRect().right <= win.innerWidth + 1,
-      () =>
-        `the window grows to hold the side panel tab (${Math.round(docked()!.getBoundingClientRect().right)} > ${win.innerWidth})`,
-      15000,
-    );
     const head = () =>
       docked()!.querySelector(
         ".llm-task-progress-dock-question",
@@ -558,7 +525,7 @@ describe("workflow: task progress library paper in the answer", function () {
     return () => docked()!;
   }
 
-  it("lists Cited for the chat's paper and an added one, and lights what cites each, in the drawer and the side panel tab", async function () {
+  it("lists Cited for the chat's paper and an added one, and lights what cites each, in the side panel tab", async function () {
     const { win, root } = await standaloneChat();
     const runId = `tp-library-in-answer-${Date.now()}`;
     await api.seedTaskProgressConversation({
@@ -593,11 +560,9 @@ describe("workflow: task progress library paper in the answer", function () {
         (node) => (node as HTMLElement).dataset.agentRunId === runId,
       ) as HTMLElement | undefined;
     await until(() => Boolean(answer()), "the answer shows");
-    const drawer = await openDrawer(root);
-    const inDrawer = await inspect(win, drawer, root, answer, "drawer");
-    const tab = await dock(win, root);
+    const tab = await dock(win);
     const inTab = await inspect(win, tab, root, answer, "side panel tab");
-    assertRows([...inDrawer, ...inTab]);
+    assertRows(inTab);
 
     // A new "Show in answer" goes to its own sentence whatever moved the
     // chat since the last one: the jump-to-latest arrow, or nothing at all.

@@ -7,6 +7,8 @@
 // the user has hidden gives its height to the chat for the same reason. The
 // sidebar's list of quotes and papers takes at most a share of the pane's
 // height, so a long list scrolls instead of pushing the composer out of view.
+// The Task progress strip sits right on the composer and floats with it: the
+// composer's reach over the chat counts from the strip's top.
 const SHORTCUTS_PROPERTY = "--llm-shortcuts-overlay";
 const HIDDEN_SHORTCUTS_PROPERTY = "--llm-hidden-shortcuts";
 const COMPOSER_PROPERTY = "--llm-composer-overlay";
@@ -17,10 +19,13 @@ export function bindFloatingComposer({
   panel,
   shortcuts,
   composer,
+  strip,
 }: {
   panel: HTMLElement;
   shortcuts: HTMLElement;
   composer: HTMLElement;
+  /** The Task progress strip, right above the composer. */
+  strip?: HTMLElement | null;
 }): { sync: () => void; dispose: () => void } {
   const win = panel.ownerDocument.defaultView as
     | (Window & typeof globalThis)
@@ -44,7 +49,23 @@ export function bindFloatingComposer({
     const rowHeight = height(shortcuts);
     const hiddenByUser = panel.dataset.shortcutsHidden === "true";
     const shortcutsHeight = hiddenByUser ? 0 : rowHeight;
-    const composerHeight = height(composer);
+    // A hidden strip measures 0; a shown one adds its height and the gap
+    // down to the composer.
+    const stripReach =
+      strip &&
+      // A strip shrinking into its chip is out of the layout already.
+      strip.dataset.leaving !== "true" &&
+      height(strip) > 0 &&
+      composer.parentElement === panel
+        ? Math.max(
+            0,
+            Math.round(
+              composer.getBoundingClientRect().top -
+                strip.getBoundingClientRect().top,
+            ),
+          )
+        : 0;
+    const composerHeight = height(composer) + stripReach;
     // Text box height above its one-line min-height; 0 when it does not float.
     const input = composer.querySelector<HTMLElement>(".llm-input");
     let growth = 0;
@@ -75,6 +96,10 @@ export function bindFloatingComposer({
   resizeObserver?.observe(pane);
   resizeObserver?.observe(shortcuts);
   resizeObserver?.observe(composer);
+  if (strip) resizeObserver?.observe(strip);
+  // The strip asks for a measure before its motion starts, so the chat is
+  // in its new place in the same frame.
+  strip?.addEventListener("llm-task-strip-layout", sync);
   const inputBox = composer.querySelector<HTMLElement>(".llm-input");
   if (inputBox) resizeObserver?.observe(inputBox);
   const mutationObserver = win?.MutationObserver
@@ -87,6 +112,7 @@ export function bindFloatingComposer({
     dispose: () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      strip?.removeEventListener("llm-task-strip-layout", sync);
       delete panel.dataset.shortcutsFloating;
       panel.style.removeProperty(SHORTCUTS_PROPERTY);
       panel.style.removeProperty(HIDDEN_SHORTCUTS_PROPERTY);

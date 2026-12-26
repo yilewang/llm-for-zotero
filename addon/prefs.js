@@ -6,6 +6,7 @@ pref("standaloneChatWidth", "");
 pref("standalonePinnedPapers", "");
 pref("standaloneSidebarSectionOptions", "");
 pref("standaloneSidebarPinnedCollapsed", false);
+pref("taskProgressStripShown", true);
 pref("standaloneSidebarGroupOrder", "upstream,codex,claude_code");
 pref("standaloneSidebarCollapsedGroups", "");
 pref("input", "This is input");

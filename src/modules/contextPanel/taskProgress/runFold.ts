@@ -36,6 +36,8 @@ export type TaskProgressEffect =
       steps: TaskProgressStep[];
       source: TaskProgressStepsRuntime;
     }
+  /** The papers a call is reading right now (live only, never stored). */
+  | { kind: "reading"; callId: string; itemIds: number[] }
   /** A plan ran (plan mode is retired; its stored events still say so). */
   | { kind: "plan_seen" }
   /** The answer started streaming. */
@@ -89,6 +91,10 @@ export function taskProgressEffect(
           }
         : null;
     }
+    case "tool_progress":
+      return event.reading
+        ? { kind: "reading", callId: event.callId, itemIds: event.reading }
+        : null;
     case "message_delta":
       return { kind: "answering" };
     case "confirmation_required":

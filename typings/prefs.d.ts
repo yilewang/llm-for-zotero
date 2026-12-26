@@ -15,6 +15,7 @@ declare namespace _ZoteroTypes {
       "standalonePinnedPapers": string;
       "standaloneSidebarSectionOptions": string;
       "standaloneSidebarPinnedCollapsed": boolean;
+      "taskProgressStripShown": boolean;
       "standaloneSidebarGroupOrder": string;
       "standaloneSidebarCollapsedGroups": string;
       "input": string;

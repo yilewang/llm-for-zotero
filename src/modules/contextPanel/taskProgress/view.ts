@@ -57,7 +57,12 @@ import {
   taskPaperReadReach,
   type TaskPaperPassageTarget,
 } from "./passageSource";
-import { renderChecklistSteps, resolveTaskPaperLabel } from "./planSteps";
+import {
+  checklistTodoSteps,
+  renderChecklistSteps,
+  resolveTaskPaperLabel,
+} from "./planSteps";
+import { createTaskTodoList, renderTaskTodoSteps } from "./todoSteps";
 import {
   TASK_PROGRESS_OFFER_EVENT,
   TASK_PROGRESS_OPEN_SOURCE_EVENT,
@@ -173,32 +178,6 @@ const DRAWER_INSET_VAR = "--llm-task-progress-inset";
  * pref: persisted state needs the user's sign-off.
  */
 let rememberedDrawerHeight: number | null = null;
-
-/**
- * The visible Steps block of the current question section, or the visible
- * top-level Steps block for a panel without sections.
- */
-export function findCurrentTaskProgressSteps(
-  root: ParentNode,
-): HTMLElement | null {
-  const inSection = (
-    Array.from(
-      root.querySelectorAll(
-        ".llm-task-progress-question-section .llm-task-progress-steps",
-      ),
-    ) as HTMLElement[]
-  ).find((node) => !node.hidden);
-  if (inSection) return inSection;
-  const top = (
-    Array.from(
-      root.querySelectorAll(".llm-task-progress-steps"),
-    ) as HTMLElement[]
-  ).find(
-    (node) =>
-      !node.hidden && !node.closest(".llm-task-progress-question-section"),
-  );
-  return top || null;
-}
 
 export function resetTaskProgressDrawerHeight(): void {
   rememberedDrawerHeight = null;
@@ -894,6 +873,220 @@ function digestJudgmentText(
 }
 
 /**
+ * What question `turn` did with a paper, for its square on the paper map
+ * (`strip.ts`): whether it left the paper out, whether a reader summarized
+ * it or failed to, whether the agent also read its text itself, and the
+ * reader's summary.
+ */
+export function taskPaperTurnFacts(
+  row: TaskProgressPaperRow,
+  turn: number,
+): {
+  excluded: boolean;
+  digested: boolean;
+  digestFailed: boolean;
+  readDirectly: boolean;
+  summary: string;
+} {
+  const entry = row.entry;
+  const turns = !entry
+    ? []
+    : turn
+      ? [entry.turns[turn]].filter(Boolean)
+      : Object.values(entry.turns);
+  const reads = turns.flatMap((record) => record.reads);
+  const digest = paperDigest(reads);
+  return {
+    excluded: decisionForTurn(entry, turn)?.value === "exclude",
+    digested: Boolean(digest?.snippet),
+    digestFailed: Boolean(digest && !digest.snippet),
+    readDirectly: reads.some(
+      (read) => !isHostDigestRead(read) && isInDepthRead(read),
+    ),
+    summary: digest?.snippet ? cleanTaskPaperSnippet(digest.snippet) : "",
+  };
+}
+
+/** What "Source" on a read opens: the read's passage (the panel does the work). */
+export function taskReadPassageTarget(
+  read: TaskPaperReadEvent,
+): Omit<TaskPaperPassageTarget, "itemId" | "libraryID"> {
+  return {
+    rawSnippet: read.snippet || "",
+    cleanedSnippet: read.snippet ? cleanTaskPaperSnippet(read.snippet) : "",
+    label: read.label || "",
+    ...(read.pageIndex !== undefined ? { pageIndex: read.pageIndex } : {}),
+    // A read of the paper as a whole, even a partial one, opens the paper.
+    granularity: taskPaperReadReach(read) ? "full" : read.granularity,
+  };
+}
+
+/**
+ * What "Source" on a cited passage opens: the passage in its own
+ * attachment, falling back to its recorded page; one recorded without its
+ * words, or with only the paper's title, opens the paper at its start.
+ */
+export function taskCitedPassageTarget(
+  passage: TaskAnswerCitation,
+  title: string,
+): Omit<TaskPaperPassageTarget, "itemId" | "libraryID"> {
+  const wholePaper =
+    !passage.quote || isTaskPaperTitleQuote(passage.quote, title);
+  return {
+    rawSnippet: passage.quote,
+    cleanedSnippet: passage.quote,
+    label: formatTaskCitedLabel(passage),
+    ...(passage.pageLabel ? { pageLabel: passage.pageLabel } : {}),
+    ...(passage.pageIndex !== undefined
+      ? { pageIndex: passage.pageIndex }
+      : {}),
+    ...(passage.contextItemId ? { contextItemId: passage.contextItemId } : {}),
+    granularity: wholePaper ? "full" : "passage",
+  };
+}
+
+/** Ask the panel to open a passage of a paper ("Source"). */
+export function dispatchTaskPaperPassage(
+  from: HTMLElement,
+  model: Pick<TaskProgressPaperRow, "itemId" | "libraryID"> & {
+    entry?: Pick<TaskPaperLedgerEntry, "contextItemIds">;
+  },
+  detail: Omit<TaskPaperPassageTarget, "itemId" | "libraryID">,
+): void {
+  const View = (from.ownerDocument?.defaultView as any)?.CustomEvent;
+  if (typeof View !== "function") return;
+  const target: TaskPaperPassageTarget = {
+    itemId: model.itemId,
+    libraryID: model.libraryID,
+    ...detail,
+  };
+  // The passage's own attachment when known; else the paper's first.
+  const contextItemId =
+    detail.contextItemId || model.entry?.contextItemIds?.[0];
+  if (contextItemId) target.contextItemId = contextItemId;
+  from.dispatchEvent(
+    new View(TASK_PROGRESS_OPEN_PASSAGE_EVENT, {
+      bubbles: true,
+      detail: target,
+    }),
+  );
+}
+
+/** One thing a paper's pop-up card says about it (`paperMap.ts`). */
+export type TaskPaperCardEntry = {
+  /**
+   * A reader's summary of a part, a passage the answer cites, a sentence of
+   * the answer naming the paper, or a passage read and not cited. "failed"
+   * is not content: it says a summary of the paper could not be made.
+   */
+  kind: "summary" | "cited" | "named" | "read" | "failed";
+  /** The part's or the passage's label; empty where it has none. */
+  label: string;
+  text: string;
+  /** What "Source" opens, where there is a passage to open. */
+  source?: Omit<TaskPaperPassageTarget, "itemId" | "libraryID">;
+  /** What "Show in answer" lights, where the answer uses it. */
+  show?: TaskProgressShowInAnswerDetail;
+};
+
+/**
+ * Everything question `turn` has to say about one paper, for its pop-up
+ * card: each part's summary, each passage the answer cites, each sentence
+ * of the answer that only names the paper, and each passage read and not
+ * cited. Every one of them: a paper with many is listed in full.
+ */
+export function buildTaskPaperCardEntries(
+  record: TaskProgressRecord | null,
+  row: TaskProgressPaperRow,
+  turn: number,
+): TaskPaperCardEntry[] {
+  const entry = row.entry;
+  if (!entry) return [];
+  const turns = (
+    turn
+      ? [turn]
+      : Object.keys(entry.turns)
+          .map(Number)
+          .filter((value) => Number.isFinite(value))
+          .sort((a, b) => a - b)
+  ).filter((value) => entry.turns[value]);
+  const entries: TaskPaperCardEntry[] = [];
+  let failed = false;
+  for (const digest of paperDigests(
+    turns.flatMap((value) => entry.turns[value].reads),
+  )) {
+    // A summary that failed has nothing to show: it is said once, last.
+    if (!digest.snippet) {
+      failed = true;
+      continue;
+    }
+    const text = cleanTaskPaperSnippet(digest.snippet);
+    if (text)
+      entries.push({ kind: "summary", label: digestPartLabel(digest), text });
+  }
+  for (const value of turns) {
+    const question = record?.questions.find((q) => q.turn === value);
+    const own = entry.turns[value];
+    const model = buildTaskCitedModel({
+      answerCitations: question?.answerCitations,
+      ledgerCitations: own.citations || [],
+      questionCitationIds: record ? questionCitationIds(record, value) : [],
+      reads: visibleReads(own.reads),
+      droppedReads: own.droppedReads || 0,
+      answer: record?.outside?.[value]?.answer || "",
+      paper: {
+        itemId: row.itemId,
+        contextItemIds: entry.contextItemIds || [],
+        creator: row.creator,
+        year: row.year,
+        title: row.title,
+      },
+    });
+    const show = (): TaskProgressShowInAnswerDetail => ({
+      ...(question?.runId ? { runId: question.runId } : {}),
+      key: row.key,
+      ...(row.itemId > 0 ? { itemId: row.itemId } : {}),
+    });
+    for (const passage of model.cited) {
+      const whole =
+        !passage.quote || isTaskPaperTitleQuote(passage.quote, row.title);
+      entries.push({
+        kind: "cited",
+        label: formatTaskCitedLabel(passage),
+        text: whole ? "" : passage.quote,
+        source: taskCitedPassageTarget(passage, row.title),
+        show: {
+          ...show(),
+          citationId: passage.id,
+          texts: [...passage.sentences],
+        },
+      });
+    }
+    for (const quote of model.named) {
+      entries.push({
+        kind: "named",
+        label: "",
+        text: quote.text,
+        show: { ...show(), text: quote.text },
+      });
+    }
+    for (const read of model.uncited) {
+      const text = read.snippet ? cleanTaskPaperSnippet(read.snippet) : "";
+      if (!text) continue;
+      entries.push({
+        kind: "read",
+        label: formatTaskPaperPassageLabel(read, row.title),
+        text,
+        source: taskReadPassageTarget(read),
+      });
+    }
+  }
+  if (failed)
+    entries.push({ kind: "failed", label: "", text: t("Summary failed") });
+  return entries;
+}
+
+/**
  * The few grey words at a paper row's end: "found" for a search hit,
  * "skimmed" for a skim, a failed digest's reason, and nothing once the paper
  * was read, so the title keeps the room. What was read lists under the
@@ -1437,6 +1630,11 @@ type OutsideCard = TaskCardRefs & { signature: string };
  */
 type DockedCards = {
   steps: TaskCardRefs;
+  /** The current question's steps, as a to-do list. */
+  todo: HTMLElement;
+  /** The current question's paper map. */
+  papers: TaskCardRefs;
+  map: TaskPaperMapHandle | null;
   /** Paper chat: the chat's own paper's "Cited" list. */
   cited: TaskCardRefs;
   citedSignature: string;
@@ -1500,6 +1698,58 @@ export type TaskProgressViewDeps = {
   resolvePaperLabel?: (itemId: number) => string | null;
   /** The row came or went (its target; it may still be moving). */
   onVisibilityChange?: (visible: boolean) => void;
+  /**
+   * Docked: builds the paper map of the current question's "Papers" card
+   * (`paperMap.ts`, which reads this module and so is handed in).
+   */
+  createPaperMap?: (params: TaskPaperMapParams) => TaskPaperMapHandle;
+};
+
+/** What a painted paper map counted. */
+export type TaskPaperMapFacts = {
+  read: number;
+  total: number;
+  /** Papers being read right now. */
+  now: number;
+  live: boolean;
+};
+
+export type TaskPaperMapParams = {
+  doc: Document;
+  deps: Pick<TaskProgressViewDeps, "setTimeout" | "clearTimeout">;
+  /** A square of a read paper was clicked (not with `card`). */
+  onPick?: (key: string) => void;
+  /** The user searched, filtered or picked: the owner repaints. */
+  onChange: () => void;
+  /** The scroll area that clips the map's hover card, if any. */
+  clip?: () => Element | null;
+  /**
+   * The hover card is the paper's own pop-up card: what the question found
+   * in it, with "Source" and "Show in answer". It sits right above its
+   * square, stays while the pointer is on it, and a click on the square
+   * keeps it open; `onPick` is not called. Without it the card is a short
+   * label and a click picks the paper.
+   */
+  card?: boolean;
+};
+
+export type TaskPaperMapHandle = {
+  /** The search field, the squares, the colour key, the note and the card. */
+  root: HTMLElement;
+  /** The magnifier; the owner places it in its header. */
+  findButton: HTMLButtonElement;
+  /**
+   * Draw the record's papers; `open` false keeps only the search field (when
+   * searching). Null when the record lists no paper.
+   */
+  paint: (
+    record: TaskProgressRecord | null,
+    options: { open: boolean },
+  ) => TaskPaperMapFacts | null;
+  isFinding: () => boolean;
+  /** Another conversation: nothing is picked, filtered or searched. */
+  reset: () => void;
+  dispose: () => void;
 };
 
 export type TaskProgressLayout = {
@@ -1559,6 +1809,12 @@ export type TaskProgressView = {
    * opened, scrolled into view.
    */
   reveal: (target: { turn: number; keys: readonly string[] }) => void;
+  /**
+   * Show one library paper of the current question: its card and fold open,
+   * its row opened, lit and scrolled into view. False when the question
+   * lists no row for it (not read yet).
+   */
+  revealPaper: (key: string) => boolean;
 };
 
 function createGroupSlot(doc: Document, scope: string): GroupSlot {
@@ -2232,44 +2488,6 @@ export function mountTaskProgressView(params: {
     event.stopPropagation?.();
   };
 
-  /** What "Source" on a read opens: the read's passage (the panel does the work). */
-  const readPassageTarget = (
-    read: TaskPaperReadEvent,
-  ): Omit<TaskPaperPassageTarget, "itemId" | "libraryID"> => ({
-    rawSnippet: read.snippet || "",
-    cleanedSnippet: read.snippet ? cleanTaskPaperSnippet(read.snippet) : "",
-    label: read.label || "",
-    ...(read.pageIndex !== undefined ? { pageIndex: read.pageIndex } : {}),
-    // A read of the paper as a whole, even a partial one, opens the paper.
-    granularity: taskPaperReadReach(read) ? "full" : read.granularity,
-  });
-
-  /**
-   * What "Source" on a cited passage opens: the passage in its own
-   * attachment, falling back to its recorded page; one recorded without its
-   * words, or with only the paper's title, opens the paper at its start.
-   */
-  const citedPassageTarget = (
-    passage: TaskAnswerCitation,
-    title: string,
-  ): Omit<TaskPaperPassageTarget, "itemId" | "libraryID"> => {
-    const wholePaper =
-      !passage.quote || isTaskPaperTitleQuote(passage.quote, title);
-    return {
-      rawSnippet: passage.quote,
-      cleanedSnippet: passage.quote,
-      label: formatTaskCitedLabel(passage),
-      ...(passage.pageLabel ? { pageLabel: passage.pageLabel } : {}),
-      ...(passage.pageIndex !== undefined
-        ? { pageIndex: passage.pageIndex }
-        : {}),
-      ...(passage.contextItemId
-        ? { contextItemId: passage.contextItemId }
-        : {}),
-      granularity: wholePaper ? "full" : "passage",
-    };
-  };
-
   /**
    * A library paper's "Cited" list's links: Source opens the passage or read
    * in the paper, Show in answer lights the sentences of the question's
@@ -2295,13 +2513,13 @@ export function mountTaskProgressView(params: {
       readText: (read) =>
         read.snippet ? cleanTaskPaperSnippet(read.snippet) : "",
       onOpenPassage: (passage, button) =>
-        dispatchOpenPassage(
+        dispatchTaskPaperPassage(
           button,
           model,
-          citedPassageTarget(passage, model.title),
+          taskCitedPassageTarget(passage, model.title),
         ),
       onOpenRead: (read, button) =>
-        dispatchOpenPassage(button, model, readPassageTarget(read)),
+        dispatchTaskPaperPassage(button, model, taskReadPassageTarget(read)),
       onShowPassage: (passage) =>
         dispatchFrom(from(), TASK_PROGRESS_SHOW_IN_ANSWER_EVENT, {
           ...showDetail(),
@@ -2360,32 +2578,6 @@ export function mountTaskProgressView(params: {
     });
   };
 
-  const dispatchOpenPassage = (
-    from: HTMLElement,
-    model: Pick<TaskProgressPaperRow, "itemId" | "libraryID"> & {
-      entry?: Pick<TaskPaperLedgerEntry, "contextItemIds">;
-    },
-    detail: Omit<TaskPaperPassageTarget, "itemId" | "libraryID">,
-  ) => {
-    const View = (doc.defaultView as any)?.CustomEvent;
-    if (typeof View !== "function") return;
-    const target: TaskPaperPassageTarget = {
-      itemId: model.itemId,
-      libraryID: model.libraryID,
-      ...detail,
-    };
-    // The passage's own attachment when known; else the paper's first.
-    const contextItemId =
-      detail.contextItemId || model.entry?.contextItemIds?.[0];
-    if (contextItemId) target.contextItemId = contextItemId;
-    from.dispatchEvent(
-      new View(TASK_PROGRESS_OPEN_PASSAGE_EVENT, {
-        bubbles: true,
-        detail: target,
-      }),
-    );
-  };
-
   /** A document's citation of the paper: its section; a click opens the paper. */
   const documentCitationButton = (
     model: TaskProgressPaperRow,
@@ -2402,7 +2594,7 @@ export function mountTaskProgressView(params: {
       event.preventDefault?.();
       event.stopPropagation?.();
       if (link.disabled) return;
-      dispatchOpenPassage(link, model, {
+      dispatchTaskPaperPassage(link, model, {
         rawSnippet: "",
         cleanedSnippet: "",
         label: section,
@@ -2970,6 +3162,65 @@ export function mountTaskProgressView(params: {
     else run();
   };
 
+  const revealPaper = (key: string): boolean => {
+    const current = record();
+    const sections = sectionsOf(current);
+    const found = sections.find((entry) => entry.current);
+    if (!found) return false;
+    // The current question lists the drawer's own rows (as it is painted).
+    const section = { ...found, rows: currentRows(current, sections) };
+    const groups = groupsFor(section);
+    const library = dockedLibrary(section, groups);
+    const listed = library.settled ? library.used : library.unused;
+    const folded = library.settled ? library.unused : [];
+    const inFold = folded.findIndex((row) => row.key === key);
+    const index =
+      inFold >= 0 ? inFold : listed.findIndex((row) => row.key === key);
+    if (index < 0) return false;
+    foldedCurrent.delete(section.id);
+    limit = Math.max(limit, index + 1);
+    const find = () => {
+      const parts = sectionRefs.get(section.id)?.body;
+      return (
+        parts?.list.rowsByKey.get(key) ||
+        parts?.cards?.unused.rowsByKey.get(key) ||
+        null
+      );
+    };
+    const open = () => {
+      const scope = sectionRefs.get(section.id)?.body?.list.scope;
+      if (scope === undefined) return;
+      closedCards.delete(cardKey(scope, "library"));
+      if (inFold >= 0) {
+        openFolds.add(foldKey(scope, "library"));
+        if (inFold >= FOLD_FIRST_ROWS)
+          showAllFolds.add(foldKey(scope, "library"));
+      }
+    };
+    // The section's own block exists once painted; then its card and fold
+    // open, and then the row is there to open.
+    renderList(current);
+    open();
+    renderList(current);
+    let refs = find();
+    if (!refs) return false;
+    expanded.add(expandKey(refs));
+    renderList(current);
+    refs = find() || refs;
+    // A row built before it was asked for is still shut.
+    refs.summary.setAttribute("aria-expanded", "true");
+    refs.details.hidden = false;
+    renderDetails(refs);
+    remember();
+    const li = refs.li;
+    li.scrollIntoView?.({ block: "nearest" });
+    // Lit once per ask: the class goes and comes back so the light restarts.
+    li.classList.remove("llm-task-paper-revealed");
+    void li.offsetWidth;
+    li.classList.add("llm-task-paper-revealed");
+    return true;
+  };
+
   const sourceRowContext = (
     slot: { scope: string; host: HTMLElement },
     groups: TaskOutsideGroups,
@@ -3017,7 +3268,7 @@ export function mountTaskProgressView(params: {
       onOpenLibraryRead: (read: TaskPaperReadEvent) => {
         if (!row.library) return;
         const snippet = read.snippet ? cleanTaskPaperSnippet(read.snippet) : "";
-        dispatchOpenPassage(
+        dispatchTaskPaperPassage(
           from(),
           {
             itemId: row.library.itemId,
@@ -3522,6 +3773,55 @@ export function mountTaskProgressView(params: {
   };
 
   /** Paper chat: build or patch a question's "Cited" card. */
+  /** Every paper map built, so the view's end disposes them. */
+  const paperMaps = new Set<TaskPaperMapHandle>();
+  const disposePaperMap = (cards: DockedCards | null | undefined) => {
+    if (!cards?.map) return;
+    paperMaps.delete(cards.map);
+    cards.map.dispose();
+    cards.map = null;
+  };
+
+  /**
+   * The "Papers" card of the current question: the paper map. It stays at
+   * the top of the list while the rows scroll, as long as it takes less than
+   * half of the list's height, so the map is in view next to the row it
+   * opened.
+   */
+  const paintPapersCard = (
+    cards: DockedCards,
+    scope: string,
+    section: TaskProgressSection,
+  ) => {
+    const current = record();
+    const open = !closedCards.has(cardKey(scope, "papers"));
+    const facts =
+      section.current && cards.map ? cards.map.paint(current, { open }) : null;
+    cards.papers.root.hidden = !facts;
+    let pinned = false;
+    if (facts) {
+      patchTaskCard(cards.papers, {
+        title: t("Papers"),
+        counts:
+          facts.live || current?.runState !== "idle"
+            ? format("{read} of {total} read", {
+                read: facts.read,
+                total: facts.total,
+              })
+            : format("{count} in scope", { count: facts.total }),
+        open,
+        empty: false,
+      });
+      const height = cards.papers.root.offsetHeight;
+      pinned = open && height > 0 && height <= body.clientHeight * 0.5;
+      // A row asked into view stops under the pinned card, not behind it.
+      const padding = pinned ? `${height + 8}px` : "";
+      if (body.style.scrollPaddingTop !== padding)
+        body.style.scrollPaddingTop = padding;
+    }
+    cards.papers.root.classList.toggle("llm-task-map-card-pinned", pinned);
+  };
+
   const paintOwnPaperCard = (
     cards: DockedCards,
     scope: string,
@@ -3592,6 +3892,24 @@ export function mountTaskProgressView(params: {
       return refs;
     };
     const steps = card("steps");
+    const papers = card("papers");
+    papers.root.classList.add("llm-task-map-card");
+    papers.root.hidden = true;
+    const map =
+      deps.createPaperMap?.({
+        doc,
+        deps,
+        onPick: (key) => {
+          revealPaper(key);
+        },
+        onChange: () => renderList(record()),
+        clip: () => body,
+      }) || null;
+    if (map) {
+      papers.root.insertBefore(map.findButton, papers.body);
+      papers.body.append(map.root);
+      paperMaps.add(map);
+    }
     const cited = card("cited");
     cited.root.classList.add("llm-task-cited-card");
     cited.root.hidden = true;
@@ -3609,6 +3927,9 @@ export function mountTaskProgressView(params: {
     const offer = el(doc, "div", "llm-task-offer-slot");
     const cards: DockedCards = {
       steps,
+      todo: createTaskTodoList(doc, t("To-do list")),
+      papers,
+      map,
       cited,
       citedSignature: "",
       library,
@@ -3629,6 +3950,7 @@ export function mountTaskProgressView(params: {
     };
     root.append(
       steps.root,
+      papers.root,
       cited.root,
       library.root,
       cards.paper.root,
@@ -3645,32 +3967,60 @@ export function mountTaskProgressView(params: {
   ) => {
     const cards = parts.cards!;
     const scope = parts.list.scope;
-    // Steps first.
+    // Steps first. The current question's are its to-do list.
     const checklist = section.checklist;
     cards.steps.root.hidden = !checklist;
     if (checklist) {
-      patchTaskCard(cards.steps, {
-        title: t("Steps"),
-        counts:
+      const stepsOpen = !closedCards.has(cardKey(scope, "steps"));
+      if (section.current) {
+        const total =
+          checklist.total > 0 ? checklist.total : checklist.steps.length;
+        const done =
           checklist.total > 0
-            ? format("{done}/{total} steps", {
-                done: checklist.done,
-                total: checklist.total,
-              })
-            : "",
-        open: !closedCards.has(cardKey(scope, "steps")),
-        empty: false,
-      });
-      if (!cards.steps.body.hidden) {
-        if (parts.steps.parentElement !== cards.steps.body)
-          cards.steps.body.append(parts.steps);
-        parts.steps.hidden = false;
-        renderChecklistSteps(doc, parts.steps, checklist, {
-          resolvePaperLabel,
-          inStepsCard: true,
+            ? checklist.done
+            : checklist.steps.filter((step) => step.status === "completed")
+                .length;
+        patchTaskCard(cards.steps, {
+          title: t("To-do"),
+          counts: format("{done} of {total} done", { done, total }),
+          open: stepsOpen,
+          empty: false,
         });
+        if (!cards.steps.body.hidden) {
+          if (cards.todo.parentElement !== cards.steps.body)
+            cards.steps.body.replaceChildren(cards.todo);
+          renderTaskTodoSteps(
+            doc,
+            cards.todo,
+            checklistTodoSteps(checklist, { resolvePaperLabel }),
+          );
+        }
+      } else {
+        patchTaskCard(cards.steps, {
+          title: t("Steps"),
+          counts:
+            checklist.total > 0
+              ? format("{done}/{total} steps", {
+                  done: checklist.done,
+                  total: checklist.total,
+                })
+              : "",
+          open: stepsOpen,
+          empty: false,
+        });
+        if (!cards.steps.body.hidden) {
+          if (parts.steps.parentElement !== cards.steps.body)
+            cards.steps.body.replaceChildren(parts.steps);
+          parts.steps.hidden = false;
+          renderChecklistSteps(doc, parts.steps, checklist, {
+            resolvePaperLabel,
+            inStepsCard: true,
+          });
+        }
       }
     }
+    // Then the current question's paper map: the index of the rows below.
+    paintPapersCard(cards, scope, section);
     paintOwnPaperCard(cards, scope, section);
     const groups = groupsFor(section);
     const library = dockedLibrary(section, groups);
@@ -3761,7 +4111,13 @@ export function mountTaskProgressView(params: {
     const order = dockedStats(library, groups).map((stat) =>
       stat.key === "library" ? cards.library.root : cards[stat.key].root,
     );
-    const wanted = [cards.steps.root, cards.cited.root, ...order, cards.offer];
+    const wanted = [
+      cards.steps.root,
+      cards.papers.root,
+      cards.cited.root,
+      ...order,
+      cards.offer,
+    ];
     let cursor = cards.steps.root as HTMLElement | null;
     for (const node of wanted) {
       if (node !== cursor) parts.root.insertBefore(node, cursor);
@@ -3947,6 +4303,7 @@ export function mountTaskProgressView(params: {
     if (refs.head.getAttribute("aria-expanded") !== expandedText)
       refs.head.setAttribute("aria-expanded", expandedText);
     if (!shown) {
+      disposePaperMap(refs.body?.cards);
       refs.body?.root.remove();
       refs.body = null;
       return;
@@ -4015,6 +4372,7 @@ export function mountTaskProgressView(params: {
     const ids = new Set(sections.map((section) => section.id));
     for (const [id, refs] of sectionRefs) {
       if (ids.has(id)) continue;
+      disposePaperMap(refs.body?.cards);
       refs.root.remove();
       sectionRefs.delete(id);
     }
@@ -4299,6 +4657,7 @@ export function mountTaskProgressView(params: {
       flush();
     },
     reveal,
+    revealPaper,
     isOpen: () => open,
     drawerState: () => drawerState,
     isVisible: () => visible,
@@ -4316,6 +4675,8 @@ export function mountTaskProgressView(params: {
     dispose() {
       if (disposed) return;
       disposed = true;
+      for (const map of Array.from(paperMaps)) map.dispose();
+      paperMaps.clear();
       unsubscribe();
       // A closed standalone window's clearTimeout throws, as its setTimeout
       // does (`schedule`); its timers died with it. Each clear is guarded so

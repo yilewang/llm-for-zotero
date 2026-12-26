@@ -6,6 +6,13 @@
  * in the strip above the typing area, and a click on it hides the row or
  * brings it back. Paper chat and library chat each have a choice of their
  * own, and it is remembered. What the row holds belongs to shortcuts.ts.
+ *
+ * Another owner can share the row in two ways. It can put one chip of its own
+ * before the shortcuts (`setShortcutRowLead`); that chip stays while the
+ * shortcuts are hidden. And it can take the row's place for a while
+ * (`setShortcutRowAside`): the row gives way, and a click on the edge asks
+ * that owner to step back so the shortcuts return. The Task progress strip
+ * does both (taskProgress/strip.ts).
  */
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
@@ -42,6 +49,49 @@ export function setShortcutRowList(
   rowUpdates.get(row)?.();
 }
 
+const LEAD_CLASS = "llm-shortcut-lead";
+
+function leadOf(row: HTMLElement): HTMLElement | null {
+  for (const child of Array.from(row.children))
+    if (child.classList.contains(LEAD_CLASS)) return child as HTMLElement;
+  return null;
+}
+
+/** Another owner's chip before the shortcuts, or none. */
+export function setShortcutRowLead(
+  row: HTMLElement,
+  lead: HTMLElement | null,
+): void {
+  const current = leadOf(row);
+  if (current === lead) return;
+  current?.remove();
+  if (lead) {
+    lead.classList.add(LEAD_CLASS);
+    row.prepend(lead);
+  }
+  rowUpdates.get(row)?.();
+}
+
+const asideReturns = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * Something else stands in the row's place for now, or no longer does.
+ * `giveBack` is how the row gets its place back: the edge calls it when the
+ * user asks for the shortcuts while the row is aside.
+ */
+export function setShortcutRowAside(
+  row: HTMLElement,
+  aside: boolean,
+  giveBack?: () => void,
+): void {
+  if (aside && giveBack) asideReturns.set(row, giveBack);
+  else asideReturns.delete(row);
+  if ((row.dataset.aside === "true") === aside) return;
+  if (aside) row.dataset.aside = "true";
+  else delete row.dataset.aside;
+  rowUpdates.get(row)?.();
+}
+
 export function createShortcutEdge(doc: Document): HTMLButtonElement {
   return createElement(doc, "button", "llm-shortcut-edge", {
     type: "button",
@@ -70,11 +120,21 @@ export function bindShortcutRow({
 
   const showState = () => {
     const hidden = listOf(row).isHidden();
+    const aside = row.dataset.aside === "true";
+    const lead = Boolean(leadOf(row));
     const label = t(hidden ? "Show shortcuts" : "Hide shortcuts");
-    panel.dataset.shortcutsHidden = String(hidden);
-    edge.title = label;
-    edge.setAttribute("aria-label", label);
-    edge.setAttribute("aria-expanded", String(!hidden));
+    // A lead chip keeps the row in view while the shortcuts are hidden.
+    panel.dataset.shortcutsHidden = String(aside || (hidden && !lead));
+    if (hidden && lead && !aside) row.dataset.onlyLead = "true";
+    else delete row.dataset.onlyLead;
+    // While the row is aside the edge brings the shortcuts back, if the
+    // owner standing there can step back.
+    const returns = aside && asideReturns.has(row);
+    edge.hidden = aside && !returns;
+    const edgeLabel = returns ? t("Show shortcuts") : label;
+    edge.title = edgeLabel;
+    edge.setAttribute("aria-label", edgeLabel);
+    edge.setAttribute("aria-expanded", String(!hidden && !aside));
     syncFloatingHeights();
   };
 
@@ -101,7 +161,13 @@ export function bindShortcutRow({
 
   const onEdgeClick = () => {
     const list = listOf(row);
-    list.setHidden(!list.isHidden());
+    const giveBack =
+      row.dataset.aside === "true" ? asideReturns.get(row) : undefined;
+    if (giveBack) {
+      // The shortcuts come back: whatever stood in their place steps back.
+      list.setHidden(false);
+      giveBack();
+    } else list.setHidden(!list.isHidden());
     for (const updateRow of Array.from(rowUpdates.values())) updateRow();
   };
 

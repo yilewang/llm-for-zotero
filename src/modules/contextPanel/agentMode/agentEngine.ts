@@ -3,6 +3,7 @@ import {
   applyTaskDocumentCitations,
   applyTaskOutsideEvent,
   applyTaskPaperUpdate,
+  setTaskReading,
   beginTaskRun,
   completeTaskRun,
   endTaskRun,
@@ -303,6 +304,9 @@ export function createAgentTurnEventHandler(
         }
         return;
       }
+      case "reading":
+        setTaskReading(conversationKey, runId, effect.callId, effect.itemIds);
+        return;
       case "answering":
         markTaskAnswering(conversationKey, runId);
         return;
@@ -595,6 +599,10 @@ export function createAgentTurnEventHandler(
         break;
       case "codex_progress":
         // Claude Code's steps; the trace shows no row for them.
+        applyTaskProgress(event);
+        break;
+      case "tool_progress":
+        // The papers a running call is on, for Task progress's paper map.
         applyTaskProgress(event);
         break;
       case "message_rollback":

@@ -718,6 +718,22 @@ export function setStandaloneSidebarSectionOptionsPref(
   );
 }
 
+/**
+ * Task progress shows above the chat box (its chip and block). The chip's x
+ * turns it off; the Task progress button turns it on again.
+ */
+export function getTaskProgressStripShownPref(): boolean {
+  return getBoolPref("taskProgressStripShown", true);
+}
+
+export function setTaskProgressStripShownPref(value: boolean): void {
+  Zotero.Prefs.set(
+    `${config.prefsPrefix}.taskProgressStripShown`,
+    value === true,
+    true,
+  );
+}
+
 /** Whether the "Pinned" section is folded closed. */
 export function getStandaloneSidebarPinnedCollapsedPref(): boolean {
   return getBoolPref(STANDALONE_SIDEBAR_PINNED_COLLAPSED_PREF_KEY, false);

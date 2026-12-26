@@ -279,6 +279,8 @@ export type PaperDigestJobParams = {
   now?: () => number;
   onDigest: (digest: HostPaperDigest, target: string) => Promise<void>;
   onFailure: (failure: PaperDigestFailure) => Promise<void>;
+  /** A paper's turn has come: it is being read from now until it settles. */
+  onStart?: (itemId: number) => Promise<void>;
   /**
    * Waits `ms` before a retry, ending early on Stop. Test seam; defaults to
    * the window's (or the global) setTimeout.
@@ -288,8 +290,8 @@ export type PaperDigestJobParams = {
 
 /**
  * One call's digest progress, for its trace row: `start` reports the papers
- * the call will read before the first one, `settle` each paper as its digest
- * or failure is decided. A call that runs several jobs (a `task_update` with
+ * the call will read before the first one, `begin` each paper as its turn
+ * comes, `settle` each paper as its digest or failure is decided. A call that runs several jobs (a `task_update` with
  * two digest parts) counts them all against the one total. A report that
  * fails never stops the digest.
  */
@@ -299,11 +301,16 @@ export function createDigestCallProgress(params: {
   titleOf: (itemId: number) => string | undefined;
 }): {
   start: () => Promise<void>;
+  begin: (itemId: number) => Promise<void>;
   settle: (itemId: number, ok: boolean) => Promise<void>;
 } {
   let completed = 0;
   let failed = 0;
-  const send = async (latest?: AgentToolProgress["latest"]) => {
+  const reading = new Set<number>();
+  // Every report names the paper that finished last, so one that only says
+  // a paper began does not take it off the call's row.
+  let latest: AgentToolProgress["latest"];
+  const send = async () => {
     if (!params.report || params.total <= 0) return;
     try {
       await params.report({
@@ -312,6 +319,7 @@ export function createDigestCallProgress(params: {
         total: params.total,
         failed,
         ...(latest ? { latest } : {}),
+        reading: [...reading],
       });
     } catch {
       // Progress is for the reader; the digest stands without it.
@@ -319,11 +327,17 @@ export function createDigestCallProgress(params: {
   };
   return {
     start: () => send(),
+    begin: (itemId) => {
+      reading.add(itemId);
+      return send();
+    },
     settle: (itemId, ok) => {
       completed += 1;
       if (!ok) failed += 1;
+      reading.delete(itemId);
       const title = params.titleOf(itemId);
-      return send({ ...(title ? { title } : {}), ok });
+      latest = { ...(title ? { title } : {}), ok };
+      return send();
     },
   };
 }
@@ -2131,6 +2145,8 @@ export async function runPaperDigestJob(
       const target = params.targets[index];
       let outcome: TargetOutcome;
       try {
+        const itemId = parseItemTarget(target);
+        if (itemId !== null) await params.onStart?.(itemId);
         outcome = await decide(target);
       } catch (error) {
         outcome = failure(

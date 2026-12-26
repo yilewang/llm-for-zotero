@@ -919,6 +919,7 @@ export async function runDigestParts(params: {
       concurrency,
       signal,
       cache,
+      onStart: (itemId) => progress.begin(itemId),
       onDigest: async (digest, target) => {
         await progress.settle(digest.itemId, true);
         await recordEvidence(part.taskId, [target], []);

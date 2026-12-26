@@ -1703,9 +1703,17 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
   }
 
   function taskRow(body: HTMLElement | null) {
+    // Task progress shows as its chip before the shortcuts, or as its block
+    // above the chat box; the panel's own row carries the run's state.
     const row = body?.querySelector("#llm-task-progress") as HTMLElement | null;
+    const seen = (selector: string) => {
+      const node = body?.querySelector(selector) as HTMLElement | null;
+      return Boolean(
+        node && !node.hidden && !node.closest("[hidden]") && node.isConnected,
+      );
+    };
     return {
-      shown: Boolean(row && !row.hidden && !row.closest("[hidden]")),
+      shown: seen("#llm-shortcuts > .llm-task-chip") || seen("#llm-task-strip"),
       state: row?.dataset.state || "",
     };
   }

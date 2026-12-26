@@ -9,6 +9,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { openTaskProgressWindow } from "./helpers/taskProgressList";
 
 const SOURCES_QUESTION = "What mechanisms could cause representational drift?";
 const FARROW_DOI = "10.1038/s00000-025-00001-x";
@@ -148,50 +149,12 @@ describe("workflow: task progress show in answer for outside sources", function 
     assert.isTrue(check(), typeof message === "function" ? message() : message);
   }
 
-  function rootOf(panelId: string): HTMLElement {
-    return win.document.querySelector(
-      `[data-workflow-panel-id="${panelId}"]`,
-    ) as HTMLElement;
-  }
-
-  /** Bring the synthetic panel on screen, as wide as the item pane. */
-  function showOnScreen(panelId: string): () => void {
-    const host = rootOf(panelId).closest(
-      "[data-llm-workflow-test]",
-    ) as HTMLElement;
-    const previous = host.getAttribute("style");
-    host.style.left = "0";
-    host.style.width = "420px";
-    host.style.height = "900px";
-    host.style.zIndex = "99999";
-    host.style.background = "var(--material-background, #fff)";
-    return () => {
-      if (previous === null) host.removeAttribute("style");
-      else host.setAttribute("style", previous);
-    };
-  }
-
-  async function capture(panelId: string, filename: string) {
-    const rect = rootOf(panelId).getBoundingClientRect();
-    const canvas = win.document.createElementNS(
-      "http://www.w3.org/1999/xhtml",
-      "canvas",
+  async function capture(filename: string) {
+    shots.push(
+      await api.captureStandaloneScreenshot(
+        `${Zotero.DataDirectory.dir}/${filename}`,
+      ),
     );
-    const scale = win.devicePixelRatio || 1;
-    const width = Math.ceil(rect.width);
-    const height = Math.ceil(rect.height);
-    canvas.width = width * scale;
-    canvas.height = height * scale;
-    const context = canvas.getContext("2d");
-    context.scale(scale, scale);
-    context.drawWindow(win, rect.left, rect.top, width, height, "#ffffff");
-    const binary = win.atob(canvas.toDataURL("image/png").split(",")[1]);
-    const path = `${Zotero.DataDirectory.dir}/${filename}`;
-    await win.IOUtils.write(
-      path,
-      Uint8Array.from(binary, (char: any) => char.charCodeAt(0)),
-    );
-    shots.push(path);
   }
 
   /** A library copy of a paper the answer cites: the chat draws it as a chip. */
@@ -258,13 +221,17 @@ describe("workflow: task progress show in answer for outside sources", function 
   });
 
   it("lights each cited paper's and page's sentence", async function () {
-    const panel = await api.renderPanelForItem(fixtures[0].parentItemId);
-    const restore = showOnScreen(panel.panelId);
-    const root = rootOf(panel.panelId);
+    // The list is read in the chat window\'s side panel.
+    const list = await openTaskProgressWindow(
+      api,
+      fixtures[0].parentItemId,
+      "paper",
+    );
+    const { root, win } = list;
     try {
       const runId = `tp-sources-${Date.now()}`;
       await api.seedTaskProgressConversation({
-        panelId: panel.panelId,
+        surface: "standalone",
         turns: [
           {
             runId,
@@ -283,16 +250,8 @@ describe("workflow: task progress show in answer for outside sources", function 
           },
         ],
       });
-      await api.reopenTaskProgressConversation({ panelId: panel.panelId });
-      const row = () =>
-        root.querySelector("#llm-task-progress") as HTMLButtonElement;
-      await until(() => {
-        api.flushTaskProgress();
-        return Boolean(row()) && !row().hidden;
-      }, "the Task progress row shows");
-      const drawer = () =>
-        root.querySelector("#llm-task-progress-drawer") as HTMLElement;
-      if (drawer().hidden) row().click();
+      await api.reopenTaskProgressConversation({ surface: "standalone" });
+      await list.openList();
       const head = () =>
         root.querySelector(
           ".llm-task-progress-dock-question",
@@ -384,7 +343,7 @@ describe("workflow: task progress show in answer for outside sources", function 
         }
       }
       report.results = results;
-      await capture(panel.panelId, "tp-sources.png");
+      await capture("tp-sources.png");
       const said = (part: string) =>
         results.find((entry) => String(entry.words).includes(part));
       assert.isOk(
@@ -420,8 +379,7 @@ describe("workflow: task progress show in answer for outside sources", function 
         "Farrow's name is the chip, not words",
       );
     } finally {
-      restore();
-      win.Zotero_Tabs?.select?.("zotero-pane");
+      await api.closeStandalone().catch(() => undefined);
     }
   });
 });

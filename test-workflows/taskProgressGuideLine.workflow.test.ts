@@ -13,6 +13,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { taskProgressTabOf } from "./helpers/taskProgressList";
 
 const THEME_PREF = "browser.theme.toolbar-theme";
 const TITLE = "Drift study for the guide line";
@@ -319,48 +320,36 @@ describe("workflow: task progress guide line under the check", function () {
       );
   }
 
-  async function openDrawer(root: () => HTMLElement) {
-    const row = () =>
-      root().querySelector("#llm-task-progress") as HTMLButtonElement;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(row()) && !row().hidden;
-    }, "the Task progress row shows");
-    const drawer = () =>
-      root().querySelector("#llm-task-progress-drawer") as HTMLElement;
-    if (drawer().hidden) row().click();
+  /** The list in the window's side panel tab, with both questions. */
+  async function openList(win: any) {
+    const list = taskProgressTabOf(api, win);
+    await list.openList();
+    const docked = () =>
+      win.document.querySelector(".llm-task-progress-docked") as HTMLElement;
     await until(() => {
       api.flushTaskProgress();
       return (
-        drawer().querySelectorAll(".llm-task-progress-dock-question").length >=
+        docked().querySelectorAll(".llm-task-progress-dock-question").length >=
         2
       );
     }, "both questions list");
-    return drawer;
+    return docked;
   }
 
-  it("runs from the check in the item pane's chat", async function () {
-    const panel = await api.renderPanelForItem(fixture.parentItemId);
-    const win = Zotero.getMainWindow() as any;
-    const root = () =>
-      win.document.querySelector(
-        `[data-workflow-panel-id="${panel.panelId}"]`,
-      ) as HTMLElement;
-    const host = root().closest("[data-llm-workflow-test]") as HTMLElement;
-    const style = host.getAttribute("style");
-    host.style.left = "0";
-    host.style.width = "420px";
-    host.style.height = "900px";
-    host.style.zIndex = "99999";
+  it("runs from the check in the paper's own chat, in the side panel tab", async function () {
+    await api.openStandaloneForItem(fixture.parentItemId);
+    await api.resizeStandaloneWindow(1300, 860);
+    await api.clickStandaloneTab("paper");
+    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as any;
     try {
       await api.seedTaskProgressConversation({
-        panelId: panel.panelId,
+        surface: "standalone",
         turns: turns() as never,
       });
-      await api.reopenTaskProgressConversation({ panelId: panel.panelId });
-      const drawer = await openDrawer(root);
+      await api.reopenTaskProgressConversation({ surface: "standalone" });
+      const drawer = await openList(win);
       const places: unknown[] = [];
-      await bothThemes(win, drawer, "item pane drawer", places);
+      await bothThemes(win, drawer, "paper chat tab", places);
       // The chat's own paper: in each question's "Cited" card, not a row.
       assert.lengthOf(
         Array.from(
@@ -409,12 +398,11 @@ describe("workflow: task progress guide line under the check", function () {
       );
       check(places, ["paper", "web"]);
     } finally {
-      if (style === null) host.removeAttribute("style");
-      else host.setAttribute("style", style);
+      await api.closeStandalone().catch(() => undefined);
     }
   });
 
-  it("runs from the check in the standalone window's chat and side panel tab", async function () {
+  it("runs from the check in the Library chat, in the side panel tab", async function () {
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.resizeStandaloneWindow(1300, 860);
     await api.clickStandaloneTab("open");
@@ -429,25 +417,9 @@ describe("workflow: task progress guide line under the check", function () {
       turns: turns() as never,
     });
     await api.reopenTaskProgressConversation({ surface: "standalone" });
-    const drawer = await openDrawer(root);
+    const docked = await openList(win);
     const places: unknown[] = [];
-    await bothThemes(win, drawer, "standalone drawer", places);
-    win.focus();
-    (root().querySelector(".llm-task-progress-move") as HTMLElement).click();
-    const docked = () =>
-      win.document.querySelector(
-        ".llm-task-progress-docked",
-      ) as HTMLElement | null;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(docked()) && docked()!.getBoundingClientRect().width > 0;
-    }, "Task progress shows in the side panel tab");
-    await until(
-      () => docked()!.getBoundingClientRect().right <= win.innerWidth + 1,
-      "the window grows to hold the tab",
-      15000,
-    );
-    await bothThemes(win, () => docked()!, "side panel tab", places);
+    await bothThemes(win, docked, "side panel tab", places);
     check(places);
   });
 });

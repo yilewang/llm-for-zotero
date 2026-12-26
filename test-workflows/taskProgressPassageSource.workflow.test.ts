@@ -236,7 +236,7 @@ describe("workflow: task progress passage source", function () {
     }
   });
 
-  it("opens the paper at the passage, falls back to its page, and says when there is no PDF", async function () {
+  it("opens the paper at the passage from its pop-up card, falls back to its page, and says when there is no PDF", async function () {
     const panel = await api.renderPanelForItem(fixtures[0].parentItemId);
     const restore = showOnScreen(panel.panelId);
     const root = rootOf(panel.panelId);
@@ -320,59 +320,63 @@ describe("workflow: task progress passage source", function () {
           ],
         },
       } as never);
-      const row = root.querySelector("#llm-task-progress") as HTMLElement;
-      await until(() => {
-        api.flushTaskProgress();
-        return !row.hidden;
-      }, "the card shows for a folder turn");
-      row.click();
-      const own = fixtures[0].parentItemId;
-      const paper = (itemId: number) =>
+      // The sidebar: the block shows the run (its chip opens it when it is
+      // folded), and a paper's square shows its pop-up card, where each
+      // passage offers "Source".
+      const strip = () => root.querySelector("#llm-task-strip") as HTMLElement;
+      const seen = (node: HTMLElement | null) =>
+        Boolean(node) && !node!.hidden && node!.getClientRects().length > 0;
+      const chip = () =>
         root.querySelector(
-          `.llm-task-paper[data-item-id="${itemId}"]`,
-        ) as HTMLElement | null;
-      // The paper chat's own paper, once the answer cites it.
-      const citedCard = () =>
-        root.querySelector(
-          '.llm-task-card[data-card="cited"]',
+          "#llm-shortcuts > .llm-task-chip",
         ) as HTMLElement | null;
       await until(() => {
         api.flushTaskProgress();
-        return Boolean(paper(own)) && Boolean(paper(fixtures[1].parentItemId));
-      }, "the papers list");
-      assert.isTrue(
-        !citedCard() || citedCard()!.hidden,
-        "nothing is cited yet: no Cited card",
-      );
-      const expand = (itemId: number) => {
-        const summary = paper(itemId)!.querySelector(
-          ".llm-task-paper-summary",
-        ) as HTMLElement;
-        if (summary.getAttribute("aria-expanded") !== "true") summary.click();
-        // Nothing is cited yet: every read is under "Read, not cited".
-        const fold = paper(itemId)!.querySelector(
-          ".llm-task-cited-fold .llm-task-fold",
-        ) as HTMLElement | null;
-        assert.isOk(fold, `the reads of ${itemId} fold`);
-        if (fold!.getAttribute("aria-expanded") !== "true") fold!.click();
-        const source = paper(itemId)!.querySelector(
-          ".llm-task-cited-fold-body .llm-task-paper-open",
+        return seen(strip()) || seen(chip());
+      }, "Task progress shows for a folder turn");
+      if (!seen(strip())) chip()!.click();
+      const square = (itemId: number) =>
+        strip()?.querySelector(
+          `.llm-task-map-square[data-key="${key(itemId)}"]`,
         ) as HTMLButtonElement | null;
-        assert.isOk(source, `the passage of ${itemId} offers Source`);
-        return {
-          summary: () =>
-            paper(itemId)!.querySelector(
-              ".llm-task-paper-summary",
-            ) as HTMLElement,
-          source: source!,
-        };
+      await until(
+        () => {
+          api.flushTaskProgress();
+          return [
+            fixtures[0].parentItemId,
+            fixtures[1].parentItemId,
+            noPdfItem.id,
+          ].every((itemId) => Boolean(square(itemId)));
+        },
+        () =>
+          `the three papers are squares of the map: ${(strip()?.textContent || "").slice(0, 200)}`,
+      );
+      const card = () =>
+        strip().querySelector(".llm-task-map-pop") as HTMLElement | null;
+      /** Pin the paper's card, and return its passage's "Source". */
+      const sourceOf = async (itemId: number) => {
+        if (card() && !card()!.hidden)
+          win.document.dispatchEvent(
+            new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+        square(itemId)!.click();
+        const link = () =>
+          (
+            Array.from(
+              card()?.querySelectorAll(".llm-task-map-card-link") || [],
+            ) as HTMLButtonElement[]
+          ).find((node) => node.textContent === "Source") || null;
+        await until(
+          () => Boolean(card()) && !card()!.hidden && Boolean(link()),
+          () =>
+            `the card of ${itemId} offers Source: ${(card()?.textContent || "").slice(0, 200)}`,
+        );
+        return link()!;
       };
 
       // 1. A MinerU-style snippet (heading, TeX, clipped): the reader opens
       // on the attachment and highlights the passage on its page.
-      const first = expand(fixtures[0].parentItemId);
-      assert.equal(first.source.textContent, "Source");
-      first.source.click();
+      (await sourceOf(fixtures[0].parentItemId)).click();
       await until(
         () => /^Jumped to the passage/.test(status()),
         () => `the passage is highlighted: status "${status()}"`,
@@ -389,30 +393,9 @@ describe("workflow: task progress passage source", function () {
         () => readerPageIndex(reader) === 1,
         () => `the reader shows page 2 (${readerPageIndex(reader)})`,
       );
-      assert.equal(
-        first.summary().getAttribute("aria-expanded"),
-        "true",
-        "the paper stays expanded",
-      );
-      assert.equal(
-        (root.querySelector("#llm-task-progress-drawer") as HTMLElement).dataset
-          .state === "closed",
-        false,
-        "the drawer stays open",
-      );
-      await until(
-        () =>
-          !(
-            paper(fixtures[0].parentItemId)!.querySelector(
-              ".llm-task-paper-open",
-            ) as HTMLButtonElement
-          ).disabled,
-        "the button is free again",
-      );
 
       // 2. Text not in the PDF, page known: the reader opens on that page.
-      const second = expand(fixtures[1].parentItemId);
-      second.source.click();
+      (await sourceOf(fixtures[1].parentItemId)).click();
       await until(
         () =>
           status() === "Couldn't find this passage in the PDF; opened page 2",
@@ -427,358 +410,17 @@ describe("workflow: task progress passage source", function () {
       );
 
       // 3. No PDF: nothing opens, and the status line says why.
-      const third = expand(noPdfItem.id);
-      third.source.click();
+      (await sourceOf(noPdfItem.id)).click();
       await until(
         () => status() === "No PDF for this paper",
         () => `a paper without a PDF says so: status "${status()}"`,
       );
       assert.equal(activeReader()?.itemID, fixtures[1].pdfAttachmentId);
-
-      // 4. A whole-paper read: a heading line says "Full" over the paper's
-      // reads, not among "Read, not cited", and Source opens the paper at its
-      // first page without searching for the snippet.
-      await handle.emit({
-        type: "paper_ledger_update",
-        callId: "overview-1",
-        delta: {
-          version: 1,
-          callId: "overview-1",
-          toolName: "paper_read",
-          papers: [
-            {
-              key: key(fixtures[0].parentItemId),
-              libraryID,
-              itemId: fixtures[0].parentItemId,
-              contextItemId: fixtures[0].pdfAttachmentId,
-              title: TITLES[0],
-              text: "pdf_text",
-              state: "read",
-            },
-          ],
-          reads: [
-            {
-              key: key(fixtures[0].parentItemId),
-              callId: "overview-1",
-              toolName: "paper_read",
-              granularity: "full",
-              method: "overview",
-              // Not in the PDF's text: a search would fail, an open does not.
-              snippet: "A body paragraph the PDF text layer does not hold.",
-            },
-          ],
-        },
-      } as never);
-      const fullRead = (): HTMLElement | null =>
-        paper(fixtures[0].parentItemId)?.querySelector(
-          ".llm-task-reach",
-        ) as HTMLElement | null;
-      await until(() => {
-        api.flushTaskProgress();
-        return Boolean(fullRead());
-      }, "the whole-paper read heads its paper");
-      assert.equal(
-        fullRead()!.querySelector(".llm-task-paper-how")?.textContent,
-        "Full",
-        "no chunk tally was recorded: Full alone",
-      );
-      assert.notInclude(
-        paper(fixtures[0].parentItemId)!.textContent || "",
-        "Full text",
-      );
-      assert.isNull(
-        fullRead()!.closest(".llm-task-cited-fold"),
-        "not under Read, not cited",
-      );
-      const foldOfPaper = paper(fixtures[0].parentItemId)!.querySelector(
-        ".llm-task-cited-fold",
-      );
-      if (foldOfPaper)
-        assert.isTrue(
-          Boolean(
-            fullRead()!.compareDocumentPosition(foldOfPaper) &
-            win.Node.DOCUMENT_POSITION_FOLLOWING,
-          ),
-          "the heading comes before the folded reads",
-        );
-      assert.equal(
-        fullRead()!.parentElement!.firstElementChild,
-        fullRead(),
-        "the first line of the paper's details",
-      );
-      const fullSource = fullRead()!.querySelector(
-        ".llm-task-paper-open",
-      ) as HTMLButtonElement;
-      assert.isOk(fullSource, "the heading offers Source");
-      fullSource.click();
-      await until(
-        () => status() === "Opened the paper",
-        () => `the paper opens: status "${status()}"`,
-        30000,
-      );
-      const fullReader = activeReader();
-      assert.equal(fullReader?.itemID, fixtures[0].pdfAttachmentId);
-      await until(
-        () => readerPageIndex(fullReader) === 0,
-        () => `the paper opens at page 1 (${readerPageIndex(fullReader)})`,
-      );
-
-      // 5. Quotes the answer cites: "Cited" lists each passage the answer
-      // quotes as a card (without a number), with its own "Show in answer".
-      // The quotes open from the answer's own cards (step 6).
-      const cite = (quote: string) =>
-        buildQuoteCitation({
-          quoteText: quote,
-          citationLabel: "(Spine, 2021)",
-          sourceMatchText: quote,
-          sourceMatchKind: "exact",
-          sourceMatchSource: "context-text",
-          itemId: fixtures[0].parentItemId,
-          contextItemId: fixtures[0].pdfAttachmentId,
-        })!;
-      const quoteA = cite(SENTENCE);
-      const quoteB = cite(SAME_PAGE_SENTENCE);
-      await handle.emit({
-        type: "final",
-        text:
-          `> ${SENTENCE}\n\n(Spine, 2021)\n\n[[quote:${quoteA.id}]] ` +
-          `Drift follows turnover.\n\n> ${SAME_PAGE_SENTENCE}\n\n` +
-          `(Spine, 2021)\n\n[[quote:${quoteB.id}]] It persists.`,
-        quoteCitations: [quoteA, quoteB],
-      } as never);
-      const citedBlocks = () =>
-        (
-          Array.from(
-            citedCard()?.querySelectorAll(
-              ".llm-task-cited-item:not(.llm-task-cited-named)",
-            ) || [],
-          ) as HTMLElement[]
-        ).filter((node) => !node.closest(".llm-task-cited-fold-body"));
-      await until(() => {
-        api.flushTaskProgress();
-        return citedBlocks().length >= 2;
-      }, "the answer's passages list under Cited");
-      assert.isNull(paper(own), "cited: the paper leaves the list");
-      assert.deepEqual(
-        citedBlocks().map((block) => [
-          block.querySelector(".llm-task-paper-snippet")?.textContent,
-          Boolean(block.querySelector(".llm-task-cited-number")),
-          Boolean(
-            block.querySelector(".llm-task-cited-foot .llm-task-source-link"),
-          ),
-        ]),
-        [
-          [SENTENCE, false, true],
-          [SAME_PAGE_SENTENCE, false, true],
-        ],
-        "each quoted passage, without a number, with Show in answer",
-      );
-      const statusLine = root.querySelector("#llm-status") as HTMLElement;
-      assert.notEqual(
-        (root.querySelector("#llm-task-progress-drawer") as HTMLElement).dataset
-          .state,
-        "closed",
-        "the drawer stays open",
-      );
-      assert.equal(
-        citedCard()!
-          .querySelector(".llm-task-card-head")
-          ?.getAttribute("aria-expanded"),
-        "true",
-        "the paper's card stays open",
-      );
-
-      // 6. The answer's own quote cards, one after the other on one page.
-      const chip = (quote: string): HTMLElement | null =>
-        (
-          Array.from(
-            root.querySelectorAll(".llm-citation-icon"),
-          ) as HTMLElement[]
-        ).find((node) => (node.title || "").startsWith(quote.slice(0, 30))) ||
-        null;
-      const openChip = async (quote: string, label: string) => {
-        await until(() => Boolean(chip(quote)), `${label}: the card renders`);
-        await until(
-          () => chip(quote)!.dataset.loading !== "true",
-          `${label}: the card is free`,
-        );
-        statusLine.textContent = "";
-        const startedAt = Date.now();
-        chip(quote)!.dispatchEvent(
-          new win.MouseEvent("mousedown", { bubbles: true, button: 0 }),
-        );
-        await until(
-          () => /^Jumped to cited source/.test(status()),
-          () => `${label}: the quote is highlighted: status "${status()}"`,
-          30000,
-        );
-        assert.match(status(), /paragraph matched/, label);
-        assert.isBelow(Date.now() - startedAt, 5000, `${label}: no wait`);
-      };
-      await openChip(SENTENCE, "the first quote card");
-      await openChip(
-        SAME_PAGE_SENTENCE,
-        "a second quote card on the same page",
-      );
     } finally {
       handle.finish();
+      await closeReaders();
       restore();
-      await closeReaders();
-    }
-  });
-
-  // The library tab's sidebar panel is rebuilt when its tab is selected
-  // again, and the reader tab's sidebar mounts its own panel on the same
-  // Library chat: each new view takes the card up as the user left it.
-  it("keeps the card open, with the paper expanded, across the reader tab and back", async function () {
-    const rootOf = await openLibrarySidebarChat();
-    const handle = await api.startTaskProgressReplay({
-      surface: "embedded",
-      historyTurns: 2,
-      user: {
-        selectedCollectionContexts: [
-          { collectionId: collection.id, name: collection.name, libraryID },
-        ],
-      },
-    });
-    const conversation = String(handle.conversationKey);
-    const key = (itemId: number) => `${libraryID}:${itemId}`;
-    const paperOf = (root: HTMLElement | null) =>
-      (root?.querySelector(
-        `.llm-task-paper[data-item-id="${fixtures[0].parentItemId}"]`,
-      ) || null) as HTMLElement | null;
-    // The current question's fold of papers its answer did not use.
-    const foldOf = (root: HTMLElement | null) =>
-      (root?.querySelector(
-        ".llm-task-progress-question-section .llm-task-fold-slot .llm-task-fold",
-      ) || null) as HTMLElement | null;
-    const stateOf = (root: HTMLElement | null) => {
-      const drawer = root?.querySelector(
-        "#llm-task-progress-drawer",
-      ) as HTMLElement | null;
-      const paper = paperOf(root);
-      const details = paper?.querySelector(
-        ".llm-task-paper-details",
-      ) as HTMLElement | null;
-      return {
-        conversation: root?.dataset.itemId,
-        kind: root?.dataset.conversationKind,
-        drawer: drawer?.dataset.state,
-        fold: foldOf(root)?.getAttribute("aria-expanded"),
-        expanded: paper
-          ?.querySelector(".llm-task-paper-summary")
-          ?.getAttribute("aria-expanded"),
-        details: Boolean(
-          details &&
-          !details.hidden &&
-          details.querySelector(".llm-task-paper-open"),
-        ),
-      };
-    };
-    const asLeft = {
-      conversation,
-      kind: "global",
-      drawer: "open",
-      fold: "true",
-      expanded: "true",
-      details: true,
-    };
-    try {
-      await handle.emit({
-        type: "paper_ledger_update",
-        callId: "retrieve-1",
-        delta: {
-          version: 1,
-          callId: "retrieve-1",
-          toolName: "library_retrieve",
-          papers: fixtures.map((fixture, index) => ({
-            key: key(fixture.parentItemId),
-            libraryID,
-            itemId: fixture.parentItemId,
-            contextItemId: fixture.pdfAttachmentId,
-            title: TITLES[index],
-            text: "pdf_text" as const,
-            state: "read" as const,
-          })),
-          reads: [
-            {
-              key: key(fixtures[0].parentItemId),
-              callId: "retrieve-1",
-              toolName: "library_retrieve",
-              granularity: "section",
-              method: "bm25",
-              label: "Results",
-              snippet: MINERU_SNIPPET,
-            },
-          ],
-        },
-      } as never);
-    } finally {
-      // The answer is done before the user opens the card.
-      handle.finish();
-    }
-    try {
-      const row = rootOf().querySelector("#llm-task-progress") as HTMLElement;
-      await until(() => {
-        api.flushTaskProgress();
-        return !row.hidden;
-      }, "the card shows in Library chat");
-      row.click();
-      // The paper was not used in the answer: it sits under a fold.
-      await until(() => {
-        api.flushTaskProgress();
-        return Boolean(foldOf(rootOf()));
-      }, "the unused papers sit under a fold");
-      assert.isNull(paperOf(rootOf()), "the paper is folded");
-      foldOf(rootOf())!.click();
-      await until(() => Boolean(paperOf(rootOf())), "the paper lists");
-      (
-        paperOf(rootOf())!.querySelector(
-          ".llm-task-paper-summary",
-        ) as HTMLElement
-      ).click();
-      await until(
-        () => JSON.stringify(stateOf(rootOf())) === JSON.stringify(asLeft),
-        () => `the drawer opens: ${JSON.stringify(stateOf(rootOf()))}`,
-      );
-
-      // The answer cited none of its reads: they sit under "Read, not cited".
-      (
-        paperOf(rootOf())!.querySelector(
-          ".llm-task-cited-fold .llm-task-fold",
-        ) as HTMLElement
-      ).click();
-      (
-        paperOf(rootOf())!.querySelector(
-          ".llm-task-cited-fold-body .llm-task-paper-open",
-        ) as HTMLElement
-      ).click();
-      await until(
-        () => activeReader()?.itemID === fixtures[0].pdfAttachmentId,
-        "the reader tab opens",
-        30000,
-      );
-      const readerRoot = () =>
-        activeDetails()?.querySelector("#llm-main") as HTMLElement | null;
-      await until(
-        () => JSON.stringify(stateOf(readerRoot())) === JSON.stringify(asLeft),
-        () =>
-          `the reader's sidebar shows the card as left: ${JSON.stringify(stateOf(readerRoot()))}`,
-      );
-
-      win.Zotero_Tabs.select("zotero-pane");
-      await until(
-        () =>
-          win.Zotero_Tabs.selectedID === "zotero-pane" &&
-          JSON.stringify(stateOf(rootOf())) === JSON.stringify(asLeft),
-        () =>
-          `back in the library tab, the card is as left: ${JSON.stringify(stateOf(rootOf()))}`,
-      );
-      // It stays so: nothing closes it a moment later.
-      await Zotero.Promise.delay(600);
-      assert.deepEqual(stateOf(rootOf()), asLeft);
-    } finally {
-      await closeReaders();
+      win.Zotero_Tabs?.select?.("zotero-pane");
     }
   });
 });

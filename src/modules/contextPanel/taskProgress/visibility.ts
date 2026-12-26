@@ -4,7 +4,7 @@
  *
  * The row shows only when it has something to show: the papers, folders and
  * tags the context bar holds (in library chat any of them; in a paper chat a
- * folder, a tag or five papers or more), or a run's steps, which keep it for
+ * folder, a tag or a paper added to its own), or a run's steps, which keep it for
  * the rest of the conversation, or, in library chat, a paper the agent read
  * in depth (with nothing attached the agent chose it, steps or not). A
  * run's steps are what `planSeen` records: a built-in action's, a plan's,
@@ -24,8 +24,11 @@ import type {
   TagContextRef,
 } from "../../../shared/types";
 
-/** A paper chat shows the row from this many papers (its own included). */
-export const TASK_PROGRESS_PAPER_THRESHOLD = 5;
+/**
+ * A paper chat shows Task progress from this many papers, its own included:
+ * one paper added to the chat's own is enough.
+ */
+export const TASK_PROGRESS_PAPER_THRESHOLD = 2;
 
 /** What the user asked of the row with the Task progress button. */
 export type TaskProgressUserChoice = "shown" | "hidden";
@@ -56,8 +59,8 @@ export type TaskProgressVisibilityInput = {
 
 /**
  * Whether the context bar holds something the row lists: in library chat any
- * paper, folder or tag; in a paper chat a folder, a tag or five papers (its
- * own included).
+ * paper, folder or tag; in a paper chat a folder, a tag or a paper added to
+ * its own.
  */
 export function taskProgressContextApplies(
   input: Pick<

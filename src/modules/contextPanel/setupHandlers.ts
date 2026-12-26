@@ -2440,6 +2440,9 @@ export function setupHandlers(
       panel: floatingPanel,
       shortcuts: floatingShortcuts,
       composer: floatingComposer,
+      strip: floatingPanel.querySelector<HTMLElement>(
+        ":scope > .llm-task-strip",
+      ),
     });
     panelLifecycle.add(floating.dispose);
     const shortcutEdge =

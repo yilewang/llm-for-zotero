@@ -6573,6 +6573,95 @@
   animation: none;
 }
 
+/* Another owner's chip before the shortcuts (shortcutRow.ts): the shortcuts
+   follow it and the two are centred together. While the shortcuts are hidden
+   the chip stays, alone. */
+.llm-shortcuts:has(> .llm-shortcut-lead) {
+  justify-content: safe center;
+}
+
+.llm-shortcuts:has(> .llm-shortcut-lead) > .llm-shortcut-line {
+  flex: 0 1 auto;
+  justify-content: flex-start;
+  /* Room for the last button's own reach, so a line that fits does not
+     count as cut off and fade out. */
+  padding-right: 4px;
+}
+
+.llm-shortcuts:has(> .llm-shortcut-lead) > .llm-shortcut-line:empty,
+.llm-shortcuts[data-only-lead="true"] > :not(.llm-shortcut-lead) {
+  display: none;
+}
+
+.llm-shortcut-edge[hidden] {
+  display: none;
+}
+
+/* The Task progress strip, folded (taskProgress/strip.ts). */
+.llm-shortcuts .llm-task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* An x grows out at the chip's very left on hover; it takes the chip away. */
+.llm-task-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 0;
+  height: 1.3em;
+  margin-right: -5px;
+  border-radius: 999px;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    width 0.18s ease,
+    margin-right 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.llm-task-chip-x > svg {
+  flex: none;
+  width: 0.8em;
+  height: 0.8em;
+}
+
+.llm-task-chip:is(:hover, :focus-visible) > .llm-task-chip-x {
+  width: 1.3em;
+  margin-right: 0;
+  opacity: 0.7;
+}
+
+.llm-task-chip > .llm-task-chip-x:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--fill-primary) 16%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-task-chip-x {
+    transition: none;
+  }
+}
+
+.llm-task-chip-icon {
+  display: inline-flex;
+  opacity: 0.8;
+}
+
+.llm-task-chip-title {
+  font-weight: 600;
+}
+
+.llm-task-chip-text {
+  opacity: 0.72;
+}
+
+.llm-task-chip-text:empty {
+  display: none;
+}
+
 /* The chips and the composer float over the bottom of the chat, the row
    6px above the composer (see .llm-chat-shell). Only the chips take the
    pointer, so the chat between them can still be scrolled and selected. */
@@ -6618,6 +6707,20 @@
   width: auto;
   margin-left: calc(var(--llm-scrollbar-lane) - var(--llm-shell-overhang));
   margin-right: calc(var(--llm-scrollbar-lane) - var(--llm-shell-overhang));
+}
+
+/* The Task progress strip is tucked in: narrower than the composer by its
+   inset on each side, sitting on the composer's top edge. */
+.llm-panel:not([data-standalone="true"]) > .llm-task-strip {
+  width: auto;
+  margin-left: calc(
+    var(--llm-scrollbar-lane) - var(--llm-shell-overhang) +
+      var(--llm-task-strip-inset)
+  );
+  margin-right: calc(
+    var(--llm-scrollbar-lane) - var(--llm-shell-overhang) +
+      var(--llm-task-strip-inset)
+  );
 }
 
 /* The first chip starts where the composer does. */
@@ -23900,4 +24003,854 @@ item-pane-sidenav .llm-persistent-rail-entry[hidden] {
 
 .llm-inline-edit-wrapper .llm-sync-deleted-note {
   display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * The Task progress strip, tucked onto the chat box's top edge
+ * (`taskProgress/strip.ts`):
+ * one line for the running step, the to-do list it opens, and the paper map
+ * (`taskProgress/paperMap.ts`, also the "Papers" card of the Task progress
+ * list).
+ * ------------------------------------------------------------------------- */
+.llm-task-strip {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+  --llm-task-strip-inset: 14px;
+  /* Flush on the composer's top edge: the panel's gap is taken back. */
+  margin-bottom: calc(0px - var(--llm-panel-gap, 10px));
+  padding: 1px 10px 2px;
+  border-radius: 12px 12px 0 0;
+  /* It floats over the chat with the composer: opaque over the pane's own
+     colour, so the chat behind it does not show through. */
+  background: linear-gradient(
+      color-mix(in srgb, var(--fill-primary) 5%, transparent),
+      color-mix(in srgb, var(--fill-primary) 5%, transparent)
+    )
+    var(--material-sidepane, var(--material-background));
+  font-size: var(--llm-fs-11);
+  color: var(--fill-secondary);
+}
+
+.llm-task-strip[hidden],
+.llm-task-strip [hidden],
+.llm-task-map[hidden],
+.llm-task-map [hidden],
+.llm-task-todo[hidden],
+.llm-task-map-icon[hidden] {
+  display: none !important;
+}
+
+:is(.llm-task-strip, .llm-task-map) button,
+button.llm-task-map-icon {
+  appearance: none;
+  /* Zotero's own windows cap a button's height; a wrapped line needs more. */
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  white-space: normal;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+:is(.llm-task-strip, .llm-task-map) button:focus-visible,
+button.llm-task-map-icon:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.llm-task-strip-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.llm-task-strip .llm-task-strip-head {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+  padding: 5px 0;
+  line-height: 1.4;
+}
+
+.llm-task-strip .llm-task-strip-head:not([aria-expanded]) {
+  cursor: default;
+}
+
+.llm-task-strip-ring {
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
+  width: 0.8em;
+  height: 0.8em;
+  border: 1.5px solid color-mix(in srgb, var(--fill-primary) 22%, transparent);
+  border-top-color: var(--fill-primary);
+  border-radius: 50%;
+  animation: llm-task-todo-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-task-strip-ring {
+    animation: none;
+  }
+}
+
+.llm-task-strip-title {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--fill-primary);
+  overflow-wrap: anywhere;
+}
+
+.llm-task-strip-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.llm-task-strip-head > .llm-task-card-chevron {
+  flex: none;
+  align-self: center;
+  transition: transform 0.15s ease;
+}
+
+.llm-task-strip-head[aria-expanded="true"] > .llm-task-card-chevron {
+  transform: rotate(90deg);
+}
+
+.llm-task-strip-line > .llm-task-map-icon {
+  margin-top: 3px;
+}
+
+.llm-task-todo {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 104px;
+  margin: 0;
+  padding: 1px 0 7px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.llm-task-todo-step {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 0 8px;
+  line-height: 1.4;
+  color: var(--fill-primary);
+}
+
+.llm-task-todo-label,
+.llm-task-todo-detail {
+  display: block;
+  overflow-wrap: break-word;
+}
+
+.llm-task-todo-detail {
+  color: var(--fill-secondary);
+}
+
+.llm-task-todo-step:is([data-status="completed"], [data-status="skipped"])
+  .llm-task-todo-label {
+  color: var(--fill-secondary);
+  text-decoration: line-through;
+}
+
+.llm-task-todo-step[data-status="pending"] .llm-task-todo-label {
+  color: var(--fill-secondary);
+}
+
+.llm-task-todo-mark {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin-top: calc((1.4em - 14px) / 2);
+  border: 1.5px solid var(--fill-tertiary, var(--fill-secondary));
+  border-radius: 50%;
+  /* The step's own text size, so the mark centres on its first line. */
+  font-size: inherit;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.llm-task-todo-mark > svg {
+  display: block;
+  width: 9px;
+  height: 9px;
+}
+
+.llm-task-todo-step:is([data-status="completed"], [data-status="skipped"])
+  .llm-task-todo-mark {
+  border-color: transparent;
+  background: var(--fill-secondary);
+  /* The tick is cut in the colour of what lies under the list. */
+  color: var(--material-sidepane, var(--material-background, Canvas));
+}
+
+.llm-task-todo-step[data-status="in_progress"] .llm-task-todo-mark {
+  border: 2px solid
+    var(
+      --llm-popup-surface-border,
+      color-mix(in srgb, var(--fill-primary) 20%, transparent)
+    );
+  border-top-color: var(--fill-primary);
+  animation: llm-task-todo-spin 1.1s linear infinite;
+}
+
+.llm-task-todo-step:is(
+    [data-status="waiting_for_user"],
+    [data-status="blocked"],
+    [data-status="failed"],
+    [data-status="interrupted"]
+  )
+  .llm-task-todo-mark {
+  border-color: transparent;
+  color: var(--accent-orange, #c77c1e);
+}
+
+@keyframes llm-task-todo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.llm-task-map-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.llm-task-strip-space {
+  flex: 0 0 0;
+}
+
+.llm-task-map {
+  position: relative;
+  min-width: 0;
+  font-size: var(--llm-fs-11);
+  color: var(--fill-secondary);
+}
+
+.llm-task-map-icon.llm-task-map-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--fill-secondary);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.llm-task-map-icon.llm-task-map-icon:hover {
+  background: color-mix(in srgb, var(--fill-primary) 9%, transparent);
+  color: var(--fill-primary);
+}
+
+.llm-task-map-find > svg {
+  flex: none;
+}
+
+.llm-task-map-find:focus-within {
+  box-shadow: 0 1.5px 0 color-mix(in srgb, var(--fill-primary) 45%, transparent);
+}
+
+.llm-task-map-find-input {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  appearance: none;
+  color: var(--fill-primary);
+  font: inherit;
+  font-size: var(--llm-fs-12);
+}
+
+.llm-task-map-find-input::placeholder {
+  color: var(--fill-tertiary, var(--fill-secondary));
+}
+
+.llm-task-map-find-count {
+  flex: none;
+  white-space: nowrap;
+}
+
+.llm-task-map-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  box-sizing: border-box;
+  max-height: 72px;
+  padding: 2px 2px 3px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+#llmforzotero-standalone-chat-root .llm-task-map-grid {
+  max-height: 120px;
+}
+
+.llm-task-map-grid-many {
+  gap: 3px;
+}
+
+.llm-task-map .llm-task-map-square,
+.llm-task-map-swatch {
+  box-sizing: border-box;
+  border: 1.5px solid
+    var(
+      --fill-quarternary,
+      color-mix(in srgb, var(--fill-primary) 22%, transparent)
+    );
+}
+
+.llm-task-map .llm-task-map-square {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  transition: opacity 0.2s ease;
+}
+
+.llm-task-map-grid-many .llm-task-map-square {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+}
+
+.llm-task-map-swatch {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+}
+
+.llm-task-map .llm-task-map-square[data-dim] {
+  opacity: 0.25;
+}
+
+.llm-task-map .llm-task-map-square:is(:hover, :focus-visible, [data-picked]) {
+  outline: 2px solid var(--fill-primary);
+  outline-offset: 1px;
+}
+
+.llm-task-map
+  :is(.llm-task-map-square, .llm-task-map-swatch)[data-state="now"] {
+  border-color: var(--fill-primary);
+}
+
+.llm-task-map .llm-task-map-square[data-state="now"] {
+  animation: llm-task-map-pulse 1.1s ease-in-out infinite alternate;
+}
+
+.llm-task-map
+  :is(.llm-task-map-square, .llm-task-map-swatch)[data-state="read"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fill-primary) 28%, transparent);
+}
+
+.llm-task-map
+  :is(.llm-task-map-square, .llm-task-map-swatch)[data-state="close"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fill-primary) 72%, transparent);
+}
+
+.llm-task-map
+  :is(.llm-task-map-square, .llm-task-map-swatch)[data-state="cited"] {
+  border-color: transparent;
+  background: var(--color-accent);
+}
+
+.llm-task-map
+  :is(.llm-task-map-square, .llm-task-map-swatch)[data-state="out"] {
+  border: 1.5px dashed var(--fill-secondary);
+}
+
+.llm-task-map
+  :is(.llm-task-map-square, .llm-task-map-swatch)[data-state="fail"] {
+  border-color: transparent;
+  background: var(--accent-orange, #c77c1e);
+}
+
+@keyframes llm-task-map-pulse {
+  from {
+    background: transparent;
+  }
+  to {
+    background: color-mix(in srgb, var(--fill-primary) 22%, transparent);
+  }
+}
+
+.llm-task-map-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  margin-left: -6px;
+  padding: 0 0 4px;
+}
+
+.llm-task-map .llm-task-map-key-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--fill-secondary);
+}
+
+.llm-task-map .llm-task-map-key-item[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--fill-primary) 10%, transparent);
+  color: var(--fill-primary);
+}
+
+.llm-task-map-note {
+  padding: 0 0 5px;
+  overflow-wrap: break-word;
+}
+
+/* A square's card: above the whole map, so it never covers a square. */
+.llm-task-map-tip {
+  position: absolute;
+  z-index: 20;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--llm-popup-surface-border, rgba(128, 128, 128, 0.3));
+  border-radius: 10px;
+  background: var(--material-background);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  line-height: 1.4;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+
+.llm-task-map-tip > * {
+  display: block;
+}
+
+.llm-task-map-tip > b {
+  font-weight: 600;
+  color: var(--fill-primary);
+}
+
+.llm-task-map-tip > .llm-task-map-tip-state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: inherit;
+}
+
+.llm-task-map-tip > .llm-task-map-tip-summary {
+  display: -webkit-box;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--fill-primary) 8%, transparent);
+  overflow: hidden;
+  color: var(--fill-primary);
+  font-style: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+/* While a paper's pop-up card is open the block is above the chat's own
+   floating buttons (the "latest" arrow), which would show through it. */
+.llm-task-strip:has(.llm-task-map-pop:not([hidden])) {
+  z-index: 8;
+}
+
+/* The paper's pop-up card (paperMap.ts, `card`): right above its square,
+   one surface with the progress block, a tail pointing at the square. */
+.llm-task-map-tip.llm-task-map-pop,
+.llm-task-map-tail {
+  background: linear-gradient(
+      color-mix(in srgb, var(--fill-primary) 5%, transparent),
+      color-mix(in srgb, var(--fill-primary) 5%, transparent)
+    )
+    var(--material-sidepane, var(--material-background, Canvas));
+}
+
+.llm-task-map-tip.llm-task-map-pop {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--fill-primary) 12%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  color: var(--fill-secondary);
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.llm-task-map-tip.llm-task-map-pop[hidden] {
+  display: none;
+}
+
+/* The card's contents scroll inside it where it is shorter than they are. */
+.llm-task-map-pop > .llm-task-map-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 9px 11px 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* The handle on the card's top edge, as the Task progress drawer's: a short
+   bar drawn on hover or while held. A drag makes the card taller or shorter. */
+.llm-task-map-pop > .llm-task-map-card-grip {
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 12px;
+  z-index: 1;
+  height: 8px;
+  cursor: ns-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.llm-task-map-card-grip::before {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 36px;
+  height: 3px;
+  margin-left: -18px;
+  border-radius: 2px;
+  background: var(--stroke-primary, var(--fill-secondary, #7a7a7a));
+  content: "";
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.llm-task-map-card-grip:hover::before,
+.llm-task-map-card-resizing .llm-task-map-card-grip::before {
+  opacity: 1;
+}
+
+.llm-task-map-card-resizing,
+.llm-task-map-card-resizing * {
+  user-select: none !important;
+}
+
+/* The card's side edges: a drag makes it wider or narrower. */
+.llm-task-map-pop > .llm-task-map-card-side {
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  z-index: 1;
+  width: 7px;
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.llm-task-map-card-side[data-side="left"] {
+  left: 0;
+}
+
+.llm-task-map-card-side[data-side="right"] {
+  right: 0;
+}
+
+.llm-task-map-card-side::before {
+  position: absolute;
+  top: 50%;
+  width: 3px;
+  height: 36px;
+  max-height: 60%;
+  border-radius: 2px;
+  background: var(--stroke-primary, var(--fill-secondary, #7a7a7a));
+  content: "";
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.15s ease;
+}
+
+.llm-task-map-card-side[data-side="left"]::before {
+  left: 2px;
+}
+
+.llm-task-map-card-side[data-side="right"]::before {
+  right: 2px;
+}
+
+.llm-task-map-card-side:hover::before {
+  opacity: 1;
+}
+
+.llm-task-map-tail {
+  position: absolute;
+  z-index: 21;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border-right: 1px solid
+    color-mix(in srgb, var(--fill-primary) 12%, transparent);
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--fill-primary) 12%, transparent);
+  border-radius: 0 0 3px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.llm-task-map-tail[hidden] {
+  display: none;
+}
+
+.llm-task-map-card-body > .llm-task-map-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.llm-task-map-card-who {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fill-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-task-map-card-state {
+  flex: none;
+  margin-left: auto;
+  font-size: 0.92em;
+}
+
+.llm-task-map-card-close {
+  flex: none;
+  appearance: none;
+  margin: 0 -3px 0 2px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--fill-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.llm-task-map-card-close:hover {
+  background: color-mix(in srgb, var(--fill-primary) 10%, transparent);
+  color: var(--fill-primary);
+}
+
+.llm-task-map-card-body > .llm-task-map-card-title {
+  display: -webkit-box;
+  margin: 3px 0 0;
+  overflow: hidden;
+  font-size: 0.92em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.llm-task-map-card-body > .llm-task-map-card-entry {
+  margin-top: 8px;
+}
+
+/* The bar in the square's colour marks words taken from the paper itself: a
+   passage the answer cites or one that was read. A reader's summary and a
+   sentence of the answer are not quotes and carry no bar. */
+.llm-task-map-card-body
+  > .llm-task-map-card-entry:is([data-kind="cited"], [data-kind="read"]) {
+  padding-left: 9px;
+  border-left: 2px solid var(--llm-task-card-tint, var(--fill-quaternary));
+}
+
+.llm-task-map-card-label {
+  font-size: 0.92em;
+}
+
+.llm-task-map-card-text {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--fill-primary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* A passage longer than its three lines opens in full on a click. */
+.llm-task-map-card-text[data-long="true"],
+.llm-task-map-card-text[data-open="true"] {
+  cursor: pointer;
+}
+
+.llm-task-map-card-text[data-open="true"] {
+  display: block;
+  -webkit-line-clamp: none;
+}
+
+.llm-task-map-card-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 14px;
+  margin-top: 5px;
+}
+
+.llm-task-map-card-body > .llm-task-map-card-links {
+  margin-top: 7px;
+}
+
+.llm-task-map-card-link {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fill-secondary);
+  font: inherit;
+  font-size: 0.92em;
+  cursor: pointer;
+}
+
+.llm-task-map-card-link:hover {
+  color: var(--fill-primary);
+  text-decoration: underline;
+}
+
+.llm-task-map-card-link.llm-task-map-card-show {
+  color: var(--color-accent);
+}
+
+.llm-task-map-card-body > .llm-task-map-card-wait {
+  margin-top: 5px;
+  font-size: 0.92em;
+}
+
+/* The square whose card is open. */
+.llm-task-map .llm-task-map-square[data-card="true"] {
+  outline: 2px solid var(--fill-primary);
+  outline-offset: 1.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-task-map .llm-task-map-square[data-state="now"],
+  .llm-task-todo-step[data-status="in_progress"] .llm-task-todo-mark {
+    animation: none;
+  }
+}
+
+/* A paper row the map asked for lights up once. */
+.llm-task-paper-revealed > .llm-task-paper-summary {
+  animation: llm-task-paper-revealed 1.6s ease-out;
+}
+
+@keyframes llm-task-paper-revealed {
+  0%,
+  35% {
+    background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* The Task progress list's own to-do and paper map cards (`view.ts`). */
+/* In the block the list ends on a line, clear of the paper map under it. */
+.llm-task-strip .llm-task-todo {
+  margin-bottom: 7px;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--fill-primary) 8%, transparent);
+}
+
+.llm-task-card .llm-task-todo {
+  max-height: none;
+  padding: 0 6px 6px 8px;
+  font-size: var(--llm-fs-11);
+}
+
+.llm-task-map-card {
+  position: relative;
+}
+
+.llm-task-map-card > .llm-task-card-head {
+  padding-right: 34px;
+}
+
+.llm-task-map-card > .llm-task-map-icon {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+}
+
+.llm-task-map-card .llm-task-map {
+  padding: 0 6px 2px 8px;
+}
+
+.llm-task-map-card .llm-task-map-grid {
+  max-height: 132px;
+}
+
+/* It stays at the top while the rows scroll; the panel's own colour under
+   the card's tint hides the rows passing behind. */
+.llm-task-map-card-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: linear-gradient(
+      var(
+        --llm-task-card-bg,
+        color-mix(in srgb, var(--fill-primary) 4%, transparent)
+      ),
+      var(
+        --llm-task-card-bg,
+        color-mix(in srgb, var(--fill-primary) 4%, transparent)
+      )
+    )
+    var(--material-sidepane, var(--material-background));
+  box-shadow:
+    0 -8px 0 var(--material-sidepane, var(--material-background)),
+    0 6px 0 var(--material-sidepane, var(--material-background));
+}
+
+/* The Task progress button as a ring that fills while the agent works. */
+:is(
+    .llm-task-progress-btn,
+    .llm-standalone-icon-task-progress
+  )[data-ring]::before {
+  border-radius: 50%;
+  background: conic-gradient(
+    currentColor calc(var(--llm-task-ring, 0) * 1turn),
+    color-mix(in srgb, currentColor 28%, transparent) 0
+  );
+  mask-image: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    #000 calc(100% - 2.5px)
+  );
+  -webkit-mask-image: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    #000 calc(100% - 2.5px)
+  );
 }

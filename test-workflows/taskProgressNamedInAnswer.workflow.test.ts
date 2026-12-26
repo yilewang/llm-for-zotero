@@ -14,6 +14,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { openTaskProgressWindow } from "./helpers/taskProgressList";
 
 const BEXLEY = "Code change without weight updates";
 const ASABUKI = "Code change from balanced learning rules in a sample network";
@@ -64,50 +65,12 @@ describe("workflow: task progress named in answer", function () {
     assert.isTrue(check(), typeof message === "function" ? message() : message);
   }
 
-  function rootOf(panelId: string): HTMLElement {
-    return win.document.querySelector(
-      `[data-workflow-panel-id="${panelId}"]`,
-    ) as HTMLElement;
-  }
-
-  /** Bring the synthetic panel on screen, as wide as the item pane. */
-  function showOnScreen(panelId: string): () => void {
-    const host = rootOf(panelId).closest(
-      "[data-llm-workflow-test]",
-    ) as HTMLElement;
-    const previous = host.getAttribute("style");
-    host.style.left = "0";
-    host.style.width = "420px";
-    host.style.height = "900px";
-    host.style.zIndex = "99999";
-    host.style.background = "var(--material-background, #fff)";
-    return () => {
-      if (previous === null) host.removeAttribute("style");
-      else host.setAttribute("style", previous);
-    };
-  }
-
-  async function capture(panelId: string, filename: string) {
-    const rect = rootOf(panelId).getBoundingClientRect();
-    const canvas = win.document.createElementNS(
-      "http://www.w3.org/1999/xhtml",
-      "canvas",
+  async function capture(filename: string) {
+    shots.push(
+      await api.captureStandaloneScreenshot(
+        `${Zotero.DataDirectory.dir}/${filename}`,
+      ),
     );
-    const scale = win.devicePixelRatio || 1;
-    const width = Math.ceil(rect.width);
-    const height = Math.ceil(rect.height);
-    canvas.width = width * scale;
-    canvas.height = height * scale;
-    const context = canvas.getContext("2d");
-    context.scale(scale, scale);
-    context.drawWindow(win, rect.left, rect.top, width, height, "#ffffff");
-    const binary = win.atob(canvas.toDataURL("image/png").split(",")[1]);
-    const path = `${Zotero.DataDirectory.dir}/${filename}`;
-    await win.IOUtils.write(
-      path,
-      Uint8Array.from(binary, (char: any) => char.charCodeAt(0)),
-    );
-    shots.push(path);
   }
 
   function delta(callId: string, runId: string) {
@@ -213,9 +176,13 @@ describe("workflow: task progress named in answer", function () {
   });
 
   it("lights the naming sentence in its own question's answer", async function () {
-    const panel = await api.renderPanelForItem(bexley.parentItemId);
-    const restore = showOnScreen(panel.panelId);
-    const root = rootOf(panel.panelId);
+    // The list is read in the chat window's side panel.
+    const list = await openTaskProgressWindow(
+      api,
+      bexley.parentItemId,
+      "paper",
+    );
+    const { root, win } = list;
     try {
       const scope = {
         selectedCollectionContexts: [
@@ -226,7 +193,7 @@ describe("workflow: task progress named in answer", function () {
       const second = `tp-named-2-${Date.now()}`;
       const third = `tp-named-3-${Date.now()}`;
       await api.seedTaskProgressConversation({
-        panelId: panel.panelId,
+        surface: "standalone",
         turns: [
           {
             runId: first,
@@ -271,16 +238,8 @@ describe("workflow: task progress named in answer", function () {
           },
         ],
       });
-      await api.reopenTaskProgressConversation({ panelId: panel.panelId });
-      const row = () =>
-        root.querySelector("#llm-task-progress") as HTMLButtonElement;
-      await until(() => {
-        api.flushTaskProgress();
-        return Boolean(row()) && !row().hidden;
-      }, "the Task progress row shows");
-      const drawer = () =>
-        root.querySelector("#llm-task-progress-drawer") as HTMLElement;
-      if (drawer().hidden) row().click();
+      await api.reopenTaskProgressConversation({ surface: "standalone" });
+      await list.openList();
       const heads = () =>
         Array.from(
           root.querySelectorAll(".llm-task-progress-dock-question"),
@@ -491,7 +450,7 @@ describe("workflow: task progress named in answer", function () {
         latest.text,
         /without invoking synaptic weight change at all\.$/,
       );
-      await capture(panel.panelId, "tp-named-latest.png");
+      await capture("tp-named-latest.png");
       assert.isFalse(
         latest.arrowOnLit,
         `the jump-to-latest arrow is not on the lit text (${latest.box})`,
@@ -530,7 +489,7 @@ describe("workflow: task progress named in answer", function () {
       assert.equal(quoted.runId, third, "lit in the third answer");
       assert.isTrue(quoted.card, "the quote card is what lights");
       assert.include(quoted.text, "intrinsic consequence of predictive");
-      await capture(panel.panelId, "tp-named-card.png");
+      await capture("tp-named-card.png");
       assert.isFalse(
         quoted.arrowOnLit,
         `the jump-to-latest arrow is not on the lit text (${quoted.box})`,
@@ -562,8 +521,7 @@ describe("workflow: task progress named in answer", function () {
       );
       report.missing = status();
     } finally {
-      restore();
-      win.Zotero_Tabs?.select?.("zotero-pane");
+      await api.closeStandalone().catch(() => undefined);
     }
   });
 });

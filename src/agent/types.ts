@@ -488,6 +488,11 @@ export type AgentToolProgress = {
   failed: number;
   /** The unit that finished last; absent before the first one. */
   latest?: { title?: string; ok: boolean };
+  /**
+   * The Zotero item ids of the papers being read right now (Task progress
+   * marks them); empty once none is.
+   */
+  reading?: number[];
 };
 
 export type AgentEvent =

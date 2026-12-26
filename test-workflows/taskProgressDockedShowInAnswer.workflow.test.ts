@@ -11,6 +11,7 @@ import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
+import { taskProgressTabOf } from "./helpers/taskProgressList";
 
 const SOURCES_QUESTION = "What mechanisms could cause representational drift?";
 const FARROW_DOI = "10.1038/s00000-025-00001-x";
@@ -511,51 +512,14 @@ describe("workflow: task progress show in answer from the side panel tab", funct
     return { win, root };
   }
 
-  async function openDrawer(root: () => HTMLElement) {
-    const row = () =>
-      root().querySelector("#llm-task-progress") as HTMLButtonElement;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(row()) && !row().hidden;
-    }, "the Task progress row shows");
-    const drawer = () =>
-      root().querySelector("#llm-task-progress-drawer") as HTMLElement;
-    if (drawer().hidden) row().click();
-    const head = () =>
-      drawer().querySelector(
-        ".llm-task-progress-dock-question",
-      ) as HTMLButtonElement | null;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(head());
-    }, "the question lists");
-    if (head()!.getAttribute("aria-expanded") !== "true") head()!.click();
-    return drawer;
-  }
-
-  async function dock(win: any, root: () => HTMLElement) {
-    const move = () =>
-      root().querySelector(".llm-task-progress-move") as HTMLElement | null;
-    await until(() => Boolean(move()), "the drawer offers to move to the side");
-    // As a person clicks it: in the window in front, which gets its frames.
-    win.focus();
-    move()!.click();
+  /** The list, in the side panel's Task progress tab. */
+  async function dock(win: any) {
+    const list = taskProgressTabOf(api, win);
+    await list.openList();
     const docked = () =>
       win.document.querySelector(
         ".llm-task-progress-docked",
       ) as HTMLElement | null;
-    await until(() => {
-      api.flushTaskProgress();
-      return Boolean(docked()) && docked()!.getBoundingClientRect().width > 0;
-    }, "Task progress shows in the side panel tab");
-    // The window widens for the panel one frame at a time: the tab is
-    // clicked once it is inside.
-    await until(
-      () => docked()!.getBoundingClientRect().right <= win.innerWidth + 1,
-      () =>
-        `the window grows to hold the side panel tab (${Math.round(docked()!.getBoundingClientRect().right)} > ${win.innerWidth})`,
-      15000,
-    );
     const head = () =>
       docked()!.querySelector(
         ".llm-task-progress-dock-question",
@@ -586,7 +550,7 @@ describe("workflow: task progress show in answer from the side panel tab", funct
     );
   }
 
-  it("lights the sentence of a reopened chat, in the drawer and the side panel tab", async function () {
+  it("lights the sentence of a reopened chat, in the side panel tab", async function () {
     const { win, root } = await standaloneChat();
     const runId = `tp-docked-${Date.now()}`;
     await api.seedTaskProgressConversation({
@@ -624,21 +588,12 @@ describe("workflow: task progress show in answer from the side panel tab", funct
     await api.reopenTaskProgressConversation({ surface: "standalone" });
     const answer = answerOf(root, runId);
     await until(() => Boolean(answer()), "the answer shows");
-    const drawer = await openDrawer(root);
-    const inDrawer = await clickEach(
-      win,
-      drawer,
-      root,
-      answer,
-      "reopened, drawer",
-    );
-    const tab = await dock(win, root);
+    const tab = await dock(win);
     const inTab = await clickEach(win, tab, root, answer, "reopened, tab");
-    assertAllLit(inDrawer);
     assertAllLit(inTab);
   });
 
-  it("lights the sentence of an answer that just finished, in the drawer and the side panel tab", async function () {
+  it("lights the sentence of an answer that just finished, in the side panel tab", async function () {
     const { win, root } = await standaloneChat();
     const handle = await api.startTaskProgressReplay({
       surface: "standalone",
@@ -670,17 +625,8 @@ describe("workflow: task progress show in answer from the side panel tab", funct
             .map((node) => (node as HTMLElement).dataset.agentRunId || "-")
             .join(", ")}; run ${handle.runId})`,
       );
-      const drawer = await openDrawer(root);
-      const inDrawer = await clickEach(
-        win,
-        drawer,
-        root,
-        answer,
-        "live, drawer",
-      );
-      const tab = await dock(win, root);
+      const tab = await dock(win);
       const inTab = await clickEach(win, tab, root, answer, "live, tab");
-      assertAllLit(inDrawer);
       assertAllLit(inTab);
     } finally {
       handle.finish();

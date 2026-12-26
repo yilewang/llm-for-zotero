@@ -117,26 +117,36 @@ export async function exerciseLongJobReplay(
   registry.register(deps.getAgentRuntime().getToolDefinition("task_update")!);
   registry.register(stubPaperReadTool(item.libraryID));
 
-  // What Task progress showed before each model step: the row's count and
-  // the job's step label, as a reader would see them.
+  // What Task progress showed before each model step: its first line and
+  // the job's step, as a reader would see them in the open block.
   const rowCounts: string[] = [];
   const stepLabels: string[] = [];
   const observe = () => {
     flushTaskProgressPanels();
-    const row = body.querySelector("#llm-task-progress") as HTMLElement | null;
-    const drawer = body.querySelector(
-      "#llm-task-progress-drawer",
-    ) as HTMLElement | null;
-    if (row && !row.hidden && drawer?.hidden) {
-      row.click();
+    const strip = body.querySelector("#llm-task-strip") as HTMLElement | null;
+    if (!strip) return;
+    if (strip.hidden) {
+      (
+        body.querySelector(
+          "#llm-shortcuts > .llm-task-chip",
+        ) as HTMLElement | null
+      )?.click();
       flushTaskProgressPanels();
     }
-    const count =
-      body.querySelector(".llm-task-progress-count")?.textContent || "";
+    const head = strip.querySelector(
+      ".llm-task-strip-head",
+    ) as HTMLElement | null;
+    if (!strip.hidden && head?.getAttribute("aria-expanded") === "false") {
+      head.click();
+      flushTaskProgressPanels();
+    }
+    const count = strip.hidden
+      ? ""
+      : strip.querySelector(".llm-task-strip-text")?.textContent || "";
     if (count && rowCounts[rowCounts.length - 1] !== count)
       rowCounts.push(count);
     const label =
-      body.querySelector(".llm-task-progress-steps .llm-plan-task-label")
+      strip.querySelector(".llm-task-todo-step .llm-task-todo-text")
         ?.textContent || "";
     if (label && stepLabels[stepLabels.length - 1] !== label)
       stepLabels.push(label);

@@ -217,6 +217,7 @@ import {
   findTaskSource,
   type TaskProgressOpenSourceDetail,
 } from "./taskProgress/outsideView";
+import { mountTaskPaperMap } from "./taskProgress/paperMap";
 import { webSourceKey } from "./webSourcesData";
 import { mountSourcePageView, type SourcePageView } from "./sourcePageView";
 import {
@@ -3002,16 +3003,6 @@ export function createStandaloneSidePanel(
     row.removeAttribute("aria-controls");
     drawer.removeAttribute("id");
     row.tabIndex = -1;
-    const back = createElement(
-      doc,
-      "button",
-      "llm-task-progress-move llm-task-progress-back",
-      { type: "button" },
-    );
-    setButtonLabel(back, t("Move back to chat"));
-    back.addEventListener("click", () => moveTaskProgressToChat());
-    card.insertBefore(back, row.nextSibling);
-    card.dataset.movable = "true";
     root.appendChild(card);
     // The question list sizes its text as the chat does.
     applyPanelFontScale(root);
@@ -3079,6 +3070,7 @@ export function createStandaloneSidePanel(
         clearTimeout: (handle) => win.clearTimeout(handle as number),
         now: () => win.performance?.now?.() ?? Date.now(),
         resolveMineru: resolveMineruHint,
+        createPaperMap: mountTaskPaperMap,
       },
     });
     const { tab, tabTitle } = createTab(

@@ -1,12 +1,12 @@
 /**
- * One task-progress UI: a built-in action and Codex's own plan show in the
- * Task progress row and its Steps block (no in-chat "Working" card, no
- * checklist trace row); a stored conversation reopened after a restart gets
- * its counts, paper states and steps back; deleting it clears the record.
+ * One Task progress: a built-in action, Codex's own plan and Claude Code's
+ * steps show in the sidebar's Task progress (its chip, and its block with the
+ * to-do list and the paper map), with no in-chat "Working" card and no
+ * checklist trace row; a stored conversation reopened after a restart gets
+ * its paper states and steps back; deleting it clears the record.
  */
 import { assert } from "chai";
 import { buildQuoteCitation } from "../src/services/quotes/quoteCitations";
-import { findCurrentTaskProgressSteps } from "../src/modules/contextPanel/taskProgress/view";
 import { executionCheckpointEvent } from "../src/agent/execution/checkpointEvents";
 import type { ExecutionCheckpoint } from "../src/agent/types";
 import type {
@@ -47,23 +47,65 @@ describe("workflow: task progress unified", function () {
     ) as HTMLElement;
   }
 
+  /** What the sidebar shows of Task progress: its chip, or its block. */
   function view(panelId: string) {
     const root = rootOf(panelId);
+    const strip = root.querySelector("#llm-task-strip") as HTMLElement;
+    const chip = () =>
+      root.querySelector(
+        "#llm-shortcuts > .llm-task-chip",
+      ) as HTMLElement | null;
+    const seen = (node: HTMLElement | null) =>
+      Boolean(node) && !node!.hidden && node!.getClientRects().length > 0;
+    const words = (host: Element | null, selectors: string[]) =>
+      selectors
+        .map((selector) => host?.querySelector(selector)?.textContent || "")
+        .filter(Boolean)
+        .join(" · ");
     return {
       root,
-      row: root.querySelector("#llm-task-progress") as HTMLButtonElement,
-      count: () =>
-        root.querySelector(".llm-task-progress-count")?.textContent || "",
-      drawer: root.querySelector("#llm-task-progress-drawer") as HTMLElement,
-      /** The current question's visible Steps block, re-queried each read. */
-      get steps() {
-        return findCurrentTaskProgressSteps(root);
+      strip,
+      shown: () => seen(strip) || seen(chip()),
+      /** Its words: the open block's first line, or the chip. */
+      line: () =>
+        seen(strip)
+          ? words(strip, [".llm-task-strip-title", ".llm-task-strip-text"])
+          : words(chip(), [".llm-task-chip-title", ".llm-task-chip-text"]),
+      /** Open the block from its chip, and unroll its to-do list. */
+      open: async () => {
+        if (!seen(strip)) chip()?.click();
+        await until(() => seen(strip), "the chip opens the block");
+        const head = strip.querySelector(
+          ".llm-task-strip-head",
+        ) as HTMLButtonElement;
+        if (head.getAttribute("aria-expanded") === "false") head.click();
+        api.flushTaskProgress();
       },
-      head: () =>
-        root.querySelector(".llm-task-progress-head")?.textContent || "",
+      /** The to-do list's steps, as they read. */
+      steps: () =>
+        (
+          Array.from(
+            strip.querySelectorAll(".llm-task-todo-step"),
+          ) as HTMLElement[]
+        )
+          .filter(seen)
+          .map((step) => ({
+            label:
+              step.querySelector(".llm-task-todo-label")?.textContent || "",
+            detail:
+              step.querySelector(".llm-task-todo-detail")?.textContent || "",
+            status: step.dataset.status || "",
+          })),
+      /** The paper map: each square's state, by paper. */
+      squares: () =>
+        Object.fromEntries(
+          (
+            Array.from(
+              strip.querySelectorAll(".llm-task-map-square"),
+            ) as HTMLElement[]
+          ).map((square) => [square.dataset.key, square.dataset.state]),
+        ) as Record<string, string | undefined>,
       box: root.querySelector("#llm-chat-box") as HTMLElement,
-      items: () =>
-        Array.from(root.querySelectorAll(".llm-task-paper")) as HTMLElement[],
     };
   }
 
@@ -181,64 +223,71 @@ describe("workflow: task progress unified", function () {
     Zotero.debug(`TASK_PROGRESS_M5_SCREENSHOTS ${JSON.stringify(shots)}`, 1);
   });
 
-  it("shows a slash action's steps in the row of a one-paper chat, with no card", async function () {
+  it("shows a slash action's steps in a one-paper chat's Task progress, with no card", async function () {
     const panel = await api.renderPanelForItem(fixtures[0].parentItemId);
     const restore = showOnScreen(panel.panelId);
     try {
       const tp = () => view(panel.panelId);
       api.flushTaskProgress();
-      assert.isTrue(tp().row.hidden, "a one-paper chat has no row at rest");
+      assert.isFalse(tp().shown(), "a one-paper chat shows nothing at rest");
 
       const action = await api.startTaskProgressAction({
         panelId: panel.panelId,
         actionName: "auto_tag",
       });
+      const snapshot = () =>
+        api.getTaskProgressSnapshot(action.conversationKey)!;
       action.step("Reading the paper", 1, 3);
       action.summary("Reading the paper", "Read 1 paper");
       action.step("Proposing tags", 2, 3);
       await until(
         () => {
           api.flushTaskProgress();
-          return (
-            !tp().row.hidden && tp().count() === "1/3 steps · Proposing tags"
-          );
+          return tp().shown();
+        },
+        () => `the action shows Task progress: ${JSON.stringify(snapshot())}`,
+      );
+      await tp().open();
+      await until(
+        () => {
+          api.flushTaskProgress();
+          return tp()
+            .steps()
+            .some(
+              (step) =>
+                step.label === "Proposing tags" &&
+                step.status === "in_progress",
+            );
         },
         () =>
-          `the row shows the action: ${JSON.stringify({ hidden: tp().row.hidden, count: tp().count() })}`,
+          `the to-do list shows the action: ${JSON.stringify(tp().steps())}`,
       );
-      assert.equal(tp().row.dataset.state, "working");
+      assert.equal(snapshot().runState, "working");
+      assert.equal(snapshot().checklist?.source, "action");
+      // The first line names the running step (then counts the steps done,
+      // or the papers read once the chat's paper is listed).
+      assert.match(tp().line(), /^Proposing tags · /);
+      assert.deepEqual(
+        tp()
+          .steps()
+          .map((step) => [step.label, step.status]),
+        [
+          ["Reading the paper", "completed"],
+          ["Proposing tags", "in_progress"],
+        ],
+      );
       assert.equal(action.chatCards(), 0, "no Working card in the chat");
       assert.lengthOf(
         win.document.querySelectorAll(".llm-action-progress-card"),
         0,
       );
-      tp().row.click();
-      assert.isFalse(tp().drawer.hidden);
-      await until(
-        () => {
-          api.flushTaskProgress();
-          return tp().items().length === 1;
-        },
-        () => `the one paper in scope lists: ${tp().head()}`,
-      );
-      assert.notInclude(tp().head(), "Preparing");
-      assert.isOk(tp().steps, "the Steps block shows the action");
-      const stepsText = tp().steps?.textContent || "";
-      assert.include(stepsText, "Auto Tag");
-      assert.include(stepsText, "Reading the paper");
-      assert.include(stepsText, "Proposing tags");
-      await until(
-        () => tp().drawer.dataset.state === "open",
-        "the drawer settles open",
-      );
       await capture(panel.panelId, "tp-m5-slash-action.png");
-      tp().row.click();
 
       await action.finish({ ok: true, output: { tagged: 2 } });
       api.flushTaskProgress();
-      assert.equal(tp().row.dataset.state, "completed");
-      assert.equal(tp().count(), "3/3 steps · Tagged 2 items");
-      assert.isFalse(tp().row.hidden, "the row stays after the action");
+      assert.equal(snapshot().runState, "completed");
+      assert.isTrue(tp().shown(), "Task progress stays after the action");
+      assert.match(tp().line(), /^Done · 2 steps/);
       assert.isOk(
         tp().box.querySelector(".llm-action-inline-card-status"),
         "the completion card still reports the result",
@@ -251,8 +300,8 @@ describe("workflow: task progress unified", function () {
       failing.step("Reading the paper", 1, 2);
       await failing.finish({ ok: false, error: "offline" });
       api.flushTaskProgress();
-      assert.equal(tp().row.dataset.state, "failed");
-      assert.equal(tp().count(), "0/2 steps · Auto Tag failed: offline");
+      assert.equal(snapshot().runState, "failed");
+      assert.match(tp().line(), /^Stopped · 1 step/);
 
       const stopped = await api.startTaskProgressAction({
         panelId: panel.panelId,
@@ -261,14 +310,14 @@ describe("workflow: task progress unified", function () {
       stopped.step("Reading the paper", 1, 2);
       await stopped.stop();
       api.flushTaskProgress();
-      assert.equal(tp().row.dataset.state, "cancelled");
+      assert.equal(snapshot().runState, "cancelled");
       assert.equal(action.chatCards(), 0);
     } finally {
       restore();
     }
   });
 
-  it("shows Codex's own checklist as the Steps, never as a trace row, and restores it", async function () {
+  it("shows Codex's own checklist as the to-do list, never as a trace row, and restores it", async function () {
     const panel = await api.renderPanelForItem(fixtures[1].parentItemId);
     const restore = showOnScreen(panel.panelId);
     try {
@@ -283,39 +332,49 @@ describe("workflow: task progress unified", function () {
         { content: "Compare the results", status: "pending" },
       ]);
       codex.read("mcp-1", delta("mcp-1", codex.runId, [[1, "read"]]));
+      await until(() => {
+        api.flushTaskProgress();
+        return tp().shown();
+      }, "a Codex plan shows Task progress");
+      await tp().open();
       await until(
         () => {
           api.flushTaskProgress();
-          return tp().count().startsWith("1/3 steps · ");
+          return tp().steps().length === 3;
         },
-        () => `the row counts Codex's steps: ${tp().count()}`,
+        () =>
+          `the to-do list has Codex's steps: ${JSON.stringify(tp().steps())}`,
       );
-      assert.isFalse(tp().row.hidden, "a Codex plan shows the row");
       assert.notInclude(
         tp().box.textContent || "",
         "Compare the results",
         "no checklist row in the chat trace",
       );
-      tp().row.click();
-      const lines = Array.from(
-        tp().steps!.querySelectorAll(".llm-plan-task"),
-      ) as HTMLElement[];
       assert.deepEqual(
-        lines.map((line) => line.className.replace("llm-plan-task ", "")),
+        tp()
+          .steps()
+          .map((step) => [step.label, step.status]),
         [
-          "llm-plan-task-completed",
-          "llm-plan-task-in_progress",
-          "llm-plan-task-pending",
+          ["Inspect the scope", "completed"],
+          ["Read the methods sections", "in_progress"],
+          ["Compare the results", "pending"],
         ],
       );
+      assert.include(tp().line(), "Read the methods sections");
+      assert.equal(tp().squares()[key(1)], "read", "the read paper's square");
       await capture(panel.panelId, "tp-m5-codex-plan-steps.png");
-      tp().row.click();
       codex.answer("The methods differ in imaging windows.");
       await codex.finish();
-      await until(() => {
-        api.flushTaskProgress();
-        return tp().row.dataset.state === "completed";
-      }, "the finished Codex plan shows as completed");
+      await until(
+        () => {
+          api.flushTaskProgress();
+          return (
+            api.getTaskProgressSnapshot(codex.conversationKey)?.runState ===
+              "completed" && /^Done/.test(tp().line())
+          );
+        },
+        () => `the finished Codex plan shows as done: ${tp().line()}`,
+      );
 
       // Reopened after a restart: the steps come back from the stored run,
       // and the trace still renders no checklist row.
@@ -333,14 +392,24 @@ describe("workflow: task progress unified", function () {
         "the stored answer renders again",
       );
       assert.notInclude(tp().box.textContent || "", "Compare the results");
-      assert.isFalse(tp().row.hidden);
-      assert.isTrue(tp().count().startsWith("1/3 steps · "), tp().count());
+      await until(() => {
+        api.flushTaskProgress();
+        return tp().shown();
+      }, "the reopened chat shows Task progress");
+      await tp().open();
+      assert.deepEqual(
+        tp()
+          .steps()
+          .map((step) => step.status),
+        ["completed", "in_progress", "pending"],
+        "the stored steps show again",
+      );
     } finally {
       restore();
     }
   });
 
-  it("shows Claude Code's steps in the Steps block, from Claude, and restores them", async function () {
+  it("shows Claude Code's steps in the to-do list, from Claude, and restores them", async function () {
     const panel = await api.renderPanelForItem(fixtures[2].parentItemId);
     const restore = showOnScreen(panel.panelId);
     const steps = (statuses: string[]) => ({
@@ -363,12 +432,28 @@ describe("workflow: task progress unified", function () {
       });
       await handle.emit(steps(["in_progress", "pending", "pending"]));
       await handle.emit(steps(["completed", "in_progress", "pending"]));
+      await until(() => {
+        api.flushTaskProgress();
+        return tp().shown();
+      }, "Claude Code's steps show Task progress");
+      await tp().open();
       await until(
         () => {
           api.flushTaskProgress();
-          return tp().count().startsWith("1/3 steps");
+          return tp().steps().length === 3;
         },
-        () => `the row counts Claude's steps: ${tp().count()}`,
+        () =>
+          `the to-do list has Claude's steps: ${JSON.stringify(tp().steps())}`,
+      );
+      assert.deepEqual(
+        tp()
+          .steps()
+          .map((step) => [step.label, step.status]),
+        [
+          ["Screen the papers", "completed"],
+          ["Skim the relevant", "in_progress"],
+          ["Write the review", "pending"],
+        ],
       );
       assert.equal(
         api.getTaskProgressSnapshot(handle.conversationKey)?.checklist?.source,
@@ -419,99 +504,66 @@ describe("workflow: task progress unified", function () {
     }
   });
 
-  it("lists the context bar's papers before any question, and removes them from both", async function () {
+  it("maps the context bar's papers before any question, and follows what is removed from it", async function () {
     const panel = await api.renderPanelForItem(fixtures[3].parentItemId);
     const restore = showOnScreen(panel.panelId);
     try {
       const tp = () => view(panel.panelId);
-      const composer = () =>
-        api.readTaskProgressComposerContexts({ panelId: panel.panelId });
       api.flushTaskProgress();
-      assert.isTrue(tp().row.hidden, "one paper: no card");
+      assert.isFalse(tp().shown(), "one paper: nothing shows");
+      const paper = (index: number) => ({
+        libraryID,
+        itemId: fixtures[index].parentItemId,
+        contextItemId: fixtures[index].pdfAttachmentId,
+        title: TITLES[index],
+      });
+      const folder = (excludedItemIds: number[] = []) => ({
+        collectionId: collection.id,
+        name: collection.name,
+        libraryID,
+        ...(excludedItemIds.length ? { excludedItemIds } : {}),
+      });
 
       // A folder plus one paper added on its own; nothing sent yet.
       await api.setTaskProgressComposerContexts({
         panelId: panel.panelId,
-        paperContexts: [
-          {
-            libraryID,
-            itemId: fixtures[1].parentItemId,
-            contextItemId: fixtures[1].pdfAttachmentId,
-            title: TITLES[1],
-          },
-        ],
-        collectionContexts: [
-          { collectionId: collection.id, name: collection.name, libraryID },
-        ],
+        paperContexts: [paper(1)],
+        collectionContexts: [folder()],
       });
       await until(
         () => {
           api.flushTaskProgress();
-          return !tp().row.hidden && tp().count() === "4 papers in scope";
+          return tp().shown() && tp().line() === "Papers · 4 in scope";
         },
         () =>
-          `the card lists the context bar before a question: ${JSON.stringify({
-            hidden: tp().row.hidden,
-            count: tp().count(),
-          })}`,
+          `the chip counts the context bar before a question: ${tp().line()}`,
       );
-      tp().row.click();
-      await until(() => {
-        api.flushTaskProgress();
-        return tp().items().length === 4;
-      }, "the four papers list");
-      const removeFor = (index: number) =>
-        tp()
-          .items()
-          .find(
-            (item) => item.dataset.itemId === `${fixtures[index].parentItemId}`,
-          )
-          ?.querySelector(".llm-task-paper-remove") as HTMLButtonElement;
-      assert.isTrue(removeFor(3).hidden, "the chat's own paper stays");
-      assert.isFalse(removeFor(1).hidden);
-
-      // Remove the paper added on its own (it also came with the folder).
-      removeFor(1).click();
+      await tp().open();
       await until(
         () => {
           api.flushTaskProgress();
-          return tp().items().length === 3;
+          return Object.keys(tp().squares()).length === 4;
         },
-        () => `the removed paper leaves the list (${tp().items().length})`,
+        () => `the four papers are squares: ${JSON.stringify(tp().squares())}`,
       );
-      let bar = await composer();
-      assert.notInclude(bar.paperItemIds, fixtures[1].parentItemId);
-      assert.deepEqual(bar.collections[0].excludedItemIds, [
-        fixtures[1].parentItemId,
-      ]);
-      assert.include(bar.chipLabels[0], "1 excluded");
+      assert.sameMembers(Object.keys(tp().squares()), [0, 1, 2, 3].map(key));
 
-      // Remove a paper that came only with the folder.
-      removeFor(0).click();
-      await until(() => {
-        api.flushTaskProgress();
-        return tp().items().length === 2;
-      }, "the folder's paper leaves the list");
-      bar = await composer();
-      assert.sameMembers(bar.collections[0].excludedItemIds, [
-        fixtures[1].parentItemId,
-        fixtures[0].parentItemId,
-      ]);
-      assert.include(bar.chipLabels[0], "2 excluded");
+      // The paper added on its own is taken out of the folder too.
+      await api.setTaskProgressComposerContexts({
+        panelId: panel.panelId,
+        paperContexts: [],
+        collectionContexts: [folder([fixtures[1].parentItemId])],
+      });
       await until(
-        () => tp().drawer.dataset.state === "open",
-        "the card settles open",
+        () => {
+          api.flushTaskProgress();
+          return Object.keys(tp().squares()).length === 3;
+        },
+        () =>
+          `the removed paper leaves the map: ${JSON.stringify(tp().squares())}`,
       );
-      assert.closeTo(
-        tp().drawer.getBoundingClientRect().height,
-        (
-          tp().root.querySelector(
-            ".llm-task-progress-drawer-body",
-          ) as HTMLElement
-        ).getBoundingClientRect().height + 1,
-        1,
-        "the card fits its remaining papers",
-      );
+      assert.notProperty(tp().squares(), key(1));
+      assert.equal(tp().line(), "Papers · 3 in scope");
       await capture(panel.panelId, "tp-context-sync.png");
     } finally {
       await api.setTaskProgressComposerContexts({ panelId: panel.panelId });
@@ -519,7 +571,7 @@ describe("workflow: task progress unified", function () {
     }
   });
 
-  it("restores counts and paper states when a stored conversation is reopened, and deletion clears them", async function () {
+  it("restores paper states when a stored conversation is reopened, and deletion clears them", async function () {
     const panel = await api.renderPanelForItem(fixtures[2].parentItemId);
     const restore = showOnScreen(panel.panelId);
     try {
@@ -587,13 +639,7 @@ describe("workflow: task progress unified", function () {
         [0, 1, 2, 3].map((index) => snapshot.paperStates[key(index)]),
         ["read", "cited", "read", "matched"],
       );
-      assert.isFalse(tp().row.hidden);
-      assert.equal(tp().row.dataset.state, "completed");
-      assert.equal(
-        tp().count(),
-        "1 of 4 read",
-        "the row counts the latest question",
-      );
+      assert.isTrue(tp().shown(), "the reopened chat shows Task progress");
       assert.deepEqual(
         snapshot.questions.map((question) => [question.turn, question.text]),
         [
@@ -602,86 +648,25 @@ describe("workflow: task progress unified", function () {
         ],
         "both questions come back with their words",
       );
-      tp().row.click();
-      // Every question is a section, newest first. None of the latest
-      // question's papers was used in its answer: they sit under a fold.
-      const sectionsNow = () =>
-        Array.from(
-          tp().root.querySelectorAll(".llm-task-progress-question-section"),
-        ) as HTMLElement[];
-      const openFold = async (section: HTMLElement) => {
-        const fold = () =>
-          section.querySelector(
-            ".llm-task-fold-slot .llm-task-fold",
-          ) as HTMLButtonElement | null;
-        await until(() => {
+      // The map shows the latest question: what it read, and the rest of
+      // the folder as listed.
+      await tp().open();
+      await until(
+        () => {
           api.flushTaskProgress();
-          return Boolean(fold());
-        }, "the unused papers sit under a fold");
-        if (fold()!.getAttribute("aria-expanded") !== "true") fold()!.click();
-        await until(() => {
-          api.flushTaskProgress();
-          return section.querySelectorAll(".llm-task-paper").length > 0;
-        }, "the opened fold lists its papers");
-      };
-      const sections = sectionsNow();
-      assert.lengthOf(sections, 2);
-      await openFold(sections[0]);
-      const stateOf = (index: number) =>
-        tp()
-          .items()
-          .find((item) => item.dataset.key === key(index))?.dataset.state;
-      // The latest question's papers show its own reads.
-      assert.lengthOf(sections[0].querySelectorAll(".llm-task-paper"), 4);
+          return Object.keys(tp().squares()).length === 4;
+        },
+        () =>
+          `the folder's papers are squares: ${JSON.stringify(tp().squares())}`,
+      );
+      // A paper only found, like one not touched, still waits to be read.
       assert.deepEqual(
-        [0, 1, 2, 3].map(
-          (index) =>
-            (
-              Array.from(
-                sections[0].querySelectorAll(".llm-task-paper"),
-              ) as HTMLElement[]
-            ).find((item) => item.dataset.key === key(index))?.dataset.state,
-        ),
-        ["listed", "listed", "read", "matched"],
+        [0, 1, 2, 3].map((index) => tp().squares()[key(index)]),
+        ["wait", "wait", "read", "wait"],
+        "the map shows the latest question's own reads",
       );
-      assert.equal(tp().head(), "", "no summary line above the paper list");
-      // The first question is folded under its own header, newest first.
-      const earlier = sections[1].querySelector(
-        ".llm-task-progress-question",
-      ) as HTMLButtonElement;
-      assert.equal(earlier.getAttribute("aria-expanded"), "false");
-      assert.equal(
-        earlier.querySelector(".llm-task-progress-dock-question-words")
-          ?.textContent,
-        "Which papers measure drift?",
-      );
-      assert.equal(
-        sections[1].querySelector(".llm-task-progress-question-name")
-          ?.textContent,
-        "Question 1",
-      );
-      earlier.click();
-      await until(() => {
-        api.flushTaskProgress();
-        return sections[1].querySelectorAll(".llm-task-paper").length > 0;
-      }, "the earlier question lists its cited paper");
-      await openFold(sections[1]);
-      const earlierStates = (
-        Array.from(sections[1].querySelectorAll(".llm-task-paper"), (item) => [
-          (item as HTMLElement).dataset.key,
-          (item as HTMLElement).dataset.state,
-        ]) as string[][]
-      ).sort((a, b) => a[0].localeCompare(b[0]));
-      assert.deepEqual(
-        earlierStates,
-        [
-          [key(0), "read"],
-          [key(1), "cited"],
-        ].sort((a, b) => a[0].localeCompare(b[0])),
-      );
+      assert.equal(tp().line(), "Done · 1 paper read");
       await capture(panel.panelId, "tp-m5-reopened.png");
-      earlier.click();
-      tp().row.click();
 
       await api.clickPanelDelete(panel.panelId);
       assert.isNull(
@@ -759,11 +744,15 @@ describe("workflow: task progress unified", function () {
         api.flushTaskProgress();
         return Boolean(
           api.getTaskProgressSnapshot(seeded.conversationKey)?.hydrated &&
-          !tp().row.hidden,
+          tp().shown(),
         );
-      }, "the conversation is rebuilt, and its outcomes show the row in a one-paper chat");
+      }, "the conversation is rebuilt, and its outcomes show Task progress in a one-paper chat");
       api.flushTaskProgress();
-      return { panel, tp };
+      return {
+        panel,
+        tp,
+        snapshot: () => api.getTaskProgressSnapshot(seeded.conversationKey)!,
+      };
     }
 
     const rejected = fixtures[1].parentItemId;
@@ -797,48 +786,36 @@ describe("workflow: task progress unified", function () {
     const restore = showOnScreen(summary.panel.panelId);
     try {
       const tp = summary.tp;
-      const pill = tp().root.querySelector(
-        ".llm-task-progress-pill",
-      ) as HTMLElement;
-      assert.equal(pill.textContent, "Partly done");
-      assert.isFalse(pill.hidden);
-      assert.equal(tp().row.dataset.state, "completed_with_exceptions");
-      assert.match(tp().count(), /^2\/2 steps/);
-      tp().row.click();
-      await until(
-        () => Boolean(tp().steps),
-        "the Steps block shows the outcomes",
-      );
-      const lines = Array.from(
-        tp().steps!.querySelectorAll(".llm-plan-task"),
-      ) as HTMLElement[];
-      const label = (line: HTMLElement) =>
-        line.querySelector(".llm-plan-task-label")?.textContent || "";
-      assert.deepEqual(lines.map(label), [
-        "Save the summary as a note",
-        "Added tags · 1 of 2",
-        "1 not done",
-      ]);
-      const detail =
-        lines[2].querySelector(".llm-plan-task-original")?.textContent || "";
-      assert.include(detail, "In a group library you cannot edit");
-      assert.include(detail, `(${TITLES[1]}, n.d.)`);
+      assert.equal(summary.snapshot().checklist?.source, "outcomes");
       assert.equal(
-        tp().steps!.querySelector(".llm-plan-status")?.textContent,
-        "Completed with exceptions",
+        summary.snapshot().checklist?.end,
+        "completed_with_exceptions",
+        "the stored run's honest end state comes back",
       );
-      // Steps sit further apart than a wrapped label's lines, so each step
-      // reads as one block.
-      for (const [index, line] of lines.slice(1).entries()) {
-        const gap =
-          line.getBoundingClientRect().top -
-          lines[index].getBoundingClientRect().bottom;
-        assert.isAtLeast(gap, 6, `the gap above step ${index + 2}`);
-      }
-      // The pill fades in and the drawer opens before the screenshot.
-      await Zotero.Promise.delay(400);
+      await tp().open();
+      await until(
+        () => tp().steps().length > 0,
+        "the to-do list shows the outcomes",
+      );
+      assert.deepEqual(
+        tp()
+          .steps()
+          .map((step) => [step.label, step.status]),
+        [
+          ["Save the summary as a note", "completed"],
+          ["Added tags · 1 of 2", "completed"],
+          ["1 not done", "waiting_for_user"],
+        ],
+      );
+      const why = tp().steps()[2].detail;
+      assert.include(why, "In a group library you cannot edit");
+      assert.include(why, `(${TITLES[1]}, n.d.)`);
+      assert.match(
+        tp().line(),
+        /^Partly done/,
+        "a run that left a paper undone does not read as done",
+      );
       await capture(summary.panel.panelId, "tp-outcomes-reopened.png");
-      tp().row.click();
       await api.clickPanelDelete(summary.panel.panelId);
     } finally {
       restore();
@@ -869,13 +846,25 @@ describe("workflow: task progress unified", function () {
       ]),
     ]);
     try {
-      assert.match(batch.tp().count(), /^8 of 10 done/);
+      await batch.tp().open();
+      await until(
+        () => batch.tp().steps().length > 0,
+        "the to-do list shows the batch",
+      );
+      assert.deepEqual(
+        batch
+          .tp()
+          .steps()
+          .map((step) => step.label),
+        ["Updated metadata · 8 of 10", "2 not done"],
+      );
+      assert.match(batch.tp().line(), /^Partly done/);
     } finally {
       await api.clickPanelDelete(batch.panel.panelId);
     }
   });
 
-  it("counts a part over every paper of a folder on its row, and names the folder's size", async function () {
+  it("counts a part over every paper of a folder in the to-do list, and maps the folder's size", async function () {
     const panel = await api.renderPanelForItem(fixtures[0].parentItemId);
     const restore = showOnScreen(panel.panelId);
     const handle = await api.startTaskProgressReplay({
@@ -921,24 +910,31 @@ describe("workflow: task progress unified", function () {
         updatedAt: 2 + done,
       });
       await handle.emit(executionCheckpointEvent(undefined, ledger(2)));
+      await until(() => {
+        api.flushTaskProgress();
+        return tp().shown();
+      }, "the part shows Task progress");
+      await tp().open();
       await until(
         () => {
           api.flushTaskProgress();
-          return tp().count() === "0/1 steps · 4 papers in scope";
+          return Object.keys(tp().squares()).length === 4;
         },
-        () => `the row names the folder's size: ${tp().count()}`,
+        () =>
+          `the map names the folder's size: ${JSON.stringify(tp().squares())}`,
       );
-      assert.equal(tp().row.dataset.state, "working");
-      tp().row.click();
-      await until(() => Boolean(tp().steps), "the Steps block shows the part");
-      const line = tp().steps!.querySelector(".llm-plan-task") as HTMLElement;
+      const partText = () =>
+        tp()
+          .steps()
+          .map((step) => [step.label, step.detail].filter(Boolean).join(" "))
+          .join(" | ");
+      await until(
+        () => partText() === `${readAll} · 2 of 4`,
+        () => `the to-do list counts the part: ${partText()}`,
+      );
       assert.equal(
-        line.querySelector(".llm-plan-task-label")?.textContent,
-        `${readAll} · 2 of 4`,
-      );
-      assert.isTrue(
-        (line.querySelector(".llm-plan-task-pill") as HTMLElement).hidden,
-        "a part still in progress shows no pill",
+        api.getTaskProgressSnapshot(handle.conversationKey)?.runState,
+        "working",
       );
       // The runtime publishes each later change as a delta.
       const delta = executionCheckpointEvent(ledger(2), ledger(3));
@@ -947,21 +943,11 @@ describe("workflow: task progress unified", function () {
       await until(
         () => {
           api.flushTaskProgress();
-          return (
-            tp()
-              .steps?.querySelector(".llm-plan-task-label")
-              ?.textContent?.endsWith("· 3 of 4") || false
-          );
+          return partText() === `${readAll} · 3 of 4`;
         },
-        () =>
-          `the delta moves the count: ${tp().steps!.querySelector(".llm-plan-task-label")?.textContent}`,
-      );
-      await until(
-        () => tp().drawer.dataset.state === "open",
-        "the drawer settles open",
+        () => `the delta moves the count: ${partText()}`,
       );
       await capture(panel.panelId, "tp-scope-part-partial.png");
-      tp().row.click();
     } finally {
       handle.finish();
       restore();
@@ -1025,9 +1011,15 @@ describe("workflow: task progress unified", function () {
           [...counts].sort((a, b) => a - b),
           "the count only advances",
         );
-        assert.isTrue(
-          result.rowCounts.some((count) => count.endsWith("6 papers in scope")),
+        // The block's first line counts the folder's papers as they are read.
+        assert.include(
+          result.rowCounts,
+          "6 of 6 read",
           JSON.stringify(result.rowCounts),
+        );
+        assert.equal(
+          result.rowCounts[result.rowCounts.length - 1],
+          "1 step · 6 papers read",
         );
         await capture(panel.panelId, "tp-long-job-paged.png");
       } finally {

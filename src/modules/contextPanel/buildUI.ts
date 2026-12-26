@@ -1,4 +1,5 @@
 import { setupModelPickerTrigger } from "./setupHandlers/controllers/modelPickerCard";
+import { createTaskProgressToggleButton } from "./taskProgress/toggleButton";
 import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
@@ -39,7 +40,7 @@ import {
   SIDE_QUESTION_SLASH_ITEM_ID,
 } from "./sideChatSlashItem";
 import { MORE_BUTTON_GLYPH } from "./selectionPrompt/textSizeMenu";
-import { createTaskProgressToggleButton } from "./taskProgress/toggleButton";
+import { createTaskProgressStrip } from "./taskProgress/strip";
 import { createTaskProgressCurtain } from "./taskProgress/view";
 
 function createActionDropdown(doc: Document, spec: ActionDropdownSpec) {
@@ -273,13 +274,6 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   headerNavRow.appendChild(headerInfo);
 
   const headerActions = createElement(doc, "div", "llm-header-actions");
-  // Shows or hides the Task progress row; setupHandlers binds it, except in
-  // the standalone window, which hides this header and has its own button.
-  const taskProgressBtn = createTaskProgressToggleButton(
-    doc,
-    "llm-btn-icon llm-task-progress-btn",
-  );
-  taskProgressBtn.id = "llm-task-progress-toggle";
   const popoutBtn = createElement(
     doc,
     "button",
@@ -336,6 +330,14 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   moreBtn.setAttribute("aria-label", t("More actions"));
   moreBtn.setAttribute("aria-haspopup", "menu");
   moreBtn.setAttribute("aria-expanded", "false");
+  // Hides the Task progress chip and block, or brings them back; setupHandlers
+  // binds it, except in the standalone window, which hides this header and
+  // has its own button.
+  const taskProgressBtn = createTaskProgressToggleButton(
+    doc,
+    "llm-btn-icon llm-task-progress-btn",
+  );
+  taskProgressBtn.id = "llm-task-progress-toggle";
   headerActions.append(
     taskProgressBtn,
     popoutBtn,
@@ -618,12 +620,12 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
     t("Show task progress"),
     "task-progress",
   );
+  headerMoreTaskItem.style.display = "none";
   const headerMorePopoutItem = createHeaderMoreItem(
     "llm-header-more-popout",
     t("Open in Window"),
     "popout",
   );
-  headerMoreTaskItem.style.display = "none";
   headerMorePopoutItem.style.display = "none";
   headerMoreMenu.append(
     headerMoreTaskItem,
@@ -1250,6 +1252,8 @@ function buildUI(body: Element, item?: Zotero.Item | null) {
   actionsRight.append(textSizeSlot, sendSlot);
   actionsRow.append(actionsLeft, actionsRight);
   composeArea.appendChild(actionsRow);
+  // The to-do list and the paper map, right above the chat box.
+  container.appendChild(createTaskProgressStrip(doc));
   container.appendChild(inputSection);
   container.appendChild(statusBar);
   body.appendChild(container);

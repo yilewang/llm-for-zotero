@@ -62,6 +62,8 @@ import {
 } from "./taskProgress/store";
 import { configureModelCapabilityRuntime } from "../../modelCapabilities/service";
 import { resetTaskProgressDrawerHeight } from "./taskProgress/view";
+import { resetTaskPaperCardHeight } from "./taskProgress/paperMap";
+import { resetTaskProgressStripFolds } from "./taskProgress/strip";
 import { createCodexStreamingScrollReplay } from "./codexStreamingScrollReplay";
 import {
   readTaskProgressComposerContexts,
@@ -11621,6 +11623,8 @@ async function reset(): Promise<void> {
   forceInPlacePaperSwitchFailuresForTests(0);
   // The dragged drawer height lives for the session; a case starts without it.
   resetTaskProgressDrawerHeight();
+  resetTaskPaperCardHeight();
+  resetTaskProgressStripFolds();
 }
 
 function disposeWorkflowPanels(): void {

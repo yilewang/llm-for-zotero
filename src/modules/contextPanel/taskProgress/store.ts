@@ -219,6 +219,11 @@ export type TaskProgressRecord = {
    * run's. In memory only; rebuilt from the run events.
    */
   outside?: Record<number, TaskOutsideTurn>;
+  /**
+   * The papers the current run's calls are reading right now (Zotero item
+   * ids), by call. In memory only; a new run starts without any.
+   */
+  reading?: Record<string, number[]>;
   /** Identity of this record; a cleared and recreated record gets a new one. */
   epoch: number;
 };
@@ -530,6 +535,7 @@ export function beginTaskRun(
   }
   leaveCurrentQuestion(record);
   record.runState = "working";
+  record.reading = undefined;
   record.runId = runId;
   record.turnIndex = turn;
   if (runId) record.turnByRunId[runId] = turn;
@@ -974,6 +980,39 @@ export function taskReadInDepth(record: TaskProgressRecord | null): boolean {
     ),
   );
 }
+
+/** A call says which papers it is reading right now (none: it stopped). */
+export function setTaskReading(
+  conversationKey: number,
+  runId: string | undefined,
+  callId: string,
+  itemIds: readonly number[],
+): void {
+  const record = records.get(positiveIntOrZero(conversationKey));
+  if (!record || !isLive(record.runState) || !isCurrentRun(record, runId))
+    return;
+  const previous = record.reading?.[callId] || [];
+  if (
+    previous.length === itemIds.length &&
+    previous.every((id, index) => id === itemIds[index])
+  )
+    return;
+  const reading = { ...(record.reading || {}) };
+  if (itemIds.length) reading[callId] = [...itemIds];
+  else delete reading[callId];
+  record.reading = reading;
+  changed(record);
+}
+
+/** The papers being read right now: none once the run stopped reading. */
+export function taskPapersBeingRead(
+  record: TaskProgressRecord | null,
+): ReadonlySet<number> {
+  if (!record?.reading || record.runState !== "working") return NO_READING;
+  return new Set(Object.values(record.reading).flat());
+}
+
+const NO_READING: ReadonlySet<number> = new Set<number>();
 
 /** The run stopped early. The partial ledger stays. */
 export function endTaskRun(
