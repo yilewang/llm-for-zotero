@@ -100,6 +100,13 @@ describe("workflow: live progress of a long tool call", function () {
         "",
     );
 
+  /** The reports that moved the count, without those that name a paper begun. */
+  const countReports = (reports: readonly AgentToolProgress[]) =>
+    reports.filter(
+      (entry, index) =>
+        !index || entry.completed !== reports[index - 1].completed,
+    );
+
   it("reports each paper of a paper_digest call over the plugin's MCP endpoint while it runs", async function () {
     const runId = `mcp-progress:${stamp}`;
     // What the turn's event channel receives while the call runs.
@@ -135,7 +142,7 @@ describe("workflow: live progress of a long tool call", function () {
       .map((activity) => activity.progress);
     // Once before the first paper, then once per paper, against one total.
     assert.deepEqual(
-      progress.map((entry) => [entry.completed, entry.total]),
+      countReports(progress).map((entry) => [entry.completed, entry.total]),
       [
         [0, 3],
         [1, 3],
@@ -144,10 +151,16 @@ describe("workflow: live progress of a long tool call", function () {
       ],
       JSON.stringify(progress),
     );
+    // Each paper is named while it is being read, and none once all are in.
+    assert.sameMembers(
+      [...new Set(progress.flatMap((entry) => entry.reading || []))],
+      itemIds,
+    );
     const last = progress[progress.length - 1]!;
+    assert.deepEqual(last.reading, []);
     assert.equal(last.work, "summarize_papers");
     assert.equal(last.failed, 1, "the record with no abstract failed");
-    const latestTitles = progress.flatMap((entry) =>
+    const latestTitles = countReports(progress).flatMap((entry) =>
       entry.latest?.title ? [entry.latest.title] : [],
     );
     assert.sameMembers(latestTitles, titles);
@@ -201,8 +214,12 @@ describe("workflow: live progress of a long tool call", function () {
 
     // The running row while the second paper is the last one in.
     const running = mount(runId, true);
-    // started, the 0-of-3 report, then two papers.
-    running.render(records(runId, hostEvents.slice(0, 4)));
+    // started, the 0-of-3 report, then up to the second paper's report.
+    const second = activities.findIndex(
+      (activity) =>
+        activity.phase === "progress" && activity.progress.completed === 2,
+    );
+    running.render(records(runId, hostEvents.slice(0, second + 1)));
     const texts = rowTexts(running.root);
     assert.isTrue(
       texts.some((text) => /Summarizing papers · 2 of 3 papers/.test(text)),
@@ -387,8 +404,9 @@ describe("workflow: live progress of a long tool call", function () {
       },
       localTaskId: (taskId) => taskId.replace(/^run:/, ""),
     });
+    const counts = countReports(reported);
     assert.deepEqual(
-      reported.map((entry) => [entry.completed, entry.total, entry.failed]),
+      counts.map((entry) => [entry.completed, entry.total, entry.failed]),
       [
         [0, 3, 0],
         [1, 3, 0],
@@ -397,7 +415,7 @@ describe("workflow: live progress of a long tool call", function () {
       ],
       JSON.stringify(digestRun.digestFailures),
     );
-    assert.deepEqual(reported[3].latest, { title: "Part paper 3", ok: false });
+    assert.deepEqual(counts[3].latest, { title: "Part paper 3", ok: false });
 
     // The plugin Agent's own call row reads the progress by its call id.
     const runId = `agent-progress:${stamp}`;
@@ -419,7 +437,7 @@ describe("workflow: live progress of a long tool call", function () {
           args: { tasks: [] },
           workCategory: "planning",
         },
-        ...reported.slice(0, 2).map(
+        ...counts.slice(0, 2).map(
           (progress): AgentEvent => ({
             type: "tool_progress",
             callId: "call-digest",
