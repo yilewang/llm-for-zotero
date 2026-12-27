@@ -106,13 +106,18 @@ export function installChatShellResizeBehavior(
       maxHeight:
         parseCssPixels(computed?.maxHeight) ?? Number.POSITIVE_INFINITY,
       lastHeight: startHeight,
-      // The shell is shorter by the composer's growth and taller by a hidden
-      // shortcut row; the stored height is the one without either, so the
-      // shell follows the pointer.
+      // The shell is shorter by the composer's growth and by the open Task
+      // progress block, and taller by a hidden shortcut row; the stored
+      // height is the one without any of them, so the shell follows the
+      // pointer.
       growth:
         (parseCssPixels(
           panel?.style.getPropertyValue("--llm-composer-growth"),
-        ) ?? 0) - hiddenRow,
+        ) ?? 0) +
+        (parseCssPixels(
+          panel?.style.getPropertyValue("--llm-task-strip-reach"),
+        ) ?? 0) -
+        hiddenRow,
     };
     handle.classList.add("llm-resize-handle-active");
     try {

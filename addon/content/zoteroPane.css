@@ -37,6 +37,14 @@
   syntax: "*";
   inherits: false;
 }
+@property --llm-task-strip-reach {
+  syntax: "*";
+  inherits: false;
+}
+@property --llm-strip-reach {
+  syntax: "*";
+  inherits: false;
+}
 @property --llm-chat-floor {
   syntax: "*";
   inherits: false;
@@ -254,6 +262,9 @@
   /* How far the composer text box has grown past one line
      (chatFloatingComposer.ts). The sidebar chat gives that height back. */
   --llm-chat-growth: var(--llm-composer-growth, 0px);
+  /* The height of the open Task progress block (chatFloatingComposer.ts).
+     The sidebar chat gives that height back too. */
+  --llm-strip-reach: var(--llm-task-strip-reach, 0px);
   /* The place a hidden shortcut row leaves above the composer: its height
      and the 6px under it. The chat takes it, so the composer stays put. */
   --llm-hidden-row: calc(
@@ -6046,6 +6057,7 @@
   --llm-chat-floor: inherit;
   --llm-floating-composer: inherit;
   --llm-chat-growth: inherit;
+  --llm-strip-reach: inherit;
   --llm-hidden-row: inherit;
   position: relative;
   flex: 1 1 auto;
@@ -6179,15 +6191,18 @@
 
 .llm-panel:not([data-standalone="true"]) .llm-chat-shell {
   margin-top: -16px;
-  /* The chat is shorter by the composer's growth, so the panel's total
-     height stays constant while the user types. A drag on the corner handle
-     sets --llm-chat-shell-height (the height with a one-line composer and
-     the shortcuts showing). */
+  /* The chat is shorter by the composer's growth and by the open Task
+     progress block, so the panel's total height stays constant, and the
+     composer in place, while the user types or opens the block. A drag on
+     the corner handle sets --llm-chat-shell-height (the height with a
+     one-line composer and the shortcuts showing). */
   height: calc(
-    var(--llm-chat-shell-height, 50vh) - var(--llm-chat-growth, 0px) +
-      var(--llm-hidden-row, 0px)
+    var(--llm-chat-shell-height, 50vh) - var(--llm-chat-growth, 0px) -
+      var(--llm-strip-reach, 0px) + var(--llm-hidden-row, 0px)
   );
-  min-height: calc(320px + var(--llm-hidden-row, 0px));
+  min-height: calc(
+    320px + var(--llm-hidden-row, 0px) - var(--llm-strip-reach, 0px)
+  );
   max-height: calc(100vh + var(--llm-hidden-row, 0px));
 }
 

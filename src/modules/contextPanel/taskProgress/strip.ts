@@ -256,6 +256,22 @@ export function mountTaskProgressStrip(params: {
   chipX.append(crossIcon(doc));
   chip.append(chipX, chipIcon, chipTitle, chipText);
 
+  /**
+   * The composer's reach over the chat is measured again, now. `going`: the
+   * block is about to leave the layout.
+   */
+  const settle = (going = false) => {
+    try {
+      const Event = doc.defaultView?.CustomEvent;
+      if (Event)
+        host.dispatchEvent(
+          new Event(TASK_STRIP_LAYOUT_EVENT, { detail: { going } }),
+        );
+    } catch {
+      // The window is gone.
+    }
+  };
+
   const flush = () => {
     if (paintTimer !== null) {
       try {
@@ -440,7 +456,13 @@ export function mountTaskProgressStrip(params: {
     }
     // A block that is shrinking into the chip stays until its motion ends.
     if (block) endLeaving();
-    if (!leaving) setHidden(host, !block);
+    if (!leaving) {
+      // The chat takes the block's height back before the block goes, so
+      // the panel is never shorter in between: a pane scrolled to its end
+      // would scroll back by that much and move the chat box.
+      if (!block && !host.hidden) settle(true);
+      setHidden(host, !block);
+    }
     if (shortcutRow) {
       setShortcutRowLead(shortcutRow, folded ? chip : null);
       setShortcutRowAside(shortcutRow, block, foldForShortcuts);
@@ -576,15 +598,6 @@ export function mountTaskProgressStrip(params: {
   const lastLine = () => {
     const last = chatBox()?.lastElementChild;
     return last ? last.getBoundingClientRect().bottom : null;
-  };
-  /** The composer's reach over the chat is measured again, now. */
-  const settle = () => {
-    try {
-      const Event = doc.defaultView?.CustomEvent;
-      if (Event) host.dispatchEvent(new Event(TASK_STRIP_LAYOUT_EVENT));
-    } catch {
-      // The window is gone.
-    }
   };
   let chatMotion: Animation | null = null;
   const follow = (before: number | null, ms: number) => {
