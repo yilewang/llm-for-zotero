@@ -311,11 +311,12 @@ export function mountTaskProgressStrip(params: {
     const applies =
       Boolean(input?.conversationKey) &&
       Boolean(current) &&
-      shouldShowTaskProgress({
-        ...input!.visibility,
-        planSeen: Boolean(current?.planSeen),
-        readInDepth: taskReadInDepth(current),
-      });
+      (map.isHoldingRemoved() ||
+        shouldShowTaskProgress({
+          ...input!.visibility,
+          planSeen: Boolean(current?.planSeen),
+          readInDepth: taskReadInDepth(current),
+        }));
     let block = false;
     let folded = false;
     liveNow = false;
@@ -326,7 +327,11 @@ export function mountTaskProgressStrip(params: {
       const expanded = expandedChoice ?? false;
       liveNow = live;
       const open = !params.onOpen && (live ? shownByUser : expanded);
-      const facts = map.paint(current, { open });
+      const facts = map.paint(current, {
+        open,
+        basePaperItemId: input!.basePaperItemId,
+        removedPaperItemIds: input!.removedPaperItemIds,
+      });
       // Papers, a folder or a tag in the context bar: the chip is there from
       // the moment they are added, before the papers are listed and when
       // none are.

@@ -24248,6 +24248,56 @@ button.llm-task-map-icon:focus-visible {
   font-size: 0.92em;
 }
 
+/* The card's last line: words, centered, with no line above and no fill. The
+   contents fade out over it where there is more to scroll to. */
+.llm-task-map-pop > .llm-task-map-card-end {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  justify-content: center;
+  gap: 10px;
+  padding: 3px 11px 8px;
+}
+
+.llm-task-map-pop > .llm-task-map-card-end[hidden],
+.llm-task-map-card-end > [hidden] {
+  display: none;
+}
+
+.llm-task-map-card-end > small {
+  font-size: 0.92em;
+}
+
+.llm-task-map-card-scope {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fill-secondary);
+  font: inherit;
+  font-size: 0.92em;
+  cursor: pointer;
+}
+
+.llm-task-map-card-scope:hover {
+  color: var(--fill-primary);
+  text-decoration: underline;
+}
+
+.llm-task-map-card-scope[data-action="remove"] {
+  color: light-dark(#b3303b, #f08a8f);
+}
+
+.llm-task-map-pop > .llm-task-map-card-body[data-more] {
+  mask-image: linear-gradient(to top, transparent, #000 22px);
+}
+
+/* A paper taken out of the scope. */
+.llm-task-map .llm-task-map-square[data-removed] {
+  opacity: 0.35;
+}
+
 /* The square whose card is open. */
 .llm-task-map .llm-task-map-square[data-card="true"] {
   outline: 2px solid var(--fill-primary);

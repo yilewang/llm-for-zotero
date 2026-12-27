@@ -614,6 +614,17 @@ export const selectedCollectionContextCache = new Map<
   CollectionContextRef[]
 >();
 export const selectedTagContextCache = new Map<number, TagContextRef[]>();
+/** A paper taken out of the context bar, for "Undo" (scopeRemovals.ts). */
+export type RemovedPaperContext = {
+  paper: PaperContextRef;
+  /** Its place in the context bar. */
+  index: number;
+  sendMode?: PaperContextSendMode;
+};
+export const removedPaperContextCache = new Map<
+  number,
+  Map<number, RemovedPaperContext[]>
+>();
 export const attachedConversationCache = new Map<
   number,
   AttachedConversationRef[]
@@ -761,6 +772,7 @@ export function clearAllState(): void {
   abortControllers.clear();
   autoLockedGlobalConversationKeys.clear();
   selectedTagContextCache.clear();
+  removedPaperContextCache.clear();
   attachedConversationCache.clear();
   webChatIsolatedConversationKeys.clear();
   webChatSessionConversationKeys.clear();

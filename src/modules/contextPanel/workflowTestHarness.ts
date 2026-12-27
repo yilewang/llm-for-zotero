@@ -140,6 +140,7 @@ import {
   selectedPaperContextCache,
   selectedCollectionContextCache,
   selectedTagContextCache,
+  removedPaperContextCache,
   attachedConversationCache,
   initializedConversationComposeContextKeys,
   isRequestPending,
@@ -1743,6 +1744,7 @@ function clearWorkflowConversationRuntimeState(): void {
   selectedPaperContextCache.clear();
   selectedCollectionContextCache.clear();
   selectedTagContextCache.clear();
+  removedPaperContextCache.clear();
   attachedConversationCache.clear();
   initializedConversationComposeContextKeys.clear();
   paperContextModeOverrides.clear();

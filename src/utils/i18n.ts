@@ -1990,6 +1990,8 @@ const zhCN: Record<string, string> = {
   "1 excluded": "已排除 1 篇",
   "{count} excluded": "已排除 {count} 篇",
   "Remove from this task": "从本任务中移除",
+  "Remove from scope": "移出范围",
+  "Removed from scope": "已移出范围",
   Source: "原文",
   "Open this passage in the paper": "在论文中打开这段内容",
   "Locating this passage…": "正在定位这段内容…",

@@ -114,6 +114,10 @@ export const TASK_PROGRESS_REPAINT_MS = 250;
  */
 export const TASK_PROGRESS_REMOVE_PAPER_EVENT =
   "llm-task-progress-remove-paper";
+
+/** Dispatched (bubbling) when the user puts a removed paper back. */
+export const TASK_PROGRESS_RESTORE_PAPER_EVENT =
+  "llm-task-progress-restore-paper";
 /**
  * Dispatched (bubbling) when the user asks to see a passage in its paper
  * ("Source" on a read, or a citation of the paper); the detail is a
@@ -1606,12 +1610,23 @@ export type TaskPaperMapHandle = {
    */
   paint: (
     record: TaskProgressRecord | null,
-    options: { open: boolean },
+    options: {
+      open: boolean;
+      /** The paper chat's own paper: it cannot leave the scope. */
+      basePaperItemId?: number;
+      /** Papers taken out of the scope: faded, with "Undo" on their card. */
+      removedPaperItemIds?: readonly number[];
+    },
   ) => TaskPaperMapFacts | null;
   isFinding: () => boolean;
   /** Whether a click keeps a paper's pop-up card open. */
   isCardOpen: () => boolean;
   closeCard: () => void;
+  /**
+   * Whether the open card's paper was just taken out of the scope: the map
+   * stays for its "Undo", even with no paper left.
+   */
+  isHoldingRemoved: () => boolean;
   /** Another conversation: nothing is picked, filtered or searched. */
   reset: () => void;
   dispose: () => void;
@@ -1621,6 +1636,8 @@ export type TaskProgressViewInput = {
   conversationKey: number | null;
   /** The paper chat's own paper: listed, never removable. */
   basePaperItemId?: number;
+  /** Papers the user took out of the scope and can put back. */
+  removedPaperItemIds?: readonly number[];
   visibility: Omit<TaskProgressVisibilityInput, "planSeen" | "readInDepth">;
   /** False in plain chat: reads are not recorded, only the scope lists. */
   recordsReads: boolean;

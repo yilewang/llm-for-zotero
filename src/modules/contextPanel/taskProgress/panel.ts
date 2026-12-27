@@ -63,6 +63,7 @@ import {
 } from "./store";
 import { mountTaskProgressStrip, type TaskProgressStrip } from "./strip";
 import { applyTaskProgressToggleState } from "./toggleButton";
+import { listRemovedTaskPapers } from "./scopeRemovals";
 import {
   buildTaskProgressPaperRows,
   countTaskProgress,
@@ -441,6 +442,7 @@ function resolvePanelInput(body: Element): TaskProgressViewInput | null {
     ...(conversationKind === "paper" && basePaperItemId > 0
       ? { basePaperItemId }
       : {}),
+    removedPaperItemIds: listRemovedTaskPapers(conversationKey),
   };
 }
 

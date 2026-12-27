@@ -28,6 +28,7 @@ import {
   isRequestPending,
   loadedConversationKeys,
   initializedConversationComposeContextKeys,
+  removedPaperContextCache,
   selectedCollectionContextCache,
   selectedFileAttachmentCache,
   selectedFilePreviewExpandedCache,
@@ -54,6 +55,7 @@ function clearComposerCaches(conversationKey: number): void {
   selectedOtherRefContextCache.delete(conversationKey);
   selectedCollectionContextCache.delete(conversationKey);
   selectedTagContextCache.delete(conversationKey);
+  removedPaperContextCache.delete(conversationKey);
   attachedConversationCache.delete(conversationKey);
   selectedPaperPreviewExpandedCache.delete(conversationKey);
   selectedPaperContextListExpandedCache.delete(conversationKey);

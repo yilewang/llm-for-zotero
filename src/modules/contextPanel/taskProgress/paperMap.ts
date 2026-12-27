@@ -19,6 +19,11 @@
  * followed without leaving the sidebar. It sits right above its square with
  * a tail pointing at it, stays while the pointer is on it, and a click on
  * the square keeps it open until a second click, its ✕ or Escape.
+ *
+ * "Remove from scope" at the card's bottom takes the paper out; the card
+ * stays, with "Undo" there. The paper's square keeps its place until the card
+ * closes. Then it goes, or, when the paper was read, joins the papers outside
+ * the scope at the map's end, faded.
  */
 import { isOnScreen } from "../../../utils/domHelpers";
 import { t } from "../../../utils/i18n";
@@ -36,6 +41,8 @@ import {
   buildTaskPaperCardEntries,
   buildTaskProgressPaperRows,
   countTaskProgress,
+  TASK_PROGRESS_REMOVE_PAPER_EVENT,
+  TASK_PROGRESS_RESTORE_PAPER_EVENT,
   dispatchTaskPaperPassage,
   taskPaperTurnFacts,
   type TaskPaperCardEntry,
@@ -189,6 +196,7 @@ type Square = {
   label: string;
   dim: boolean;
   picked: boolean;
+  removed: boolean;
 };
 
 export function mountTaskPaperMap(
@@ -205,6 +213,10 @@ export function mountTaskPaperMap(
   /** The pop-up card kept open by a click on its square (`params.card`). */
   let pinned: string | null = null;
   let leaveTimer: unknown = null;
+  /** The open card's paper, taken out of the scope: it keeps its place. */
+  let held: { row: TaskProgressPaperRow; index: number } | null = null;
+  let basePaper = 0;
+  let removed: ReadonlySet<number> = new Set();
   let record: TaskProgressRecord | null = null;
   /** What the last paint drew, for the hover card and the search's Enter. */
   let rows: TaskProgressPaperRow[] = [];
@@ -257,9 +269,15 @@ export function mountTaskPaperMap(
   cardGrip.setAttribute("aria-orientation", "horizontal");
   cardGrip.setAttribute("aria-label", t("Resize the paper card"));
   const cardBody = el(doc, "div", "llm-task-map-card-body");
+  // Its last line: "Remove from scope", then "Undo" for a removed paper.
+  const cardEnd = el(doc, "div", "llm-task-map-card-end");
+  const cardEndText = el(doc, "small", "", t("Removed from scope"));
+  const cardEndButton = el(doc, "button", "llm-task-map-card-scope");
+  cardEndButton.type = "button";
+  cardEnd.append(cardEndText, cardEndButton);
   if (params.card) {
     tip.classList.add("llm-task-map-pop");
-    tip.append(cardGrip, cardBody);
+    tip.append(cardGrip, cardBody, cardEnd);
   }
   /** The drag of the card's handle in progress. */
   let cardDrag: {
@@ -519,6 +537,50 @@ export function mountTaskPaperMap(
     return children;
   };
 
+  /** Taken out by the user; the listing may still name the held one. */
+  const isOut = (row: TaskProgressPaperRow) =>
+    removed.has(row.itemId) && (!row.inScope || held?.row.key === row.key);
+  /** The card's last line, for a paper that can leave the scope or return. */
+  const paintCardEnd = (row: TaskProgressPaperRow) => {
+    const out = isOut(row);
+    const can =
+      row.itemId > 0 &&
+      row.itemId !== basePaper &&
+      (out || row.inScope || held?.row.key === row.key);
+    setHidden(cardEnd, !can);
+    setHidden(cardEndText, !out);
+    setText(cardEndButton, out ? t("Undo") : t("Remove from scope"));
+    cardEndButton.dataset.action = out ? "undo" : "remove";
+  };
+  /** More of the card's contents below: they fade out above its last line. */
+  const markMore = () => {
+    const more =
+      !cardEnd.hidden &&
+      cardBody.scrollTop + cardBody.clientHeight < cardBody.scrollHeight - 1;
+    cardBody.toggleAttribute("data-more", more);
+  };
+  const onCardEndClick = (event: Event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    const paperKey = hovered || pinned;
+    const index = rows.findIndex((entry) => entry.key === paperKey);
+    const row = rows[index];
+    const View = (doc.defaultView as any)?.CustomEvent;
+    if (!row || typeof View !== "function") return;
+    // The card stays open, so "Undo" is right there.
+    if (held?.row.key !== row.key) held = { row, index };
+    pinned = picked = row.key;
+    cardEndButton.dispatchEvent(
+      new View(
+        cardEndButton.dataset.action === "undo"
+          ? TASK_PROGRESS_RESTORE_PAPER_EVENT
+          : TASK_PROGRESS_REMOVE_PAPER_EVENT,
+        { bubbles: true, detail: { itemId: row.itemId } },
+      ),
+    );
+    params.onChange();
+  };
+
   /**
    * The card of the hovered square. As a short label it sits above the whole
    * map, never on a square; below the map where the owner's scroll area has
@@ -562,6 +624,7 @@ export function mountTaskPaperMap(
         );
         cardBody.scrollTop = 0;
       }
+      paintCardEnd(row);
     } else {
       const signature = JSON.stringify([
         row.key,
@@ -654,6 +717,7 @@ export function mountTaskPaperMap(
         rememberedCardHeight ??
         Math.max(CARD_MIN_PX, (pane?.height ?? room) * CARD_HEIGHT_SHARE);
       tip.style.maxHeight = `${Math.floor(Math.min(room, wanted))}px`;
+      markMore();
       const top = at.top - CARD_GAP_PX - tip.offsetHeight;
       tip.style.top = `${top - box.top}px`;
       setHidden(tail, false);
@@ -714,6 +778,19 @@ export function mountTaskPaperMap(
     if (disposed) return null;
     record = current;
     rows = current ? buildTaskProgressPaperRows(current) : [];
+    basePaper = options.basePaperItemId || 0;
+    removed = new Set(options.removedPaperItemIds || []);
+    if (held && held.row.key !== pinned) held = null;
+    // A removed paper the record no longer lists: shown, but not counted.
+    let gone: string | null = null;
+    if (held) {
+      const { row, index } = held;
+      const at = rows.findIndex((entry) => entry.key === row.key);
+      const [now] = at < 0 ? [row] : rows.splice(at, 1);
+      rows.splice(Math.min(index, rows.length), 0, now);
+      if (at < 0) gone = row.key;
+    }
+    const counted = gone ? rows.filter((row) => row.key !== gone) : rows;
     if (!rows.length) {
       shown = false;
       setHidden(root, true);
@@ -738,7 +815,7 @@ export function mountTaskPaperMap(
     for (const row of rows) {
       const state = taskPaperSquareState(row, turn, reading);
       states.set(row.key, state);
-      counts[state] += 1;
+      if (row.key !== gone) counts[state] += 1;
     }
     if (filter && !counts[filter]) filter = null;
     if (picked && !states.has(picked)) picked = null;
@@ -747,10 +824,10 @@ export function mountTaskPaperMap(
     hits = needle
       ? new Set(rows.filter((row) => matches(row, needle)).map((r) => r.key))
       : null;
-    const tally = countTaskProgress(current, rows);
+    const tally = countTaskProgress(current, counted);
     const facts = {
       read: tally.read,
-      total: Math.max(tally.total, rows.length),
+      total: Math.max(tally.total, counted.length),
       now: counts.now,
       live,
     };
@@ -790,7 +867,14 @@ export function mountTaskPaperMap(
           const button = el(doc, "button", "llm-task-map-square");
           button.type = "button";
           button.dataset.key = row.key;
-          square = { button, state: "", label: "", dim: false, picked: false };
+          square = {
+            button,
+            state: "",
+            label: "",
+            dim: false,
+            picked: false,
+            removed: false,
+          };
           squares.set(row.key, square);
         }
         if (square.button !== cursor) grid.insertBefore(square.button, cursor);
@@ -808,7 +892,15 @@ export function mountTaskPaperMap(
         square.state = state;
         square.button.dataset.state = state;
       }
-      const label = `${row.title}: ${taskPaperSquareName(state, live)}`;
+      const isRemoved = isOut(row);
+      const label = [
+        `${row.title}: ${taskPaperSquareName(state, live)}`,
+        ...(isRemoved ? [t("Removed from scope")] : []),
+      ].join(". ");
+      if (square.removed !== isRemoved) {
+        square.removed = isRemoved;
+        square.button.toggleAttribute("data-removed", isRemoved);
+      }
       if (square.label !== label) {
         square.label = label;
         square.button.setAttribute("aria-label", label);
@@ -1050,6 +1142,8 @@ export function mountTaskPaperMap(
     tip.addEventListener("mouseenter", onCardEnter);
     tip.addEventListener("mouseleave", onCardLeave);
     tip.addEventListener("focusin", onCardEnter);
+    cardBody.addEventListener("scroll", markMore);
+    cardEndButton.addEventListener("click", onCardEndClick);
     for (const grip of [cardGrip, ...sideGrips]) {
       grip.addEventListener("mousedown", onGripDown);
       grip.addEventListener("dblclick", onGripReset);
@@ -1077,6 +1171,7 @@ export function mountTaskPaperMap(
     isFinding: () => finding,
     isCardOpen: () => Boolean(pinned) && isOnScreen(tip),
     closeCard,
+    isHoldingRemoved: () => held !== null && held.row.key === pinned,
     reset: () => {
       finding = false;
       query = "";
@@ -1084,6 +1179,7 @@ export function mountTaskPaperMap(
       filter = null;
       picked = null;
       pinned = null;
+      held = null;
       hideTip();
       setHidden(note, true);
     },
@@ -1108,6 +1204,8 @@ export function mountTaskPaperMap(
       tip.removeEventListener("mouseenter", onCardEnter);
       tip.removeEventListener("mouseleave", onCardLeave);
       tip.removeEventListener("focusin", onCardEnter);
+      cardBody.removeEventListener("scroll", markMore);
+      cardEndButton.removeEventListener("click", onCardEndClick);
       for (const grip of [cardGrip, ...sideGrips]) {
         grip.removeEventListener("mousedown", onGripDown);
         grip.removeEventListener("dblclick", onGripReset);

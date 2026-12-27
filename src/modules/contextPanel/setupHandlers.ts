@@ -11,6 +11,7 @@ import {
 import {
   TASK_PROGRESS_OPEN_PASSAGE_EVENT,
   TASK_PROGRESS_REMOVE_PAPER_EVENT,
+  TASK_PROGRESS_RESTORE_PAPER_EVENT,
 } from "./taskProgress/view";
 import {
   TASK_PROGRESS_OFFER_EVENT,
@@ -21,6 +22,10 @@ import {
   type TaskProgressShowInAnswerDetail,
 } from "./taskProgress/outsideView";
 import type { TaskPaperPassageTarget } from "./taskProgress/passageSource";
+import {
+  noteRemovedTaskPaper,
+  restoreRemovedTaskPaper,
+} from "./taskProgress/scopeRemovals";
 import {
   findCitationChipForItem,
   navigateToTaskPaperPassage,
@@ -5172,16 +5177,31 @@ export function setupHandlers(
   };
   requestAutoLoadedPaperContextRefresh = updatePaperPreviewPreservingScroll;
 
+  // The body outlives a redraw of its panel, so what this setup listens for
+  // on it goes with this setup: left behind, one click would be handled once
+  // for every redraw, by handlers whose panel is gone.
+  const onPanelEvent = (type: string, handler: (event: Event) => void) => {
+    body.addEventListener(type, handler);
+    panelLifecycle.add(() => body.removeEventListener(type, handler));
+  };
   // Task progress lists the context bar's papers and can remove one. A paper
   // added on its own loses its chip; a paper that came with a folder or a tag
   // is excluded from that folder or tag (the chip stays and counts it), so
   // retrieval and the next question leave it out.
-  body.addEventListener(TASK_PROGRESS_REMOVE_PAPER_EVENT, (event: Event) => {
+  onPanelEvent(TASK_PROGRESS_REMOVE_PAPER_EVENT, (event: Event) => {
     void removeTaskProgressPaper(event);
+  });
+  onPanelEvent(TASK_PROGRESS_RESTORE_PAPER_EVENT, (event: Event) => {
+    const itemId = Number(
+      (event as CustomEvent<{ itemId?: number }>).detail?.itemId || 0,
+    );
+    if (!item || !restoreRemovedTaskPaper(item.id, itemId)) return;
+    initializedConversationComposeContextKeys.add(item.id);
+    updatePaperPreviewPreservingScroll();
   });
   // "Source" on a passage the card lists, or a citation under its paper:
   // open the paper at the passage.
-  body.addEventListener(TASK_PROGRESS_OPEN_PASSAGE_EVENT, (event: Event) => {
+  onPanelEvent(TASK_PROGRESS_OPEN_PASSAGE_EVENT, (event: Event) => {
     const target = (event as CustomEvent<TaskPaperPassageTarget>).detail;
     if (!target || !(Number(target.itemId) > 0)) return;
     const button =
@@ -5196,7 +5216,7 @@ export function setupHandlers(
   });
   // "Open page" on a scholarly paper or web page: the side panel's page view
   // when the window has one, otherwise the default browser.
-  body.addEventListener(TASK_PROGRESS_OPEN_SOURCE_EVENT, (event: Event) => {
+  onPanelEvent(TASK_PROGRESS_OPEN_SOURCE_EVENT, (event: Event) => {
     const source = (event as CustomEvent<TaskProgressOpenSourceDetail>).detail
       ?.source;
     if (!source?.url) return;
@@ -5281,7 +5301,7 @@ export function setupHandlers(
   };
   // "Show in answer": scroll the chat to the sentence that uses the source,
   // light it, and flash its marker (or a library paper's quote chip).
-  body.addEventListener(TASK_PROGRESS_SHOW_IN_ANSWER_EVENT, (event: Event) => {
+  onPanelEvent(TASK_PROGRESS_SHOW_IN_ANSWER_EVENT, (event: Event) => {
     const detail = (event as CustomEvent<TaskProgressShowInAnswerDetail>)
       .detail;
     if (!detail?.key) return;
@@ -5318,7 +5338,7 @@ export function setupHandlers(
     showLitAnswer(chatBox, target, lit, mark);
   });
   // A chip quoting a model response: show the quoted words in the answer.
-  body.addEventListener(SHOW_QUOTED_ANSWER_TEXT_EVENT, (event: Event) => {
+  onPanelEvent(SHOW_QUOTED_ANSWER_TEXT_EVENT, (event: Event) => {
     const detail = (event as CustomEvent<ShowQuotedAnswerTextDetail>).detail;
     if (!detail?.text) return;
     const chatBox = body.querySelector(
@@ -5408,7 +5428,7 @@ export function setupHandlers(
   };
   // "Search scholarly sources too" / "Search the web too": ask it as a
   // follow-up.
-  body.addEventListener(TASK_PROGRESS_OFFER_EVENT, (event: Event) => {
+  onPanelEvent(TASK_PROGRESS_OFFER_EVENT, (event: Event) => {
     const what = (event as CustomEvent<TaskProgressOfferDetail>).detail?.what;
     if (what !== "scholarly" && what !== "web") return;
     if (!item || isRequestPending(getConversationKey(item))) return;
@@ -5435,6 +5455,7 @@ export function setupHandlers(
     const removed = papers.filter((paper) => paper.itemId === itemId);
     let changed = false;
     if (removed.length) {
+      noteRemovedTaskPaper(item.id, itemId, papers);
       for (const paper of removed) {
         paperContextModeOverrides.delete(ownerScopedPaperKey(item.id, paper));
       }
@@ -5465,11 +5486,13 @@ export function setupHandlers(
         }) as T;
       let excluded = false;
       const nextCollections = collections.map((ref) => {
+        if (ref.excludedItemIds?.includes(itemId)) return ref;
         if (!holds({ collections: [ref] })) return ref;
         excluded = true;
         return exclude(ref);
       });
       const nextTags = tags.map((ref) => {
+        if (ref.excludedItemIds?.includes(itemId)) return ref;
         if (!holds({ tags: [ref] })) return ref;
         excluded = true;
         return exclude(ref);
