@@ -1,6 +1,7 @@
 import { fnv1a32Raw } from "../utils/fnv1a";
 import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
 import { recordClaudeFastModeResult } from "../claudeCode/fastModeStatus";
+import { readClaudeResultUsage } from "../utils/claudeTurnUsage";
 import {
   areMemoryFileWriteTargets,
   claudeEditTargets,
@@ -52,6 +53,7 @@ import {
   type LivePermissionModeRegistration,
   type LivePermissionModeResult,
 } from "./steering/livePermissionMode";
+import type { UsageStats } from "../shared/llm";
 import type { ConversationSystem } from "../shared/types";
 import { getClaudePermissionModePref } from "../claudeCode/prefs";
 import {
@@ -1090,6 +1092,7 @@ async function runExternalBridgeTurn(
     resolveExternalConfirmation?: ResolveExternalConfirmation;
     openSteering?: (handle: TurnSteeringHandle) => TurnSteeringRegistration;
     trackWithdrawableApproval?: (requestId: string) => () => void;
+    reportUsage?: (usage: UsageStats) => void;
     openLivePermissionMode?: (
       handle: LivePermissionModeHandle,
     ) => LivePermissionModeRegistration;
@@ -1252,6 +1255,8 @@ async function runExternalBridgeTurn(
         line.event.payload,
         params.request.claudeFastMode === true,
       );
+      const usage = readClaudeResultUsage(line.event.payload);
+      if (usage) params.reportUsage?.(usage);
     }
     if (line.type === "event") {
       // An edit to a memory file is approved without a card (the user's
@@ -2238,6 +2243,7 @@ export function createExternalBackendBridgeRuntime(options: {
     ClaudeBridgeTurnPrepared,
     ClaudeMcpServersConfig
   > = {
+    system: "claude_code",
     logLabel: "External bridge",
     failureRunIdPrefix: "bridge-error",
     adjustRequest: async (request) => {
@@ -2411,6 +2417,7 @@ export function createExternalBackendBridgeRuntime(options: {
         registerPendingConfirmation: ctx.registerPendingConfirmation,
         openSteering: ctx.openSteering,
         trackWithdrawableApproval: ctx.trackWithdrawableApproval,
+        reportUsage: ctx.reportUsage,
         openLivePermissionMode: ctx.openLivePermissionMode,
         resolveExternalConfirmation: (requestId, resolution) =>
           resolveClaudeBridgeConfirmation(

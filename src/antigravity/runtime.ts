@@ -29,7 +29,9 @@ import {
   type AcpSessionNotification,
   type AcpSessionState,
   type AcpToolCall,
+  type AcpUsage,
 } from "../shared/acpProtocol";
+import type { UsageStats } from "../shared/llm";
 import type { AgentRuntime } from "../agent/runtime";
 import { buildPermissionModeAllowance } from "../agent/steering/livePermissionMode";
 import { getAntigravityPermissionOptions } from "../shared/permissionOptions";
@@ -372,6 +374,22 @@ export function createAcpEventMapper(options: {
     }
   };
   return { handle, text: () => text };
+}
+
+/**
+ * What agy says a finished prompt used, tool rounds included. Its total is
+ * input plus output, and its output already holds the thinking.
+ */
+function antigravityTurnUsage(usage: AcpUsage): UsageStats {
+  const promptTokens = usage.inputTokens ?? 0;
+  const completionTokens = usage.outputTokens ?? 0;
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: usage.totalTokens ?? promptTokens + completionTokens,
+    cacheReadTokens: usage.cachedReadTokens,
+    cacheWriteTokens: usage.cachedWriteTokens,
+  };
 }
 
 /** What a runtime keeps per agy process: the sessions it has open. */
@@ -899,6 +917,7 @@ export function createAntigravityTransport(
         liveMode.close();
       }
       await mapping;
+      if (result.usage) ctx.reportUsage(antigravityTurnUsage(result.usage));
       if (result.stopReason === "cancelled" && signal?.aborted) {
         throw createAbortError();
       }
@@ -923,6 +942,7 @@ export function createAntigravityTransport(
   }
 
   return {
+    system: "antigravity",
     logLabel: "Antigravity",
     failureRunIdPrefix: "antigravity-error",
     prepare: async ({ request, offersZoteroTools }) => {

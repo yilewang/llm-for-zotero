@@ -4,6 +4,7 @@ import type {
   ExternalTurnResult,
   ExternalTurnScenario,
 } from "../src/modules/contextPanel/externalTurnReplay";
+import { loadUsageEventsForConversation } from "../src/utils/usageStore";
 
 /**
  * Claude Code turns through the real panel, agent engine, and turn host,
@@ -75,6 +76,51 @@ describe("workflow: Claude Code turn host", function () {
     assert.include(result.messageText || "", "Hello there.");
     assert.isNotNull(result.runTurnPayload);
     assert.isFalse(result.runTurnPayload!.hasMcpServers);
+  });
+
+  it("records what the turn's result says it used, once", async function () {
+    const runId = `claude-usage-${Date.now()}`;
+    const result = await run({
+      question: "Count me.",
+      steps: [
+        start(runId),
+        delta("Counted."),
+        {
+          line: {
+            type: "event",
+            event: {
+              type: "provider_event",
+              providerType: "result",
+              payload: {
+                type: "result",
+                subtype: "success",
+                usage: {
+                  input_tokens: 10,
+                  cache_read_input_tokens: 900,
+                  cache_creation_input_tokens: 90,
+                  output_tokens: 25,
+                },
+              },
+            },
+          },
+        },
+        completed(runId, "Counted."),
+      ],
+    });
+    const rows = (
+      await loadUsageEventsForConversation(result.conversationKey)
+    ).filter((row) => row.totalTokens > 0);
+    assert.lengthOf(rows, 1, JSON.stringify(rows));
+    assert.include(rows[0], {
+      runtime: "claude-code",
+      promptTokens: 1000,
+      completionTokens: 25,
+      totalTokens: 1025,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 90,
+      countsAsQuestion: true,
+      tokenSource: "provider",
+    });
   });
 
   describe("fast mode", function () {

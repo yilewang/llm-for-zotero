@@ -13,6 +13,7 @@ import {
 } from "../test/helpers/acp/fakeAcpAgent";
 import { createFakeAcpChild } from "../test/helpers/acp/fakeAcpChild";
 import { zoteroHttpFetch } from "../test/helpers/acp/zoteroHttpFetch";
+import { loadUsageEventsForConversation } from "../src/utils/usageStore";
 
 /**
  * Antigravity turns through the real panel, agent engine, turn host,
@@ -303,6 +304,25 @@ describe("workflow: Antigravity turns", function () {
       new RegExp(`[\\\\/]conversation-${result.conversationKey}$`),
     );
     assert.match(result.launches[0].profile.dataDir, /[\\/]data$/);
+  });
+
+  it("records what agy says the turn used, once", async function () {
+    const result = await run({ question: "Say hello." });
+    const rows = await loadUsageEventsForConversation(result.conversationKey);
+    assert.isNotEmpty(rows);
+    const row = rows[rows.length - 1];
+    assert.equal(
+      rows.filter((other) => other.timestamp === row.timestamp).length,
+      1,
+    );
+    assert.include(row, {
+      runtime: "antigravity",
+      countsAsQuestion: true,
+      tokenSource: "provider",
+    });
+    assert.isAbove(row.promptTokens, 0);
+    assert.isAbove(row.completionTokens, 0);
+    assert.equal(row.totalTokens, row.promptTokens + row.completionTokens);
   });
 
   it("continues the same agy session in the same process, and resumes it in a fresh one", async function () {

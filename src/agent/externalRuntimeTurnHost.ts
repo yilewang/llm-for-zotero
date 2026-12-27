@@ -37,8 +37,16 @@ import {
   type PaperPromptContext,
 } from "./context/paperPromptContext";
 import { mergeQuoteCitations } from "../services/quotes/quoteCitations";
-import type { RuntimeConversationSystem } from "../core/conversations/conversationSystems";
+import {
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
+  type RuntimeConversationSystem,
+} from "../core/conversations/conversationSystems";
 import { isEphemeralConversationKey } from "../shared/conversationKeySpace";
+import type { UsageStats } from "../shared/llm";
+import {
+  createTurnUsageRecorder,
+  type UsageTurnFlushReason,
+} from "../utils/usageTurnRecorder";
 import { buildAgentFilesInstructionForScope } from "../utils/agentFilesDirectory";
 import { loadLatestDocumentForRun } from "./documents/store";
 import { rememberOutsidePapers } from "./context/outsidePaperRecords";
@@ -114,6 +122,8 @@ export type ExternalRunTurnParams = {
   /** As for the in-plugin runtime; an external turn never waits, so never called. */
   onWaiting?: (text: string) => void | Promise<void>;
   signal?: AbortSignal;
+  /** As for the in-plugin runtime: false when a retry replays a question. */
+  usageCountsAsQuestion?: boolean;
 };
 
 export type ResolvedExternalRunTurnParams = Omit<
@@ -323,6 +333,13 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
   onStart(runId: string): Promise<void>;
   /** Delivers and records one event (staged and redacted). */
   emit(event: AgentEvent): Promise<void>;
+  /**
+   * Hands over what the runtime says the turn used, for the usage ledger.
+   * Called once per report of a finished prompt; the reports of one turn add
+   * up. The `usage` events are not that: they carry the context size, and
+   * repeat a request's numbers while it streams.
+   */
+  reportUsage(usage: UsageStats): void;
   registerPendingConfirmation(
     requestId: string,
     resolve: (resolution: AgentConfirmationResolution) => void,
@@ -367,6 +384,8 @@ export type ExternalTurnRunContext<TPrepared, TServers> = {
 };
 
 export type ExternalRuntimeTransport<TPrepared, TServers> = {
+  /** The runtime, as its chats and the usage ledger name it. */
+  system: RuntimeConversationSystem;
   /** Names the runtime in logs. */
   logLabel: string;
   /** The run id a failure is recorded under when no run started. */
@@ -465,6 +484,18 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
     const notifyIfLive = async (event: AgentEvent): Promise<void> => {
       if (writeAllowed()) await params.onEvent?.(event);
     };
+    // Local usage ledger for this turn: one row, written when it settles.
+    const usageRecorder = createTurnUsageRecorder({
+      conversationKey: params.request.conversationKey,
+      conversationGeneration: params.request.conversationGeneration,
+      countsAsQuestion: params.usageCountsAsQuestion !== false,
+      runtime:
+        RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS[transport.system].usageSource,
+      model: params.request.model,
+      provider: params.request.modelProviderLabel,
+    });
+    let usageReports = 0;
+    let usageFlushReason: UsageTurnFlushReason = "error";
     let persistedRunId = "";
     let persistedRunCreated = false;
     let persistedSeq = 0;
@@ -763,6 +794,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         preloadedPaperContext,
         zoteroMcp,
         onStart: async (runId) => {
+          usageRecorder.markDispatched();
           if (scopedMcpToken) {
             updateScopedZoteroMcpScope(scopedMcpToken, { runId });
           }
@@ -770,6 +802,10 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
           if (writeAllowed()) await params.onStart?.(runId);
         },
         emit: emitTurnEvent,
+        reportUsage: (usage) => {
+          usageReports += 1;
+          usageRecorder.record(usage, { segment: usageReports });
+        },
         registerPendingConfirmation: (requestId, resolve) =>
           coreRuntime.registerPendingConfirmation(requestId, resolve),
         requestInteraction,
@@ -797,6 +833,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
         hostReceipts,
       });
       const terminalRunStatus = settlement.status;
+      usageFlushReason = "complete";
       if (settlement.unverified !== undefined) {
         await emitTurnEvent({
           type: "provider_event",
@@ -866,6 +903,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
       return safeOutcome;
     } catch (error) {
       const failedRunStatus = params.signal?.aborted ? "cancelled" : "failed";
+      usageFlushReason = params.signal?.aborted ? "abort" : "error";
       if (persistedRunId) {
         // The rows emitted so far are written before the ending is.
         await flushRunEvents();
@@ -930,6 +968,7 @@ async function runRegisteredExternalRuntimeTurn<TPrepared, TServers>(
       // Every row is written before the turn counts as settled; closing
       // the writer never throws.
       await settleRunEvents();
+      await usageRecorder.flush(usageFlushReason);
       unregisterMcpToolActivity();
       clearScopedMcpScope();
     }

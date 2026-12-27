@@ -52,6 +52,23 @@
  * The superseded `...-output-v1` marker is never read again and is left in the
  * ledger where it is: it records something that really happened.
  *
+ * THE CLAUDE CODE AND ANTIGRAVITY REPAIR (USAGE_EXTERNAL_RUNTIME_...)
+ *
+ * The shared turn host those two runtimes run on recorded no usage until this
+ * migration shipped, so a profile whose first backfill had already run missed
+ * every question asked through them since. This pass adds the turns that have
+ * no row yet, once. It leaves alone:
+ *
+ *   - a turn the first backfill already wrote (same chat, same timestamp);
+ *   - anything from before the user reset the statistics;
+ *   - a turn that ran on another computer and arrived by sync. Its messages
+ *     carry no agent run id, which never leaves the computer that made it.
+ *
+ * WHAT A CLAUDE CODE TURN REALLY USED
+ *
+ * Its run kept Claude Code's own `result` message, which has the turn's
+ * tokens. Where it exists the row is a `provider` count, not an estimate.
+ *
  * WHAT IS EXCLUDED
  *
  *   - WebChat turns, by the `webchat_session` catalog flag AND by the
@@ -95,7 +112,9 @@ import {
   isRuntimeConversationSystem,
   RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
 } from "../core/conversations/conversationSystems";
+import { readClaudeResultUsage } from "./claudeTurnUsage";
 import { positiveIntOrZero, trimmedStringOrNull } from "../core/values";
+import type { UsageStats } from "../shared/llm";
 import { getZoteroDb, type ZoteroDb } from "../core/zoteroDb";
 
 export const USAGE_HISTORY_BACKFILL_MIGRATION_ID = "usage-history-backfill-v1";
@@ -107,6 +126,14 @@ export const USAGE_HISTORY_BACKFILL_MIGRATION_ID = "usage-history-backfill-v1";
  */
 export const USAGE_HISTORY_OUTPUT_BACKFILL_MIGRATION_ID =
   "usage-history-backfill-output-v2";
+
+/** Questions asked through Claude Code or Antigravity that never got a row. */
+export const USAGE_EXTERNAL_RUNTIME_BACKFILL_MIGRATION_ID =
+  "usage-external-runtime-backfill-v1";
+
+const USAGE_EXTERNAL_RUNTIME_BACKFILL_DESCRIPTION =
+  "Add usage ledger rows for Claude Code and Antigravity questions asked " +
+  "before their turn host recorded usage.";
 
 const USAGE_HISTORY_BACKFILL_DESCRIPTION =
   "Reconstruct usage ledger rows from stored chat history: one estimated row " +
@@ -160,6 +187,8 @@ type HistoryConversation = {
 };
 
 type HistoryMessage = {
+  /** The run that made this answer; only on the computer that ran it. */
+  agentRunId?: string | null;
   role: "user" | "assistant";
   timestamp: number;
   runMode: string | null;
@@ -186,6 +215,7 @@ type HistoryTurn = {
   provider: string | null;
   runMode: string | null;
   isWebChat: boolean;
+  agentRunIds: string[];
 };
 
 type PendingRow = {
@@ -201,8 +231,11 @@ type PendingRow = {
   runtime: UsageEventRuntime | null;
   promptTokens: number;
   completionTokens: number;
+  /** The runtime's own count, when its run kept one; else an estimate. */
+  measured: UsageStats | null;
 };
 
+const ANTIGRAVITY_MESSAGES_TABLE = "llm_for_zotero_antigravity_messages";
 const CHAT_MESSAGES_TABLE = "llm_for_zotero_chat_messages";
 const CLAUDE_MESSAGES_TABLE = "llm_for_zotero_claude_messages";
 const CODEX_MESSAGES_TABLE = "llm_for_zotero_codex_messages";
@@ -319,6 +352,10 @@ async function loadHistoryConversations(
       catalogTable: "llm_for_zotero_codex_conversations",
       messagesTable: CODEX_MESSAGES_TABLE,
     },
+    {
+      catalogTable: "llm_for_zotero_antigravity_conversations",
+      messagesTable: ANTIGRAVITY_MESSAGES_TABLE,
+    },
   ];
   const conversations: HistoryConversation[] = [];
   for (const source of sources) {
@@ -359,6 +396,7 @@ async function loadMessages(
     ["model_provider_label", "providerLabel"],
     ["context_tokens", "contextTokens"],
     ["webchat_run_state", "webchatRunState"],
+    ["agent_run_id", "agentRunId"],
     ["text", "text"],
     ["reasoning_summary", "reasoningSummary"],
     ["reasoning_details", "reasoningDetails"],
@@ -387,6 +425,7 @@ async function loadMessages(
       providerLabel: trimmedStringOrNull(row.providerLabel),
       contextTokens: positiveIntOrZero(row.contextTokens),
       webchatRunState: trimmedStringOrNull(row.webchatRunState),
+      agentRunId: trimmedStringOrNull(row.agentRunId),
       text: typeof row.text === "string" ? row.text : "",
       reasoningSummary:
         typeof row.reasoningSummary === "string" ? row.reasoningSummary : "",
@@ -415,6 +454,7 @@ export function buildHistoryTurns(messages: HistoryMessage[]): HistoryTurn[] {
         provider: message.providerLabel,
         runMode: message.runMode,
         isWebChat: Boolean(message.webchatRunState),
+        agentRunIds: [],
       };
       turns.push(current);
       answersByTurn.set(current, []);
@@ -423,6 +463,7 @@ export function buildHistoryTurns(messages: HistoryMessage[]): HistoryTurn[] {
     // An assistant message before any question belongs to no turn.
     if (!current) continue;
     if (message.webchatRunState) current.isWebChat = true;
+    if (message.agentRunId) current.agentRunIds.push(message.agentRunId);
     // One agent turn can answer several times; every answer cost output
     // tokens, and so did the reasoning behind it, so the estimate covers all
     // of them as separate generations.
@@ -515,15 +556,15 @@ function rowParams(row: PendingRow): unknown[] {
     row.model,
     row.provider,
     row.runtime,
-    row.promptTokens,
+    row.measured?.promptTokens ?? row.promptTokens,
     // Output was never counted, but the answer text was kept: this is the
     // estimate taken from that text, never a billed count.
-    row.completionTokens,
-    row.promptTokens + row.completionTokens,
-    0,
-    0,
+    row.measured?.completionTokens ?? row.completionTokens,
+    row.measured?.totalTokens ?? row.promptTokens + row.completionTokens,
+    positiveIntOrZero(row.measured?.cacheReadTokens),
+    positiveIntOrZero(row.measured?.cacheWriteTokens),
     1,
-    "history-estimate",
+    row.measured ? "provider" : "history-estimate",
   ];
 }
 
@@ -546,10 +587,125 @@ async function insertRows(db: ZoteroDb, rows: PendingRow[]): Promise<number> {
   return batches;
 }
 
-async function collectRows(db: ZoteroDb): Promise<PendingRow[]> {
-  const conversations = await loadHistoryConversations(db);
+/** What the turn's kept Claude Code results add up to, or null without one. */
+async function loadMeasuredUsage(
+  db: ZoteroDb,
+  runIds: string[],
+): Promise<UsageStats | null> {
+  const results: UsageStats[] = [];
+  for (const runId of new Set(runIds)) {
+    for (const event of await listAgentRunEventPayloads(db, runId, "result")) {
+      const usage = readClaudeResultUsage(event);
+      if (usage) results.push(usage);
+    }
+  }
+  if (!results.length) return null;
+  const sum = (field: keyof UsageStats) =>
+    results.reduce((total, usage) => total + (Number(usage[field]) || 0), 0);
+  return {
+    promptTokens: sum("promptTokens"),
+    completionTokens: sum("completionTokens"),
+    totalTokens: sum("totalTokens"),
+    cacheReadTokens: sum("cacheReadTokens"),
+    cacheWriteTokens: sum("cacheWriteTokens"),
+  };
+}
+
+/** The provider events of one kind a run kept; none when it kept no events. */
+async function listAgentRunEventPayloads(
+  db: ZoteroDb,
+  runId: string,
+  providerType: string,
+): Promise<unknown[]> {
+  const rows = (await db.queryAsync(
+    `SELECT payload_json AS payloadJson
+     FROM llm_for_zotero_agent_run_events
+     WHERE run_id = ? AND event_type = 'provider_event'
+       AND payload_json LIKE ?`,
+    [runId, `%"providerType":"${providerType}"%`],
+  )) as Array<Record<string, unknown>> | undefined;
+  const payloads: unknown[] = [];
+  for (const row of rows || []) {
+    try {
+      const event = JSON.parse(String(row.payloadJson));
+      if (event?.providerType === providerType) payloads.push(event.payload);
+    } catch {
+      // One unreadable event only costs its turn the measured count.
+    }
+  }
+  return payloads;
+}
+
+/** What the ledger already says, for the external-runtime repair. */
+type RecordedUsage = {
+  /** Nothing at or before this time may be added: the user reset it. */
+  resetFloor: number;
+  /** Earliest row per chat that a finished turn wrote. */
+  liveCutoffs: Map<number, number>;
+  /** `<chat key>:<timestamp>` of every row the first backfill wrote. */
+  backfilled: Set<string>;
+};
+
+async function loadRecordedUsage(db: ZoteroDb): Promise<RecordedUsage> {
+  const rows = ((await db.queryAsync(
+    `SELECT id AS id,
+            conversation_key AS conversationKey,
+            timestamp AS timestamp,
+            token_source AS tokenSource
+     FROM ${USAGE_EVENTS_TABLE}
+     ORDER BY id ASC`,
+  )) || []) as Array<Record<string, unknown>>;
+  const recorded: RecordedUsage = {
+    resetFloor: 0,
+    liveCutoffs: new Map(),
+    backfilled: new Set(),
+  };
+  // Only "Reset statistics" deletes rows, and AUTOINCREMENT never reuses an
+  // id: a ledger that does not start at 1 was reset before its first row.
+  const sequence = (await db.queryAsync(
+    `SELECT seq AS seq FROM sqlite_sequence WHERE name = ?`,
+    [USAGE_EVENTS_TABLE],
+  )) as Array<Record<string, unknown>> | undefined;
+  const firstId = Number(rows[0]?.id);
+  if (rows.length ? firstId > 1 : Number(sequence?.[0]?.seq) > 0) {
+    recorded.resetFloor = rows.length
+      ? Number(rows[0].timestamp)
+      : Number.POSITIVE_INFINITY;
+  }
+  for (const row of rows) {
+    const key = Number(row.conversationKey);
+    const timestamp = Number(row.timestamp);
+    if (row.tokenSource === "history-estimate") {
+      recorded.backfilled.add(`${key}:${timestamp}`);
+      continue;
+    }
+    const cutoff = recorded.liveCutoffs.get(key);
+    if (cutoff === undefined || timestamp < cutoff)
+      recorded.liveCutoffs.set(key, timestamp);
+  }
+  return recorded;
+}
+
+const EXTERNAL_RUNTIME_MESSAGE_TABLES = new Set([
+  CLAUDE_MESSAGES_TABLE,
+  ANTIGRAVITY_MESSAGES_TABLE,
+]);
+
+/**
+ * The turns that need a row: every turn of the stored history, or, given what
+ * the ledger holds, only the external runtimes' turns it misses.
+ */
+async function collectRows(
+  db: ZoteroDb,
+  recorded?: RecordedUsage,
+): Promise<PendingRow[]> {
+  const conversations = (await loadHistoryConversations(db)).filter(
+    (conversation) =>
+      !recorded ||
+      EXTERNAL_RUNTIME_MESSAGE_TABLES.has(conversation.messagesTable),
+  );
   if (!conversations.length) return [];
-  const cutoffs = await loadLiveCutoffs(db);
+  const cutoffs = recorded?.liveCutoffs ?? (await loadLiveCutoffs(db));
   const columnsByTable = new Map<string, Set<string>>();
   const rows: PendingRow[] = [];
   for (const conversation of conversations) {
@@ -569,7 +725,16 @@ async function collectRows(db: ZoteroDb): Promise<PendingRow[]> {
     const turns = selectBackfillableTurns(
       buildHistoryTurns(messages),
       cutoffs.get(conversation.conversationKey),
-    ).filter((turn) => !turn.isWebChat);
+    ).filter(
+      (turn) =>
+        !turn.isWebChat &&
+        (!recorded ||
+          (turn.agentRunIds.length > 0 &&
+            turn.timestamp > recorded.resetFloor &&
+            !recorded.backfilled.has(
+              `${conversation.conversationKey}:${turn.timestamp}`,
+            ))),
+    );
     if (!turns.length) continue;
     // Attribute exactly as the live path does, then let the catalog fill what
     // the registry does not know: the two must agree row for row or the panel
@@ -601,6 +766,10 @@ async function collectRows(db: ZoteroDb): Promise<PendingRow[]> {
         ),
         promptTokens: turn.promptTokens,
         completionTokens: turn.completionTokens,
+        measured:
+          conversation.messagesTable === CLAUDE_MESSAGES_TABLE
+            ? await loadMeasuredUsage(db, turn.agentRunIds)
+            : null,
       });
     }
   }
@@ -648,6 +817,11 @@ async function runBackfill(): Promise<UsageHistoryBackfillResult> {
     await markConversationSchemaMigrationApplied(
       USAGE_HISTORY_OUTPUT_BACKFILL_MIGRATION_ID,
       USAGE_HISTORY_OUTPUT_BACKFILL_DESCRIPTION,
+    );
+    // And they cover Claude Code and Antigravity too.
+    await markConversationSchemaMigrationApplied(
+      USAGE_EXTERNAL_RUNTIME_BACKFILL_MIGRATION_ID,
+      USAGE_EXTERNAL_RUNTIME_BACKFILL_DESCRIPTION,
     );
     applied = true;
   };
@@ -946,4 +1120,40 @@ export async function backfillUsageHistory(): Promise<UsageHistoryBackfillResult
     }
   })();
   return backfillTask;
+}
+
+let externalRuntimeBackfillTask: Promise<number> | null = null;
+
+async function runExternalRuntimeBackfill(): Promise<number> {
+  const db = getZoteroDb();
+  if (!db) return 0;
+  // On a profile that never ran the first pass, that pass covers these
+  // runtimes and marks this migration with it.
+  await backfillUsageHistory();
+  await initUsageStore();
+  const id = USAGE_EXTERNAL_RUNTIME_BACKFILL_MIGRATION_ID;
+  if (await hasConversationSchemaMigration(id)) return 0;
+  const rows = await collectRows(db, await loadRecordedUsage(db));
+  await Zotero.DB.executeTransaction(async () => {
+    await insertRows(db, rows);
+    await markConversationSchemaMigrationApplied(
+      id,
+      USAGE_EXTERNAL_RUNTIME_BACKFILL_DESCRIPTION,
+    );
+  });
+  return rows.length;
+}
+
+/**
+ * Add the Claude Code and Antigravity questions the ledger never recorded,
+ * once per profile. Resolves to the number of rows added; never throws.
+ */
+export async function backfillExternalRuntimeUsage(): Promise<number> {
+  externalRuntimeBackfillTask ??= runExternalRuntimeBackfill().catch(
+    (error) => {
+      log("Failed to add Claude Code and Antigravity usage", error);
+      return 0;
+    },
+  );
+  return externalRuntimeBackfillTask;
 }

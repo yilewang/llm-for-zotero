@@ -314,6 +314,19 @@ function scheduleConversationMaintenance(
     }
   });
 
+  // The turn host Claude Code and Antigravity share recorded no usage at
+  // first; add the questions the ledger missed. Waits for the first pass.
+  runDeferredStartupTask("external runtime usage backfill", async () => {
+    const { backfillExternalRuntimeUsage } =
+      await import("./utils/usageHistoryBackfill");
+    const added = await backfillExternalRuntimeUsage();
+    if (added > 0) {
+      appLogger.info(
+        `LLM: Usage ledger added ${added} Claude Code and Antigravity turn(s)`,
+      );
+    }
+  });
+
   runDeferredStartupTask("conversation search index refresh", async () => {
     const { refreshConversationSearchIndex } =
       await import("./shared/conversationSearchIndex");
