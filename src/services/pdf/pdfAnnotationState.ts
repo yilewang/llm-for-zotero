@@ -12,11 +12,21 @@ export type PdfPassageAnnotationType = "highlight" | "underline" | "note";
  */
 export type PdfAnnotationType = PdfPassageAnnotationType | "image";
 
-export type PdfHighlightPayload = ResolvedPdfHighlight & {
+export type PdfHighlightPayload = Omit<ResolvedPdfHighlight, "continuation"> & {
   color: string;
   comment: string;
   /** Absent on payloads written before underlines and notes: a highlight. */
   type?: PdfAnnotationType;
+};
+
+/**
+ * The second part of a passage that crosses a page break, as annotate_pdf
+ * reports it. The comment stays on the first annotation. A sticky note marks
+ * only the start of the passage, so its second part has no annotation.
+ */
+export type PdfHighlightContinuation = {
+  annotationId?: number;
+  expectedAnnotation: PdfHighlightPayload;
 };
 
 /** The side of Zotero's sticky note, in PDF points. */

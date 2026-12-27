@@ -2,6 +2,7 @@ import {
   buildQuoteTextIndex,
   findQuoteSourceSpansAllowingLayoutArtifacts,
 } from "../quotes/quoteTextNormalization";
+import { findCrossPageQuoteSpans, type PageTextBlock } from "./crossPageQuote";
 import { getAllOpenReaders } from "./zoteroReaderTabs";
 
 export type PdfHighlightPosition = {
@@ -19,6 +20,8 @@ export type ResolvedPdfHighlight = {
     startChar?: number;
     endChar?: number;
   };
+  /** The rest of a passage that ends on the next page. */
+  continuation?: ResolvedPdfHighlight;
 };
 export type PdfHighlightRequest = {
   attachmentId: number;
@@ -44,8 +47,20 @@ function unwrap(value: any): any {
 function indexCharacters(chars: NativeChar[]) {
   let text = "";
   const offsets: number[] = [];
+  const blocks: PageTextBlock[] = [];
+  let blockStart = 0;
+  const endBlock = (char: NativeChar, index: number) => {
+    if (!char.paragraphBreakAfter && index !== chars.length - 1) return;
+    if (text.slice(blockStart).trim())
+      blocks.push({
+        start: blockStart,
+        end: text.length,
+        hyphenated: Boolean(char.ignorable),
+      });
+    blockStart = text.length;
+  };
   chars.forEach((char, index) => {
-    if (char.ignorable) return;
+    if (char.ignorable) return endBlock(char, index);
     const value =
       char.c +
       (char.lineBreakAfter || char.paragraphBreakAfter
@@ -55,8 +70,9 @@ function indexCharacters(chars: NativeChar[]) {
           : "");
     text += value;
     for (let i = 0; i < value.length; i++) offsets.push(index);
+    endBlock(char, index);
   });
-  return { text, offsets };
+  return { text, offsets, blocks };
 }
 
 /**
@@ -181,8 +197,7 @@ export async function resolveHighlightInReader(
     input.pageIndex === undefined
       ? Array.from({ length: pageCount }, (_, i) => i)
       : [input.pageIndex];
-  const matches: ResolvedPdfHighlight[] = [];
-  for (const pageIndex of pages) {
+  const readChars = async (pageIndex: number): Promise<NativeChar[]> => {
     check();
     if (view._ensureBasicPageData) await view._ensureBasicPageData(pageIndex);
     else await view._documentData.ensurePage(pageIndex);
@@ -194,11 +209,16 @@ export async function resolveHighlightInReader(
       throw new Error(
         "Zotero could not load native PDF character data. No annotation was created.",
       );
-    const indexed = indexCharacters(chars);
-    const spans = findQuoteSourceSpansAllowingLayoutArtifacts(
-      buildQuoteTextIndex(indexed.text),
-      input.text,
-    );
+    return chars;
+  };
+  type IndexedPage = ReturnType<typeof indexCharacters>;
+  const buildHighlights = (
+    pageIndex: number,
+    chars: NativeChar[],
+    indexed: IndexedPage,
+    spans: Array<{ sourceStart: number; sourceEnd: number }>,
+  ) => {
+    const built: ResolvedPdfHighlight[] = [];
     for (const span of spans) {
       const startChar = indexed.offsets[span.sourceStart];
       const endChar = indexed.offsets[span.sourceEnd - 1] + 1;
@@ -238,13 +258,63 @@ export async function resolveHighlightInReader(
           "Zotero could not construct this text highlight. No annotation was created.",
         );
       }
-      matches.push({
+      built.push({
         text: String(annotation.text),
         pageLabel: String(annotation.pageLabel),
         sortIndex: String(annotation.sortIndex),
         position: JSON.parse(JSON.stringify(annotation.position)),
         source: { documentFingerprint: fingerprint, startChar, endChar },
       });
+    }
+    return built;
+  };
+  const matches: ResolvedPdfHighlight[] = [];
+  const pageTexts = new Map<number, IndexedPage>();
+  const readPageText = async (pageIndex: number) => {
+    const known = pageTexts.get(pageIndex);
+    if (known) return known;
+    const indexed = indexCharacters(await readChars(pageIndex));
+    pageTexts.set(pageIndex, indexed);
+    return indexed;
+  };
+  for (const pageIndex of pages) {
+    const chars = await readChars(pageIndex);
+    const indexed = indexCharacters(chars);
+    pageTexts.set(pageIndex, indexed);
+    const spans = findQuoteSourceSpansAllowingLayoutArtifacts(
+      buildQuoteTextIndex(indexed.text),
+      input.text,
+    );
+    matches.push(...buildHighlights(pageIndex, chars, indexed, spans));
+  }
+  // No page holds the whole passage: look for one that runs onto the next.
+  if (!matches.length) {
+    for (const pageIndex of pages) {
+      if (pageIndex + 1 >= pageCount) continue;
+      // The pages are already in memory, so nothing below waits. Pause now
+      // and then: Zotero stays responsive, and a cancel or the timeout can
+      // stop a long search.
+      if (pageIndex % 8 === 7) await new Promise((r) => setTimeout(r, 0));
+      check();
+      const left = await readPageText(pageIndex);
+      const right = await readPageText(pageIndex + 1);
+      for (const span of findCrossPageQuoteSpans(left, right, input.text)) {
+        // Zotero drops the characters of pages it stops rendering, so each
+        // part is built while its own page is loaded.
+        const [start] = buildHighlights(
+          pageIndex,
+          await readChars(pageIndex),
+          left,
+          [span.left],
+        );
+        const [continuation] = buildHighlights(
+          pageIndex + 1,
+          await readChars(pageIndex + 1),
+          right,
+          [span.right],
+        );
+        matches.push({ ...start, continuation });
+      }
     }
   }
   check();

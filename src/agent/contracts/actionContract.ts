@@ -597,6 +597,13 @@ export class ActionContractService {
       const expected = result.expectedAnnotation as
         | import("../../services/pdf/pdfAnnotationState").PdfHighlightPayload
         | undefined;
+      const continuation = result.continuation as
+        | import("../../services/pdf/pdfAnnotationState").PdfHighlightContinuation
+        | undefined;
+      // A passage that crosses a page break is checked as a whole.
+      const passage = [expected?.text, continuation?.expectedAnnotation.text]
+        .filter(Boolean)
+        .join(" ");
       const parameters = proposal.parameters;
       // An image annotation has no text: its frozen box is what it marks.
       const isImage = parameters?.annotationType === "image";
@@ -621,18 +628,28 @@ export class ActionContractService {
             JSON.stringify(parameters.expectedRects)) &&
         (isImage ||
           findQuoteSourceSpansAllowingLayoutArtifacts(
-            buildQuoteTextIndex(expected.text),
+            buildQuoteTextIndex(passage),
             parameters.expectedText || "",
           ).length === 1) &&
         annotationMatchesPayload(
           annotation,
           Number(parameters.targetItemId),
           expected,
-        ),
+        ) &&
+        (!continuation ||
+          this.continuationMatches(
+            continuation,
+            expected,
+            Number(parameters.targetItemId),
+          )),
       );
       const target = annotationId
         ? `item:${annotationId}`
         : proposal.requestedTargets[0] || "annotation:unknown";
+      const targets =
+        annotationId && continuation?.annotationId
+          ? [target, `item:${continuation.annotationId}`]
+          : [target];
       return {
         ...base,
         verification: verified ? "verified" : "unverified",
@@ -641,11 +658,11 @@ export class ActionContractService {
             ? "already_satisfied"
             : "applied"
           : "unverified",
-        requestedTargets: [target],
-        appliedTargets: verified && params.effect !== "none" ? [target] : [],
+        requestedTargets: targets,
+        appliedTargets: verified && params.effect !== "none" ? targets : [],
         alreadySatisfiedTargets:
-          verified && params.effect === "none" ? [target] : [],
-        rejectedTargets: verified ? [] : [target],
+          verified && params.effect === "none" ? targets : [],
+        rejectedTargets: verified ? [] : targets,
       };
     }
     if (proposal.operation === "undo" || proposal.operation === "revert") {
@@ -887,6 +904,31 @@ export class ActionContractService {
         ...noteReadBacks.reasons,
       ],
     };
+  }
+
+  /** The part of a cross-page passage that annotate_pdf wrote on the next page. */
+  private continuationMatches(
+    continuation: import("../../services/pdf/pdfAnnotationState").PdfHighlightContinuation,
+    start: import("../../services/pdf/pdfAnnotationState").PdfHighlightPayload,
+    attachmentId: number,
+  ): boolean {
+    const expected = continuation.expectedAnnotation;
+    return (
+      expected.position.pageIndex === start.position.pageIndex + 1 &&
+      expected.source.documentFingerprint ===
+        start.source.documentFingerprint &&
+      expected.color === start.color &&
+      expected.type === start.type &&
+      // A sticky note marks only the start of the passage.
+      (start.type === "note" ||
+        annotationMatchesPayload(
+          continuation.annotationId
+            ? this.gateway.getItem(continuation.annotationId)
+            : null,
+          attachmentId,
+          expected,
+        ))
+    );
   }
 
   /**

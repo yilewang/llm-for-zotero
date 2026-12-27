@@ -783,6 +783,140 @@ describe("workflow: attachments and annotations (W5-C)", function () {
       assert.equal((again.content as any).status, "already_exists");
     });
 
+    describe("a passage that crosses a page break", function () {
+      const crossing =
+        "Performance drops when the inputs change, and when the relationship between them changes too.";
+      const start = "Performance drops when the inputs change, and";
+      const rest = "when the relationship between them changes too.";
+      let crossPdf: any;
+
+      const annotateCrossing = (
+        args: Record<string, unknown>,
+        context: AgentToolContext,
+      ) =>
+        runTool(
+          "annotate_pdf",
+          { attachmentId: crossPdf.id, text: crossing, ...args },
+          context,
+        );
+      const listed = (): number[] =>
+        Zotero.Items.get(crossPdf.id).getAnnotations(false, true);
+
+      before(async function () {
+        // The body stops mid-sentence at the foot of page one. A running head
+        // and page numbers lie between it and the rest on page two.
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        const draw = (lines: Array<[string, number, number]>) => {
+          const page = pdf.addPage([612, 792]);
+          for (const [text, x, y] of lines)
+            page.drawText(text, { x, y, size: 10, font });
+        };
+        draw([
+          ["Models are checked against the data they were built on.", 72, 126],
+          ["That check does not hold for long in a busy clinic.", 72, 112],
+          [start, 72, 98],
+          ["1", 303, 30],
+        ]);
+        draw([
+          ["Monitoring clinical models", 240, 760],
+          [rest, 72, 700],
+          ["Each of these causes needs its own kind of monitoring.", 72, 686],
+          ["2", 303, 30],
+        ]);
+        const path = PathUtils.join(
+          Zotero.getTempDirectory().path,
+          `cross-page-${SUFFIX}.pdf`,
+        );
+        await IOUtils.write(path, await pdf.save());
+        files.push(path);
+        crossPdf = await Zotero.Attachments.importFromFile({
+          file: path,
+          parentItemID: paper.id,
+        });
+        created.push(crossPdf.id);
+      });
+
+      it("gets one highlight on each page, and one undo removes both", async function () {
+        const context = contextFor(paper.id, "Highlight the whole sentence");
+        const result = await annotateCrossing({ comment: "Key" }, context);
+        assert.isTrue(result.ok, JSON.stringify(result.content));
+        const content = result.content as any;
+        const ids = [content.annotationId, content.continuation.annotationId];
+        const receipt = result.actionReceipts?.[0];
+        assert.equal(receipt?.verification, "verified");
+        assert.deepEqual(
+          receipt?.appliedTargets,
+          ids.map((id) => `item:${id}`),
+        );
+        const [first, second] = await Promise.all(ids.map(annotationRow));
+        assert.equal(first!.text, start);
+        assert.equal(second!.text, rest);
+        assert.equal(first!.position.pageIndex, 0);
+        assert.equal(second!.position.pageIndex, 1);
+        assert.notProperty(first!.position, "nextPageRects");
+        assert.lengthOf(first!.position.rects, 1);
+        assert.lengthOf(second!.position.rects, 1);
+        assert.match(second!.sortIndex, /^00001\|/);
+        assert.equal(first!.color, second!.color);
+        assert.equal(first!.comment, "Key");
+        assert.isNotOk(second!.comment, "the comment is not repeated");
+
+        const again = await annotateCrossing(
+          { comment: "Key" },
+          contextFor(paper.id, "Highlight the whole sentence"),
+        );
+        assert.equal((again.content as any).status, "already_exists");
+        assert.equal(again.actionReceipts?.[0]?.verification, "verified");
+        assert.sameMembers(listed(), ids);
+
+        await undoRun(context);
+        assert.isTrue((await annotationRow(ids[0]))!.trashed);
+        assert.isTrue((await annotationRow(ids[1]))!.trashed);
+        assert.isEmpty(listed());
+      });
+
+      it("gets one sticky note, where the passage starts", async function () {
+        const context = contextFor(paper.id, "Put a note there");
+        const result = await annotateCrossing(
+          { annotationType: "note", comment: "Check this." },
+          context,
+        );
+        assert.isTrue(result.ok, JSON.stringify(result.content));
+        assert.equal(result.actionReceipts?.[0]?.verification, "verified");
+        assert.deepEqual(listed(), [(result.content as any).annotationId]);
+        await undoRun(context);
+      });
+
+      // Zotero may fail before it stores the second part, or after.
+      for (const stored of [false, true])
+        it(`leaves nothing behind when the second part fails ${stored ? "after" : "before"} it is stored`, async function () {
+          const annotations = Zotero.Annotations;
+          const saveFromJSON = annotations.saveFromJSON;
+          let saves = 0;
+          annotations.saveFromJSON = async function (...args: unknown[]) {
+            saves += 1;
+            if (saves === 2) {
+              if (stored) await saveFromJSON.apply(this, args);
+              throw new Error("disk full");
+            }
+            return saveFromJSON.apply(this, args);
+          };
+          try {
+            const result = await annotateCrossing(
+              {},
+              contextFor(paper.id, "Highlight the whole sentence"),
+            );
+            assert.isFalse(result.ok);
+            assert.include(JSON.stringify(result.content), "disk full");
+          } finally {
+            annotations.saveFromJSON = saveFromJSON;
+          }
+          assert.equal(saves, 2);
+          assert.isEmpty(listed());
+        });
+    });
+
     it("edits an annotation's comment and color, and undo puts both back", async function () {
       const annotationId = await annotate(
         { annotationType: "underline", comment: "First reading", color: "red" },
