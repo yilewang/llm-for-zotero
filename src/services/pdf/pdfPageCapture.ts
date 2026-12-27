@@ -36,6 +36,7 @@ type RenderablePdfPage = {
   render: (opts: {
     canvasContext: CanvasRenderingContext2D;
     viewport: unknown;
+    intent?: "display" | "print";
   }) => unknown;
   cleanup?: () => void;
 };
@@ -218,7 +219,6 @@ function findRenderedPageCanvas(
 
 async function waitForRenderedPageCanvas(
   app: any,
-
   reader: any,
   pageNumber: number,
   timeoutMs = 1800,
@@ -733,22 +733,32 @@ async function waitForRenderFontsReady(
       return { waited: false, timedOut: false, status: beforeStatus };
     }
 
-    let timedOut = false;
-    await Promise.race([
-      ready,
-      new Promise<void>((resolve) => {
-        setTimeout(() => {
-          timedOut = true;
-          resolve();
-        }, timeoutMs);
-      }),
-    ]);
-
+    // A hidden browser may never paint another animation frame. Keep the
+    // timeout in force until the font wait and the optional paint both finish.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let frame: number | undefined;
     const view = renderDoc.defaultView;
-    if (!timedOut && typeof view?.requestAnimationFrame === "function") {
-      await new Promise<void>((resolve) => {
-        view.requestAnimationFrame(() => resolve());
-      });
+    let timedOut = false;
+    try {
+      await Promise.race([
+        (async () => {
+          await ready;
+          if (!timedOut && !renderDoc.hidden && view?.requestAnimationFrame) {
+            await new Promise<void>((resolve) => {
+              frame = view.requestAnimationFrame(() => resolve());
+            });
+          }
+        })(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (frame !== undefined) view?.cancelAnimationFrame(frame);
     }
 
     return { waited: true, timedOut, status: getFontFaceSetStatus(renderDoc) };
@@ -821,10 +831,9 @@ function dataUrlToBytes(dataUrl: string): Uint8Array | null {
 
 export async function renderPdfPageToDataUrl(
   app: any,
-
   reader: any,
   pageNumber: number,
-  options: PdfJsPageRenderOptions = {},
+  options: { scale?: number; intent?: "display" | "print" } = {},
 ): Promise<string | null> {
   const canvasDoc =
     getPdfApplicationDocument(app, reader) ||
@@ -885,35 +894,23 @@ export async function renderPdfPageToDataUrl(
         reader,
       );
 
-      let renderParams:
-        | { canvasContext: CanvasRenderingContext2D; viewport: unknown }
-        | unknown = {
+      let renderArgs = {
         canvasContext: rawContext,
         viewport: renderViewport,
+        intent: options.intent ?? "display",
       };
       const cloneIntoFn = getCloneInto();
       if (renderWindow && typeof cloneIntoFn === "function") {
         try {
-          renderParams = cloneIntoFn(
-            {
-              canvasContext: rawContext,
-              viewport: renderViewport,
-            },
-            renderWindow,
-            {
-              cloneFunctions: false,
-              wrapReflectors: true,
-            },
-          );
+          renderArgs = cloneIntoFn(renderArgs, renderWindow, {
+            cloneFunctions: false,
+            wrapReflectors: true,
+          });
         } catch {
           // fall back to plain params
         }
       }
 
-      const renderArgs = renderParams as {
-        canvasContext: CanvasRenderingContext2D;
-        viewport: unknown;
-      };
       const fontStatusBeforeRender = getFontFaceSetStatus(renderDoc);
       await awaitPdfRenderTask(pdfPage.render(renderArgs));
 
@@ -997,16 +994,16 @@ export function getPdfPageCount(): number {
   const reader = getActiveReaderForSelectedTab();
   if (!reader) return 0;
 
-  const app = getPdfViewerApplication(reader);
-  if (!app?.pdfDocument) return 0;
+  return getPdfDocumentPageCount(getPdfViewerApplication(reader));
+}
 
-  const pdfDocument = unwrapWrappedJsObject(
-    app.pdfDocument as { numPages?: number },
-  );
+export function getPdfDocumentPageCount(
+  app: { pdfDocument?: { numPages?: number } } | null,
+): number {
+  if (!app?.pdfDocument) return 0;
+  const pdfDocument = unwrapWrappedJsObject(app.pdfDocument);
   const rawCount = Number(
-    pdfDocument?.numPages ??
-      (app as { pdfDocument?: { numPages?: number } })?.pdfDocument?.numPages ??
-      0,
+    pdfDocument.numPages ?? app.pdfDocument.numPages ?? 0,
   );
   return Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
 }
@@ -1037,42 +1034,21 @@ export function parsePageRanges(input: string, maxPage: number): number[] {
 }
 
 /**
- * Navigates the reader to a specific page index (0-based).
- */
-
-async function navigateReaderToPage(
-  reader: any,
-  pageIndex: number,
-): Promise<boolean> {
-  if (typeof reader?.navigate !== "function") return false;
-  const idx = Math.max(0, Math.floor(pageIndex));
-  try {
-    await reader.navigate({ pageIndex: idx, pageLabel: `${idx + 1}` });
-    return true;
-  } catch {
-    try {
-      await reader.navigate({ pageIndex: idx });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
-/**
  * Captures the rendered canvas for a given page (1-indexed) as a PNG data URL.
  * Prefers off-screen PDF.js rendering and only falls back to the visible reader
  * canvas after off-screen attempts fail.
  */
 export async function capturePdfPageToDataUrl(
   app: any,
-
   reader: any,
   pageNumber: number,
   options: PdfJsPageRenderOptions = {},
 ): Promise<string | null> {
+  // PDF.js uses requestAnimationFrame for display renders, which stalls
+  // when the user switches tabs or the document lives in a hidden browser.
   const primary = await renderPdfPageToDataUrl(app, reader, pageNumber, {
     scale: options.scale,
+    intent: "print",
   });
   if (primary) return primary;
 
@@ -1083,18 +1059,18 @@ export async function capturePdfPageToDataUrl(
       : PDF_PAGE_MODEL_RETRY_SCALE;
   const retry = await renderPdfPageToDataUrl(app, reader, pageNumber, {
     scale: retryScale,
+    intent: "print",
   });
   if (retry) return retry;
 
   if (options.allowVisibleCanvasFallback === false) return null;
 
-  await navigateReaderToPage(reader, pageNumber - 1);
-  const rendered = await waitForRenderedPageCanvas(
-    app,
-    reader,
-    pageNumber,
-    3000,
-  );
+  // Only use a canvas already present for this exact page. Never move the
+  // reader to make a missing page visible.
+  const doc = getReaderDocument(reader);
+  const rendered =
+    getPageViewCanvas(app, pageNumber - 1) ||
+    (doc && findRenderedPageCanvas(doc, pageNumber));
   if (rendered && rendered.width > 0 && rendered.height > 0) {
     const visibleUrl = canvasToDataUrl(rendered);
     if (visibleUrl && !isCanvasLikelyBlank(rendered)) {
@@ -1107,7 +1083,6 @@ export async function capturePdfPageToDataUrl(
 
 export async function capturePdfPageToBytes(
   app: any,
-
   reader: any,
   pageNumber: number,
   options: PdfJsPageRenderOptions = {},
@@ -1123,8 +1098,7 @@ export async function capturePdfPageToBytes(
 
 /**
  * Captures specific PDF pages (1-indexed) as high-quality PNG data URLs.
- * Navigates the reader to each page and captures the rendered canvas,
- * then restores the original page position.
+ * Leaves page changes made by the user during the batch alone.
  */
 export async function capturePdfPages(
   pageNumbers: number[],
@@ -1138,35 +1112,21 @@ export async function capturePdfPages(
   const app = getPdfViewerApplication(reader);
   if (!app?.pdfDocument) return [];
 
-  // Remember original page so we can restore it after
-  const originalPageNumber = Number(
-    app?.pdfViewer?.currentPageNumber ||
-      app?.pdfViewer?.currentPageLabel ||
-      app?.page ||
-      1,
-  );
-
   const results: string[] = [];
   const total = pageNumbers.length;
   const renderScale = getPdfPageRenderScaleForCount(total);
-  try {
-    for (let idx = 0; idx < total; idx++) {
-      opts?.onProgress?.(idx + 1, total);
-      const dataUrl = await capturePdfPageToDataUrl(
-        app,
-        reader,
-        pageNumbers[idx],
-        { scale: renderScale },
-      );
-      if (dataUrl) {
-        results.push(dataUrl);
-      }
-      await new Promise((resolve) => setTimeout(resolve, total >= 10 ? 25 : 0));
+  for (let idx = 0; idx < total; idx++) {
+    opts?.onProgress?.(idx + 1, total);
+    const dataUrl = await capturePdfPageToDataUrl(
+      app,
+      reader,
+      pageNumbers[idx],
+      { scale: renderScale },
+    );
+    if (dataUrl) {
+      results.push(dataUrl);
     }
-  } finally {
-    // Restore original page position
-    const restoreIndex = Math.max(0, Math.floor(originalPageNumber) - 1);
-    await navigateReaderToPage(reader, restoreIndex);
+    await new Promise((resolve) => setTimeout(resolve, total >= 10 ? 25 : 0));
   }
   return results;
 }

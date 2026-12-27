@@ -1,4 +1,3 @@
-import { appLogger } from "../../core/logging";
 import {
   normalizeFigureCropRegion,
   type FigureCropRegion,
@@ -7,11 +6,11 @@ import {
   ensureAttachmentBlobFromPath,
   persistAttachmentBlob,
 } from "../../services/attachmentStorage";
+import { getActiveReaderForSelectedTab } from "../../services/pdf/zoteroReaderTabs";
 import {
-  getActiveReaderForSelectedTab,
-  getLastKnownSelectedTabId,
-  selectZoteroTab,
-} from "../../services/pdf/zoteroReaderTabs";
+  withPdfForReading,
+  type PdfSource,
+} from "../../services/pdf/backgroundPdf";
 import {
   PDF_PAGE_MODEL_RENDER_SCALE,
   capturePdfPageToBytes,
@@ -43,12 +42,8 @@ import {
 } from "./pdfFigureRuntimeService";
 import { collapseWhitespace, positiveIntOrUndefined } from "../../core/values";
 import {
-  getCloneInto,
-  getPdfRenderWindow,
+  getPdfDocumentPageCount,
   getPdfViewerApplication,
-  getReaderDocument,
-  type WindowConstructors,
-  unwrapWrappedJsObject,
 } from "../../services/pdf/pdfPageCapture";
 
 export type PdfFigureHeadlessCropResult = {
@@ -547,37 +542,6 @@ export async function waitForReaderPageLabel(
     await new Promise((resolve) => setTimeout(resolve, 60));
   } while (Date.now() - startedAt < timeoutMs);
   return { verified: false, shown };
-}
-
-/**
- * Switch back to the library/note tab after a PDF inspection.
- *
- * Uses selectZoteroTab from contextResolution which has robust fallback
- * discovery for the Zotero.Tabs object (the same mechanism that powers
- * getActiveReaderForSelectedTab).
- *
- * Zotero's reader lifecycle fires markAsLoaded → Tabs.select async after
- * Reader.open() resolves. We schedule retries to win the race.
- */
-function restoreNonReaderTab(savedTabId: string | number | null): void {
-  // savedTabId is captured before the PDF operation opens a reader tab.
-  // Falls back to "zotero-pane" (library tab) if no ID was available.
-  const targetTabId = savedTabId || "zotero-pane";
-  appLogger.debug(
-    `[LLM] restoreNonReaderTab: target="${targetTabId}" (saved=${savedTabId ?? "null"})`,
-  );
-  const doRestore = (label: string) => {
-    const ok = selectZoteroTab(targetTabId);
-    if (!ok) {
-      appLogger.warn(
-        `[LLM] restoreNonReaderTab(${label}): selectZoteroTab("${targetTabId}") failed`,
-      );
-    }
-  };
-  doRestore("immediate");
-  setTimeout(() => doRestore("deferred-500ms"), 500);
-  setTimeout(() => doRestore("deferred-1500ms"), 1500);
-  setTimeout(() => doRestore("deferred-3000ms"), 3000);
 }
 
 async function waitForPdfDocument(
@@ -1169,95 +1133,88 @@ export class PdfPageService {
     pages: PdfPageCandidate[];
     explicitSelection: boolean;
   }> {
-    const savedTabId = getLastKnownSelectedTabId();
-    try {
-      const target = await this.resolveTarget(params);
-      const explicitPages =
-        Array.isArray(params.pages) && params.pages.length
-          ? Array.from(new Set(params.pages))
-              .filter((entry) => Number.isFinite(entry) && entry >= 0)
-              .map((entry) => Math.floor(entry))
-              .sort((left, right) => left - right)
-          : [];
-      if (explicitPages.length) {
-        return {
-          target,
-          pages: explicitPages.map((pageIndex) => ({
-            pageIndex,
-            pageLabel: `${pageIndex + 1}`,
-            score: 1,
-            reason: "User requested this page explicitly.",
-          })),
-          explicitSelection: true,
-        };
-      }
-      if (target.source !== "library" || !target.contextItemId) {
-        throw new Error(
-          "Automatic page search currently works with Zotero library PDFs. For uploaded PDFs, use whole-document PDF input on a Responses-capable model or ask for explicit pages.",
-        );
-      }
-      const reader = await openReaderForItem(target.contextItemId);
-      if (!reader) {
-        throw new Error(
-          "Could not open the Zotero PDF reader for this attachment",
-        );
-      }
-      const cache = await warmPageTextCache(reader);
-      const pages = cache?.pages || [];
-      if (!pages.length) {
-        throw new Error("Could not read page text from this PDF");
-      }
-      const tokens = extractSearchTokens(params.question);
-      const mode = params.mode || "general";
-      const scored = pages
-        .map((page) => {
-          const text = collapseWhitespace(page.text).toLowerCase();
-          let score = 0;
-          for (const token of tokens) {
-            if (!token) continue;
-            if (text.includes(token)) score += 2;
-          }
-          if (
-            mode === "figure" &&
-            /\b(fig|figure|panel|diagram|plot|chart)\b/.test(text)
-          ) {
-            score += 3;
-          }
-          if (
-            mode === "equation" &&
-            /\b(eq|equation|theorem|proof|formula)\b/.test(text)
-          ) {
-            score += 3;
-          }
-          if (score <= 0 && page.pageIndex < 2) {
-            score += 0.5;
-          }
-          return {
-            pageIndex: page.pageIndex,
-            pageLabel: getPageLabel(page.pageIndex, page.pageLabel),
-            score,
-            reason:
-              score > 0
-                ? `Matched ${Math.max(1, Math.floor(score / 2))} relevant signal${
-                    score < 3 ? "" : "s"
-                  } from the question.`
-                : "Fallback page because no strong match was found.",
-            excerpt: collapseWhitespace(page.text).slice(0, 220),
-          };
-        })
-        .sort(
-          (left, right) =>
-            right.score - left.score || left.pageIndex - right.pageIndex,
-        );
-      const topK = Math.max(1, Math.min(6, Math.floor(params.topK || 3)));
+    const target = await this.resolveTarget(params);
+    const explicitPages =
+      Array.isArray(params.pages) && params.pages.length
+        ? Array.from(new Set(params.pages))
+            .filter((entry) => Number.isFinite(entry) && entry >= 0)
+            .map((entry) => Math.floor(entry))
+            .sort((left, right) => left - right)
+        : [];
+    if (explicitPages.length) {
       return {
         target,
-        pages: scored.slice(0, topK),
-        explicitSelection: false,
+        pages: explicitPages.map((pageIndex) => ({
+          pageIndex,
+          pageLabel: `${pageIndex + 1}`,
+          score: 1,
+          reason: "User requested this page explicitly.",
+        })),
+        explicitSelection: true,
       };
-    } finally {
-      restoreNonReaderTab(savedTabId);
     }
+    if (target.source !== "library" || !target.contextItemId) {
+      throw new Error(
+        "Automatic page search currently works with Zotero library PDFs. For uploaded PDFs, use whole-document PDF input on a Responses-capable model or ask for explicit pages.",
+      );
+    }
+    const cache =
+      (await warmPageTextCacheForAttachment(target.contextItemId)) ??
+      (await withPdfForReading(target.contextItemId, ({ reader }) =>
+        warmPageTextCache(reader),
+      ));
+    const pages = cache?.pages || [];
+    if (!pages.length) {
+      throw new Error("Could not read page text from this PDF");
+    }
+    const tokens = extractSearchTokens(params.question);
+    const mode = params.mode || "general";
+    const scored = pages
+      .map((page) => {
+        const text = collapseWhitespace(page.text).toLowerCase();
+        let score = 0;
+        for (const token of tokens) {
+          if (!token) continue;
+          if (text.includes(token)) score += 2;
+        }
+        if (
+          mode === "figure" &&
+          /\b(fig|figure|panel|diagram|plot|chart)\b/.test(text)
+        ) {
+          score += 3;
+        }
+        if (
+          mode === "equation" &&
+          /\b(eq|equation|theorem|proof|formula)\b/.test(text)
+        ) {
+          score += 3;
+        }
+        if (score <= 0 && page.pageIndex < 2) {
+          score += 0.5;
+        }
+        return {
+          pageIndex: page.pageIndex,
+          pageLabel: getPageLabel(page.pageIndex, page.pageLabel),
+          score,
+          reason:
+            score > 0
+              ? `Matched ${Math.max(1, Math.floor(score / 2))} relevant signal${
+                  score < 3 ? "" : "s"
+                } from the question.`
+              : "Fallback page because no strong match was found.",
+          excerpt: collapseWhitespace(page.text).slice(0, 220),
+        };
+      })
+      .sort(
+        (left, right) =>
+          right.score - left.score || left.pageIndex - right.pageIndex,
+      );
+    const topK = Math.max(1, Math.min(6, Math.floor(params.topK || 3)));
+    return {
+      target,
+      pages: scored.slice(0, topK),
+      explicitSelection: false,
+    };
   }
 
   async readPageTexts(params: PreparePdfPagesParams): Promise<{
@@ -1329,27 +1286,6 @@ export class PdfPageService {
     artifacts: AgentToolArtifact[];
     pageTexts: Record<number, string>;
   }> {
-    const savedTabId = getLastKnownSelectedTabId();
-    try {
-      return await this._preparePagesForModelInner(params);
-    } finally {
-      restoreNonReaderTab(savedTabId);
-    }
-  }
-
-  private async _preparePagesForModelInner(
-    params: PreparePdfPagesParams,
-  ): Promise<{
-    target: ResolvedPdfTarget;
-    pages: Array<{
-      pageIndex: number;
-      pageLabel: string;
-      imagePath: string;
-      contentHash: string;
-    }>;
-    artifacts: AgentToolArtifact[];
-    pageTexts: Record<number, string>;
-  }> {
     const target = await this.resolveTarget(params);
     if (target.source !== "library" || !target.contextItemId) {
       throw new Error(
@@ -1363,33 +1299,32 @@ export class PdfPageService {
     if (!basePages.length) {
       throw new Error("At least one PDF page is required");
     }
-    const neighborPages = Number.isFinite(params.neighborPages)
-      ? Math.max(0, Math.min(1, Math.floor(params.neighborPages as number)))
-      : 0;
-    const allPages = new Set<number>();
-    for (const pageIndex of basePages) {
-      allPages.add(pageIndex);
-      for (let offset = 1; offset <= neighborPages; offset += 1) {
-        allPages.add(Math.max(0, pageIndex - offset));
-        allPages.add(pageIndex + offset);
+    return withPdfForReading(target.contextItemId, (source) =>
+      this.capturePages(target, source, basePages, params.neighborPages),
+    );
+  }
+
+  private async capturePages(
+    target: ResolvedPdfTarget,
+    { reader, app }: PdfSource,
+    basePages: number[],
+    neighborPages = 0,
+  ) {
+    const count = getPdfDocumentPageCount(app);
+    const invalid = basePages.find((page) => page >= count);
+    if (invalid !== undefined) {
+      throw new Error(`Could not render PDF page ${invalid + 1}`);
+    }
+    const allPages = new Set(basePages);
+    if (Number.isFinite(neighborPages) && neighborPages >= 1) {
+      for (const pageIndex of basePages) {
+        if (pageIndex > 0) allPages.add(pageIndex - 1);
+        if (pageIndex + 1 < count) allPages.add(pageIndex + 1);
       }
     }
     const orderedPages = Array.from(allPages).sort(
       (left, right) => left - right,
     );
-    const reader = await openReaderForItem(target.contextItemId, {
-      pageIndex: orderedPages[0],
-      pageLabel: `${orderedPages[0] + 1}`,
-    });
-    if (!reader) {
-      throw new Error(
-        "Could not open the Zotero PDF reader for this attachment",
-      );
-    }
-    const app = await waitForPdfDocument(reader);
-    if (!app?.pdfDocument) {
-      throw new Error("Could not access the PDF document for page rendering");
-    }
     const preparedPages: Array<{
       pageIndex: number;
       pageLabel: string;
@@ -1400,7 +1335,6 @@ export class PdfPageService {
 
     for (const pageIndex of orderedPages) {
       const pageLabel = `${pageIndex + 1}`;
-      await navigateReaderToPage(reader, pageIndex, pageLabel);
       const bytes = await capturePdfPageToBytes(app, reader, pageIndex + 1, {
         scale: PDF_PAGE_MODEL_RENDER_SCALE,
       });
@@ -1502,76 +1436,20 @@ export class PdfPageService {
       contextItemId: readerItemId,
     });
 
-    const neighborPages = Number.isFinite(params.neighborPages)
-      ? Math.max(0, Math.min(1, Math.floor(params.neighborPages as number)))
-      : 0;
-    const allPages = new Set<number>();
-    allPages.add(currentPageIndex);
-    for (let offset = 1; offset <= neighborPages; offset += 1) {
-      allPages.add(Math.max(0, currentPageIndex - offset));
-      allPages.add(currentPageIndex + offset);
-    }
-    const orderedPages = Array.from(allPages).sort(
-      (left, right) => left - right,
+    const { pages, artifacts, pageTexts } = await this.capturePages(
+      target,
+      { reader, app },
+      [currentPageIndex],
+      params.neighborPages,
     );
-
-    const preparedPages: Array<{
-      pageIndex: number;
-      pageLabel: string;
-      imagePath: string;
-      contentHash: string;
-    }> = [];
-    const artifacts: AgentToolArtifact[] = [];
-
-    for (const pageIndex of orderedPages) {
-      const pageLabel = `${pageIndex + 1}`;
-      await navigateReaderToPage(reader, pageIndex, pageLabel);
-      const bytes = await capturePdfPageToBytes(app, reader, pageIndex + 1, {
-        scale: PDF_PAGE_MODEL_RENDER_SCALE,
-      });
-      if (!bytes) {
-        throw new Error(`Could not render PDF page ${pageIndex + 1}`);
-      }
-      const persisted = await persistAttachmentBlob(
-        `${collapseWhitespace(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
-        bytes,
-      );
-      preparedPages.push({
-        pageIndex,
-        pageLabel,
-        imagePath: persisted.storedPath,
-        contentHash: persisted.contentHash,
-      });
-      artifacts.push({
-        kind: "image",
-        mimeType: "image/png",
-        storedPath: persisted.storedPath,
-        contentHash: persisted.contentHash,
-        title: `${target.title} — page ${pageLabel}`,
-        pageIndex,
-        pageLabel,
-        paperContext: target.paperContext,
-      });
-    }
-
-    // Extract text layer for current page so callers can ground the model
-    // even when the image isn't rendered by the model provider.
-    let pageText = "";
-    try {
-      const textCache = await warmPageTextCache(reader);
-      const entry = textCache?.pages.find(
-        (p: { pageIndex: number; text: string }) =>
-          p.pageIndex === currentPageIndex,
-      );
-      pageText = collapseWhitespace(entry?.text ?? "");
-    } catch {
-      // non-fatal — image is the primary source
-    }
-
     const capturedPage =
-      preparedPages.find((page) => page.pageIndex === currentPageIndex) ||
-      preparedPages[0];
-    return { target, capturedPage, artifacts, pageText };
+      pages.find((page) => page.pageIndex === currentPageIndex) || pages[0];
+    return {
+      target,
+      capturedPage,
+      artifacts,
+      pageText: pageTexts[currentPageIndex] || "",
+    };
   }
 
   async preparePdfFileForModel(params: PreparePdfFileParams): Promise<{
@@ -1602,41 +1480,16 @@ export class PdfPageService {
 }
 
 /**
- * Render all pages of a Zotero PDF attachment as PNG images.
- * Opens the PDF in a reader tab, renders up to maxPages, persists each as a
- * blob, then restores the previous tab. Intended for sending PDF content to
- * vision-only models that lack native PDF support.
+ * Render up to maxPages of a Zotero attachment as PNG images without
+ * changing the selected tab or page.
  */
 export async function renderAllPdfPages(
   contextItemId: number,
   opts?: { maxPages?: number },
 ): Promise<{ storedPath: string; contentHash: string; pageIndex: number }[]> {
   const maxPages = opts?.maxPages ?? 200;
-  const savedTabId = getLastKnownSelectedTabId();
-  try {
-    const reader = await openReaderForItem(contextItemId, {
-      pageIndex: 0,
-      pageLabel: "1",
-    });
-    if (!reader) throw new Error("Could not open PDF reader");
-    const app = await waitForPdfDocument(reader);
-    if (!app?.pdfDocument) throw new Error("Could not load PDF document");
-    const pdfDocument = unwrapWrappedJsObject(
-      app.pdfDocument as {
-        numPages?: number;
-        getPage?: (n: number) => Promise<unknown>;
-      },
-    );
-    const rawCount = Number(
-      pdfDocument?.numPages ??
-        (app as { pdfDocument?: { numPages?: number } })?.pdfDocument
-          ?.numPages ??
-        0,
-    );
-    const numPages = Math.min(
-      maxPages,
-      Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0,
-    );
+  return withPdfForReading(contextItemId, async ({ reader, app }) => {
+    const numPages = Math.min(maxPages, getPdfDocumentPageCount(app));
     if (numPages <= 0) throw new Error("PDF has no pages");
 
     const results: {
@@ -1645,7 +1498,6 @@ export async function renderAllPdfPages(
       pageIndex: number;
     }[] = [];
     for (let i = 0; i < numPages; i++) {
-      await navigateReaderToPage(reader, i, `${i + 1}`);
       const bytes = await capturePdfPageToBytes(app, reader, i + 1, {
         scale: PDF_PAGE_MODEL_RENDER_SCALE,
       });
@@ -1658,9 +1510,7 @@ export async function renderAllPdfPages(
       });
     }
     return results;
-  } finally {
-    restoreNonReaderTab(savedTabId);
-  }
+  });
 }
 
 function normalizeCropRectForPdf(rect: PdfFigureRect): PdfFigureRect | null {

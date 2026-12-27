@@ -75,7 +75,7 @@ import {
   updateSelectedTextContextQueryForItem,
   type SelectedTextPageLocation,
 } from "./contextResolution";
-import { refreshLastKnownSelectedTabId } from "../../services/pdf/zoteroReaderTabs";
+import { getZoteroTabsState } from "../../services/pdf/zoteroReaderTabs";
 import {
   createNoteEditingSelectionTrackingLifecycle,
   type NoteEditingSelectionTrackingLifecycle,
@@ -522,7 +522,7 @@ export function registerReaderContextPanel() {
           rebuildEmbeddedPanelForHost(body, item || null, resolvedState);
         }
       }
-      const selectedTabId = refreshLastKnownSelectedTabId();
+      const selectedTabId = getZoteroTabsState()?.selectedID;
       const itemChangeSignature = [
         tabType || "",
         selectedTabId ?? "",

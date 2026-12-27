@@ -68,7 +68,7 @@ export function createReaderOpenTool(
     spec: {
       name: "reader_open",
       description:
-        "When the user asks to open or show a PDF, open it in Zotero's reader at a page (pageIndex is 0-based) or annotation.",
+        "Open a PDF in Zotero's reader at a page (pageIndex is 0-based) or annotation only when the user asks to see it. Use paper_read to read or search pages in the background.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
