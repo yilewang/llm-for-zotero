@@ -1,0 +1,1060 @@
+/* The yearly recap: the card on the new-chat page, and the recap that plays
+   over the chat window. Its colours are its own in light and dark. */
+
+/* ------------------------------------------------------------- the card */
+/* The start page gives the card the room above and below its tips, so all of
+   it still fits a chat window of the default size. */
+.llm-recap-invited.llm-recap-invited {
+  padding-block: 10px 4px;
+}
+
+.llm-recap-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: min(100%, calc(315px * var(--llm-font-scale, 1)));
+  margin: 14px 0 -12px;
+  padding: 10px 12px 10px 10px;
+  border-radius: 10px;
+  background: #0c3b3a;
+  color: #d9f2e6;
+  text-align: start;
+}
+
+.llm-recap-card canvas {
+  flex: none;
+  width: 84px;
+  height: 84px;
+}
+
+.llm-recap-card-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.llm-recap-card-text b {
+  display: block;
+  padding-inline-end: 18px;
+  font-size: var(--llm-fs-15, 15px);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.llm-recap-card-text span {
+  display: block;
+  margin: 1px 0 7px;
+  font-size: var(--llm-fs-12, 12px);
+  line-height: 1.4;
+}
+
+.llm-recap-card-watch {
+  appearance: none;
+  min-height: 26px;
+  margin: 0;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 13px;
+  background: #d9f2e6;
+  color: #0c3b3a;
+  font: inherit;
+  font-size: var(--llm-fs-12, 12px);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.llm-recap-card-watch:hover {
+  background: #fff;
+}
+
+.llm-recap-card-hide {
+  appearance: none;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.llm-recap-card-hide::before,
+.llm-recap-card-hide::after {
+  content: "";
+  position: absolute;
+  top: 11px;
+  left: 6px;
+  width: 12px;
+  height: 1.6px;
+  border-radius: 1px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+
+.llm-recap-card-hide::after {
+  transform: rotate(-45deg);
+}
+
+.llm-recap-card-hide:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.llm-recap-card button:focus-visible,
+.llm-recap button:focus-visible,
+.llm-recap a:focus-visible {
+  outline: 2px solid #ffd166;
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------ the recap */
+.llm-recap {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 48px 24px 24px;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.llm-recap [hidden] {
+  display: none !important;
+}
+
+.llm-recap-panel {
+  position: relative;
+  box-sizing: border-box;
+  width: min(1000px, 100%);
+  max-height: 100%;
+  aspect-ratio: 780 / 505;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0c3b3a;
+  color: #d9f2e6;
+  font-family:
+    ui-rounded,
+    -apple-system,
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+  outline: none;
+}
+
+@media (max-width: 660px) {
+  .llm-recap {
+    padding: 44px 12px 12px;
+  }
+
+  .llm-recap-panel {
+    height: 100%;
+    aspect-ratio: auto;
+  }
+}
+
+.llm-recap-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+  cursor: default;
+}
+
+.llm-recap-stage > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.llm-recap h2,
+.llm-recap h3,
+.llm-recap p,
+.llm-recap dl,
+.llm-recap dd {
+  margin: 0;
+}
+
+/* Chinese headlines leave no single word on the last line. */
+.llm-recap:lang(zh) h2 {
+  text-wrap: balance;
+}
+
+.llm-recap-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  font-size: 17px;
+  line-height: 1.42;
+  text-align: center;
+}
+
+.llm-recap-message h2 {
+  font-size: 32px;
+  font-weight: 300;
+  line-height: 1.1;
+}
+
+.llm-recap-message p {
+  max-width: 36ch;
+}
+
+.llm-recap-head {
+  position: absolute;
+  top: 48px;
+  left: 24px;
+  right: 24px;
+  user-select: text;
+  -moz-user-select: text;
+}
+
+.llm-recap-head h2 {
+  padding-inline-end: 28px;
+  font-size: clamp(31px, 9.4cqw, 46px);
+  font-weight: 300;
+  line-height: 1.06;
+  letter-spacing: -0.025em;
+}
+
+.llm-recap-head p {
+  max-width: 36ch;
+  margin-top: 10px;
+  font-size: 17px;
+  line-height: 1.42;
+}
+
+.llm-recap-head p.llm-recap-question {
+  font-size: 21px;
+  line-height: 1.32;
+  overflow-wrap: anywhere;
+}
+
+.llm-recap-foot {
+  position: absolute;
+  left: 24px;
+  right: 218px;
+  bottom: 20px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  opacity: 0.8;
+}
+
+.llm-recap-extra {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: 74px;
+}
+
+.llm-recap-logos {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.llm-recap-logos img {
+  width: 54px;
+  height: 54px;
+}
+
+.llm-recap-logos i {
+  font-size: 26px;
+  font-style: normal;
+  font-weight: 300;
+  line-height: 1;
+}
+
+.llm-recap-logos img:last-child {
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  background: #f4faf7;
+}
+
+.llm-recap-icon-button {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.llm-recap-icon-button:hover {
+  background: rgba(217, 242, 230, 0.12);
+}
+
+.llm-recap-icon-button:disabled {
+  visibility: hidden;
+}
+
+.llm-recap-icon-button svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.llm-recap-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 36px;
+  height: 36px;
+}
+
+.llm-recap-close svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.8;
+}
+
+.llm-recap-language {
+  position: absolute;
+  top: 12px;
+  right: 48px;
+  z-index: 3;
+  display: flex;
+  padding: 2px;
+  border-radius: 99px;
+  box-shadow: inset 0 0 0 1px rgba(217, 242, 230, 0.35);
+}
+
+.llm-recap-language-option {
+  appearance: none;
+  min-width: 38px;
+  height: 24px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: #d9f2e6;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 24px;
+  cursor: pointer;
+}
+
+.llm-recap-language-option:hover {
+  background: rgba(217, 242, 230, 0.12);
+}
+
+.llm-recap-language-option[aria-pressed="true"] {
+  background: #d9f2e6;
+  color: #0c3b3a;
+}
+
+.llm-recap-nav {
+  position: absolute;
+  right: 12px;
+  bottom: 8px;
+  z-index: 3;
+  display: flex;
+}
+
+.llm-recap-count {
+  align-self: center;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.llm-recap-pill {
+  appearance: none;
+  flex: none;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 99px;
+  background: #d9f2e6;
+  color: #0c3b3a;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.llm-recap-pill:hover {
+  background: #fff;
+}
+
+.llm-recap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.llm-recap-actions .llm-recap-pill {
+  padding: 0 12px;
+}
+
+.llm-recap-pill-quiet {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px rgba(217, 242, 230, 0.53);
+  color: #d9f2e6;
+}
+
+.llm-recap-pill-quiet:hover {
+  background: rgba(217, 242, 230, 0.12);
+}
+
+.llm-recap-paper h3 {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: clamp(23px, 6.6cqw, 30px);
+  font-weight: 650;
+  line-height: 1.34;
+  letter-spacing: -0.015em;
+  user-select: text;
+  -moz-user-select: text;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.llm-recap-paper mark {
+  padding: 0.04em 0.22em;
+  border-radius: 3px;
+  background: linear-gradient(#ffd400, #ffd400) 0 0 / 100% 100% no-repeat;
+  color: #14211f;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.llm-recap-paper p {
+  margin-top: 6px;
+  font-size: 16px;
+}
+
+.llm-recap-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px 18px;
+  margin-top: 12px !important;
+}
+
+.llm-recap-facts div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+}
+
+.llm-recap-facts dt {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  opacity: 0.85;
+}
+
+.llm-recap-facts dd {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.llm-recap-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid rgba(217, 242, 230, 0.35);
+}
+
+.llm-recap-pick div {
+  flex: 1;
+  min-width: 0;
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.llm-recap-pick span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.llm-recap-pick small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
+/* The name and address in the share picture, in the picture's own units. */
+.llm-recap-brand {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 360px;
+  height: 0;
+  transform-origin: 0 0;
+}
+
+.llm-recap-brand img {
+  position: absolute;
+  top: 363px;
+  left: 24px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: #f4faf7;
+}
+
+.llm-recap-brand b {
+  position: absolute;
+  top: 363px;
+  left: 67px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 34px;
+  white-space: nowrap;
+}
+
+.llm-recap-brand a {
+  position: absolute;
+  top: 403px;
+  left: 24px;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.llm-recap-letter {
+  display: inline-block;
+}
+
+.llm-recap-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.llm-recap-toast {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  z-index: 5;
+  width: max-content;
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #fff;
+  color: #14211f;
+  font-size: 14px;
+  line-height: 1.35;
+  transform: translateX(-50%);
+}
+
+/* Wide: the words beside the picture. */
+@container (min-aspect-ratio: 1/1) {
+  .llm-recap-head {
+    top: 50%;
+    left: 48px;
+    right: auto;
+    width: 36%;
+    transform: translateY(-54%);
+  }
+
+  .llm-recap-head h2 {
+    padding-inline-end: 0;
+    font-size: clamp(29px, 4.7cqw, 46px);
+  }
+
+  .llm-recap-foot {
+    left: 48px;
+  }
+
+  .llm-recap-extra {
+    left: 46%;
+    right: 48px;
+  }
+}
+
+/* A low window. */
+@container (max-height: 600px) {
+  .llm-recap-head h2 {
+    font-size: clamp(25px, 4.4cqw, 34px);
+  }
+
+  .llm-recap-head p {
+    margin-top: 8px;
+    font-size: 15px;
+  }
+
+  .llm-recap-head p.llm-recap-question {
+    font-size: 17px;
+  }
+
+  .llm-recap-logos {
+    margin-bottom: 10px;
+  }
+
+  .llm-recap-logos img {
+    width: 42px;
+    height: 42px;
+  }
+
+  .llm-recap-logos img:last-child {
+    width: 36px;
+    height: 36px;
+  }
+
+  .llm-recap-paper h3 {
+    font-size: 21px;
+  }
+
+  .llm-recap-paper p {
+    margin-top: 3px;
+    font-size: 14px;
+  }
+
+  .llm-recap-facts {
+    gap: 5px 18px;
+    margin-top: 8px !important;
+  }
+
+  .llm-recap-facts dd {
+    font-size: 14.5px;
+  }
+
+  .llm-recap-pick {
+    padding: 5px 0;
+  }
+}
+
+@keyframes llm-recap-wave {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  40% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes llm-recap-again {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  40% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes llm-recap-sweep {
+  from {
+    background-size: 0 100%;
+    color: #d9f2e6;
+  }
+}
+
+.llm-recap-short {
+  display: none;
+}
+
+/* ---------------------------------------------- the credits, last page */
+.llm-recap-stage[data-page="share"] .llm-recap-foot {
+  z-index: 4;
+  bottom: 13px;
+  opacity: 1;
+}
+
+.llm-recap-note {
+  opacity: 0.8;
+}
+
+.llm-recap-credits {
+  margin-top: 14px;
+}
+
+.llm-recap-credits * {
+  box-sizing: border-box;
+}
+
+.llm-recap-head .llm-recap-credits p {
+  max-width: none;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  opacity: 0.85;
+}
+
+.llm-recap-maker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.llm-recap-maker b {
+  display: block;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.llm-recap-hinted {
+  position: relative;
+  display: block;
+  flex: none;
+}
+
+.llm-recap-person {
+  --face: 25px;
+  width: var(--face);
+  height: var(--face);
+}
+
+.llm-recap-maker .llm-recap-person {
+  --face: 42px;
+}
+
+.llm-recap-person a,
+.llm-recap-person img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+
+.llm-recap-person img {
+  background: #d9f2e6;
+}
+
+.llm-recap-people {
+  --over: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-inline-start: var(--over);
+}
+
+.llm-recap-people .llm-recap-person {
+  margin: 0 0 3px calc(-1 * var(--over));
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #0c3b3a;
+}
+
+.llm-recap-head .llm-recap-credits .llm-recap-thanks {
+  margin-top: 10px;
+  line-height: 1.45;
+}
+
+.llm-recap-thanks span {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.llm-recap-hinted:hover,
+.llm-recap-hinted:focus-within {
+  z-index: 5;
+}
+
+.llm-recap-hint {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: #fff;
+  color: #0c3b3a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+  transform: translateX(calc(-50% + var(--shift, 0px)));
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+/* Reaching for the hint does not lose it. */
+.llm-recap-hint::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 6px;
+}
+
+.llm-recap-hinted:hover .llm-recap-hint,
+.llm-recap-hinted:focus-within .llm-recap-hint {
+  visibility: visible;
+  opacity: 1;
+}
+
+.llm-recap-alipay .llm-recap-hint {
+  padding: 10px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.llm-recap-alipay img {
+  display: block;
+  width: 148px;
+  height: 148px;
+  margin-bottom: 6px;
+}
+
+.llm-recap-support {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  white-space: nowrap;
+}
+
+.llm-recap-give {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 30px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 13px;
+  border: 1px solid rgba(217, 242, 230, 0.45);
+  border-radius: 99px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.llm-recap-give:hover {
+  background: #d9f2e6;
+  color: #0c3b3a;
+}
+
+@container (min-aspect-ratio: 1/1) {
+  /* The words are beside the picture and end level with it. Below it, no wider
+     than it, are its buttons and the page buttons, and beside them the note. */
+  .llm-recap-stage[data-page="share"] > * {
+    --beside: calc(100cqw - 132px - var(--picture, 360px));
+    --below: 78px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-head {
+    top: 48px;
+    bottom: var(--below);
+    display: flex;
+    flex-direction: column;
+    width: var(--beside);
+    transform: none;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-head h2 {
+    font-size: clamp(24px, 3.8cqw, 38px);
+    text-wrap: balance;
+  }
+
+  .llm-recap-credits {
+    margin-block: auto;
+  }
+
+  .llm-recap-head .llm-recap-credits p {
+    font-size: clamp(12.5px, 1.55cqw, 15px);
+  }
+
+  /* The names stay on two lines. */
+  .llm-recap-head .llm-recap-credits .llm-recap-thanks {
+    font-size: clamp(11.5px, 1.42cqw, 14.5px);
+  }
+
+  .llm-recap-maker b {
+    font-size: clamp(19px, 4cqh, 24px);
+  }
+
+  .llm-recap-maker .llm-recap-person {
+    --face: clamp(46px, 6.6cqw, 68px);
+  }
+
+  /* Sixteen to a row. */
+  .llm-recap-people {
+    --over: 9px;
+    margin-top: clamp(12px, 3cqh, 20px);
+  }
+
+  .llm-recap-people .llm-recap-person {
+    --face: calc((var(--beside) + 134px) / 16);
+    margin-bottom: 5px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-extra {
+    right: 114px;
+    bottom: 14px;
+    left: calc(100cqw - 48px - var(--picture, 360px));
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-foot {
+    right: auto;
+    bottom: 23px;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 5px;
+    width: var(--beside);
+    font-size: 11px;
+  }
+
+  /* Closer together, up to the picture's right edge. */
+  .llm-recap-stage[data-page="share"] .llm-recap-nav {
+    right: 0;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-nav button:not(:last-child) {
+    width: 32px;
+    min-width: 0;
+    padding: 0;
+  }
+
+  /* The row has no room for it, and this is the last page. */
+  .llm-recap-stage[data-page="share"] .llm-recap-count {
+    display: none;
+  }
+
+  .llm-recap-support {
+    gap: 5px;
+    margin-top: 0;
+  }
+
+  .llm-recap-give {
+    height: 20px;
+    padding: 0 8px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-actions {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-actions .llm-recap-pill {
+    min-height: 32px;
+    padding: 0 clamp(8px, 1.2cqw, 13px);
+    font-size: clamp(12px, 1.35cqw, 13px);
+  }
+}
+
+@container (min-aspect-ratio: 1/1) and (max-height: 530px) {
+  .llm-recap-long {
+    display: none;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-actions .llm-recap-short {
+    display: inline;
+  }
+}
+
+/* Too little beside the picture for everything. */
+@container (min-aspect-ratio: 1/1) and (max-width: 720px) {
+  .llm-recap-stage[data-page="share"] > * {
+    --below: 98px;
+  }
+
+  .llm-recap-support {
+    flex-wrap: wrap;
+  }
+
+  .llm-recap-support .llm-recap-note {
+    flex-basis: 100%;
+  }
+
+  .llm-recap-people {
+    display: none;
+  }
+}
+
+@container (max-aspect-ratio: 1/1) {
+  .llm-recap-stage[data-page="share"] .llm-recap-foot {
+    bottom: 20px;
+    font-size: 12px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-extra {
+    padding-bottom: 36px;
+  }
+
+  .llm-recap-support {
+    position: absolute;
+    bottom: calc(100% + 14px);
+    left: 0;
+    gap: 6px;
+    margin: 0;
+  }
+
+  .llm-recap-give {
+    height: 26px;
+    padding: 0 11px;
+  }
+}
+
+/* A small narrow window keeps the picture readable first. */
+@container (max-aspect-ratio: 1/1) and (max-height: 720px) {
+  .llm-recap-people,
+  .llm-recap-thanks {
+    display: none;
+  }
+}
+
+@container (max-aspect-ratio: 1/1) and (max-height: 600px) {
+  .llm-recap-credits {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .llm-recap-letter {
+    animation: llm-recap-wave 0.5s ease-in-out calc(1.7s + var(--i) * 32ms) both;
+  }
+
+  .llm-recap-brand:hover .llm-recap-letter {
+    animation: llm-recap-again 0.5s ease-in-out calc(var(--i) * 32ms) both;
+  }
+
+  .llm-recap-paper mark {
+    animation: llm-recap-sweep 0.8s 0.9s ease-out backwards;
+  }
+}

@@ -1,3 +1,4 @@
+import { playYearlyRecap } from "../yearlyRecap/recapWindow";
 import { getPreviewThemeKey } from "../../utils/previewTheme";
 import { didConversationTitleJustArrive } from "./conversationAutoTitle";
 import { applyStandaloneChatWidth } from "./standaloneChatWidth";
@@ -628,6 +629,31 @@ function setStandaloneSessionWindow(win: Window | null): void {
 
 function setStandalonePending(pending: boolean): void {
   standaloneSessionState.pending = pending;
+}
+
+/** The year to play as soon as the chat window being opened is built. */
+let pendingRecapYear: number | null = null;
+
+/**
+ * Plays the yearly recap over the chat window `source` belongs to. From
+ * anywhere else, such as the chat beside a PDF or Settings, the chat window
+ * opens first: those are too narrow for it.
+ */
+export function openYearlyRecapInChatWindow(
+  year: number,
+  source: Document,
+): void {
+  const leader = getStandaloneSessionWindow();
+  const root = [source, leader?.document]
+    .map((doc) => doc?.getElementById("llmforzotero-standalone-chat-root"))
+    .find((node) => node?.dataset.standalone === "true");
+  if (root) {
+    root.ownerDocument?.defaultView?.focus();
+    playYearlyRecap(root, year);
+    return;
+  }
+  pendingRecapYear = year;
+  openStandaloneChat();
 }
 
 /** Returns true when the standalone chat window is open or being opened. */
@@ -6812,6 +6838,11 @@ function openChatWindowInstance(
         "convKey=" + getConversationKey(initialMountedItem),
       );
       mountChatPanel(initialMountedItem, currentRawContextItem);
+      if (linkedToReader && pendingRecapYear !== null) {
+        const year = pendingRecapYear;
+        pendingRecapYear = null;
+        playYearlyRecap(root, year);
+      }
       appLogger.debug(
         "LLM: standalone renderSidebar start",
         "mode=" + standaloneMode,

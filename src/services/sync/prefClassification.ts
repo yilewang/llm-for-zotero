@@ -222,6 +222,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   syncPaused: "never",
   syncLastResult: "never",
   syncJoinNotice: "never",
+  yearlyRecapDismissed: "synced",
   syncCloneNotice: "never",
 
   // Keyboard shortcuts: which keys are free depends on each computer's

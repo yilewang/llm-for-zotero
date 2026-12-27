@@ -1,6 +1,7 @@
 import type { RuntimeModelEntry } from "../../utils/modelProviders";
 import type { ResolvedContextSource, SendQuestionOptions } from "./types";
 import type { ConversationSystem, QuoteCitation } from "../../shared/types";
+import type { RecapData } from "../yearlyRecap/recapTypes";
 import type { WorkflowTestFinalRequestSnapshot } from "./workflowTestHooks";
 import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
 import type { resolveRetrievalQueryPlan } from "../../services/retrieval/retrievalQueryPlan";
@@ -1353,6 +1354,11 @@ export type WorkflowTestSentQuestionCard = {
 };
 
 export type WorkflowTestApi = {
+  /** Lets the yearly recap believe it is another day; null is today. */
+  setYearlyRecapDate(isoDate: string | null): void;
+  /** What startup does after it adds missed questions to the usage ledger. */
+  refreshYearlyRecapCards(): void;
+  loadYearlyRecap(year: number): Promise<RecapData>;
   /**
    * The plugin's own Antigravity storage (a test bundle cannot import it: its
    * dependency graph reaches modules only the plugin build can load).

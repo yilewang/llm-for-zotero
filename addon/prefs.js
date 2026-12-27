@@ -180,4 +180,5 @@ pref("syncSectionLocations", "");
 pref("syncPaused", "");
 pref("syncLastResult", "");
 pref("syncJoinNotice", "");
+pref("yearlyRecapDismissed", "");
 pref("syncCloneNotice", "");

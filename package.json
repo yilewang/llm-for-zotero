@@ -24,6 +24,7 @@
     "start": "zotero-plugin serve",
     "postinstall": "npm --prefix packages/claude-bridge ci --no-audit --no-fund",
     "build": "zotero-plugin build",
+    "build:recap-page": "node scripts/build-recap-page.mjs",
     "check:architecture": "node scripts/check-architecture-boundaries.cjs",
     "check:cycles": "node scripts/check-import-cycles.cjs",
     "check:pref-classification": "tsx scripts/check-pref-classification.ts",

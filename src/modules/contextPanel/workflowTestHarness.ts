@@ -324,6 +324,11 @@ import {
   openStandaloneChat,
   openTornChatWindow,
 } from "./standaloneWindow";
+import { loadRecapData } from "../yearlyRecap/recapData";
+import {
+  refreshYearlyRecapCards,
+  setYearlyRecapClockForTest,
+} from "../yearlyRecap/recapInvite";
 import {
   closeAllTornChatWindows,
   getTornChatWindows,
@@ -13311,6 +13316,10 @@ export function installWorkflowTestHarness(targetAddon: {
 }): void {
   if (__env__ !== "test" && __env__ !== "development") return;
   targetAddon.api.workflowTest = {
+    setYearlyRecapDate: (isoDate) =>
+      setYearlyRecapClockForTest(isoDate ? () => new Date(isoDate) : null),
+    refreshYearlyRecapCards,
+    loadYearlyRecap: loadRecapData,
     antigravityStorage: {
       async init() {
         const { initAntigravityStore } =

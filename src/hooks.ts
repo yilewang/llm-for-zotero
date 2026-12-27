@@ -20,6 +20,7 @@ import {
   unregisterNoteEditingSelectionTracking,
   unregisterReaderSelectionTracking,
   openStandaloneChat,
+  openYearlyRecapInChatWindow,
   getStandaloneActivePaperItemID,
   startReaderScreenshotAsk,
 } from "./modules/contextPanel";
@@ -35,6 +36,10 @@ import {
 } from "./modules/keyboardShortcuts";
 import { zoteroChangeDispatcher } from "./services/zoteroChangeDispatcher";
 import { startLibraryBriefingWatcher } from "./services/memory/libraryBriefingUpdater";
+import {
+  refreshYearlyRecapCards,
+  setYearlyRecapOpener,
+} from "./modules/yearlyRecap/recapInvite";
 import { startConversationAutoTitle } from "./modules/contextPanel/conversationAutoTitle";
 
 /** Stops the library briefing watcher (see libraryBriefingUpdater.ts). */
@@ -321,6 +326,7 @@ function scheduleConversationMaintenance(
       await import("./utils/usageHistoryBackfill");
     const added = await backfillExternalRuntimeUsage();
     if (added > 0) {
+      refreshYearlyRecapCards();
       appLogger.info(
         `LLM: Usage ledger added ${added} Claude Code and Antigravity turn(s)`,
       );
@@ -686,6 +692,7 @@ async function runStartupSequence(): Promise<void> {
   zoteroChangeDispatcher.registerNativeObserver();
   stopLibraryBriefingWatcher = startLibraryBriefingWatcher();
   stopConversationAutoTitle = startConversationAutoTitle();
+  setYearlyRecapOpener(openYearlyRecapInChatWindow);
 
   try {
     await measureStartupPhase("startup preference migrations", () => {

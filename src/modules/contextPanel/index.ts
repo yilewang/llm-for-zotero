@@ -165,6 +165,7 @@ import { pluginStylesheetHref } from "../../utils/pluginReload";
 export {
   openStandaloneChat,
   getStandaloneActivePaperItemID,
+  openYearlyRecapInChatWindow,
 } from "./standaloneWindow";
 import {
   isStandaloneWindowActive,

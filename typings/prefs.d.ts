@@ -172,6 +172,7 @@ declare namespace _ZoteroTypes {
       "syncPaused": string;
       "syncLastResult": string;
       "syncJoinNotice": string;
+      "yearlyRecapDismissed": string;
       "syncCloneNotice": string;
     };
   }

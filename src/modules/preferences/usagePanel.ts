@@ -26,11 +26,16 @@
  * are how the panel is addressed, not what the user reads.
  */
 
+import {
+  loadOfferedRecapYear,
+  openYearlyRecap,
+} from "../yearlyRecap/recapInvite";
+import { recapInvitation } from "../yearlyRecap/recapText";
 import { config } from "../../../package.json";
 import { appLogger } from "../../core/logging";
 import { registerAddonDialog } from "../../utils/dialogRegistry";
 import { el } from "../../utils/domHelpers";
-import { t } from "../../utils/i18n";
+import { isChineseLocale, t } from "../../utils/i18n";
 import {
   MISSING_PAPER_LABEL,
   UNTITLED_CONVERSATION_LABEL,
@@ -189,6 +194,8 @@ type PanelState = {
   metric: UsageHeatmapMetric;
   /** Rows on file across all time; drives the never-used state and the reset copy. */
   totalEvents: number;
+  /** The year a recap is offered for; null when it has no questions. */
+  recapYear: number | null;
   snapshots: Map<UsageRangeKey, UsageSnapshot>;
   loading: Promise<void> | null;
   started: boolean;
@@ -1341,6 +1348,7 @@ async function reload(state: PanelState): Promise<void> {
   const pending = (async () => {
     const bounds = await loadUsageHistoryBounds();
     state.totalEvents = bounds.events;
+    state.recapYear = bounds.events > 0 ? await loadOfferedRecapYear() : null;
     if (bounds.events > 0 && !state.snapshots.has(state.range)) {
       state.snapshots.set(
         state.range,
@@ -1390,6 +1398,36 @@ function renderEmptyLedger(doc: Document): HTMLElement {
   return wrap;
 }
 
+/** "Your 2026": the yearly recap, to watch again after its card is gone. */
+function renderRecapRow(doc: Document, year: number): HTMLElement {
+  const words = recapInvitation(year, isChineseLocale());
+  const wrap = row(
+    doc,
+    "display: flex; align-items: center; justify-content: space-between; gap: 12px;",
+  );
+  wrap.setAttribute("data-usage-recap", String(year));
+  const text = el(
+    doc,
+    "div",
+    "display: flex; flex-direction: column; gap: 2px;",
+  );
+  text.appendChild(sectionHeading(doc, words.name));
+  text.appendChild(
+    el(
+      doc,
+      "div",
+      `font-size: 11px; line-height: 1.5; color: ${TEXT_SECONDARY};`,
+      words.again,
+    ),
+  );
+  const watch = el(doc, "button", "flex: none;", words.watch);
+  watch.className = "llm-pref-button";
+  watch.type = "button";
+  watch.addEventListener("click", () => openYearlyRecap(year, doc));
+  wrap.append(text, watch);
+  return wrap;
+}
+
 function render(state: PanelState): void {
   const { doc, root } = state;
   clear(root);
@@ -1406,6 +1444,8 @@ function render(state: PanelState): void {
     root.appendChild(renderEmptyLedger(doc));
     return;
   }
+  if (state.recapYear !== null)
+    root.appendChild(renderRecapRow(doc, state.recapYear));
   const controls = row(
     doc,
     "display: flex; align-items: center; justify-content: space-between; gap: 10px;",
@@ -1539,6 +1579,7 @@ export function registerUsagePreferencePanel(win: Window): void {
     range: "last30",
     metric: "questions",
     totalEvents: 0,
+    recapYear: null,
     snapshots: new Map(),
     loading: null,
     started: false,

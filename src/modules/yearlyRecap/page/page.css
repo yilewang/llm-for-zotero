@@ -1,0 +1,180 @@
+/* The web page behind a shared recap link; yearlyRecap.css comes before it. */
+:root {
+  color-scheme: dark;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  background: #071f1f;
+  color: #d9f2e6;
+  font-family:
+    ui-rounded,
+    -apple-system,
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+}
+
+/* The button to the plugin, on every page of the recap. */
+.llm-recap-corner {
+  position: absolute;
+  top: 12px;
+  left: 20px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px 0 4px;
+  border-radius: 99px;
+  background: #ffd166;
+  color: #17302c;
+  font-size: 13.5px;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.llm-recap-corner img {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #f4faf7;
+}
+
+/* The headline stays below it. */
+.llm-recap-stage[data-page] .llm-recap-head {
+  top: 66px;
+}
+
+@container (min-aspect-ratio: 1/1) {
+  .llm-recap-stage:not([data-page="share"]) .llm-recap-head {
+    top: 50%;
+  }
+
+  .llm-recap-stage[data-page="share"] > * {
+    --below: 64px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-foot {
+    font-size: 12px;
+  }
+
+  .llm-recap-stage[data-page="share"] .llm-recap-actions > * {
+    flex: 1 1 auto;
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: 13.5px;
+  }
+}
+
+.llm-recap-get {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 99px;
+  background: #ffd166;
+  color: #17302c;
+  font-size: 14.5px;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.llm-recap-corner:hover,
+.llm-recap-get:hover {
+  background: #ffe09a;
+}
+
+.llm-recap-corner:focus-visible,
+.llm-recap-get:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.llm-recap-actions .llm-recap-get {
+  flex: 1 1 auto;
+  min-height: 44px;
+}
+
+.llm-recap-get-phone {
+  display: none;
+}
+
+.llm-recap {
+  position: relative;
+  inset: auto;
+  z-index: 0;
+  flex: 0 1 687px;
+  min-height: 0;
+  padding: 20px;
+  background: none;
+}
+
+.llm-recap-panel {
+  height: 100%;
+  max-height: 647px;
+  aspect-ratio: auto;
+}
+
+/* Where the ✕ is in the plugin. */
+.llm-recap-language {
+  right: 20px;
+}
+
+/* A link that was cut on its way. */
+.is-cut .llm-recap,
+body:not(.is-cut) #cut {
+  display: none;
+}
+
+#cut {
+  width: min(480px, 100% - 40px);
+  margin: auto;
+}
+
+#cut h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+
+#cut p {
+  margin: 4px 0 18px;
+  color: #a9cdc1;
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+
+@media (max-width: 700px) {
+  .llm-recap-get-computer {
+    display: none;
+  }
+
+  .llm-recap-get-phone {
+    display: inline;
+  }
+
+  .llm-recap {
+    flex: 1;
+    padding: 0;
+  }
+
+  .llm-recap-panel {
+    width: 100%;
+    max-height: none;
+    border-radius: 0;
+  }
+}

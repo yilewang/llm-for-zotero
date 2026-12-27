@@ -622,7 +622,7 @@ export async function loadTopUsagePapers(
 }
 
 /** Titles for the given conversation keys, from whichever catalog owns them. */
-async function loadConversationTitles(
+export async function loadConversationTitles(
   conversationKeys: readonly number[],
 ): Promise<Map<number, string>> {
   const titles = new Map<number, string>();
