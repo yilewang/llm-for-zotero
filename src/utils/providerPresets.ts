@@ -12,6 +12,7 @@ export type SupportedProviderPresetId =
   | "kimi"
   | "mimo"
   | "siliconflow"
+  | "xindu"
   | "opencode"
   | "opencode_go"
   | "copilot"
@@ -50,6 +51,9 @@ export type ProviderPreset = {
   defaultProtocol: ProviderProtocol;
   supportedProtocols: ProviderProtocol[];
   helperText: string;
+  apiKeyUrl?: string;
+  /** Put this model first only when the provider actually lists it. */
+  preferredModel?: string;
   matches: (apiBase: string) => boolean;
   /** File uploads are a separate capability from Responses inference. */
   supportsFileUploads?: boolean;
@@ -434,6 +438,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     matches: makeHostAndPathMatcher(
       ["api.siliconflow.cn", "api.siliconflow.com"],
       SILICONFLOW_PATHS,
+    ),
+  },
+  {
+    id: "xindu",
+    label: "Xindu",
+    defaultApiBase: "https://xindu.xyz/v1",
+    defaultProtocol: "responses_api",
+    supportedProtocols: ["responses_api", "openai_chat_compat"],
+    apiKeyUrl: "https://xindu.xyz",
+    preferredModel: "gpt-6.3-astra",
+    helperText: "Uses the Responses API by default. File uploads are disabled.",
+    matches: makeHostAndPathMatcher(
+      ["xindu.xyz"],
+      ["/", "/v1", "/v1/responses", "/v1/chat/completions", "/v1/models"],
     ),
   },
   {

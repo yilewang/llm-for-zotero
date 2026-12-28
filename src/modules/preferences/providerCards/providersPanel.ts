@@ -520,6 +520,19 @@ function connectionFields(params: {
     key,
   );
 
+  const keyUrl = preset?.apiKeyUrl;
+  if (keyUrl) {
+    const link = createElement(doc, "a", "llm-pref-link", {
+      href: keyUrl,
+      textContent: t("Get an API key from %s").replace("%s", preset.label),
+    });
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      Zotero.launchURL(keyUrl);
+    });
+    keyField.control.append(link);
+  }
+
   const top: HTMLElement[] = [];
   const folded: HTMLElement[] = [];
   const urlOnTop = codex || (!copilot && (!preset || !keyNeeded));

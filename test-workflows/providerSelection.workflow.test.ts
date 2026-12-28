@@ -110,6 +110,7 @@ describe("workflow: explicit provider selection", function () {
         ["openai", "preset-openai", "OpenAI", "providers/openai.svg"],
         ["gemini", "preset-gemini", "Gemini", "providers/gemini.svg"],
         ["kimi", "preset-kimi", "Kimi", "providers/kimi.svg"],
+        ["xindu", "preset-xindu", "Xindu", "providers/xindu.svg"],
         ["customized", "provider", "Other provider", "custom-api.svg"],
       ] as const;
       setModelProviderGroups([
@@ -156,7 +157,12 @@ describe("workflow: explicit provider selection", function () {
         if (preset === "kimi") {
           const style = win.getComputedStyle(icon)!;
           assert.equal(style.backgroundColor, "rgb(34, 34, 34)");
-          assert.equal(style.backgroundSize, "85%");
+          // Gecko 153 serializes the implicit height as "auto".
+          assert.oneOf(style.backgroundSize, ["85%", "85% auto"]);
+        }
+        if (preset === "xindu") {
+          const link = row.querySelector("a.llm-pref-link");
+          assert.equal(link?.getAttribute("href"), "https://xindu.xyz");
         }
         const toggle = row.querySelector(
           ".llm-pref-row-toggle",
