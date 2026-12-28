@@ -11671,6 +11671,8 @@ function renderChatForPanel(
     wrapper.dataset.messageTimestamp = `${Math.floor(
       Number(msg.timestamp) || 0,
     )}`;
+    if (!isUser && msg.streaming && !msg.compactMarker)
+      wrapper.dataset.messageStreaming = "true";
     if (!isUser && msg.compactMarker) {
       wrapper.classList.add("llm-compact-marker-wrapper");
     }

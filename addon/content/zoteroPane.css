@@ -7966,6 +7966,10 @@
   min-width: 0;
 }
 
+.llm-message-wrapper[data-message-streaming="true"]:last-child {
+  margin-block-end: var(--llm-reflow-space, 0px);
+}
+
 /* Message Bubbles */
 .llm-bubble {
   padding: 10px 14px;

@@ -5,6 +5,7 @@ import {
   getElementRect,
   getMessageAnchorForElement,
   findBestVisibleChatAnchor,
+  findVisibleAnswerAnchor,
   findChatAnchorForElement,
   findElementForAnchor,
   findAnswerBlockForElement,
@@ -57,7 +58,16 @@ const NAVIGATION_TIMEOUT_MS = 1200;
 let activeChatNavigations = new WeakMap<HTMLDivElement, ActiveChatNavigation>();
 const liveNavigationBoxes = new Set<HTMLDivElement>();
 
-type ViewportPosition = { top: number; max: number };
+const REFLOW_SPACE = "--llm-reflow-space";
+const settlements = new WeakMap<HTMLDivElement, Animation>();
+type ViewportPosition = {
+  top: number;
+  max: number;
+  tail: HTMLElement | null;
+  tailHeight: number;
+  width: number;
+  height: number;
+};
 let viewportPositions = new WeakMap<HTMLDivElement, ViewportPosition>();
 const reconciliationStates = new WeakMap<
   HTMLDivElement,
@@ -80,6 +90,8 @@ export function setChatBoxConversation(
 ): void {
   const normalized =
     conversationKey === null ? null : normalizeConversationKey(conversationKey);
+  if (drawnConversationKeys.get(chatBox) !== normalized)
+    settlements.get(chatBox)?.cancel();
   if (normalized) drawnConversationKeys.set(chatBox, normalized);
   else drawnConversationKeys.delete(chatBox);
 }
@@ -98,9 +110,15 @@ function showsOtherConversation(
 }
 
 function captureViewportPosition(chatBox: HTMLDivElement): void {
+  const last = chatBox.lastElementChild as HTMLElement | null;
+  const tail = last?.dataset.messageStreaming ? last : null;
   viewportPositions.set(chatBox, {
     top: chatBox.scrollTop,
     max: getMaxScrollTop(chatBox),
+    tail,
+    tailHeight: tail?.offsetHeight ?? 0,
+    width: tail ? chatBox.clientWidth : 0,
+    height: tail ? chatBox.clientHeight : 0,
   });
 }
 
@@ -139,6 +157,7 @@ export function cancelChatScrollReconciliation(chatBox: HTMLDivElement): void {
 }
 
 export function disposeChatScrollViewport(chatBox: HTMLDivElement): void {
+  settlements.get(chatBox)?.cancel();
   cancelChatScrollReconciliation(chatBox);
   reconciliationStates.delete(chatBox);
   liveReconciliationBoxes.delete(chatBox);
@@ -166,6 +185,10 @@ export function observeChatScroll(key: number, chatBox: HTMLDivElement): void {
       max < previous.max &&
       previous.top > max &&
       Math.abs(chatBox.scrollTop - max) <= 1;
+    // A deferred render can settle between guarded writes. A real scroll
+    // always takes precedence over the previously recorded position.
+    if (previous.tail && (clampedByLayout || delta === 0))
+      preserveStreamingPosition(chatBox, previous, max);
     if (delta !== 0 && !clampedByLayout) {
       if (delta > 0 && isNearBottom(chatBox)) {
         setFollowBottomChatScrollSnapshot(key, chatBox);
@@ -378,6 +401,9 @@ export function setFollowBottomChatScrollSnapshot(
   if (!normalized) return;
   pendingChatScrollRestores.delete(normalized);
   cancelChatNavigation(chatBox, false);
+  settlements.get(chatBox)?.cancel();
+  const last = chatBox.lastElementChild as HTMLElement | null;
+  if (last?.dataset.messageStreaming) last.style.removeProperty(REFLOW_SPACE);
   captureViewportPosition(chatBox);
   const snapshot = buildFollowBottomScrollSnapshot(chatBox);
   panelScrollSnapshots.set(chatBox, { key: normalized, snapshot });
@@ -779,12 +805,25 @@ export function captureChatScrollForRender(
 ): ChatScrollSnapshot {
   initializeChatScrollViewport(key, chatBox);
   observeChatScroll(key, chatBox);
-  return (
+  const snapshot =
     getActiveChatNavigationSnapshot(chatBox) ||
     consumePendingChatScrollRestore(key, body) ||
     getChatScrollSnapshot(key, chatBox) ||
-    buildChatScrollSnapshot(chatBox)
-  );
+    buildChatScrollSnapshot(chatBox);
+  // Only a live reply with unconsumed space needs a final reading anchor.
+  const tail = viewportPositions.get(chatBox)?.tail;
+  if (
+    snapshot.mode === "followBottom" &&
+    tail?.style.getPropertyValue(REFLOW_SPACE) &&
+    !showsOtherConversation(chatBox, key)
+  ) {
+    const anchor = findVisibleAnswerAnchor(
+      tail,
+      chatBox.getBoundingClientRect(),
+    );
+    if (anchor) return { ...snapshot, anchor };
+  }
+  return snapshot;
 }
 
 export function restoreChatScrollAfterRender(
@@ -792,7 +831,14 @@ export function restoreChatScrollAfterRender(
   chatBox: HTMLDivElement,
   snapshot: ChatScrollSnapshot,
 ): void {
+  const tail = viewportPositions.get(chatBox)?.tail;
   applyChatScrollSnapshot(chatBox, snapshot);
+  if (
+    tail?.style.getPropertyValue(REFLOW_SPACE) &&
+    snapshot.anchor &&
+    !snapshot.held
+  )
+    releaseStreamingSpace(chatBox, snapshot.anchor);
   panelScrollSnapshots.set(chatBox, { key, snapshot });
   persistChatScrollSnapshotForConversationKey(key, chatBox);
   scheduleChatScrollReconciliation(key, chatBox);
@@ -812,6 +858,87 @@ export function applyChatScrollSnapshot(
   } else if (!restoreChatScrollAnchor(chatBox, snapshot.anchor)) {
     writeChatScrollTop(chatBox, snapshot.scrollTop);
   }
+}
+
+// Closing a long Markdown link or formula can remove several lines at once.
+// Keep only the height lost to scrollTop clamping. New text fills that space
+// before it moves the reader again. Never carry it across a resize or turn.
+function preserveStreamingPosition(
+  chatBox: HTMLDivElement,
+  before: ViewportPosition,
+  max: number,
+): void {
+  const { tail, top, width, height } = before;
+  if (!tail?.dataset.messageStreaming || tail !== chatBox.lastElementChild)
+    return;
+  const held =
+    Number.parseFloat(tail.style.getPropertyValue(REFLOW_SPACE)) || 0;
+  if (!held && top <= max + 1) return;
+  const missing = Math.round(top - (max - held));
+  // A collapse in an earlier message moves both the text and the scroll
+  // limit together. Only reserve new space when this reply got shorter.
+  const next =
+    missing > 1 &&
+    missing <= height / 2 &&
+    width === chatBox.clientWidth &&
+    height === chatBox.clientHeight &&
+    (missing <= held || tail.offsetHeight < before.tailHeight)
+      ? missing
+      : 0;
+  if (held === next) return;
+  if (next) {
+    tail.style.setProperty(REFLOW_SPACE, `${next}px`);
+    writeChatScrollTop(chatBox, top);
+  } else {
+    tail.style.removeProperty(REFLOW_SPACE);
+  }
+}
+
+// Completing a reply may remove progress rows above the text as well as
+// the space below it. Measure how far the same paragraph actually moved.
+// The chat box survives a second redraw when the reply actions arrive.
+function releaseStreamingSpace(
+  chatBox: HTMLDivElement,
+  anchor: ChatScrollAnchor,
+): void {
+  const last = chatBox.lastElementChild as HTMLElement | null;
+  if (
+    !last ||
+    last.dataset.messageStreaming ||
+    !anchor.messageTimestamp ||
+    anchor.messageTimestamp !== last.dataset.messageTimestamp ||
+    chatBox.ownerDocument.defaultView?.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    )?.matches
+  )
+    return;
+  const line = findElementForAnchor(chatBox, anchor);
+  if (!line || !last.contains(line)) return;
+  const drop =
+    line.getBoundingClientRect().top -
+    chatBox.getBoundingClientRect().top -
+    anchor.viewportOffsetTop;
+  const top = chatBox.scrollTop;
+  if (
+    drop <= 1 ||
+    drop > chatBox.clientHeight / 2 ||
+    getMaxScrollTop(chatBox) - top > 1
+  )
+    return;
+  settlements.get(chatBox)?.cancel();
+  const animation = chatBox.animate(
+    [{ paddingBottom: `${drop}px` }, { paddingBottom: "0px" }],
+    {
+      composite: "add",
+      duration: Math.min(420, Math.max(200, drop * 3)),
+      easing: "ease-in-out",
+    },
+  );
+  settlements.set(chatBox, animation);
+  animation.onfinish = animation.oncancel = () => {
+    if (settlements.get(chatBox) === animation) settlements.delete(chatBox);
+  };
+  writeChatScrollTop(chatBox, top + drop);
 }
 
 export function withScrollGuard(
@@ -835,9 +962,12 @@ export function withScrollGuard(
   const snapshot =
     getChatScrollSnapshot(conversationKey, chatBox) ||
     buildChatScrollSnapshot(chatBox);
+  const before = viewportPositions.get(chatBox);
   try {
     fn();
   } finally {
+    if (before?.tail)
+      preserveStreamingPosition(chatBox, before, getMaxScrollTop(chatBox));
     applyChatScrollSnapshot(chatBox, snapshot);
     // Save the chosen intent as well as its new geometry, including first mount.
     panelScrollSnapshots.set(chatBox, { key: conversationKey, snapshot });
