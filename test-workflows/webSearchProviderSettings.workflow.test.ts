@@ -14,15 +14,18 @@ import {
  * Web search provider choice, end to end in the real Zotero host: the
  * preferences window renders the card from saved prefs and model profiles,
  * and a real Agent turn sends the tool schemas that follow from them. The
- * chat model is a held fake provider; DeepSeek and OpenRouter are blocked so
- * that the dummy key never leaves the machine and no search is made. Requests
- * through fetch and through Zotero.HTTP.request are both blocked.
+ * chat model is a held fake provider; DeepSeek, SpecStream and OpenRouter are
+ * blocked so that the dummy keys never leave the machine and no search is
+ * made. Requests through fetch and through Zotero.HTTP.request are both
+ * blocked.
  *
  * Contract under test:
  * - the default, and an old saved "auto", read as Tavily with only the Tavily
  *   section shown;
  * - choosing DeepSeek shows only the DeepSeek section (profile key masked)
  *   and the Agent searches through DeepSeek;
+ * - choosing SpecStream shows only the SpecStream section, offers no web
+ *   tools without its key, and with a key offers its own schemas;
  * - choosing Tavily again shows only the Tavily section.
  */
 
@@ -35,6 +38,7 @@ const CHAT_GROUP_ID = "workflow-web-search-chat-group";
 const CHAT_ENTRY_ID = "workflow-web-search-chat-model";
 const DEEPSEEK_GROUP_ID = "workflow-web-search-deepseek-group";
 const DEEPSEEK_KEY = "sk-workflow-dummy-deepseek-9876";
+const SPECSTREAM_ORIGIN = "https://api.specstream.ai";
 
 const SAVED_PREF_KEYS = [
   "modelProviderGroups",
@@ -48,6 +52,7 @@ const SAVED_PREF_KEYS = [
   "outputTokenAutoMigrationNoticePending",
   "webAccessProvider",
   "tavilyApiKey",
+  "specstreamApiKey",
 ];
 
 type OfferedTool = {
@@ -220,6 +225,8 @@ describe("workflow: web search provider choice", function () {
       anysearch: element("anysearch-settings"),
       deepseek: element("deepseek-search-settings"),
       deepseekKey: element("deepseek-search-key"),
+      specstream: element("specstream-settings"),
+      specstreamKey: element("specstream-api-key") as HTMLInputElement | null,
     };
   }
 
@@ -231,12 +238,17 @@ describe("workflow: web search provider choice", function () {
       anysearchHidden: view.anysearch?.hidden,
       deepseekHidden: view.deepseek?.hidden,
       deepseekKey: view.deepseekKey?.textContent,
+      specstreamHidden: view.specstream?.hidden,
     });
   }
 
-  function commitTavilyKey(win: Window, value: string): void {
-    const input = card(win).tavilyKey;
-    assert.isOk(input, "the Tavily key field exists");
+  function commitKey(
+    win: Window,
+    field: "tavilyKey" | "specstreamKey",
+    value: string,
+  ): void {
+    const input = card(win)[field];
+    assert.isOk(input, `the ${field} field exists`);
     input!.value = value;
     const EventCtor = (win as unknown as { Event: typeof Event }).Event;
     input!.dispatchEvent(new EventCtor("change", { bubbles: true }));
@@ -257,10 +269,11 @@ describe("workflow: web search provider choice", function () {
       previousPrefs.set(key, Zotero.Prefs.get(PREF_PREFIX + key, true));
     }
     chat = installHeldChatProvider(API_BASE);
-    // Nothing in this suite may reach DeepSeek or the relay: their hosts get
+    // Nothing in this suite may reach DeepSeek, SpecStream or the relay: their hosts get
     // a local 404 for any request made through the plugin's fetch, and a
     // rejected request through Zotero.HTTP.request (the DeepSeek search client).
     blocked.push(installHeldChatProvider(DEEPSEEK_ORIGIN));
+    blocked.push(installHeldChatProvider(SPECSTREAM_ORIGIN));
     blocked.push(installHeldChatProvider("https://openrouter.ai"));
     originalHttpRequest = Zotero.HTTP.request;
     Zotero.HTTP.request = function (
@@ -270,6 +283,7 @@ describe("workflow: web search provider choice", function () {
     ) {
       if (
         String(url).startsWith(DEEPSEEK_ORIGIN) ||
+        String(url).startsWith(SPECSTREAM_ORIGIN) ||
         String(url).startsWith("https://openrouter.ai")
       ) {
         return Promise.reject(new Error(`blocked in workflow test: ${url}`));
@@ -283,6 +297,7 @@ describe("workflow: web search provider choice", function () {
     Zotero.Prefs.set(PREF_PREFIX + "lastUsedRuntimeMode", "agent", true);
     Zotero.Prefs.set(PREF_PREFIX + "webAccessProvider", "auto", true); // an old saved value
     Zotero.Prefs.set(PREF_PREFIX + "tavilyApiKey", "", true);
+    Zotero.Prefs.set(PREF_PREFIX + "specstreamApiKey", "", true);
     setModelProviderGroups([
       chatGroup(),
       deepseekGroup(`${DEEPSEEK_ORIGIN}/v1`),
@@ -305,7 +320,7 @@ describe("workflow: web search provider choice", function () {
     }
   });
 
-  it("defaults to Tavily and offers DeepSeek only when chosen", async function () {
+  it("defaults to Tavily and offers DeepSeek or SpecStream only when chosen", async function () {
     await api.reset();
     api.enableLiveAgentSending();
     fixture = await api.createPaperWithPdfFixture({
@@ -329,6 +344,7 @@ describe("workflow: web search provider choice", function () {
     assert.isFalse(view.tavily?.hidden, "the Tavily section is shown");
     assert.isTrue(view.deepseek?.hidden);
     assert.isTrue(view.anysearch?.hidden);
+    assert.isTrue(view.specstream?.hidden);
     const none = await offeredTools(panel, "web-search-tavily-nokey");
     assert.isFalse(none.has("web_search"), "no Tavily key, no web_search");
 
@@ -338,6 +354,7 @@ describe("workflow: web search provider choice", function () {
     assert.isFalse(view.deepseek?.hidden, `DeepSeek: ${describeCard(win)}`);
     assert.isTrue(view.tavily?.hidden);
     assert.isTrue(view.anysearch?.hidden);
+    assert.isTrue(view.specstream?.hidden);
     assert.include(
       view.deepseekKey?.textContent || "",
       "…9876",
@@ -368,20 +385,62 @@ describe("workflow: web search provider choice", function () {
         `web_read has no ${name} on DeepSeek`,
       );
 
+    // Choose SpecStream: only its section shows, and it needs its own key.
+    chooseProvider(win, "specstream");
+    view = card(win);
+    assert.isFalse(view.specstream?.hidden, `SpecStream: ${describeCard(win)}`);
+    assert.isTrue(view.tavily?.hidden);
+    assert.isTrue(view.deepseek?.hidden);
+    assert.isTrue(view.anysearch?.hidden);
+    const noSpecStreamKey = await offeredTools(panel, "web-search-specstream");
+    assert.isFalse(
+      noSpecStreamKey.has("web_search"),
+      "no SpecStream key, no web_search, and no fallback to DeepSeek",
+    );
+    commitKey(win, "specstreamKey", "ss-workflow-dummy-key");
+    const specstreamTools = await offeredTools(
+      panel,
+      "web-search-specstream-key",
+    );
+    const specstreamSearch = specstreamTools.get("web_search");
+    assert.isOk(
+      specstreamSearch,
+      "web_search is offered with a SpecStream key",
+    );
+    assert.deepEqual(specstreamSearch!.parameters?.required, ["query", "need"]);
+    assert.deepEqual(specstreamSearch!.parameters?.properties?.topic?.enum, [
+      "general",
+      "news",
+    ]);
+    assert.property(specstreamSearch!.parameters?.properties || {}, "depth");
+    assert.include(specstreamSearch!.description || "", "SpecStream");
+    const specstreamRead = Object.keys(
+      specstreamTools.get("web_read")?.parameters?.properties || {},
+    );
+    assert.include(specstreamRead, "query", "web_read reads passages");
+    for (const name of ["depth", "chunksPerSource"])
+      assert.notInclude(
+        specstreamRead,
+        name,
+        `web_read has no ${name} on SpecStream`,
+      );
+
     // Back to Tavily: only its section shows, and it needs its own key.
     chooseProvider(win, "tavily");
     view = card(win);
     assert.isFalse(view.tavily?.hidden, `Tavily: ${describeCard(win)}`);
     assert.isTrue(view.deepseek?.hidden);
     assert.isTrue(view.anysearch?.hidden);
+    assert.isTrue(view.specstream?.hidden);
     const noKey = await offeredTools(panel, "web-search-tavily-again");
     assert.isFalse(noKey.has("web_search"), "no fallback to DeepSeek");
-    commitTavilyKey(win, "tvly-workflow-dummy-key");
+    commitKey(win, "tavilyKey", "tvly-workflow-dummy-key");
     const tavilyTools = await offeredTools(panel, "web-search-tavily-key");
     const tavilySearch = tavilyTools.get("web_search");
     assert.isOk(tavilySearch, "web_search is offered with a Tavily key");
     assert.property(tavilySearch!.parameters?.properties || {}, "depth");
     assert.notInclude(tavilySearch!.description || "", "DeepSeek");
+    assert.notInclude(tavilySearch!.description || "", "SpecStream");
 
     await closePreferences(win);
     prefsWindow = undefined;
