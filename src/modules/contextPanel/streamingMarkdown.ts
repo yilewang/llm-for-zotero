@@ -12,7 +12,10 @@ import {
   createWordEntrances,
   type WordEntrances,
 } from "./streamingWords";
-import { splitSettledMarkdownBlocks } from "../../utils/markdown";
+import {
+  previewStreamingTail,
+  splitSettledMarkdownBlocks,
+} from "../../utils/markdown";
 import { findOpenFigureFence } from "../../utils/partialFigure";
 import { createCoalescedFrameScheduler } from "./setupHandlers/controllers/uiSchedulingController";
 
@@ -193,7 +196,7 @@ export function renderStreamingMarkdownInto(
           settledAll && isInFlatContentScope(target)
             ? findOpenFigureFence(tailText)
             : null;
-        renderRenderedMarkdownInto(tail, tailText, doc, {
+        renderRenderedMarkdownInto(tail, previewStreamingTail(tailText), doc, {
           onAsyncContentRendered: onResize,
           deferEnrichment: true,
           openFigures: openFigure ? "live" : "code",

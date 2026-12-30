@@ -3,6 +3,7 @@ import type { Message } from "./types";
 import type { WebSourceAnchor } from "../../webAccess/types";
 import { stripWebSourceMarkersForDisplay } from "../../webAccess/attribution";
 import { sanitizeText } from "../../utils/textSanitization";
+import { previewStreamingTail } from "../../utils/markdown";
 import { stripReceiptStatusForDisplay } from "../../agent/contracts/actionEvaluation";
 import {
   buildQuoteExpandedMarkdown,
@@ -216,7 +217,11 @@ export function renderAssistantRichText(
     });
   } else {
     disposeStreamingMarkdown(params.bubble);
-    renderRenderedMarkdownInto(params.bubble, source, doc, {
+    // The first paint of an in-progress turn precedes incremental updates.
+    const text = params.assistantMessage.streaming
+      ? previewStreamingTail(source)
+      : source;
+    renderRenderedMarkdownInto(params.bubble, text, doc, {
       onAsyncContentRendered: params.onContentRendered,
       openFigures: params.assistantMessage.streaming ? "live" : undefined,
     });

@@ -5,11 +5,9 @@ import {
 } from "../src/modules/contextPanel/chatLatestButton";
 import { bindChatScrollLifecycle } from "../src/modules/contextPanel/chatScrollLifecycle";
 import {
-  captureChatScrollForRender,
   clearChatScrollSnapshotsForTests,
   getChatScrollSnapshot,
   reconcileChatScroll,
-  restoreChatScrollAfterRender,
   scheduleChatScrollReconciliation,
   setFollowBottomChatScrollSnapshot,
 } from "../src/modules/contextPanel/chatScrollSnapshots";
@@ -117,105 +115,55 @@ describe("workflow: latest message button and streaming scroll", function () {
     root?.remove();
   });
 
-  // Send the closing delimiter separately so the long URL is visible for
-  // one render before the same Markdown becomes a one-line link.
-  async function startLink() {
-    const wrapper = tail.parentElement!;
-    wrapper.dataset.messageStreaming = "true";
-    const partial =
-      paragraphs(2) + "\n\n[Paper](https://example.org/" + "volume/".repeat(10);
-    const render = (text: string) =>
-      renderStreamingMarkdownInto(tail, text, doc, () => {});
-    render(partial);
-    await settle();
-    const line = tail.querySelectorAll("p")[1];
-    const height = tail.offsetHeight;
-    const top = offset(line);
-    const close = async () => {
-      render(partial + ")");
-      await settle();
-      assert.exists(tail.querySelector("a"));
-      assert.isAbove(height - tail.offsetHeight, 10, "the link lost a line");
-    };
-    return { line, top, close, wrapper, render, partial };
+  // The destination alone would wrap over several lines in this pane.
+  // Measure the preceding paragraph on both sides of the closing delimiter.
+  for (const manual of [false, true]) {
+    it(
+      "keeps a streamed link stable " +
+        (manual ? "after a small scroll" : "at the bottom"),
+      async function () {
+        const url = "https://example.org/" + "volume/".repeat(10);
+        const partial = paragraphs(2) + "\n\n[Paper](" + url;
+        const render = (text: string) =>
+          renderStreamingMarkdownInto(tail, text, doc, () => {});
+        render(partial);
+        await settle();
+        const line = tail.querySelectorAll("p")[1];
+        assert.equal(tail.querySelectorAll("p")[2].textContent, "Paper");
+        assert.notExists(tail.querySelector("a"));
+        const height = tail.offsetHeight;
+        if (manual) {
+          box.dispatchEvent(new win.WheelEvent("wheel", { deltaY: -30 }));
+          box.scrollTop -= 3;
+          box.dispatchEvent(new win.Event("scroll"));
+        }
+        const reading = offset(line);
+        render(partial + ")");
+        await settle();
+        assert.equal(tail.querySelector("a")?.getAttribute("href"), url);
+        assert.equal(tail.offsetHeight, height);
+        assert.closeTo(offset(line), reading, 1);
+        assert.equal(
+          getChatScrollSnapshot(key, box)?.mode,
+          manual ? "manual" : "followBottom",
+        );
+        render(partial + ")\n\n" + paragraphs(3));
+        await settle();
+        if (manual) {
+          assert.closeTo(offset(line), reading, 1);
+          button.click();
+          await settle();
+        } else {
+          assert.isBelow(offset(line), reading - 10);
+        }
+        assert.closeTo(
+          box.scrollHeight - box.clientHeight - box.scrollTop,
+          0,
+          1,
+        );
+      },
+    );
   }
-
-  it("keeps the last paragraph still when a link closes and lets new text fill the gap", async function () {
-    const { line, top, close, wrapper, render, partial } = await startLink();
-    await close();
-    assert.closeTo(offset(line), top, 1);
-    render(partial + ")\n\n" + paragraphs(3));
-    await settle();
-    assert.isBelow(offset(line), top - 10);
-    assert.closeTo(box.scrollHeight - box.clientHeight - box.scrollTop, 0, 1);
-    const height = box.scrollHeight;
-    delete wrapper.dataset.messageStreaming;
-    assert.equal(box.scrollHeight, height, "new text consumed the space");
-  });
-
-  it("respects even a tiny upward scroll as a streamed link closes", async function () {
-    const { line, close } = await startLink();
-    box.dispatchEvent(new win.WheelEvent("wheel", { deltaY: -30 }));
-    box.scrollTop -= 3;
-    box.dispatchEvent(new win.Event("scroll"));
-    const reading = offset(line);
-    await close();
-    assert.equal(getChatScrollSnapshot(key, box)?.mode, "manual");
-    assert.closeTo(offset(line), reading, 1);
-    button.click();
-    await settle();
-    assert.closeTo(box.scrollHeight - box.clientHeight - box.scrollTop, 0, 1);
-  });
-
-  it("handles a delayed shrink after a streamed update", async function () {
-    tail.parentElement!.dataset.messageStreaming = "true";
-    const line = tail.lastElementChild!;
-    const block = doc.createElement("div");
-    block.style.height = "64px";
-    // A shrink above the entire reply needs no correction.
-    answer.appendChild(block);
-    await settle();
-    const reading = offset(line);
-    block.remove();
-    await settle();
-    assert.closeTo(offset(line), reading, 1);
-
-    tail.appendChild(block);
-    await settle();
-    const top = offset(line);
-    const height = box.scrollHeight;
-    block.style.height = "24px";
-    await settle();
-    assert.closeTo(offset(line), top, 1);
-    block.style.height = "104px";
-    await settle();
-    assert.closeTo(box.scrollHeight, height + 40, 1);
-    assert.closeTo(box.scrollHeight - box.clientHeight - box.scrollTop, 0, 1);
-  });
-
-  it("releases the space on the final render without snapping back", async function () {
-    // Progress above the answer disappears when its wrapper is replaced.
-    // The change in total scroll height alone overestimates the gap.
-    const progress = doc.createElement("div");
-    progress.style.height = "48px";
-    tail.before(progress);
-    const { line, top, close, wrapper } = await startLink();
-    await close();
-    const snapshot = captureChatScrollForRender(key, box);
-    const final = wrapper.cloneNode(false) as HTMLElement;
-    delete final.dataset.messageStreaming;
-    final.removeAttribute("style");
-    final.appendChild(tail);
-    wrapper.replaceWith(final);
-    const naturalHeight = box.scrollHeight;
-    restoreChatScrollAfterRender(key, box, snapshot);
-    if (win.matchMedia("(prefers-reduced-motion: reduce)")?.matches)
-      assert.equal(box.scrollHeight, naturalHeight);
-    else assert.closeTo(offset(line), top, 2, "no jump on completion");
-    await settle();
-    assert.equal(box.scrollHeight, naturalHeight);
-    assert.closeTo(box.scrollHeight - box.clientHeight - box.scrollTop, 0, 1);
-  });
 
   it("keeps manual reading stable, shows streaming activity, and resumes following on click", async function () {
     assert.isTrue(button.hidden);

@@ -2790,6 +2790,97 @@ function createMarkedMarkdownRenderer(
 
 const displayMathBlockTokenizer = createMathExtensions()[0].tokenizer;
 
+// A price such as $5, $5/kg or $5-$10 must not hide the rest of the line.
+// After a number, wait only when the stream shows evidence of a formula.
+function startsWithAmount(text: string, index: number): boolean {
+  if (!/\d/.test(text[index + 1])) return false;
+  // Respect closed spans such as "$5$." without rescanning the rest
+  // of a price list for every dollar sign.
+  const next = text.indexOf("$", index + 1);
+  if (next >= 0 && canCloseInlineDollarMath(text, next, index)) return false;
+  return !/^\$\d[\d,.]*\s*(?:[a-zA-Z]?[\\^_=]|[-+*/]\s*[\d\\])/.test(
+    text.slice(index),
+  );
+}
+
+// Skip the destination, including balanced parentheses in DOI URLs. Stop
+// trying to preview a link if the line continues with ordinary prose.
+function streamingDestinationEnd(text: string, start: number): number {
+  let depth = 1;
+  let quote = "";
+  while (text[start] === " ") start++;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\") i++;
+    else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "<" && i === start) quote = ">";
+    else if (ch === "(") depth++;
+    else if (ch === ")" && --depth === 0) return i;
+    else if (/\s/.test(ch)) {
+      const next = text[i + 1];
+      if (next === '"' || next === "'") quote = text[++i];
+      else if (next && !/[\s()]/.test(next)) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Preview only the unfinished end of an answer. A raw destination or TeX
+ * command can occupy many more lines than the link or formula it becomes.
+ * Keep the original Markdown for the next delta and the final render.
+ */
+export function previewStreamingTail(text: string): string {
+  const line = text.lastIndexOf("\n") + 1;
+  const last = text.slice(line);
+  if (!/\\\(|\$|\]\(/.test(last) || /^(?: {4}|\t)/.test(last)) return text;
+  // A code sample can itself contain partial Markdown. Fences can start
+  // several lines before the one currently arriving.
+  if (/(?:^|\n) {0,3}(?:```|~~~)/.test(text)) return text;
+
+  const labels: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "`") {
+      const length = countBacktickRun(text, i);
+      const close = findClosingBacktickRun(text, i, length);
+      if (close < 0) return text;
+      i = close + length - 1;
+    } else if (text[i] === "$" || text[i] === "\\") {
+      if (i < line && !text.startsWith("$$", i) && !text.startsWith("\\[", i))
+        continue;
+      if (text[i] === "$" && startsWithAmount(text, i)) continue;
+      const math = matchDelimitedMathAt(text, i);
+      if (math) {
+        i = math.end - 1;
+        continue;
+      }
+      // Display math already has its own streaming and block boundaries.
+      if (text.startsWith("$$", i) || text.startsWith("\\[", i)) return text;
+      if (text.startsWith("\\(", i) || canOpenInlineDollarMath(text, i)) {
+        return text.slice(0, i);
+      }
+      if (text[i] === "\\") i++;
+    } else if (text[i] === "<" && /[a-z/]/i.test(text[i + 1] || "")) {
+      const close = text.indexOf(">", i + 1);
+      if (close < 0) return text;
+      i = close;
+    } else if (i >= line && text[i] === "[") {
+      labels.push(i);
+    } else if (text[i] === "]" && labels.length) {
+      const open = labels.pop()!;
+      if (text[i + 1] !== "(") continue;
+      const end = streamingDestinationEnd(text, i + 2);
+      if (end < 0) {
+        // An empty destination renders the label without an anchor.
+        return text[open - 1] === "!" ? text : text.slice(0, i + 2) + ")";
+      }
+      i = end;
+    }
+  }
+  return text;
+}
+
 /**
  * The leading blocks of a reply that is still streaming which later text can
  * no longer change, as their raw source; joined, they are a prefix of `text`.

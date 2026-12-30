@@ -197,7 +197,7 @@ function blockText(element: Element): string {
   return (element.textContent || "").trim().slice(0, 160);
 }
 
-export function findVisibleAnswerAnchor(
+function findVisibleAnswerAnchor(
   wrapper: Element,
   viewport: DOMRect,
 ): ChatScrollAnchor | undefined {
