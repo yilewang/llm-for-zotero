@@ -686,12 +686,21 @@ export function sanitizeRenderedMarkdownFragment(
   }
 }
 
-/** Inert parsing is mandatory for supplied HTML, unlike renderer-owned HTML. */
+const htmlParsingDocuments = new WeakMap<Document, Document>();
+
+/** Parse inertly with HTML rules even when the host is Zotero's XHTML window. */
 export function parseSanitizedRenderedHtml(
   html: string,
   doc: Document,
 ): DocumentFragment {
-  const template = doc.createElement("template") as HTMLTemplateElement;
+  // Reuse the detached document while streaming, but give each caller its
+  // own fragment. An XHTML template rejects HTML void tags such as <img>.
+  let htmlDoc = htmlParsingDocuments.get(doc);
+  if (!htmlDoc) {
+    htmlDoc = doc.implementation.createHTMLDocument();
+    htmlParsingDocuments.set(doc, htmlDoc);
+  }
+  const template = htmlDoc.createElement("template");
   template.innerHTML = html;
   sanitizeRenderedMarkdownFragment(template.content, doc);
   return template.content;
@@ -702,33 +711,11 @@ function setRenderedMarkdownHtml(
   html: string,
   doc: Document,
 ): boolean {
-  const setDirectHtml = () => {
-    target.innerHTML = html;
-  };
-
   try {
-    const template = doc.createElement("template") as HTMLTemplateElement;
-    if (
-      !template.content ||
-      typeof template.content.querySelectorAll !== "function"
-    ) {
-      setDirectHtml();
-      return true;
-    }
-    template.innerHTML = html;
-    sanitizeRenderedMarkdownFragment(template.content, doc);
-    while (target.firstChild) target.removeChild(target.firstChild);
-    target.appendChild(template.content);
+    target.replaceChildren(parseSanitizedRenderedHtml(html, doc));
     return true;
   } catch (_err) {
-    // Zotero chrome documents may expose partial HTMLTemplateElement support.
-    // Direct innerHTML is the pre-sanitizer compatibility path for rendered HTML.
-    try {
-      setDirectHtml();
-      return true;
-    } catch (_directErr) {
-      return false;
-    }
+    return false;
   }
 }
 

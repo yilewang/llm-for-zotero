@@ -25,7 +25,7 @@ describe("workflow: create then show saved note", function () {
   });
   // Auto and yolo run the note create through the same path; test one of them.
   for (const mode of ["safe", "auto"] as const) {
-    it(`${mode === "safe" ? "reviews" : "creates"} in ${mode}, shows native content, and opens the exact note`, async function () {
+    it(`${mode === "safe" ? "reviews" : "creates"} in ${mode}, previews the saved figure and table, and opens the exact note`, async function () {
       const api = (Zotero as any).LLMForZotero.api
         .workflowTest as WorkflowTestApi;
       const originalMode = getOriginalAgentPermissionMode();
@@ -33,8 +33,19 @@ describe("workflow: create then show saved note", function () {
       parent.libraryID = Zotero.Libraries.userLibraryID;
       parent.setField("title", `Saved note destination ${mode}`);
       await parent.saveTx();
+      const figure = PathUtils.join(
+        PathUtils.tempDir,
+        `note-${parent.key}.png`,
+      );
       let root: HTMLElement | null = null;
       try {
+        const png = atob(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+        );
+        await IOUtils.write(
+          figure,
+          Uint8Array.from(png, (c) => c.charCodeAt(0)),
+        );
         await initAgentChangeJournal();
         setOriginalAgentPermissionMode(mode);
         const gateway = new ZoteroGateway();
@@ -84,8 +95,15 @@ describe("workflow: create then show saved note", function () {
               mode: "create",
               target: "item",
               targetItemId: parent.id,
-              content:
-                "# Native saved note\n\nA **formatted** result.\n\n- First\n- Second\n\n> A saved quotation.",
+              // The editor normalizes tables and serializes the image as HTML.
+              content: [
+                "# Native saved note",
+                "A **formatted** result.",
+                "- First\n- Second",
+                "> A saved quotation.",
+                `![图 1](${Zotero.File.pathToFileURI(figure)})`,
+                "| 结果 | 值 |\n| --- | --- |\n| BLEU | 28.4 |",
+              ].join("\n\n"),
             },
           },
           context,
@@ -112,6 +130,10 @@ describe("workflow: create then show saved note", function () {
         const note = Zotero.Items.get(parent.getNotes()[0]);
         await note.reload(undefined as never, true);
         assert.include(note.getNote(), "Native saved note");
+        const images = note.getAttachments();
+        assert.lengthOf(images, 1);
+        const image = Zotero.Items.get(images[0]);
+        assert.isTrue(image.isEmbeddedImageAttachment());
         assert.equal(
           note.getNoteTitle(),
           "Native saved note",
@@ -175,6 +197,11 @@ describe("workflow: create then show saved note", function () {
         assert.isTrue(row.open, "the note the reader came for is already open");
         const preview = card.querySelector<HTMLElement>(".llm-note-preview")!;
         assert.exists(preview, "the open row shows the note it wrote");
+        assert.equal(
+          preview.querySelector("img")?.getAttribute("data-attachment-key"),
+          image.key,
+        );
+        assert.equal(preview.querySelector("table td")?.textContent, "BLEU");
         assert.isNull(
           card.querySelector("textarea"),
           "no approval, cancellation or draft editor after creation",
@@ -225,6 +252,7 @@ describe("workflow: create then show saved note", function () {
         setOriginalAgentPermissionMode(originalMode);
         await api.reset();
         await parent.eraseTx();
+        await IOUtils.remove(figure, { ignoreAbsent: true });
       }
     });
   }
