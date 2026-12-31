@@ -367,6 +367,8 @@ export type CodexConversationSummary = {
   title?: string;
   providerSessionId?: string;
   providerPermissionState?: string;
+  /** Last known Codex project. An empty ID means explicitly unassigned. */
+  providerProjectId?: string;
   scopedConversationKey?: string;
   scopeType?: string;
   scopeId?: string;

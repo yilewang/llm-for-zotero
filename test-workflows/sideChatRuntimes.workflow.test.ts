@@ -59,7 +59,12 @@ describe("workflow: a side chat on an agent runtime", function () {
   const previousPrefs = new Map<string, unknown>();
 
   before(async function () {
-    assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
+    assert.isTrue(
+      Zotero.DataDirectory.dir
+        .replace(/\\/g, "/")
+        .endsWith("/.scaffold/test/data"),
+      "Side chats must run in the disposable workflow data directory",
+    );
     api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
     // A side chat offers the runtimes the user has turned on.
     for (const name of RUNTIME_PREFS) {
@@ -300,6 +305,7 @@ describe("workflow: a side chat on an agent runtime", function () {
       codexAppServerModel: "gpt-workflow",
       codexAppServerReasoning: "low",
       codexAppServerPath: "/workflow/codex",
+      codexAppServerDefaultProjectId: "project-a",
       // The side chat follows the saved mode, as the main chat does.
       codexAppServerPermissionState: JSON.stringify({
         boundary: { kind: "profile", profileId: ":danger-full-access" },
@@ -331,6 +337,7 @@ describe("workflow: a side chat on an agent runtime", function () {
       },
     ]);
     const server = createFakeCodexAppServer({
+      projects: [{ id: "project-a", name: "Literature review" }],
       answers: ["CODEX-SIDE-FIRST", "CODEX-SIDE-SECOND", "CODEX-SIDE-THIRD"],
     });
     await api.useCodexAppServerChildForTests(server.launch);
@@ -371,6 +378,7 @@ describe("workflow: a side chat on an agent runtime", function () {
       assert.lengthOf(threadStarts, 2, `one unsaved thread a turn\n${log}`);
       for (const start of threadStarts) {
         assert.isTrue(start.params.ephemeral, `an unsaved thread\n${log}`);
+        assert.notProperty(start.params, "projectId");
         assert.equal(start.params.permissions, ":danger-full-access", log);
         assert.equal(start.params.approvalPolicy, "never", log);
       }

@@ -554,6 +554,17 @@ planned for future deprecation after app-server validation.
 7. In the chat header, click **Codex** to switch into the Codex conversation
    system.
 
+To organize new saved chats, choose **Agent → Codex → Chats → Default project**.
+Choose an existing local Codex project, or select **No project** to clear the
+default. Use **Refresh** after creating or renaming a project in Codex.
+This setting applies to new paper and library chats on this device. It leaves
+existing chats, the working directory and file permissions unchanged.
+Temporary chats and raw-PDF turns stay out of Codex history.
+
+Codex App Server records the project on the thread. Codex Desktop can still
+show the chat in **Recents** even when App Server lists it in the selected
+project. You may still need to move the chat in the Desktop sidebar.
+
 `Codex App Server` and `Claude Code` are mutually exclusive runtime modes in the
 Agent tab. Disable one before enabling the other.
 

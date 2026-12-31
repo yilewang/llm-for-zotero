@@ -7,7 +7,8 @@
  * turn, and any other method gets an empty result. Archiving follows codex
  * 0.167 (probed 2026-11-27): only the process that holds a thread may
  * archive it (another gets "already has an active writer"), and an archived
- * thread is gone ("no rollout found"). Every request is kept,
+ * thread cannot be resumed. Its project metadata remains readable, as
+ * observed on Codex 0.174. Every request is kept,
  * so a test can read what each turn sent (`requests`, `turnStarts`).
  */
 import {
@@ -21,6 +22,8 @@ export type FakeCodexRequest = {
 };
 
 export type FakeCodexAppServer = {
+  /** A move made in Codex Desktop, outside the plugin. */
+  setThreadProject: (threadId: string, projectId: string | null) => void;
   /** Starts a new app-server child; pass to the plugin's spawn seam. */
   launch: () => FakeStdioProcess;
   /** Every request the plugin sent, across children, in order. */
@@ -67,6 +70,8 @@ const USER_AGENT = "codex_cli_rs/0.164.0 (Mac OS 15.0.0; arm64) workflow-test";
 export function createFakeCodexAppServer(script: {
   /** The answers of successive turns; the last repeats. */
   answers: string[];
+  /** One project per page. Omit for a server without project/list. */
+  projects?: { id: string; name: string }[];
   /** The default remains a missing thread. Script recoverable failures separately. */
   resume?: (
     | "timeout"
@@ -74,10 +79,12 @@ export function createFakeCodexAppServer(script: {
     | "empty"
     | "wrongThread"
     | "heldMissing"
+    | "gone"
     | "ok"
   )[];
 }): FakeCodexAppServer {
   const requests: FakeCodexRequest[] = [];
+  const threadProjects = new Map<string, string | null>();
   // Each live thread and the child (app-server process) that writes it.
   const writers = new Map<string, FakeStdioProcess>();
   let threads = 0;
@@ -117,6 +124,22 @@ export function createFakeCodexAppServer(script: {
       case "initialize":
         respond({ userAgent: USER_AGENT });
         return;
+      case "project/list": {
+        const projects = script.projects;
+        if (!projects) return fail("Method not found: project/list");
+        const offset = Number(params.cursor || 0);
+        return respond({
+          data: projects.slice(offset, offset + 1),
+          nextCursor: offset + 1 < projects.length ? String(offset + 1) : null,
+        });
+      }
+      case "thread/read": {
+        const id = String(params.threadId);
+        if (!threadProjects.has(id)) return fail(`thread not loaded: ${id}`);
+        return respond({
+          thread: { id, projectId: threadProjects.get(id) ?? null },
+        });
+      }
       case "thread/start":
       case "thread/fork": {
         if (method === "thread/start" && failingThreadStarts > 0) {
@@ -124,10 +147,21 @@ export function createFakeCodexAppServer(script: {
           fail("could not start a thread");
           return;
         }
+        if (
+          params.projectId &&
+          script.projects &&
+          !script.projects.some((p) => p.id === params.projectId)
+        )
+          return fail(`project not found: ${params.projectId}`);
         threads += 1;
         writers.set(`fake-thread-${threads}`, child);
+        const projectId =
+          script.projects && typeof params.projectId === "string"
+            ? params.projectId
+            : (threadProjects.get(String(params.threadId)) ?? null);
+        threadProjects.set(`fake-thread-${threads}`, projectId);
         respond({
-          thread: { id: `fake-thread-${threads}`, path: null },
+          thread: { id: `fake-thread-${threads}`, path: null, projectId },
           model: String(params.model || "gpt-fake"),
         });
         return;
@@ -149,10 +183,18 @@ export function createFakeCodexAppServer(script: {
             return;
           case "empty":
             return respond({});
+          case "gone":
+            threadProjects.delete(threadId);
+            writers.delete(threadId);
+            return fail(`no rollout found for thread id ${threadId}`);
           case "ok":
             writers.set(threadId, child);
             return respond({
-              thread: { id: threadId, path: null },
+              thread: {
+                id: threadId,
+                path: null,
+                projectId: threadProjects.get(threadId) ?? null,
+              },
               model: params.model,
             });
           default:
@@ -297,6 +339,8 @@ export function createFakeCodexAppServer(script: {
   };
 
   return {
+    setThreadProject: (threadId, projectId) =>
+      threadProjects.set(threadId, projectId),
     launch: () => {
       launches += 1;
       const child = createFakeStdioProcess();

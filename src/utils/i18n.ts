@@ -1510,6 +1510,20 @@ const zhCN: Record<string, string> = {
     "以本地 app server 方式运行 Codex CLI。启用前请先运行",
   "before turning it on. Codex controls tool approval through its own permission profile. When enabled, Zotero adds a Codex button to the chat header. Codex and Claude Code can both be enabled; only the selected runtime is active.":
     "。Codex 通过自己的权限配置控制工具审批。启用后，Zotero 会在聊天标题栏添加 Codex 按钮。Codex 和 Claude Code 可以同时启用；只有所选的运行时会生效。",
+  Chats: "对话",
+  "Default project": "默认项目",
+  "No project": "不加入项目",
+  "New saved chats from Zotero appear in this Codex project. Existing chats and the working directory stay unchanged.":
+    "从 Zotero 新建并保存的对话会出现在此 Codex 项目中。已有对话和工作目录保持不变。",
+  "Loading projects…": "正在加载项目…",
+  "Create a project in Codex, then refresh this list.":
+    "请先在 Codex 中创建项目，然后刷新此列表。",
+  "Saved project unavailable": "已保存的项目不可用",
+  "The saved project is unavailable. Choose another project or No project.":
+    "已保存的项目不可用。请选择其他项目或“不加入项目”。",
+  "Update Codex to use projects.": "请更新 Codex 以使用项目功能。",
+  "Couldn’t load projects. Check the Codex connection and refresh.":
+    "无法加载项目。请检查 Codex 连接，然后刷新。",
   "Permission profile": "权限配置",
   "The profile comes from Codex's own configuration. Change it in Codex; Zotero reads it so you can see what the runtime is allowed to do.":
     "该配置来自 Codex 自身的配置文件。请在 Codex 中修改；Zotero 只是读取它，让你看到该运行时被允许做什么。",

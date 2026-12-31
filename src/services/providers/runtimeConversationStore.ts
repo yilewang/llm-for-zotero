@@ -189,8 +189,12 @@ import { type RuntimeConversationSystem } from "../../core/conversations/convers
  */
 
 export type RuntimeConversationKind = "global" | "paper";
-/** The Codex summary is the superset; Claude never sets the extra field. */
+/** The Codex summary is the superset; other runtimes omit its extra fields. */
 export type RuntimeConversationSummary = CodexConversationSummary;
+type SummaryExtra = Pick<
+  RuntimeConversationSummary,
+  "providerPermissionState" | "providerProjectId"
+>;
 
 export type RuntimeStoreTables = {
   messages: string;
@@ -236,12 +240,12 @@ export type RuntimeStoreConfig = {
   /** D3: extra catalog columns read into the summary (Codex only). */
   summaryExtraColumns: ReadonlyArray<{
     sql: string;
-    alias: "providerPermissionState";
+    alias: keyof SummaryExtra;
   }>;
   /** D3: extra catalog columns that the summary upsert writes and merges. */
   upsertExtraColumns: ReadonlyArray<{
     column: string;
-    param: "providerPermissionState";
+    param: keyof SummaryExtra;
   }>;
   /**
    * Deletes the agent rows of a conversation inside the deletion transaction.
@@ -253,10 +257,7 @@ export type RuntimeStoreConfig = {
   ): Promise<ConversationAgentPurge>;
   /** The profile signature recorded on every key the store issues. */
   profileSignature(): string;
-  /**
-   * D4: extra catalog columns that clearing a conversation or its session
-   * metadata resets to NULL with the provider session (Codex only).
-   */
+  /** Extra catalog columns cleared on session reset (Codex only). */
   sessionResetColumns: readonly string[];
   hooks?: {
     /**
@@ -379,6 +380,7 @@ type RuntimeConversationRow = {
   title?: unknown;
   providerSessionId?: unknown;
   providerPermissionState?: unknown;
+  providerProjectId?: unknown;
   scopedConversationKey?: unknown;
   scopeType?: unknown;
   scopeId?: unknown;
@@ -453,16 +455,12 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
    * Zotero rows throw on a column the query did not select, so only the
    * configured extra columns are read.
    */
-  function readSummaryExtraColumns(
-    row: RuntimeConversationRow,
-  ): Partial<Pick<RuntimeConversationSummary, "providerPermissionState">> {
-    const extra: Partial<
-      Pick<RuntimeConversationSummary, "providerPermissionState">
-    > = {};
+  function readSummaryExtraColumns(row: RuntimeConversationRow): SummaryExtra {
+    const extra: SummaryExtra = {};
     for (const column of config.summaryExtraColumns) {
       const value = row[column.alias];
       extra[column.alias] =
-        typeof value === "string" && value.trim() ? value.trim() : undefined;
+        typeof value === "string" ? value.trim() : undefined;
     }
     return extra;
   }
@@ -1964,6 +1962,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     title?: string;
     providerSessionId?: string;
     providerPermissionState?: string;
+    providerProjectId?: string;
     scopedConversationKey?: string;
     scopeType?: string;
     scopeId?: string;
@@ -2084,7 +2083,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           title,
           params.providerSessionId?.trim() || null,
           ...config.upsertExtraColumns.map(
-            (column) => params[column.param]?.trim() || null,
+            (column) => params[column.param]?.trim() ?? null,
           ),
           params.scopedConversationKey?.trim() || null,
           params.scopeType?.trim() || null,

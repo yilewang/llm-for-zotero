@@ -1,4 +1,6 @@
 import { assert } from "chai";
+import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
+import { createFakeCodexAppServer } from "../test/helpers/fakeCodexAppServer";
 
 /**
  * Settings → Agent → Runtimes: Original Agent is always listed; the other
@@ -13,6 +15,8 @@ describe("workflow: runtime rows in Settings", function () {
     "enableClaudeCodeMode",
     "enableAntigravityMode",
     "addedRuntimeSystems",
+    "codexAppServerDefaultProjectId",
+    "codexAppServerPath",
   ];
   let saved: Record<string, unknown> = {};
   let prefsWin: any = null;
@@ -119,6 +123,85 @@ describe("workflow: runtime rows in Settings", function () {
           listed: listed(doc, "antigravity"),
         })}`,
     );
+  });
+
+  it("lists all Codex projects, saves the ID, and allows clearing a missing default", async function () {
+    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    const key = "codexAppServerDefaultProjectId";
+    const projects = [
+      { id: "one", name: "Literature review" },
+      { id: "two", name: "Field notes" },
+    ];
+    const script: Parameters<typeof createFakeCodexAppServer>[0] = {
+      answers: [],
+      projects,
+    };
+    const server = createFakeCodexAppServer(script);
+    await api.reset();
+    api.configurePermissionCatalogs();
+    api.configureCodexModelCatalogs([{ models: [] }]);
+    await api.useCodexAppServerChildForTests(server.launch);
+    try {
+      Zotero.Prefs.set(`${PREFIX}.enableClaudeCodeMode`, false, true);
+      Zotero.Prefs.set(`${PREFIX}.enableAntigravityMode`, false, true);
+      Zotero.Prefs.set(`${PREFIX}.enableCodexAppServerMode`, true, true);
+      Zotero.Prefs.set(`${PREFIX}.codexAppServerPath`, "/workflow/codex", true);
+      Zotero.Prefs.set(`${PREFIX}.${key}`, "", true);
+      const doc = await openAgentSettings();
+      const id = "#llmforzotero-codex-app-server-project";
+      const select = doc.querySelector<HTMLSelectElement>(id)!;
+      const refresh = doc.querySelector<HTMLButtonElement>(id + "-refresh")!;
+      const status = doc.querySelector<HTMLElement>(id + "-status")!;
+      const change = (value: string) => {
+        select.value = value;
+        select.dispatchEvent(new prefsWin.Event("change", { bubbles: true }));
+      };
+      await until(
+        () => select.options.length === 3 && !select.disabled,
+        () => "Both pages and No project must be available",
+      );
+      assert.equal(select.value, "");
+      assert.equal(select.options[2].textContent, "Field notes");
+      change("two");
+      assert.equal(pref(key), "two");
+      refresh.click();
+      await until(
+        () => !refresh.disabled && select.value === "two",
+        () => "Refreshing must preserve an existing default",
+      );
+      projects.pop();
+      refresh.click();
+      await until(
+        () => !refresh.disabled && select.selectedOptions[0]?.disabled === true,
+        () =>
+          "Removing a project must leave a clearable, unavailable selection",
+      );
+      assert.equal(pref(key), "two");
+      assert.isFalse(select.disabled);
+      change("");
+      assert.equal(pref(key), "");
+      projects.pop();
+      refresh.click();
+      await until(
+        () =>
+          !refresh.disabled && select.disabled && select.options.length === 1,
+        () => "The empty list must keep Refresh available",
+      );
+      const empty = status.textContent;
+      delete script.projects;
+      refresh.click();
+      await until(
+        () =>
+          !refresh.disabled && !status.hidden && status.textContent !== empty,
+        () => "A CLI without project/list needs a distinct upgrade message",
+      );
+      assert.isTrue(select.disabled);
+      assert.equal(pref(key), "");
+    } finally {
+      prefsWin?.close();
+      await api.useCodexAppServerChildForTests();
+      await api.reset();
+    }
   });
 
   it("keeps a runtime that was already switched on listed", async function () {

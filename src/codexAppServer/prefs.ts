@@ -121,6 +121,14 @@ export function setCodexHomePref(path: string): void {
   writePref("codexHome", String(path || "").trim());
 }
 
+export function getCodexDefaultProjectIdPref(): string {
+  return readStringPref("codexAppServerDefaultProjectId").trim();
+}
+
+export function setCodexDefaultProjectIdPref(id: string): void {
+  writePref("codexAppServerDefaultProjectId", id.trim());
+}
+
 export type CodexPermissionStatePreference = {
   state: CodexPermissionState;
   hasUserValue: boolean;

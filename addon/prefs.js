@@ -91,6 +91,7 @@ pref("codexAppServerServiceTier", "");
 pref("codexDirectServiceTier", "");
 pref("codexAppServerPath", "");
 pref("codexHome", "");
+pref("codexAppServerDefaultProjectId", "");
 pref("codexAppServerConversationModeMap", "");
 pref("codexAppServerZoteroMcpToolsEnabled", true);
 pref("codexAppServerNativeApprovalsEnabled", false);

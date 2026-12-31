@@ -114,7 +114,7 @@ const store = createRuntimeConversationStore({
   storeLabel: "Codex",
   startupStoreID: "codex",
   instanceIdMigrationID: CONVERSATION_INSTANCE_ID_MIGRATION_IDS.codex,
-  schemaRevision: 1,
+  schemaRevision: 2,
   tables: {
     messages: CODEX_MESSAGES_TABLE,
     messagesIndex: CODEX_MESSAGES_INDEX,
@@ -130,10 +130,12 @@ const store = createRuntimeConversationStore({
   extraCatalogColumns: [
     ["provider_permission_state", "provider_permission_state TEXT"],
     ["provider_session_path_state", "provider_session_path_state TEXT"],
+    ["provider_project_id", "provider_project_id TEXT"],
   ],
   registryRepairUserTurnCountSql: CODEX_REGISTRY_REPAIR_USER_TURN_COUNT_SQL,
   summaryExtraColumns: [
     { sql: "c.provider_permission_state", alias: "providerPermissionState" },
+    { sql: "c.provider_project_id", alias: "providerProjectId" },
   ],
   hooks: {
     afterMessageWriteInTransaction: touchCodexConversationActivity,
@@ -143,6 +145,7 @@ const store = createRuntimeConversationStore({
   clearAgentConversationRowsInTransaction:
     clearPersistedAgentConversationRowsInTransaction,
   upsertExtraColumns: [
+    { column: "provider_project_id", param: "providerProjectId" },
     {
       column: "provider_permission_state",
       param: "providerPermissionState",
@@ -614,6 +617,21 @@ export async function hasCodexStoredConversationTitle(
   ...args: Parameters<typeof store.hasStoredConversationTitle>
 ) {
   return store.hasStoredConversationTitle(...args);
+}
+
+/** A reset must keep a move made in Codex since the last turn, even when
+ * another worker finishes the archive. Never change a newer binding. */
+export async function rememberCodexThreadProject(
+  conversationKey: number,
+  threadId: string,
+  projectId: string,
+): Promise<void> {
+  await Zotero.DB.queryAsync(
+    `UPDATE ${CODEX_CONVERSATIONS_TABLE}
+        SET provider_project_id = ?
+      WHERE conversation_key = ? AND provider_session_id = ?`,
+    [projectId, conversationKey, threadId],
+  );
 }
 
 export async function clearCodexConversationSessionMetadata(
