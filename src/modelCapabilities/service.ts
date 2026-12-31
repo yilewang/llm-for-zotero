@@ -301,34 +301,23 @@ function buildCatalogBaseKey(identity: ModelCapabilityIdentity): string {
   ].join("\u0000");
 }
 
-function isSameCatalogConfiguration(
+/** Whether a new fetch supersedes this snapshot or in-flight fetch. */
+function supersedesCatalog(
   existingKey: string,
   identity: ModelCatalogIdentity,
 ): boolean {
-  const parts = existingKey.split("\u0000");
-  const reqScope = lowerTrimmedString(identity.scope);
-  const existingScope = parts[4] || "";
-  if (existingScope !== reqScope) {
-    return false;
-  }
-  if (reqScope) {
-    return true;
-  }
-  const baseKey = buildCatalogBaseKey(identity);
-  const normalizedBase = normalizeApiBase(identity.apiBase);
-  const endpointTail = normalizedBase
-    ? [
-        normalizedBase,
-        lowerTrimmedString(identity.protocol),
-        lowerTrimmedString(identity.authMode),
-      ].join("\u0000")
-    : "";
-  const existingBaseKey = parts.slice(0, 4).join("\u0000");
-  const existingEndpointTail = parts.slice(1, 4).join("\u0000");
-  return (
-    existingBaseKey === baseKey ||
-    Boolean(endpointTail && existingEndpointTail === endpointTail)
-  );
+  const [variant, base, protocol, authMode, scope, apiKey] =
+    existingKey.split("\u0000");
+  if (scope !== lowerTrimmedString(identity.scope)) return false;
+  const sameEndpoint =
+    base === normalizeApiBase(identity.apiBase) &&
+    protocol === lowerTrimmedString(identity.protocol) &&
+    authMode === lowerTrimmedString(identity.authMode);
+  // A named provider can change endpoints. Changing credentials also
+  // invalidates every variant at an endpoint, including Ollama model details.
+  if (!sameEndpoint) return Boolean(scope);
+  if ((scope || base) && apiKey !== trimmedString(identity.apiKey)) return true;
+  return variant === catalogVariant(identity);
 }
 
 /** Stores the snapshot; true when what readers can see changed. */
@@ -340,7 +329,7 @@ function setCatalogSnapshot(
   let changed = false;
   for (const existingKey of Array.from(catalogSnapshots.keys())) {
     if (existingKey === key) continue;
-    if (isSameCatalogConfiguration(existingKey, identity)) {
+    if (supersedesCatalog(existingKey, identity)) {
       catalogSnapshots.delete(existingKey);
       changed = true;
     }
@@ -1205,10 +1194,7 @@ async function fetchModelCatalog(
   const generation = ++nextCatalogFetchGeneration;
   catalogAttemptedAt.set(key, now());
   for (const existingKey of Array.from(catalogFetchGenerations.keys())) {
-    if (
-      existingKey === key ||
-      isSameCatalogConfiguration(existingKey, identity)
-    ) {
+    if (existingKey === key || supersedesCatalog(existingKey, identity)) {
       catalogFetchGenerations.set(existingKey, generation);
     }
   }

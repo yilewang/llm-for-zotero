@@ -43,11 +43,38 @@ describe("workflow: model capability registry disk cache", function () {
       authMode: "api_key",
       protocol: "openai_chat_compat",
     };
+    const localModels = ["small", "large"].map((model) => ({
+      ...custom,
+      model,
+      protocol: "ollama_native",
+      apiBase: "http://127.0.0.1:11434",
+    }));
+    let descriptions = 0;
     const configure = () =>
       configureModelCapabilityRuntime({
         environment: "production",
         now: () => now,
-        fetch: (async (input: RequestInfo | URL) => {
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (String(input) === `${localModels[0].apiBase}/api/tags`) {
+            return {
+              ok: true,
+              json: async () => ({
+                models: localModels.map(({ model }) => ({ name: model })),
+              }),
+            } as Response;
+          }
+          if (String(input) === `${localModels[0].apiBase}/api/show`) {
+            descriptions += 1;
+            const { model } = JSON.parse(String(init?.body));
+            return {
+              ok: true,
+              json: async () => ({
+                model_info: {
+                  "local.context_length": model === "small" ? 8192 : 32768,
+                },
+              }),
+            } as Response;
+          }
           if (String(input) === `${custom.apiBase}/models`) {
             catalogs += 1;
             return {
@@ -111,6 +138,26 @@ describe("workflow: model capability registry disk cache", function () {
       assert.equal(fetches, 1, "a custom name keeps the fresh disk registry");
       assert.equal(catalogs, 1, "both send paths reuse the same model list");
       assert.equal(getModelCapabilities(custom).limits.inputTokens, 65_536);
+
+      // A second Ollama model must neither cancel nor evict the first one.
+      await Promise.all(
+        localModels.map((model) => ensureModelCapabilities(model)),
+      );
+      assert.deepEqual(
+        localModels.map(
+          (model) => getModelCapabilities(model).limits.inputTokens,
+        ),
+        [8192, 32768],
+      );
+      for (const model of localModels) await ensureModelCapabilities(model);
+      assert.equal(
+        descriptions,
+        2,
+        "switching back reuses each model's details",
+      );
+      await ensureModelCapabilities({ ...localModels[0], apiKey: "fixture" });
+      await ensureModelCapabilities(localModels[1]);
+      assert.equal(descriptions, 4, "a key change invalidates both variants");
 
       // After expiry a send can use the disk snapshot during a slow refresh.
       now += 24 * 60 * 60 * 1000;
