@@ -106,10 +106,9 @@ let activeRegistry = cloneRegistry(BUNDLED_MODEL_CAPABILITY_REGISTRY);
 let activeRegistrySource: CapabilitySource = "bundled";
 let registryLoadTask: Promise<void> | null = null;
 let registryFetchedAt = 0;
-/** Last registry fetch that failed to reach the server (0: none). */
+/** Last failed registry refresh, including invalid responses (0: none). */
 let registryFailedAt = 0;
 let registryRefreshTask: Promise<boolean> | null = null;
-const capabilityPreflightTasks = new Map<string, Promise<void>>();
 const catalogRefreshTasks = new Map<string, Promise<DiscoveredModel[]>>();
 const catalogFetchGenerations = new Map<string, number>();
 let nextCatalogFetchGeneration = 0;
@@ -188,14 +187,18 @@ function providerFromIdentity(
   );
 }
 
-function catalogProviderFromIdentity(
-  identity: ModelCapabilityIdentity,
-): ModelCapabilityProvider {
-  const discoveryAdapter = getModelDiscoveryAdapter(identity);
-  if (discoveryAdapter) {
-    return discoveryAdapter.providerId as ModelCapabilityProvider;
+// The base, protocol, auth, scope and key already identify a normal model list.
+// Chat can name the host while Agent infers a model family on that same host.
+// Only distinguish requests that actually load different catalog data.
+function catalogVariant(identity: ModelCapabilityIdentity): string {
+  const adapter = getModelDiscoveryAdapter(identity);
+  if (adapter) return adapter.providerId;
+  if (!identity.apiBase) return providerFromIdentity(identity);
+  if (usesOllamaCatalog(identity.protocol)) {
+    // /api/show describes just the selected model.
+    return stripImplicitLatestTag(identity.model.trim());
   }
-  return providerFromIdentity(identity);
+  return getAnthropicCompatCatalogEndpoint(identity) ?? "";
 }
 
 /**
@@ -283,10 +286,7 @@ function legacyReasoningProfiles(
 
 function buildCatalogKey(identity: ModelCatalogIdentity): string {
   return [
-    catalogProviderFromIdentity(identity),
-    normalizeApiBase(identity.apiBase),
-    lowerTrimmedString(identity.protocol),
-    lowerTrimmedString(identity.authMode),
+    buildCatalogBaseKey(identity),
     lowerTrimmedString(identity.scope),
     trimmedString(identity.apiKey),
   ].join("\u0000");
@@ -294,41 +294,30 @@ function buildCatalogKey(identity: ModelCatalogIdentity): string {
 
 function buildCatalogBaseKey(identity: ModelCapabilityIdentity): string {
   return [
-    catalogProviderFromIdentity(identity),
+    catalogVariant(identity),
     normalizeApiBase(identity.apiBase),
     lowerTrimmedString(identity.protocol),
     lowerTrimmedString(identity.authMode),
   ].join("\u0000");
 }
 
-function isSameCatalogConfiguration(
+/** Whether a new fetch supersedes this snapshot or in-flight fetch. */
+function supersedesCatalog(
   existingKey: string,
   identity: ModelCatalogIdentity,
 ): boolean {
-  const parts = existingKey.split("\u0000");
-  const reqScope = lowerTrimmedString(identity.scope);
-  const existingScope = parts[4] || "";
-  if (existingScope !== reqScope) {
-    return false;
-  }
-  if (reqScope) {
-    return true;
-  }
-  const baseKey = buildCatalogBaseKey(identity);
-  const normalizedBase = normalizeApiBase(identity.apiBase);
-  const endpointTail = normalizedBase
-    ? [
-        normalizedBase,
-        lowerTrimmedString(identity.protocol),
-        lowerTrimmedString(identity.authMode),
-      ].join("\u0000")
-    : "";
-  const existingBaseKey = parts.slice(0, 4).join("\u0000");
-  const existingEndpointTail = parts.slice(1, 4).join("\u0000");
-  return (
-    existingBaseKey === baseKey ||
-    Boolean(endpointTail && existingEndpointTail === endpointTail)
-  );
+  const [variant, base, protocol, authMode, scope, apiKey] =
+    existingKey.split("\u0000");
+  if (scope !== lowerTrimmedString(identity.scope)) return false;
+  const sameEndpoint =
+    base === normalizeApiBase(identity.apiBase) &&
+    protocol === lowerTrimmedString(identity.protocol) &&
+    authMode === lowerTrimmedString(identity.authMode);
+  // A named provider can change endpoints. Changing credentials also
+  // invalidates every variant at an endpoint, including Ollama model details.
+  if (!sameEndpoint) return Boolean(scope);
+  if ((scope || base) && apiKey !== trimmedString(identity.apiKey)) return true;
+  return variant === catalogVariant(identity);
 }
 
 /** Stores the snapshot; true when what readers can see changed. */
@@ -340,7 +329,7 @@ function setCatalogSnapshot(
   let changed = false;
   for (const existingKey of Array.from(catalogSnapshots.keys())) {
     if (existingKey === key) continue;
-    if (isSameCatalogConfiguration(existingKey, identity)) {
+    if (supersedesCatalog(existingKey, identity)) {
       catalogSnapshots.delete(existingKey);
       changed = true;
     }
@@ -415,12 +404,12 @@ function getCatalogSnapshot(
       return snapshot;
     }
   }
-  const catalogProvider = catalogProviderFromIdentity(identity);
+  const variant = catalogVariant(identity);
   const normalizedBase = normalizeApiBase(identity.apiBase);
   for (const [snapshotKey, snapshot] of entriesNewestFirst) {
     if (!matchesSnapshotKey(snapshotKey)) continue;
     const parts = snapshotKey.split("\u0000");
-    if (parts[0] === catalogProvider && parts[1] === normalizedBase) {
+    if (parts[0] === variant && parts[1] === normalizedBase) {
       return snapshot;
     }
   }
@@ -628,10 +617,9 @@ function canRunCapabilityPreflight(identity: ModelCatalogIdentity): boolean {
 }
 
 /**
- * Best-effort first-use discovery. It never blocks a request for longer than
- * five seconds and failures deliberately leave the bundled/legacy fallback in
- * place. The underlying refresh may continue after the timeout so a later
- * request can use the completed snapshot.
+ * Wait up to five seconds for local metadata and the provider's own limits.
+ * The public registry is shared by all models. A custom name missing from it
+ * says nothing about its freshness, and a slow refresh must not delay a send.
  */
 export async function ensureModelCapabilities(
   identity: ModelCatalogIdentity,
@@ -645,41 +633,17 @@ export async function ensureModelCapabilities(
       ? Math.max(1, Math.floor(requestedTimeout))
       : FIRST_USE_PREFLIGHT_TIMEOUT_MS,
   );
-  const key = buildCatalogKey(identity);
-  let task = capabilityPreflightTasks.get(key);
-  if (!task) {
-    task = (async () => {
-      await initializeModelCapabilityRegistry();
-      const registryProbe = !findRegistryEntry(
-        activeRegistry,
-        providerFromIdentity(identity),
-        identity.model,
-      );
-      const preflightTasks: Array<Promise<unknown>> = [
-        refreshModelCapabilityRegistry({ timeoutMs, force: registryProbe }),
-      ];
-      if (!hasModelDiscoveryAdapter(identity)) {
-        preflightTasks.push(refreshModelCatalog(identity, { timeoutMs }));
-      }
-      await Promise.allSettled(preflightTasks);
-    })();
-    capabilityPreflightTasks.set(key, task);
-    void task.then(
-      () => {
-        if (capabilityPreflightTasks.get(key) === task)
-          capabilityPreflightTasks.delete(key);
-      },
-      () => {
-        if (capabilityPreflightTasks.get(key) === task)
-          capabilityPreflightTasks.delete(key);
-      },
-    );
+  // Each loader already shares in-flight work and owns its retry interval.
+  const pending: Promise<unknown>[] = [initializeModelCapabilityRegistry()];
+  void refreshModelCapabilityRegistry({ timeoutMs });
+  if (!hasModelDiscoveryAdapter(identity)) {
+    pending.push(refreshModelCatalog(identity, { timeoutMs }));
   }
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     await Promise.race([
-      task,
+      Promise.allSettled(pending),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, timeoutMs);
       }),
@@ -996,11 +960,16 @@ export async function refreshModelCapabilityRegistry(
         registryFailedAt = now();
         return false;
       }
-      registryFailedAt = 0;
       const text = await response.text();
-      if (text.length > MODEL_CAPABILITY_REGISTRY_MAX_BYTES) return false;
-      const parsed = validateRegistry(JSON.parse(text));
-      if (!parsed) return false;
+      const parsed =
+        text.length <= MODEL_CAPABILITY_REGISTRY_MAX_BYTES
+          ? validateRegistry(JSON.parse(text))
+          : null;
+      if (!parsed) {
+        registryFailedAt = now();
+        return false;
+      }
+      registryFailedAt = 0;
       if (parsed.revision <= activeRegistry.revision) {
         await persistRegistry();
         return false;
@@ -1038,11 +1007,10 @@ const ANTHROPIC_COMPAT_CATALOG_ENDPOINTS: Partial<Record<string, string>> = {
 function getAnthropicCompatCatalogEndpoint(
   identity: ModelCatalogIdentity,
 ): string | null {
-  const override =
-    ANTHROPIC_COMPAT_CATALOG_ENDPOINTS[providerFromIdentity(identity)];
-  if (!override) return null;
-  const base = lowerTrimmedString(identity.apiBase);
-  return base.includes("anthropic") ? override : null;
+  if (!lowerTrimmedString(identity.apiBase).includes("anthropic")) return null;
+  return (
+    ANTHROPIC_COMPAT_CATALOG_ENDPOINTS[providerFromIdentity(identity)] ?? null
+  );
 }
 
 class CatalogFetchError extends Error {
@@ -1226,10 +1194,7 @@ async function fetchModelCatalog(
   const generation = ++nextCatalogFetchGeneration;
   catalogAttemptedAt.set(key, now());
   for (const existingKey of Array.from(catalogFetchGenerations.keys())) {
-    if (
-      existingKey === key ||
-      isSameCatalogConfiguration(existingKey, identity)
-    ) {
+    if (existingKey === key || supersedesCatalog(existingKey, identity)) {
       catalogFetchGenerations.set(existingKey, generation);
     }
   }
@@ -1459,7 +1424,6 @@ export function resetModelCapabilityStateForTests(): void {
   registryFetchedAt = 0;
   registryFailedAt = 0;
   registryRefreshTask = null;
-  capabilityPreflightTasks.clear();
   catalogRefreshTasks.clear();
   catalogFetchGenerations.clear();
   nextCatalogFetchGeneration = 0;
