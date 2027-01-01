@@ -808,6 +808,9 @@ export function applyChatScrollSnapshot(
     const startPage = chatBox.querySelector(
       ":scope > .llm-start-page, :scope > .llm-standalone-start-page",
     );
+    if (startPage && chatBox.querySelector(".llm-action-inline-card")) {
+      return;
+    }
     writeChatScrollTop(chatBox, startPage ? 0 : chatBox.scrollHeight);
   } else if (!restoreChatScrollAnchor(chatBox, snapshot.anchor)) {
     writeChatScrollTop(chatBox, snapshot.scrollTop);
