@@ -282,7 +282,9 @@ describe("workflow: editable note review card", function () {
             ? {
                 ...field,
                 value:
-                  '<p title="Review" onclick="globalThis.reviewExecuted=true" data-untrusted="discard">Safe text</p><a href="javascript:alert(1)">Link</a>',
+                  '<p title="Review" onclick="globalThis.reviewExecuted=true" data-untrusted="discard">Safe&nbsp;text<br></p>' +
+                  '<img alt="Figure" onerror="globalThis.reviewExecuted=true">' +
+                  '<a href="javascript:alert(1)">Link</a>',
               }
             : field,
         ),
@@ -296,7 +298,7 @@ describe("workflow: editable note review card", function () {
       )!;
       assert.isNull(
         unsafeCard.querySelector(
-          "[onclick], [data-untrusted], [href^='javascript:']",
+          "[onclick], [onerror], [data-untrusted], [href^='javascript:']",
         ),
       );
       assert.equal(
@@ -307,7 +309,13 @@ describe("workflow: editable note review card", function () {
       );
       assert.include(
         unsafeCard.querySelector(".llm-note-review-preview")!.textContent,
-        "Safe text",
+        "Safe\u00a0text",
+      );
+      assert.equal(
+        unsafeCard
+          .querySelector(".llm-note-review-preview img")
+          ?.getAttribute("alt"),
+        "Figure",
       );
       unsafeCard
         .querySelector<HTMLButtonElement>('[data-kind="cancel"]')!
