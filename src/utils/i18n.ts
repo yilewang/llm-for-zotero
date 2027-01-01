@@ -29,6 +29,7 @@ const zhCN: Record<string, string> = {
   "Codex Direct": "Codex Direct",
   "Connection details": "连接详情",
   Custom: "自定义",
+  "Get an API key from %s": "前往 %s 获取 API 密钥",
   "Key works.": "密钥有效。",
   "Managed by runtime": "由运行时管理",
   "Model ID": "模型 ID",
@@ -1209,6 +1210,8 @@ const zhCN: Record<string, string> = {
     "预设使用 DashScope 兼容模式 API 地址 (v1)。",
   "Preset uses Moonshot's international API. Use api.moonshot.cn for China.":
     "预设使用 Moonshot 国际版 API。中国大陆可使用 api.moonshot.cn。",
+  "Uses the Responses API by default. File uploads are disabled.":
+    "默认使用 Responses API。文件上传已禁用。",
   SiliconFlow: "SiliconFlow（硅基流动）",
   "Preset uses SiliconFlow's OpenAI-compatible API base (v1).":
     "预设使用硅基流动（SiliconFlow）的 OpenAI 兼容 API 地址 (v1)。",

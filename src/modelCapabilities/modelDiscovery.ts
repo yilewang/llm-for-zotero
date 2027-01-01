@@ -1,5 +1,5 @@
 /**
- * Lightweight on-demand model discovery architecture and SiliconFlow adapter.
+ * On-demand model discovery for hosted providers.
  *
  * Attribution & Third-Party Notices:
  * - Architectural patterns for on-demand provider model discovery and
@@ -11,7 +11,7 @@
  */
 
 import { detectProviderPreset } from "../utils/providerPresets";
-import type { DiscoveredModel } from "./types";
+import type { DiscoveredModel, ModelCapabilityProvider } from "./types";
 
 /** 30-minute in-memory TTL for on-demand discovered model lists. */
 export const MODEL_DISCOVERY_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -28,10 +28,11 @@ export type ModelDiscoveryErrorCode =
   | "network_error";
 
 export interface ModelDiscoveryAdapter {
-  readonly providerId: string;
+  readonly providerId: ModelCapabilityProvider;
   matches(identity: { provider?: string; apiBase?: string }): boolean;
-  buildEndpoint(apiBase: string): string;
-  filterAndSortModels(models: DiscoveredModel[]): DiscoveredModel[];
+  /** By default, use the standard model list endpoint and parsed chat models. */
+  buildEndpoint?(apiBase: string): string;
+  filterAndSortModels?(models: DiscoveredModel[]): DiscoveredModel[];
 }
 
 const DEFAULT_SILICONFLOW_API_BASE = "https://api.siliconflow.cn/v1";
@@ -219,5 +220,10 @@ export function classifyModelDiscoveryHttpError(status: number): {
   };
 }
 
-// Phase 1 registration: SiliconFlow only.
 registerModelDiscoveryAdapter(new SiliconFlowModelDiscoveryAdapter());
+registerModelDiscoveryAdapter({
+  providerId: "xindu",
+  matches: ({ provider, apiBase }) =>
+    provider?.trim().toLowerCase() === "xindu" ||
+    detectProviderPreset(apiBase || "") === "xindu",
+});

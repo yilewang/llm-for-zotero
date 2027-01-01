@@ -27,10 +27,7 @@ import {
   usesOllamaCatalog,
 } from "./localCatalog";
 import { getAbortController } from "../utils/apiHelpers";
-import {
-  detectProviderPreset,
-  isLocalModelApiBase,
-} from "../utils/providerPresets";
+import { isLocalModelApiBase } from "../utils/providerPresets";
 import { resolveModelListEndpoint } from "../utils/providerTransport";
 import {
   normalizeProfileOverride,
@@ -156,11 +153,12 @@ function providerFromIdentity(
   identity: ModelCapabilityIdentity,
 ): ModelCapabilityProvider {
   const explicit = lowerTrimmedString(identity.provider);
+  const gateway = getModelDiscoveryAdapter(identity)?.providerId;
   if (
     explicit &&
     explicit !== "customized" &&
     explicit !== "unknown" &&
-    explicit !== "siliconflow"
+    explicit !== gateway
   ) {
     return explicit as ModelCapabilityProvider;
   }
@@ -180,10 +178,7 @@ function providerFromIdentity(
     // provider for the same model, and a mismatch would key the live catalog
     // snapshot under one name while the capability lookup reads another.
     (isLocalModelApiBase(identity.apiBase || "") ? "local" : null) ??
-    (explicit === "siliconflow" ||
-    detectProviderPreset(identity.apiBase || "") === "siliconflow"
-      ? "siliconflow"
-      : null) ??
+    gateway ??
     "unknown"
   );
 }
@@ -193,7 +188,7 @@ function catalogProviderFromIdentity(
 ): ModelCapabilityProvider {
   const discoveryAdapter = getModelDiscoveryAdapter(identity);
   if (discoveryAdapter) {
-    return discoveryAdapter.providerId as ModelCapabilityProvider;
+    return discoveryAdapter.providerId;
   }
   return providerFromIdentity(identity);
 }
@@ -1056,7 +1051,7 @@ class CatalogFetchError extends Error {
 
 function getCatalogEndpoint(identity: ModelCatalogIdentity): string | null {
   const discoveryAdapter = getModelDiscoveryAdapter(identity);
-  if (discoveryAdapter) {
+  if (discoveryAdapter?.buildEndpoint) {
     try {
       return discoveryAdapter.buildEndpoint(identity.apiBase || "");
     } catch {
@@ -1372,22 +1367,13 @@ async function fetchModelCatalog(
       );
     }
     const parsedModels = parseDiscoveredModels(payload);
-    const models = discoveryAdapter
-      ? discoveryAdapter.filterAndSortModels(parsedModels)
-      : parsedModels;
+    const models =
+      discoveryAdapter?.filterAndSortModels?.(parsedModels) ?? parsedModels;
     if (discoveryAdapter && models.length === 0) {
-      const emptySnapshot: CatalogSnapshot = {
-        models: [],
-        fetchedAt: 0,
-        stale: true,
-        errorCode: "empty_list",
-        error: "No available chat models returned by provider.",
-      };
-      if (isCurrentGeneration()) {
-        publishCatalogSnapshot(key, identity, emptySnapshot);
-        return [];
-      }
-      return catalogSnapshots.get(key)?.models || [];
+      throw new CatalogFetchError(
+        "empty_list",
+        "No available chat models returned by provider.",
+      );
     }
     if (isCurrentGeneration()) {
       publishCatalogSnapshot(key, identity, {

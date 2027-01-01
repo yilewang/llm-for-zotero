@@ -1170,6 +1170,13 @@ function readProviderCatalog(
   if (models.every((model) => (model.created || 0) > 0)) {
     models.sort((left, right) => right.created! - left.created!);
   }
+  const presetId = resolveProviderPresetId(group);
+  const preferred =
+    presetId !== "customized" && getProviderPreset(presetId).preferredModel;
+  if (preferred) {
+    const index = models.findIndex(({ id }) => id === preferred);
+    if (index > 0) models.unshift(...models.splice(index, 1));
+  }
   return models;
 }
 

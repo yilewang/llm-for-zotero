@@ -18,6 +18,7 @@ import {
 } from "../../../utils/providerProtocol";
 import {
   getModelCapabilities,
+  getModelDiscoveryAdapter,
   type ModelProfileOverride,
 } from "../../../modelCapabilities";
 import {
@@ -228,11 +229,10 @@ function createModelSettings(params: {
   const detect = () =>
     getModelCapabilities({
       // Gateways and local runtimes still need model-family inference.
-      // SiliconFlow needs its identity for catalogs on custom relay URLs.
-      provider:
-        resolveProviderPresetId(group) === "siliconflow"
-          ? "siliconflow"
-          : undefined,
+      // Keep the catalog identity even when the user edits its URL.
+      provider: getModelDiscoveryAdapter({
+        provider: resolveProviderPresetId(group),
+      })?.providerId,
       model: row.model,
       apiBase: group.apiBase,
       protocol: resolveModelProtocol(group, { ...listing, row }),

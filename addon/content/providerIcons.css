@@ -38,6 +38,10 @@
   background-color: currentColor;
   mask: url("icons/providers/opencode.svg") center / contain no-repeat;
 }
+.llm-pref-row-icon--preset-xindu {
+  background-color: currentColor;
+  mask: url("icons/providers/xindu.svg") center / contain no-repeat;
+}
 .llm-pref-row-icon--preset-copilot {
   background-color: currentColor;
   mask: url("icons/providers/copilot.svg") center / contain no-repeat;
