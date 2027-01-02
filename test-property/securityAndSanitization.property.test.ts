@@ -50,6 +50,8 @@ import {
 import {
   applyControlPatch,
   findRegistryEntry,
+  removeControlRoots,
+  validateReasoning,
   validateRegistry,
 } from "../src/modelCapabilities/registry";
 import {
@@ -590,6 +592,306 @@ test("F48: modelCapabilities rejects __proto__/constructor/prototype keys and ne
   } as any);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
   assert.ok(patched !== undefined);
+
+  // Registry validation must reject prototype-traversal keys in controls.body
+  // and controls.omit (including nested objects, arrays, and empty segments).
+  const makeRegistry = (controls: unknown) => ({
+    schemaVersion: 1,
+    revision: 1,
+    updatedAt: "2026-01-01T00:00:00Z",
+    models: [
+      {
+        match: { exact: "test-model" },
+        reasoning: {
+          kind: "toggle",
+          options: [{ id: "on", label: "On", controls }],
+        },
+      },
+    ],
+  });
+  assert.notEqual(
+    validateRegistry(
+      makeRegistry({
+        body: { extra_body: { budget: 1024 } },
+        omit: ["extra_body.budget"],
+      }),
+    ),
+    null,
+  );
+  for (const badOmit of [
+    "extra_body.__proto__.toString",
+    "extra_body.constructor.prototype.toString",
+    "extra_body.prototype.x",
+    "extra_body..x",
+    "extra_body.",
+  ]) {
+    assert.equal(
+      validateRegistry(makeRegistry({ omit: [badOmit] })),
+      null,
+      `validateRegistry must reject omit path ${badOmit}`,
+    );
+  }
+  for (const badBody of [
+    JSON.parse('{"extra_body":{"__proto__":{"polluted":true}}}'),
+    { extra_body: { constructor: { prototype: { polluted: true } } } },
+    { extra_body: { prototype: { polluted: true } } },
+    { extra_body: [JSON.parse('{"__proto__":{"polluted":true}}')] },
+    Object.create({
+      toJSON() {
+        return JSON.parse('{"__proto__":{"polluted":true}}');
+      },
+    }),
+    {
+      extra_body: {
+        toJSON() {
+          return JSON.parse('{"__proto__":{"polluted":true}}');
+        },
+      },
+    },
+  ]) {
+    assert.equal(
+      validateRegistry(makeRegistry({ body: badBody })),
+      null,
+      "validateRegistry must reject prototype-traversal keys and toJSON objects in controls.body",
+    );
+  }
+  assert.equal(
+    validateRegistry(
+      JSON.parse(
+        '{"__proto__":{"polluted":true},"schemaVersion":1,"revision":1,"models":[]}',
+      ),
+    ),
+    null,
+    "validateRegistry must reject outer __proto__ key",
+  );
+  assert.equal(
+    validateReasoning(
+      JSON.parse(
+        '{"__proto__":{"polluted":true},"kind":"toggle","options":[{"id":"on","label":"On"}]}',
+      ),
+    ),
+    false,
+    "validateReasoning must reject outer __proto__ key",
+  );
+  assert.equal(
+    validateReasoning(
+      JSON.parse(
+        '{"kind":"toggle","options":[{"__proto__":{"polluted":true},"id":"on","label":"On"}]}',
+      ),
+    ),
+    false,
+    "validateReasoning must reject __proto__ key on option",
+  );
+  // Arrays with callable toJSON hooks must be rejected across registry containers.
+  const hookModels: unknown[] = [];
+  Object.defineProperty(hookModels, "toJSON", {
+    value: () => [JSON.parse('{"__proto__":{"polluted":true}}')],
+  });
+  assert.equal(
+    validateRegistry({ schemaVersion: 1, revision: 1, models: hookModels }),
+    null,
+    "validateRegistry must reject models array with toJSON hook",
+  );
+  const hookOmit: string[] = [];
+  Object.defineProperty(hookOmit, "toJSON", {
+    value: () => ["extra_body.__proto__.toString"],
+  });
+  assert.equal(
+    validateRegistry(makeRegistry({ omit: hookOmit })),
+    null,
+    "validateRegistry must reject omit array with toJSON hook",
+  );
+  const hookOptions: unknown[] = [];
+  Object.defineProperty(hookOptions, "toJSON", {
+    value: () => [JSON.parse('{"__proto__":{"polluted":true}}')],
+  });
+  assert.equal(
+    validateReasoning({ kind: "toggle", options: hookOptions }),
+    false,
+    "validateReasoning must reject options array with toJSON hook",
+  );
+  const hookBodyArray: unknown[] = [];
+  Object.defineProperty(hookBodyArray, "toJSON", {
+    value: () => [JSON.parse('{"__proto__":{"polluted":true}}')],
+  });
+  assert.equal(
+    validateRegistry(makeRegistry({ body: { extra_body: hookBodyArray } })),
+    null,
+    "validateRegistry must reject controls.body array with toJSON hook",
+  );
+  // Custom null-prototype parent objects must not masquerade as plain objects.
+  const nullParent = Object.assign(Object.create(null), {
+    schemaVersion: 1,
+    revision: 1,
+    models: [],
+  });
+  assert.equal(
+    validateRegistry(Object.create(nullParent)),
+    null,
+    "validateRegistry must reject objects with custom null-prototype parents",
+  );
+
+  // Direct defense-in-depth: applyControlPatch must never mutate prototypes or
+  // preserve forbidden keys (in either base or overlay) even when called with
+  // unvalidated inputs.
+  const pollutedBase = JSON.parse(
+    '{"__proto__":{"polluted":true},"extra_body":{"__proto__":{"polluted":true},"existing":true},"untouched":{"__proto__":{"polluted":true},"keep":1}}',
+  ) as Record<string, unknown>;
+  const nestedProtoPatch = JSON.parse(
+    '{"extra_body":{"__proto__":{"polluted":true},"safe":1}}',
+  );
+  const patchedNested = applyControlPatch(pollutedBase, {
+    body: nestedProtoPatch,
+  });
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(patchedNested, "__proto__"),
+    false,
+  );
+  assert.equal(
+    Object.getPrototypeOf(patchedNested.extra_body),
+    Object.prototype,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      patchedNested.extra_body as object,
+      "__proto__",
+    ),
+    false,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      patchedNested.untouched as object,
+      "__proto__",
+    ),
+    false,
+  );
+  assert.equal((patchedNested.untouched as Record<string, unknown>).keep, 1);
+  assert.equal(
+    (patchedNested.extra_body as Record<string, unknown>).polluted,
+    undefined,
+  );
+  assert.equal((patchedNested.extra_body as Record<string, unknown>).safe, 1);
+  assert.equal(
+    (patchedNested.extra_body as Record<string, unknown>).existing,
+    true,
+  );
+
+  const freshProtoPatch = JSON.parse(
+    '{"extra_body":{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"arr":[{"__proto__":{"polluted":true},"ok":2}]}}',
+  );
+  const patchedFresh = applyControlPatch({}, { body: freshProtoPatch });
+  const freshExtra = patchedFresh.extra_body as Record<string, unknown>;
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(freshExtra, "__proto__"),
+    false,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(freshExtra, "constructor"),
+    false,
+  );
+  const freshArrItem = (freshExtra.arr as Record<string, unknown>[])[0];
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(freshArrItem, "__proto__"),
+    false,
+  );
+  assert.equal(freshArrItem.ok, 2);
+
+  const topProtoPatch = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"reasoning_effort":"high"}',
+  );
+  const patchedTop = applyControlPatch({}, { body: topProtoPatch });
+  assert.equal(Object.getPrototypeOf(patchedTop), Object.prototype);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(patchedTop, "__proto__"),
+    false,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(patchedTop, "constructor"),
+    false,
+  );
+  assert.equal(patchedTop.reasoning_effort, "high");
+  assert.deepEqual(
+    applyControlPatch({ temperature: 0.2 }, { body: "invalid" as any }),
+    { temperature: 0.2 },
+  );
+  // Base objects with toJSON hooks (and own forbidden keys) must be normalized
+  // and sanitized rather than returned untouched.
+  const baseWithToJson = Object.assign(
+    JSON.parse('{"constructor":{"polluted":true},"keep":1}'),
+    {
+      toJSON() {
+        return JSON.parse('{"__proto__":{"polluted":true},"fromToJson":2}');
+      },
+    },
+  );
+  const patchedBaseToJson = applyControlPatch(
+    { nested: baseWithToJson },
+    { body: { reasoning_effort: "high" } },
+  );
+  const sanitizedNested = patchedBaseToJson.nested as Record<string, unknown>;
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedNested, "__proto__"),
+    false,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedNested, "constructor"),
+    false,
+  );
+  assert.equal(sanitizedNested.fromToJson, 2);
+  assert.equal(patchedBaseToJson.reasoning_effort, "high");
+
+  // Direct defense-in-depth: removeControlRoots must never walk prototype
+  // chains (including plain-object __proto__ -> Object.prototype or inherited
+  // nested objects on a custom prototype) or collapse empty dot segments.
+  const origToString = Object.prototype.toString;
+  try {
+    const customProto = { inherited: 1, nested: { secret: 1 } };
+    const extraWithProto = Object.create(customProto) as Record<
+      string,
+      unknown
+    >;
+    extraWithProto.own = 2;
+    const omitTarget: Record<string, unknown> = {
+      extra_body: extraWithProto,
+      thinking: { keep: true, "": { keep: true } },
+    };
+    removeControlRoots(omitTarget, {
+      omit: [
+        "thinking.__proto__.toString",
+        "extra_body.__proto__.inherited",
+        "extra_body.nested.secret",
+        "extra_body.own",
+        "thinking..keep",
+        123 as any,
+      ],
+    });
+    assert.equal(Object.prototype.toString, origToString);
+    assert.equal(customProto.inherited, 1);
+    assert.equal(customProto.nested.secret, 1);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(extraWithProto, "own"),
+      false,
+    );
+    assert.equal((omitTarget.thinking as Record<string, unknown>).keep, true);
+    assert.equal(
+      (
+        (omitTarget.thinking as Record<string, unknown>)[""] as Record<
+          string,
+          unknown
+        >
+      ).keep,
+      true,
+    );
+  } finally {
+    if (Object.prototype.toString !== origToString) {
+      Object.defineProperty(Object.prototype, "toString", {
+        value: origToString,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
 
   assert.ok(
     normalizeProfileOverride({

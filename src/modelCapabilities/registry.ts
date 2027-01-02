@@ -49,6 +49,36 @@ const ALLOWED_SAMPLING_KEYS = new Set([
   "maxTemperature",
   "omitWhenReasoning",
 ]);
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== null) {
+    if (Object.getPrototypeOf(proto) !== null) return false;
+    const ctor = (proto as { constructor?: unknown }).constructor;
+    if (
+      typeof ctor !== "function" ||
+      ctor.prototype !== proto ||
+      typeof (proto as { hasOwnProperty?: unknown }).hasOwnProperty !==
+        "function"
+    ) {
+      return false;
+    }
+  }
+  return typeof value.toJSON !== "function";
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  return (
+    Array.isArray(value) &&
+    typeof (value as { toJSON?: unknown }).toJSON !== "function"
+  );
+}
+
+function hasForbiddenKeys(value: Record<string, unknown>): boolean {
+  return Object.keys(value).some((key) => FORBIDDEN_KEYS.has(key));
+}
 
 /** The plugin's one plain-object guard; import it rather than re-typing it. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -74,37 +104,41 @@ function validateJsonValue(value: unknown, depth = 0): boolean {
   ) {
     return typeof value !== "number" || Number.isFinite(value);
   }
-  if (Array.isArray(value)) {
+  if (isPlainArray(value)) {
     return (
       value.length <= 64 &&
       value.every((entry) => validateJsonValue(entry, depth + 1))
     );
   }
-  if (!isRecord(value) || Object.keys(value).length > 32) return false;
+  if (!isPlainObject(value) || Object.keys(value).length > 32) return false;
   return Object.entries(value).every(([key, entry]) => {
-    if (key.length > 64) return false;
+    if (key.length > 64 || FORBIDDEN_KEYS.has(key)) return false;
     return validateJsonValue(entry, depth + 1);
   });
 }
 
 function validateControlPatch(value: unknown): value is ModelControlPatch {
-  if (!isRecord(value)) return false;
+  if (!isPlainObject(value) || hasForbiddenKeys(value)) return false;
   if (value.body !== undefined) {
-    if (!isRecord(value.body) || !validateJsonValue(value.body)) return false;
+    if (!isPlainObject(value.body) || !validateJsonValue(value.body)) {
+      return false;
+    }
     for (const key of Object.keys(value.body)) {
       if (!ALLOWED_CONTROL_ROOTS.has(key)) return false;
     }
   }
   if (value.omit !== undefined) {
     if (
-      !Array.isArray(value.omit) ||
+      !isPlainArray(value.omit) ||
       value.omit.length > 16 ||
-      !value.omit.every(
-        (entry) =>
-          typeof entry === "string" &&
-          entry.length <= 64 &&
-          ALLOWED_OMIT_ROOTS.has(entry.split(".")[0]),
-      )
+      !value.omit.every((entry) => {
+        if (typeof entry !== "string" || entry.length > 64) return false;
+        const parts = entry.split(".");
+        return (
+          ALLOWED_OMIT_ROOTS.has(parts[0]) &&
+          parts.every((part) => part.length > 0 && !FORBIDDEN_KEYS.has(part))
+        );
+      })
     ) {
       return false;
     }
@@ -121,7 +155,7 @@ function validateControlPatch(value: unknown): value is ModelControlPatch {
 export function validateReasoning(
   value: unknown,
 ): value is ModelReasoningCapability {
-  if (!isRecord(value)) return false;
+  if (!isPlainObject(value) || hasForbiddenKeys(value)) return false;
   if (
     value.kind !== "unknown" &&
     value.kind !== "none" &&
@@ -132,7 +166,7 @@ export function validateReasoning(
   ) {
     return false;
   }
-  if (!Array.isArray(value.options) || value.options.length > 32) return false;
+  if (!isPlainArray(value.options) || value.options.length > 32) return false;
   if (
     value.defaultOptionId !== undefined &&
     (typeof value.defaultOptionId !== "string" ||
@@ -144,7 +178,7 @@ export function validateReasoning(
     return false;
   }
   return value.options.every((option) => {
-    if (!isRecord(option)) return false;
+    if (!isPlainObject(option) || hasForbiddenKeys(option)) return false;
     if (
       typeof option.id !== "string" ||
       !option.id.trim() ||
@@ -170,7 +204,7 @@ export function validateReasoning(
 }
 
 function validateLimits(value: unknown): boolean {
-  if (!isRecord(value)) return false;
+  if (!isPlainObject(value)) return false;
   return Object.entries(value).every(([key, entry]) => {
     if (
       key === "contextWindowTokens" ||
@@ -185,7 +219,7 @@ function validateLimits(value: unknown): boolean {
 }
 
 function validateSampling(value: unknown): boolean {
-  if (!isRecord(value)) return false;
+  if (!isPlainObject(value)) return false;
   if (Object.keys(value).some((key) => !ALLOWED_SAMPLING_KEYS.has(key))) {
     return false;
   }
@@ -218,14 +252,21 @@ function validateBooleanSection(
   value: unknown,
   allowedKeys: Set<string>,
 ): boolean {
-  if (!isRecord(value)) return false;
+  if (!isPlainObject(value)) return false;
   return Object.entries(value).every(
     ([key, entry]) => allowedKeys.has(key) && typeof entry === "boolean",
   );
 }
 
 function validateEntry(value: unknown): value is RegistryModelEntry {
-  if (!isRecord(value) || !isRecord(value.match)) return false;
+  if (
+    !isPlainObject(value) ||
+    hasForbiddenKeys(value) ||
+    !isPlainObject(value.match) ||
+    hasForbiddenKeys(value.match)
+  ) {
+    return false;
+  }
   const match = value.match;
   const hasExact =
     typeof match.exact === "string" && Boolean(match.exact.trim());
@@ -274,11 +315,11 @@ export function cloneRegistry(
 export function validateRegistry(
   value: unknown,
 ): ModelCapabilityRegistry | null {
-  if (!isRecord(value)) return null;
+  if (!isPlainObject(value) || hasForbiddenKeys(value)) return null;
   if (value.schemaVersion !== 1) return null;
   if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0)
     return null;
-  if (!Array.isArray(value.models) || value.models.length > 4096) return null;
+  if (!isPlainArray(value.models) || value.models.length > 4096) return null;
   if (!value.models.every(validateEntry)) return null;
   return cloneRegistry(value as ModelCapabilityRegistry);
 }
@@ -333,16 +374,49 @@ export function cloneValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function stripForbiddenKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    if (typeof (value as { toJSON?: unknown }).toJSON === "function") {
+      return stripForbiddenKeys(cloneValue(value));
+    }
+    return value.map((entry) => stripForbiddenKeys(entry));
+  }
+  if (isRecord(value)) {
+    if (typeof value.toJSON === "function") {
+      return stripForbiddenKeys(cloneValue(value));
+    }
+    if (isPlainObject(value)) {
+      const clean: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)) {
+        if (FORBIDDEN_KEYS.has(key)) continue;
+        clean[key] = stripForbiddenKeys(entry);
+      }
+      return clean;
+    }
+  }
+  return value;
+}
+
 function mergeNested(
   base: Record<string, unknown>,
   overlay: Record<string, unknown>,
 ): Record<string, unknown> {
-  const result: Record<string, unknown> = { ...base };
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    result[key] = stripForbiddenKeys(value);
+  }
   for (const [key, value] of Object.entries(overlay)) {
-    if (isRecord(value) && isRecord(result[key])) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (
+      isPlainObject(value) &&
+      Object.prototype.hasOwnProperty.call(result, key) &&
+      isPlainObject(result[key])
+    ) {
       result[key] = mergeNested(result[key] as Record<string, unknown>, value);
     } else {
-      result[key] = cloneValue(value);
+      result[key] =
+        value === undefined ? undefined : stripForbiddenKeys(cloneValue(value));
     }
   }
   return result;
@@ -352,7 +426,7 @@ export function applyControlPatch(
   target: Record<string, unknown>,
   patch: ModelControlPatch | undefined,
 ): Record<string, unknown> {
-  if (!patch?.body) return target;
+  if (!patch || !isRecord(patch.body)) return target;
   return mergeNested(target, patch.body);
 }
 
@@ -360,14 +434,29 @@ export function removeControlRoots(
   target: Record<string, unknown>,
   patch: ModelControlPatch | undefined,
 ): void {
-  for (const path of patch?.omit || []) {
-    const parts = path.split(".").filter(Boolean);
-    if (!parts.length) continue;
+  if (!Array.isArray(patch?.omit)) return;
+  for (const path of patch.omit) {
+    if (typeof path !== "string") continue;
+    const parts = path.split(".");
+    if (
+      !parts.length ||
+      parts.some((part) => !part || FORBIDDEN_KEYS.has(part))
+    ) {
+      continue;
+    }
     let current: Record<string, unknown> | null = target;
     for (let index = 0; index < parts.length - 1 && current; index++) {
-      const next: unknown = current[parts[index]];
+      const segment = parts[index];
+      if (!Object.prototype.hasOwnProperty.call(current, segment)) {
+        current = null;
+        break;
+      }
+      const next: unknown = current[segment];
       current = isRecord(next) ? next : null;
     }
-    if (current) delete current[parts[parts.length - 1]];
+    const last = parts[parts.length - 1];
+    if (current && Object.prototype.hasOwnProperty.call(current, last)) {
+      delete current[last];
+    }
   }
 }
