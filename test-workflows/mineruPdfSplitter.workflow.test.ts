@@ -11,7 +11,10 @@ import {
   PdfSplitterCancelledError,
 } from "../src/utils/pdfSplitter";
 import { createPdfFixture } from "../test/helpers/pdfFixture";
-import { createEncryptedPdfFixture } from "../test/helpers/encryptedPdfFixture";
+import {
+  createEncryptedPdfFixture,
+  createPermissionLockedPdfFixture,
+} from "../test/helpers/encryptedPdfFixture";
 
 // Zotero's own PDF engine independently checks the files produced by pdf-lib.
 describe("workflow: bundled MinerU PDF splitter", function () {
@@ -182,7 +185,40 @@ describe("workflow: bundled MinerU PDF splitter", function () {
     }
   });
 
-  it("rejects an encrypted PDF explicitly", async function () {
+  it("counts and splits a PDF that is locked but opens without a password", async function () {
+    const io = (globalThis as any).IOUtils;
+    const path = PathUtils.join(
+      Zotero.getTempDirectory().path,
+      `splitter-locked-${Date.now()}.pdf`,
+    );
+    const session = await openPdfSplitter(createPermissionLockedPdfFixture());
+    let item: Zotero.Item | undefined;
+    try {
+      assert.equal(session.pageCount, 3);
+      await io.write(path, await session.extractPages(2, 3));
+      item = await Zotero.Attachments.linkFromFile({
+        file: path,
+        contentType: "application/pdf",
+      });
+      const readback = await (Zotero as any).PDFWorker.getFullText(
+        item.id,
+        null,
+      );
+      assert.equal(readback.totalPages, 2);
+      assert.deepEqual(
+        Array.from(String(readback.text).matchAll(/PAGE\s+(\d+)/g), (match) =>
+          Number(match[1]),
+        ),
+        [2, 3],
+      );
+    } finally {
+      session.close();
+      await item?.eraseTx();
+      await io.remove(path, { ignoreAbsent: true });
+    }
+  });
+
+  it("rejects a PDF that needs a password explicitly", async function () {
     let error: unknown;
     try {
       await openPdfSplitter(createEncryptedPdfFixture());
