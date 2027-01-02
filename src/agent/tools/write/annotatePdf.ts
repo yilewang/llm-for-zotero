@@ -11,10 +11,14 @@ import {
   annotationMatchesPayload,
   stickyNotePosition,
   type PdfAnnotationType,
+  type PdfHighlightContinuation,
   type PdfHighlightPayload,
   type PdfPassageAnnotationType,
 } from "../../../services/pdf/pdfAnnotationState";
-import { executeExternalMutation } from "../../services/externalMutationCoordinator";
+import {
+  executeExternalMutation,
+  MutationNoEffectError,
+} from "../../services/externalMutationCoordinator";
 import { LibraryMutationService } from "../../services/libraryMutationService";
 import { ok, fail, validateObject, normalizePositiveInt } from "../shared";
 import { trimmedStringOrUndefined } from "../../../core/values";
@@ -171,7 +175,7 @@ export function createAnnotatePdfTool(
     spec: {
       name: "annotate_pdf",
       description:
-        "Highlight or underline an exact quoted passage in a PDF attachment and optionally add a comment, or put a sticky note at it (annotationType:'note'; comment is its text). Zotero locates the text and computes the position. Supply text from paper_read; no coordinates, scripts, or external PDF utilities are needed. For multiple matches specify pageIndex and occurrence. If native text is unavailable, report the limitation instead of estimating coordinates or using scripts.",
+        "Highlight or underline an exact quoted passage in a PDF attachment and optionally add a comment, or put a sticky note at it (annotationType:'note'; comment is its text). Zotero locates the text and computes the position. Supply text from paper_read; no coordinates, scripts, or external PDF utilities are needed. For multiple matches specify pageIndex and occurrence. A passage that continues onto the next page gets one annotation on each page. If native text is unavailable, report the limitation instead of estimating coordinates or using scripts.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -185,7 +189,7 @@ export function createAnnotatePdfTool(
           pageIndex: {
             type: "number",
             description:
-              "Optional zero-based page index restricting the search to that page.",
+              "Optional zero-based page index restricting the search to passages that start on that page.",
           },
           occurrence: {
             type: "number",
@@ -459,10 +463,11 @@ export function createAnnotatePdfTool(
         : await resolveHighlight(input, context.signal);
       if (context.signal?.aborted)
         throw new Error("Annotation creation was cancelled.");
+      const { continuation, ...passageStart } = resolved;
       // A note marks the passage with Zotero's note square at its first
       // line; a highlight or an underline covers the passage's lines.
       const expectedAnnotation: PdfHighlightPayload = {
-        ...resolved,
+        ...passageStart,
         ...(input.annotationType === "note"
           ? { position: stickyNotePosition(resolved.position) }
           : {}),
@@ -470,40 +475,67 @@ export function createAnnotatePdfTool(
         comment: input.comment,
         type: input.annotationType,
       };
-      const existing = attachment
-        .getAnnotations()
-        .find((item) =>
-          annotationMatchesPayload(
-            item,
-            input.attachmentId,
-            expectedAnnotation,
-          ),
-        );
-      if (existing)
+      // The part of the passage on the next page. The comment stays on the
+      // first annotation, and a sticky note marks only the start.
+      const expectedContinuation: PdfHighlightPayload | undefined =
+        continuation && {
+          ...continuation,
+          color: input.color,
+          comment: "",
+          type: input.annotationType,
+        };
+      const parts = [
+        expectedAnnotation,
+        ...(expectedContinuation && input.annotationType !== "note"
+          ? [expectedContinuation]
+          : []),
+      ];
+      const existing = attachment.getAnnotations();
+      const annotationIds = parts.map(
+        (part) =>
+          existing.find((item) =>
+            annotationMatchesPayload(item, input.attachmentId, part),
+          )?.id,
+      );
+      // Built when the result is: saving fills in the second annotation's ID.
+      const continuationResult = () =>
+        expectedContinuation
+          ? {
+              continuation: {
+                annotationId: annotationIds[1],
+                expectedAnnotation: expectedContinuation,
+              } satisfies PdfHighlightContinuation,
+            }
+          : {};
+      if (annotationIds.every(Boolean))
         return {
           content: {
-            annotationId: existing.id,
+            annotationId: annotationIds[0],
             attachmentId: input.attachmentId,
             pageIndex: resolved.position.pageIndex,
             status: "already_exists",
             expectedAnnotation,
+            ...continuationResult(),
           },
           effect: "none" as const,
         };
       // Zotero refuses text on a note or an image annotation; it renders an
       // image annotation's picture from its box itself.
-      const json: Record<string, unknown> = {
+      const jsonFor = (part: PdfHighlightPayload) => ({
         key: generateAnnotationKey(),
         type: input.annotationType,
         color: input.color,
         ...(input.annotationType === "note" || input.annotationType === "image"
           ? {}
-          : { text: resolved.text }),
-        comment: input.comment,
-        pageLabel: resolved.pageLabel,
-        sortIndex: resolved.sortIndex,
-        position: expectedAnnotation.position,
-      };
+          : { text: part.text }),
+        comment: part.comment,
+        pageLabel: part.pageLabel,
+        sortIndex: part.sortIndex,
+        position: part.position,
+      });
+      const missing = parts
+        .map((part, index) => ({ index, json: jsonFor(part) }))
+        .filter(({ index }) => !annotationIds[index]);
 
       return executeExternalMutation({
         context,
@@ -512,7 +544,11 @@ export function createAnnotatePdfTool(
           return {
             operation: "create_pdf_annotation",
             description: `Create a PDF ${TYPE_NOUN[input.annotationType]} annotation`,
-            forward: { attachmentId: input.attachmentId, json },
+            forward: {
+              attachmentId: input.attachmentId,
+              json: missing[0].json,
+              ...(missing[1] ? { continuationJson: missing[1].json } : {}),
+            },
             reversibility: "partial" as const,
             deferredInverse: true,
             reason: "The annotation ID is assigned only after Zotero commits.",
@@ -521,7 +557,7 @@ export function createAnnotatePdfTool(
         execute: async () => {
           if (context.signal?.aborted)
             throw new Error("Annotation creation was cancelled.");
-          const saved = await (
+          const annotations = (
             Zotero as unknown as {
               Annotations: {
                 saveFromJSON: (
@@ -530,12 +566,40 @@ export function createAnnotatePdfTool(
                 ) => Promise<{ id?: number }>;
               };
             }
-          ).Annotations.saveFromJSON(attachment, json);
-          const annotationId = Number(saved?.id) || 0;
-          const inverseOperation = annotationId
+          ).Annotations;
+          const created: number[] = [];
+          for (const { index, json } of missing) {
+            try {
+              const saved = await annotations.saveFromJSON(attachment, json);
+              const annotationId = Number(saved?.id) || 0;
+              if (!annotationId) continue;
+              annotationIds[index] = annotationId;
+              created.push(annotationId);
+            } catch (error) {
+              if (!created.length) throw error;
+              // Half a passage is not what was approved: take it back. The
+              // failed save may still have stored its part, so each one is
+              // looked up by the key it was given.
+              const stored = () =>
+                missing.flatMap(({ json }) => {
+                  const item = Zotero.Items.getByLibraryAndKey(
+                    attachment.libraryID,
+                    json.key,
+                  );
+                  return item ? [item] : [];
+                });
+              for (const item of stored()) await item.eraseTx();
+              // Only Zotero's own state proves that nothing is left.
+              if (stored().length) throw error;
+              throw new MutationNoEffectError(
+                `Zotero could not save the part of the passage on the next page, so no annotation was created. ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          }
+          const inverseOperation = created.length
             ? {
                 type: "trash_items" as const,
-                itemIds: [annotationId],
+                itemIds: created,
               }
             : undefined;
           const expectedPostcondition = inverseOperation
@@ -545,17 +609,18 @@ export function createAnnotatePdfTool(
               )
             : undefined;
           const result = {
-            annotationId: annotationId || undefined,
+            annotationId: annotationIds[0],
             attachmentId: input.attachmentId,
             pageIndex: resolved.position.pageIndex,
             annotationType: input.annotationType,
-            rectCount: expectedAnnotation.position.rects.length,
+            rectCount: parts.flatMap((part) => part.position.rects).length,
             expectedAnnotation,
+            ...continuationResult(),
             status: "created",
           };
           return {
             result,
-            inverse: annotationId
+            inverse: inverseOperation
               ? {
                   version: 1,
                   kind: "library_operations",
@@ -563,9 +628,11 @@ export function createAnnotatePdfTool(
                 }
               : undefined,
             expectedPostcondition,
-            reversibility: annotationId ? ("full" as const) : ("none" as const),
-            affectedCount: annotationId ? 1 : 0,
-            effect: annotationId > 0 ? "applied" : "none",
+            reversibility: created.length
+              ? ("full" as const)
+              : ("none" as const),
+            affectedCount: created.length,
+            effect: created.length ? "applied" : "none",
           };
         },
       });
