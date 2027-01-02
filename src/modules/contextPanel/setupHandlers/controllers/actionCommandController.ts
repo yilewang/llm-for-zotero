@@ -3,7 +3,10 @@ import {
   usesExternalTurnHost,
   type RuntimeConversationSystem,
 } from "../../../../core/conversations/conversationSystems";
-import { scheduleChatContentScroll } from "../../chatScrollSnapshots";
+import {
+  scheduleChatContentScroll,
+  writeChatScrollTop,
+} from "../../chatScrollSnapshots";
 import type { AgentSkill } from "../../../../agent/skills/skillLoader";
 import { getAgentApi, initAgentSubsystem } from "../../../../agent";
 import type { ActionRequestContext } from "../../../../agent/actions";
@@ -441,10 +444,19 @@ export function createActionCommandController(
 
   const syncHasActionCardAttr = () => {
     const hasCard = Boolean(chatBox?.querySelector(".llm-action-inline-card"));
+    const hadCard = panelRoot.dataset.hasActionCard === "true";
     if (hasCard) {
       panelRoot.dataset.hasActionCard = "true";
     } else {
       delete panelRoot.dataset.hasActionCard;
+    }
+    // A new card and the welcome page share the same scroll container.
+    if (
+      chatBox &&
+      hasCard !== hadCard &&
+      panelRoot.dataset.startPageActive === "true"
+    ) {
+      writeChatScrollTop(chatBox, 0);
     }
   };
 

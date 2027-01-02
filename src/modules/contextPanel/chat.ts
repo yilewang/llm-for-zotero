@@ -11531,6 +11531,7 @@ function renderChatForPanel(
       mountSyncJoinNotice(chatBox);
     }
     mountYearlyRecapCard(chatBox);
+    writeChatScrollTop(chatBox, 0);
     syncConversationTurnNavigator(body, [], { conversationKey });
     return;
   }

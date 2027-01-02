@@ -802,16 +802,16 @@ export function applyChatScrollSnapshot(
   chatBox: HTMLDivElement,
   snapshot: ChatScrollSnapshot,
 ): void {
-  if (snapshot.mode === "followBottom") {
-    // The start page has no newest message: one too tall to fit opens at its
-    // top, not at its last tip.
-    const startPage = chatBox.querySelector(
+  // The start page sets its position when drawn and has no messages to follow.
+  if (
+    chatBox.querySelector(
       ":scope > .llm-start-page, :scope > .llm-standalone-start-page",
-    );
-    if (startPage && chatBox.querySelector(".llm-action-inline-card")) {
-      return;
-    }
-    writeChatScrollTop(chatBox, startPage ? 0 : chatBox.scrollHeight);
+    )
+  ) {
+    return;
+  }
+  if (snapshot.mode === "followBottom") {
+    writeChatScrollTop(chatBox, chatBox.scrollHeight);
   } else if (!restoreChatScrollAnchor(chatBox, snapshot.anchor)) {
     writeChatScrollTop(chatBox, snapshot.scrollTop);
   }
