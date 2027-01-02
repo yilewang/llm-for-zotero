@@ -1534,6 +1534,49 @@
                 </html:div>
 
                 <html:div class="llm-pref-section">
+                  <html:span class="llm-pref-section-title">Chats</html:span>
+                  <html:div class="llm-pref-field">
+                    <html:label for="__addonRef__-codex-app-server-project">
+                      Default project
+                    </html:label>
+                    <html:div class="llm-pref-control">
+                      <html:div class="llm-pref-line">
+                        <html:select
+                          id="__addonRef__-codex-app-server-project"
+                          class="llm-pref-select"
+                          aria-describedby="__addonRef__-codex-app-server-project-status __addonRef__-codex-app-server-project-hint"
+                          disabled="disabled"
+                        >
+                          <html:option value="">No project</html:option>
+                        </html:select>
+                        <html:button
+                          id="__addonRef__-codex-app-server-project-refresh"
+                          class="llm-pref-button"
+                          type="button"
+                        >
+                          Refresh
+                        </html:button>
+                      </html:div>
+                      <html:span
+                        id="__addonRef__-codex-app-server-project-status"
+                        class="llm-pref-hint"
+                        role="status"
+                        aria-live="polite"
+                        hidden="hidden"
+                      ></html:span>
+                      <html:span
+                        id="__addonRef__-codex-app-server-project-hint"
+                        class="llm-pref-hint"
+                      >
+                        New saved chats from Zotero appear in this Codex
+                        project. Existing chats and the working directory stay
+                        unchanged.
+                      </html:span>
+                    </html:div>
+                  </html:div>
+                </html:div>
+
+                <html:div class="llm-pref-section">
                   <html:span class="llm-pref-section-title"
                     >Permissions</html:span
                   >

@@ -157,6 +157,7 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   codexDirectServiceTier: "synced",
   codexAppServerPath: "device",
   codexHome: "device",
+  codexAppServerDefaultProjectId: "device",
   codexNativeSkillMode: "synced",
   codexNativeSkillRoutingMode: "synced",
   codexAppServerConversationModeMap: "never",

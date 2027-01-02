@@ -70,10 +70,12 @@ import {
 import {
   clearCodexConversationSessionMetadata,
   forgetCodexThread,
+  rememberCodexThreadProject,
   getCodexConversationSummary,
   upsertCodexConversationSummary,
 } from "./store";
 import {
+  getCodexDefaultProjectIdPref,
   getCodexNativeSkillModePref,
   isCodexZoteroMcpToolsEnabled,
   readCodexPermissionStatePref,
@@ -233,6 +235,7 @@ export type CodexNativeApprovalDecision = {
 };
 
 type NativeThreadResolution = {
+  projectId: string;
   threadId: string;
   resumed: boolean;
   developerInstructionsAccepted: boolean;
@@ -2131,6 +2134,7 @@ async function loadResumableProviderSession(params: {
 }
 
 async function persistProviderSessionId(params: {
+  projectId: string;
   scope: CodexNativeConversationScope;
   threadId: string;
   model: string;
@@ -2183,6 +2187,7 @@ async function persistProviderSessionId(params: {
       instanceID: current.instanceID,
       providerSessionId: params.threadId,
       providerPermissionState: serializedPermissionState,
+      providerProjectId: params.projectId,
       model: params.model,
       effort: params.effort,
       createdAt: Date.now(),
@@ -2197,10 +2202,12 @@ async function startNativeThread(params: {
   developerInstructions?: string;
   config?: Record<string, unknown>;
   cwd?: string;
+  projectId?: string;
   ephemeral?: boolean;
   permissionExecution: CodexPermissionExecution;
 }): Promise<{
   threadId: string;
+  projectId: string;
   developerInstructionsAccepted: boolean;
   threadSource?: string;
 }> {
@@ -2209,6 +2216,7 @@ async function startNativeThread(params: {
     ephemeral: Boolean(params.ephemeral),
     ...params.permissionExecution.thread,
     serviceName: CODEX_APP_SERVER_SERVICE_NAME,
+    ...(params.projectId ? { projectId: params.projectId } : {}),
     ...(params.cwd ? { cwd: params.cwd } : {}),
     ...(params.config ? { config: params.config } : {}),
     ...(params.developerInstructions
@@ -2246,6 +2254,9 @@ async function startNativeThread(params: {
   }
   return {
     threadId,
+    projectId: trimmedString(
+      recordOrEmpty(recordOrEmpty(threadResult).thread).projectId,
+    ),
     developerInstructionsAccepted,
     threadSource: extractCodexAppServerThreadSource(threadResult),
   };
@@ -2261,6 +2272,7 @@ async function resumeNativeThread(params: {
   permissionExecution: CodexPermissionExecution;
 }): Promise<{
   threadId: string;
+  projectId: string;
   developerInstructionsAccepted: boolean;
   threadSource?: string;
   effectivePermissionSettings?: EffectiveCodexThreadSettings;
@@ -2306,6 +2318,9 @@ async function resumeNativeThread(params: {
   }
   return {
     threadId,
+    projectId: trimmedString(
+      recordOrEmpty(recordOrEmpty(threadResult).thread).projectId,
+    ),
     developerInstructionsAccepted,
     threadSource: extractCodexAppServerThreadSource(threadResult),
     effectivePermissionSettings: readEffectiveCodexThreadSettings(threadResult),
@@ -2495,6 +2510,35 @@ function missingStoredThread(error: unknown, threadId: string) {
   ].includes(message);
 }
 
+/**
+ * Codex owns project moves, including removal. Before replacing a thread,
+ * read only its current metadata. Never replay an answer being replaced.
+ */
+async function readThreadProject(
+  proc: CodexAppServerProcess,
+  threadId: string,
+): Promise<string> {
+  try {
+    const result = await proc.sendRequest(
+      "thread/read",
+      { threadId, includeTurns: false },
+      8000,
+      { failProcessOnTimeout: false },
+    );
+    const thread = recordOrEmpty(recordOrEmpty(result).thread);
+    return thread.id === threadId ? trimmedString(thread.projectId) : "";
+  } catch (error) {
+    if (
+      isCodexMethodNotFound(error) ||
+      missingStoredThread(error, threadId) ||
+      (error instanceof JsonRpcResponseError &&
+        error.message.trim() === "thread not loaded: " + threadId)
+    )
+      return "";
+    throw error;
+  }
+}
+
 async function resolveNativeThread(params: {
   proc: CodexAppServerProcess;
   scope: CodexNativeConversationScope;
@@ -2505,7 +2549,8 @@ async function resolveNativeThread(params: {
   config?: Record<string, unknown>;
   cwd?: string;
   hooks?: CodexNativeStoreHooks;
-  storedThreadId?: string | null;
+  storedThreadId: string;
+  projectId: string;
   permissionExecution: CodexPermissionExecution;
   /** The Zotero write approval mode a thread created now is bound to. */
   mcpWriteApproval: "writes" | "auto";
@@ -2515,16 +2560,8 @@ async function resolveNativeThread(params: {
   const expectedGeneration = getConversationWriteGeneration(
     params.scope.conversationKey,
   );
-  const storedSession =
-    params.storedThreadId !== undefined
-      ? {
-          threadId: trimmedString(params.storedThreadId),
-        }
-      : await loadResumableProviderSession({
-          conversationKey: params.scope.conversationKey,
-          hooks: params.hooks,
-        });
-  const storedThreadId = storedSession.threadId;
+  const { storedThreadId } = params;
+  let projectId = params.projectId;
   if (storedThreadId && !params.forceReplacement) {
     let replacementThreadId: string | undefined;
     try {
@@ -2555,6 +2592,7 @@ async function resolveNativeThread(params: {
         await persistProviderSessionId({
           scope: params.scope,
           threadId: resumedThread.threadId,
+          projectId: resumedThread.projectId,
           model: params.model,
           effort: params.effort,
           permissionState: params.permissionExecution.state,
@@ -2617,6 +2655,7 @@ async function resolveNativeThread(params: {
           ),
         );
       }
+      projectId = await readThreadProject(params.proc, storedThreadId);
       // The provider explicitly reports this thread missing. Keep the
       // existing cleanup and replacement path for that case.
       const recoveryQueued = await enqueueCodexArchiveRecovery({
@@ -2635,10 +2674,15 @@ async function resolveNativeThread(params: {
         }
       }
     }
+  } else if (storedThreadId) {
+    projectId = await readThreadProject(params.proc, storedThreadId);
   }
 
   let thread: Awaited<ReturnType<typeof startNativeThread>>;
   try {
+    const ephemeral = isEphemeralConversationKey(params.scope.conversationKey);
+    if (ephemeral) projectId = "";
+    if (params.signal?.aborted) throw createNativeClientAbortError();
     thread = await startNativeThread({
       proc: params.proc,
       model: params.model,
@@ -2646,10 +2690,20 @@ async function resolveNativeThread(params: {
         params.newThreadDeveloperInstructions ?? params.developerInstructions,
       config: params.config,
       cwd: params.cwd,
-      // A temporary side chat's thread is never written to Codex's history.
-      ephemeral: isEphemeralConversationKey(params.scope.conversationKey),
+      projectId,
+      ephemeral,
       permissionExecution: params.permissionExecution,
     });
+    // Older servers may ignore unknown fields. Don't send a user's first
+    // message to an unassigned thread if they chose a specific project.
+    if (projectId && thread.projectId !== projectId) {
+      await ensureCodexThreadCleanup({
+        proc: params.proc,
+        scope: params.scope,
+        threadId: thread.threadId,
+      });
+      throw new Error(t("Update Codex to use projects."));
+    }
   } catch (error) {
     // The stored thread could not be resumed and has an archive queued; with
     // no replacement either, the chat must not keep naming it, or the next
@@ -2665,6 +2719,17 @@ async function resolveNativeThread(params: {
         appLogger.warn(
           "Codex app-server native: could not forget the unresumable thread",
           forgetError,
+        ),
+      );
+    }
+    if (
+      projectId &&
+      error instanceof JsonRpcResponseError &&
+      error.message.trim() === "project not found: " + projectId
+    ) {
+      throw new Error(
+        t(
+          "The saved project is unavailable. Choose another project or No project.",
         ),
       );
     }
@@ -2706,6 +2771,7 @@ async function resolveNativeThread(params: {
     await persistProviderSessionId({
       scope: params.scope,
       threadId: thread.threadId,
+      projectId: thread.projectId,
       model: params.model,
       effort: params.effort,
       permissionState: params.permissionExecution.state,
@@ -3117,6 +3183,7 @@ export async function archiveCodexAppServerThread(params: {
   threadId: string;
   codexPath?: string;
   processKey?: string;
+  keepProjectFor?: number;
 }): Promise<void> {
   const codexPath = resolveSharedCodexAppServerPath(params.codexPath);
   // The thread's own process, which a failure or an upgrade may have taken
@@ -3126,6 +3193,13 @@ export async function archiveCodexAppServerThread(params: {
     params.threadId,
     { codexPath },
   );
+  if (params.keepProjectFor !== undefined) {
+    await rememberCodexThreadProject(
+      params.keepProjectFor,
+      params.threadId,
+      await readThreadProject(proc, params.threadId),
+    );
+  }
   await proc.sendRequest("thread/archive", { threadId: params.threadId });
 }
 
@@ -4118,12 +4192,28 @@ async function runRegisteredCodexAppServerNativeTurn(
               config: threadConfig,
               cwd: codexNativeRuntimeCwd,
               hooks: params.hooks,
-              storedThreadId: storedThreadId || null,
+              storedThreadId,
+              projectId:
+                summary?.providerProjectId ??
+                ((summary?.userTurnCount ?? 0) <= 1
+                  ? getCodexDefaultProjectIdPref()
+                  : ""),
               permissionExecution,
               mcpWriteApproval: boundMcpWriteApproval,
               forceReplacement,
             });
           });
+        if (
+          rawPdfMode &&
+          storedThreadId &&
+          !params.hooks?.loadProviderSessionId
+        ) {
+          await rememberCodexThreadProject(
+            params.scope.conversationKey,
+            storedThreadId,
+            await readThreadProject(proc, storedThreadId),
+          );
+        }
         let thread: NativeThreadResolution = rawPdfMode
           ? await (async () => {
               // Do not start an ephemeral provider thread after Clear has
@@ -4200,6 +4290,7 @@ async function runRegisteredCodexAppServerNativeTurn(
             await persistProviderSessionId({
               scope: scopeWithProfile,
               threadId: thread.threadId,
+              projectId: thread.projectId,
               model: params.model,
               effort: reasoningParams.effort,
               permissionState: permissionExecution.state,
@@ -4214,6 +4305,17 @@ async function runRegisteredCodexAppServerNativeTurn(
               expectedGeneration,
             });
           }
+        } else if (
+          thread.resumed &&
+          !params.hooks?.loadProviderSessionId &&
+          thread.projectId !== summary?.providerProjectId
+        ) {
+          // Sync can detach this thread without calling Codex again.
+          await rememberCodexThreadProject(
+            params.scope.conversationKey,
+            thread.threadId,
+            thread.projectId,
+          );
         }
         const contextPlacement = resolveNativeContextPlacement(thread);
         const preloadedPaperContext = !rawPdfMode
@@ -4300,6 +4402,7 @@ async function runRegisteredCodexAppServerNativeTurn(
             await persistProviderSessionId({
               scope: scopeWithProfile,
               threadId: thread.threadId,
+              projectId: thread.projectId,
               model: params.model,
               effort: reasoningParams.effort,
               permissionState: permissionExecution.state,

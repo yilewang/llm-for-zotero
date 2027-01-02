@@ -147,7 +147,10 @@ type ConversationDeletionOperations = {
   ) => Promise<void>;
   clearOwnerAttachmentRefs: typeof clearOwnerAttachmentRefs;
   removeConversationAttachmentFiles: typeof removeConversationAttachmentFiles;
-  archiveCodexThread: (threadId: string) => Promise<void>;
+  archiveCodexThread: (
+    threadId: string,
+    keepProjectFor?: number,
+  ) => Promise<void>;
   invalidateClaudeConversation: (
     conversationKey: number,
     target: ConversationDeletionTarget,
@@ -301,7 +304,8 @@ function buildOperations(
     },
     clearOwnerAttachmentRefs,
     removeConversationAttachmentFiles,
-    archiveCodexThread: (threadId) => archiveCodexAppServerThread({ threadId }),
+    archiveCodexThread: (threadId, keepProjectFor) =>
+      archiveCodexAppServerThread({ threadId, keepProjectFor }),
     invalidateClaudeConversation: async (conversationKey, target) => {
       if (!deps.getCoreAgentRuntime) {
         return;
@@ -916,7 +920,12 @@ export async function processPendingConversationCleanupJobs(
         performConversationCleanupJobAttempt(job, async () => {
           if (job.operation === "codex_archive") {
             try {
-              await operations.archiveCodexThread(job.providerSessionId);
+              await operations.archiveCodexThread(
+                job.providerSessionId,
+                job.purpose === "resend_reset"
+                  ? job.conversationKey
+                  : undefined,
+              );
             } catch (error) {
               if (!isProviderNotFoundError(error)) throw error;
             }

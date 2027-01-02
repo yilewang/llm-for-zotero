@@ -357,6 +357,7 @@ export function configurePendingDeletionSubsystem(): void {
                   try {
                     await archiveCodexAppServerThread({
                       threadId: providerSessionId,
+                      keepProjectFor: turn.conversationKey,
                     });
                   } catch (error) {
                     if (!isProviderNotFoundError(error)) throw error;

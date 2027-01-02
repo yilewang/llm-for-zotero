@@ -228,6 +228,7 @@ import {
   type AntigravityPreferences,
 } from "./preferences/antigravityPanel";
 import { registerSavedFilesPreferences } from "./preferences/savedFilesPanel";
+import { registerCodexProjectPreference } from "./preferences/codexProjects";
 import { registerRuntimeRows } from "./preferences/runtimeRows";
 import { getAgentFilesRoot } from "../utils/agentFilesDirectory";
 import { TavilyClient } from "../webAccess/tavilyClient";
@@ -1794,6 +1795,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     { once: true },
   );
 
+  const refreshCodexProjects = registerCodexProjectPreference(doc);
   if (codexAppServerEnableToggle) {
     const applyCodexAppServerUi = (enabled: boolean) => {
       codexAppServerEnableToggle.checked = enabled;
@@ -1807,6 +1809,7 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       const enabled = codexAppServerEnableToggle.checked;
       applyCodexAppServerUi(enabled);
       applyCodexAppServerModePreferenceChange(enabled);
+      void refreshCodexProjects?.();
       if (enabled) {
         void refreshCodexCatalog();
         void refreshCodexPermissionOptions();
@@ -1977,6 +1980,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       void refreshCodexPermissionOptions();
     };
     codexAppServerPathInput.addEventListener("change", commitCodexPath);
+    codexAppServerPathInput.addEventListener(
+      "change",
+      () => void refreshCodexProjects?.(),
+    );
     codexAppServerPathInput.addEventListener("blur", commitCodexPath);
     codexAppServerPathInput.addEventListener("input", () => {
       setCodexBinaryPathPref(codexAppServerPathInput.value);
@@ -1992,6 +1999,10 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
       void refreshCodexPermissionOptions();
     };
     codexHomeInput.addEventListener("change", commitCodexHome);
+    codexHomeInput.addEventListener(
+      "change",
+      () => void refreshCodexProjects?.(),
+    );
     codexHomeInput.addEventListener("blur", commitCodexHome);
     codexHomeInput.addEventListener("input", () => {
       setCodexHomePref(codexHomeInput.value);

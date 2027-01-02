@@ -30,6 +30,14 @@ import {
  */
 
 const PREFIX = "extensions.zotero.llmforzotero.";
+const PROJECT_PREF = PREFIX + "codexAppServerDefaultProjectId";
+const PROJECTS = [
+  { id: "project-a", name: "Literature review" },
+  { id: "project-b", name: "Writing" },
+  { id: "project-c", name: "Field notes" },
+];
+const threadStarts = (server: FakeCodexAppServer) =>
+  server.requests().filter((r) => r.method === "thread/start");
 const MODEL: CodexAppServerModelCatalogEntry = {
   id: "gpt-workflow",
   model: "gpt-workflow",
@@ -55,6 +63,7 @@ describe("workflow: Codex retry", function () {
     codexAppServerModel: MODEL.model,
     codexAppServerReasoning: "low",
     codexAppServerPath: "/workflow/codex",
+    codexAppServerDefaultProjectId: "",
     lastUsedRuntimeMode: "chat",
   };
 
@@ -119,8 +128,15 @@ describe("workflow: Codex retry", function () {
       .join("\n");
 
   for (const kind of ["paper", "global"] as const) {
-    it(`preserves the ${kind} chat title when a follow-up replaces the Codex thread`, async function () {
-      const server = createFakeCodexAppServer({ answers: ["FIRST", "SECOND"] });
+    it(`keeps the ${kind} chat title and avoids reapplying a new default project on replacement`, async function () {
+      Zotero.Prefs.set(PROJECT_PREF, "project-a", true);
+      // One thread still has readable metadata. The other is gone entirely.
+      const deleted = kind === "global";
+      const server = createFakeCodexAppServer({
+        projects: PROJECTS,
+        answers: ["FIRST", "SECOND"],
+        resume: deleted ? ["gone"] : [],
+      });
       const panelId = await openCodexPanel(server, ["A page for the panel."]);
       if (kind === "global") {
         const diagnostics = await api.togglePanelConversationMode(panelId);
@@ -135,6 +151,8 @@ describe("workflow: Codex retry", function () {
         )?.title;
       const firstPrompt = "What should I read first?";
       await sendTurn(panelId, firstPrompt, TIMEOUT_MS);
+      assert.equal(threadStarts(server)[0].params.projectId, "project-a");
+      Zotero.Prefs.set(PROJECT_PREF, "project-b", true);
       assert.equal(
         await readTitle(),
         firstPrompt,
@@ -158,9 +176,70 @@ describe("workflow: Codex retry", function () {
       assert.include(followUp.text, "SECOND");
       const [first, second] = server.turnStarts();
       assert.notEqual(second.params.threadId, first.params.threadId);
+      const starts = threadStarts(server);
+      assert.lengthOf(starts, 2);
+      if (deleted) assert.notProperty(starts[1].params, "projectId");
+      else assert.equal(starts[1].params.projectId, "project-a");
       assert.equal(await readTitle(), title);
     });
   }
+
+  for (const missing of [true, false]) {
+    it(`does not send a message if the chosen project is ${missing ? "deleted" : "unsupported"}`, async function () {
+      Zotero.Prefs.set(PROJECT_PREF, "project-a", true);
+      const server = createFakeCodexAppServer({
+        projects: missing ? [] : undefined,
+        answers: ["MUST-NOT-RUN"],
+      });
+      const panelId = await openCodexPanel(server, ["A page for the panel."]);
+      const result = await sendTurn(panelId, "First.", 5500).catch(
+        (e: unknown) => String(e),
+      );
+      const reason = typeof result === "string" ? result : result.text;
+      assert.match(
+        reason + " " + panelBody(panelId).textContent,
+        missing
+          ? /saved project is unavailable|已保存的项目不可用/i
+          : /update Codex to use projects|请更新 Codex/i,
+      );
+      assert.lengthOf(threadStarts(server), 1);
+      assert.isEmpty(server.turnStarts());
+    });
+  }
+
+  it("keeps a manual Codex project move on resume and retry after the default changes", async function () {
+    const server = createFakeCodexAppServer({
+      projects: PROJECTS,
+      answers: ["FIRST", "FOLLOW-UP", "RETRY", "REMOVED"],
+      resume: ["ok"],
+    });
+    Zotero.Prefs.set(PROJECT_PREF, "project-a", true);
+    const panelId = await openCodexPanel(server, ["A page for the panel."]);
+    await sendTurn(panelId, "What is the question?", TIMEOUT_MS);
+    const firstThread = String(server.turnStarts()[0].params.threadId);
+    server.setThreadProject(firstThread, "project-b");
+    Zotero.Prefs.set(PROJECT_PREF, "project-c", true);
+    const prompt = "How did they answer it?";
+    await sendTurn(panelId, prompt, TIMEOUT_MS);
+    assert.equal(server.turnStarts()[1].params.threadId, firstThread);
+    await resendLatestTurn(panelId, prompt, TIMEOUT_MS);
+    server.setThreadProject(
+      String(server.turnStarts()[2].params.threadId),
+      null,
+    );
+    await resendLatestTurn(panelId, prompt, TIMEOUT_MS);
+    const starts = threadStarts(server);
+    assert.lengthOf(starts, 3);
+    assert.equal(starts[0].params.projectId, "project-a");
+    assert.equal(starts[1].params.projectId, "project-b");
+    assert.isString(starts[0].params.cwd);
+    assert.equal(starts[1].params.cwd, starts[0].params.cwd);
+    assert.notProperty(starts[2].params, "projectId");
+    for (const r of server.requests()) {
+      if (r.method === "turn/start" || r.method === "thread/resume")
+        assert.notProperty(r.params, "projectId");
+    }
+  });
 
   it("runs the retry on a new thread that never saw the replaced answer", async function () {
     const server = createFakeCodexAppServer({
@@ -186,6 +265,8 @@ describe("workflow: Codex retry", function () {
       TIMEOUT_MS,
     );
     assert.include(resent.text, "NEW-ANSWER-9042");
+    for (const start of threadStarts(server))
+      assert.notProperty(start.params, "projectId", "no default configured");
 
     const afterRetry = server.requests().slice(requestsBeforeRetry);
     const log = describeRequests(afterRetry);
@@ -218,7 +299,9 @@ describe("workflow: Codex retry", function () {
   });
 
   it("sends the paper's PDF file again on retry", async function () {
+    Zotero.Prefs.set(PROJECT_PREF, "project-a", true);
     const server = createFakeCodexAppServer({
+      projects: PROJECTS,
       answers: ["FIRST-READ", "SECOND-READ"],
     });
     const panelId = await openCodexPanel(server, [
@@ -238,6 +321,12 @@ describe("workflow: Codex retry", function () {
       TIMEOUT_MS,
     );
     assert.include(resent.text, "SECOND-READ");
+    const threads = threadStarts(server);
+    assert.lengthOf(threads, 2);
+    for (const start of threads) {
+      assert.isTrue(start.params.ephemeral);
+      assert.notProperty(start.params, "projectId");
+    }
 
     const starts = server.turnStarts();
     assert.lengthOf(starts, 2, describeRequests(server.requests()));

@@ -71,7 +71,10 @@ async function attemptSessionCleanup(
       job,
       async () => {
         try {
-          await archiveCodexAppServerThread({ threadId: providerSessionId });
+          await archiveCodexAppServerThread({
+            threadId: providerSessionId,
+            keepProjectFor: conversationKey,
+          });
         } catch (error) {
           // A thread Codex no longer has is already detached.
           if (!isProviderNotFoundError(error)) throw error;

@@ -94,6 +94,7 @@ declare namespace _ZoteroTypes {
       "codexDirectServiceTier": string;
       "codexAppServerPath": string;
       "codexHome": string;
+      "codexAppServerDefaultProjectId": string;
       "codexAppServerConversationModeMap": string;
       "codexAppServerZoteroMcpToolsEnabled": boolean;
       "codexAppServerNativeApprovalsEnabled": boolean;
