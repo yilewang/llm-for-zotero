@@ -242,7 +242,8 @@ describe("workflow: a Codex reply that is cut off", function () {
   });
 
   it("keeps the text a reply had shown when the connection drops mid-answer", async function () {
-    const SHOWN = "CUT-OFF-PARTIAL-ANSWER: the first findings are these.";
+    const SHOWN =
+      "CUT-OFF-PARTIAL-ANSWER: see [Study](https://example.org/unfinished";
     const server = createFakeCodexAppServer({
       answers: [`${SHOWN} And this part never arrives.`],
     });
@@ -253,8 +254,17 @@ describe("workflow: a Codex reply that is cut off", function () {
       () => server.turnStarts().length === 1,
       "the turn started on the app server",
     );
-    // Let the shown part reach the panel, then cut the connection.
-    await Zotero.Promise.delay(600);
+    // A disconnect can arrive before the second delta. The first paint
+    // should already be a label, and the saved message must keep the URL.
+    const chatText = () =>
+      Zotero.getMainWindow().document.querySelector(
+        `[data-workflow-panel-id="${panelId}"] #llm-chat-box`,
+      )?.textContent || "";
+    await until(
+      () => chatText().includes("CUT-OFF-PARTIAL-ANSWER: see Study"),
+      "the first link label reached the panel",
+    );
+    assert.notInclude(chatText(), "example.org/unfinished");
     server.disconnect();
 
     const answer = await reply;
@@ -266,10 +276,8 @@ describe("workflow: a Codex reply that is cut off", function () {
     assert.notInclude(answer.text, "never arrives");
     assert.notInclude(answer.text, "Error:", "the error is not the answer");
     // Shown once, as the answer: the activity above it does not repeat it.
-    const chat =
-      Zotero.getMainWindow().document.querySelector(
-        `[data-workflow-panel-id="${panelId}"] #llm-chat-box`,
-      )?.textContent || "";
+    const chat = chatText();
+    assert.include(chat, "example.org/unfinished");
     assert.equal(
       chat.split("CUT-OFF-PARTIAL-ANSWER").length - 1,
       1,

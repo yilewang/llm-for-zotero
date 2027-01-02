@@ -101,6 +101,7 @@ import {
   renderStreamingMarkdownInto,
 } from "../streamingMarkdown";
 import { sanitizeText } from "../../../utils/textSanitization";
+import { previewStreamingTail } from "../../../utils/markdown";
 import { findOpenFigureFence } from "../../../utils/partialFigure";
 import { imageArtifactsToGeneratedImages } from "./imageArtifacts";
 import type { AnswerFigureIndex } from "../../../agent/figures/answerFigures";
@@ -7290,6 +7291,7 @@ export function renderAgentTrace({
     onlyTextAdded;
   if (retained && !onlyTextAdded)
     view.textLengthAtStep = (message.text || "").length;
+  const finishing = view.streaming && !message.streaming;
   view.streaming = message.streaming;
   view.eventCount = events.length;
   view.lastEvent = events[events.length - 1];
@@ -7442,11 +7444,17 @@ export function renderAgentTrace({
           continue;
         }
       } else currentSignature = traceItemSignature(itemEntry);
+      let restoreSource = false;
       if (
         itemEntry.type === "inline_text" ||
         (itemEntry.type === "message" && itemEntry.markdown)
       ) {
         currentSignature += `:${view.formattingVersion || 0}`;
+        // A stopped turn can keep the exact same text as its last delta.
+        // Redraw any held-back source even if the node could be reused.
+        if (finishing)
+          restoreSource =
+            previewStreamingTail(itemEntry.text) !== itemEntry.text;
         // Placed figures appear when the text finishes or their crops load.
         if (itemEntry.text.includes("[[figure:"))
           currentSignature += `:${message.streaming ? "streaming" : "done"}:${answerFiguresKey}`;
@@ -7457,6 +7465,7 @@ export function renderAgentTrace({
       const old = view.items.get(currentKey);
       if (
         old?.signature === currentSignature &&
+        !restoreSource &&
         itemEntry.type !== "reasoning"
       ) {
         place(old.node);
@@ -7491,7 +7500,10 @@ export function renderAgentTrace({
           planAgentTraceMarkdownForRender(itemEntry.text, message);
         bindQuoteRenderOccurrences(inlineEl, occurrences);
         try {
-          renderRenderedMarkdownInto(inlineEl, inlineText, doc, {
+          const text = message.streaming
+            ? previewStreamingTail(inlineText)
+            : inlineText;
+          renderRenderedMarkdownInto(inlineEl, text, doc, {
             openFigures: message.streaming ? "live" : undefined,
           });
           if (!message.streaming)
@@ -7519,7 +7531,11 @@ export function renderAgentTrace({
             planAgentTraceMarkdownForRender(itemEntry.text, message);
           bindQuoteRenderOccurrences(messageEl, occurrences);
           try {
-            renderRenderedMarkdownInto(messageEl, markdownText, doc, {
+            const text =
+              message.streaming && itemEntry.agentMessage
+                ? previewStreamingTail(markdownText)
+                : markdownText;
+            renderRenderedMarkdownInto(messageEl, text, doc, {
               sideItems: false,
               openFigures: message.streaming ? "live" : undefined,
             });

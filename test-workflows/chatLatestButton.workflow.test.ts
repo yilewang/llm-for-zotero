@@ -115,6 +115,56 @@ describe("workflow: latest message button and streaming scroll", function () {
     root?.remove();
   });
 
+  // The destination alone would wrap over several lines in this pane.
+  // Measure the preceding paragraph on both sides of the closing delimiter.
+  for (const manual of [false, true]) {
+    it(
+      "keeps a streamed link stable " +
+        (manual ? "after a small scroll" : "at the bottom"),
+      async function () {
+        const url = "https://example.org/" + "volume/".repeat(10);
+        const partial = paragraphs(2) + "\n\n[Paper](" + url;
+        const render = (text: string) =>
+          renderStreamingMarkdownInto(tail, text, doc, () => {});
+        render(partial);
+        await settle();
+        const line = tail.querySelectorAll("p")[1];
+        assert.equal(tail.querySelectorAll("p")[2].textContent, "Paper");
+        assert.notExists(tail.querySelector("a"));
+        const height = tail.offsetHeight;
+        if (manual) {
+          box.dispatchEvent(new win.WheelEvent("wheel", { deltaY: -30 }));
+          box.scrollTop -= 3;
+          box.dispatchEvent(new win.Event("scroll"));
+        }
+        const reading = offset(line);
+        render(partial + ")");
+        await settle();
+        assert.equal(tail.querySelector("a")?.getAttribute("href"), url);
+        assert.equal(tail.offsetHeight, height);
+        assert.closeTo(offset(line), reading, 1);
+        assert.equal(
+          getChatScrollSnapshot(key, box)?.mode,
+          manual ? "manual" : "followBottom",
+        );
+        render(partial + ")\n\n" + paragraphs(3));
+        await settle();
+        if (manual) {
+          assert.closeTo(offset(line), reading, 1);
+          button.click();
+          await settle();
+        } else {
+          assert.isBelow(offset(line), reading - 10);
+        }
+        assert.closeTo(
+          box.scrollHeight - box.clientHeight - box.scrollTop,
+          0,
+          1,
+        );
+      },
+    );
+  }
+
   it("keeps manual reading stable, shows streaming activity, and resumes following on click", async function () {
     assert.isTrue(button.hidden);
     assert.equal(getChatScrollSnapshot(key, box)?.mode, "followBottom");
