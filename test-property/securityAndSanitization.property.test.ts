@@ -682,6 +682,54 @@ test("F48: modelCapabilities rejects __proto__/constructor/prototype keys and ne
     false,
     "validateReasoning must reject __proto__ key on option",
   );
+  // Arrays with callable toJSON hooks must be rejected across registry containers.
+  const hookModels: unknown[] = [];
+  Object.defineProperty(hookModels, "toJSON", {
+    value: () => [JSON.parse('{"__proto__":{"polluted":true}}')],
+  });
+  assert.equal(
+    validateRegistry({ schemaVersion: 1, revision: 1, models: hookModels }),
+    null,
+    "validateRegistry must reject models array with toJSON hook",
+  );
+  const hookOmit: string[] = [];
+  Object.defineProperty(hookOmit, "toJSON", {
+    value: () => ["extra_body.__proto__.toString"],
+  });
+  assert.equal(
+    validateRegistry(makeRegistry({ omit: hookOmit })),
+    null,
+    "validateRegistry must reject omit array with toJSON hook",
+  );
+  const hookOptions: unknown[] = [];
+  Object.defineProperty(hookOptions, "toJSON", {
+    value: () => [JSON.parse('{"__proto__":{"polluted":true}}')],
+  });
+  assert.equal(
+    validateReasoning({ kind: "toggle", options: hookOptions }),
+    false,
+    "validateReasoning must reject options array with toJSON hook",
+  );
+  const hookBodyArray: unknown[] = [];
+  Object.defineProperty(hookBodyArray, "toJSON", {
+    value: () => [JSON.parse('{"__proto__":{"polluted":true}}')],
+  });
+  assert.equal(
+    validateRegistry(makeRegistry({ body: { extra_body: hookBodyArray } })),
+    null,
+    "validateRegistry must reject controls.body array with toJSON hook",
+  );
+  // Custom null-prototype parent objects must not masquerade as plain objects.
+  const nullParent = Object.assign(Object.create(null), {
+    schemaVersion: 1,
+    revision: 1,
+    models: [],
+  });
+  assert.equal(
+    validateRegistry(Object.create(nullParent)),
+    null,
+    "validateRegistry must reject objects with custom null-prototype parents",
+  );
 
   // Direct defense-in-depth: applyControlPatch must never mutate prototypes or
   // preserve forbidden keys (in either base or overlay) even when called with
@@ -767,6 +815,31 @@ test("F48: modelCapabilities rejects __proto__/constructor/prototype keys and ne
     applyControlPatch({ temperature: 0.2 }, { body: "invalid" as any }),
     { temperature: 0.2 },
   );
+  // Base objects with toJSON hooks (and own forbidden keys) must be normalized
+  // and sanitized rather than returned untouched.
+  const baseWithToJson = Object.assign(
+    JSON.parse('{"constructor":{"polluted":true},"keep":1}'),
+    {
+      toJSON() {
+        return JSON.parse('{"__proto__":{"polluted":true},"fromToJson":2}');
+      },
+    },
+  );
+  const patchedBaseToJson = applyControlPatch(
+    { nested: baseWithToJson },
+    { body: { reasoning_effort: "high" } },
+  );
+  const sanitizedNested = patchedBaseToJson.nested as Record<string, unknown>;
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedNested, "__proto__"),
+    false,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedNested, "constructor"),
+    false,
+  );
+  assert.equal(sanitizedNested.fromToJson, 2);
+  assert.equal(patchedBaseToJson.reasoning_effort, "high");
 
   // Direct defense-in-depth: removeControlRoots must never walk prototype
   // chains (including plain-object __proto__ -> Object.prototype or inherited

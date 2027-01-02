@@ -54,8 +54,26 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
-  if (proto !== null && Object.getPrototypeOf(proto) !== null) return false;
+  if (proto !== null) {
+    if (Object.getPrototypeOf(proto) !== null) return false;
+    const ctor = (proto as { constructor?: unknown }).constructor;
+    if (
+      typeof ctor !== "function" ||
+      ctor.prototype !== proto ||
+      typeof (proto as { hasOwnProperty?: unknown }).hasOwnProperty !==
+        "function"
+    ) {
+      return false;
+    }
+  }
   return typeof value.toJSON !== "function";
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  return (
+    Array.isArray(value) &&
+    typeof (value as { toJSON?: unknown }).toJSON !== "function"
+  );
 }
 
 function hasForbiddenKeys(value: Record<string, unknown>): boolean {
@@ -86,7 +104,7 @@ function validateJsonValue(value: unknown, depth = 0): boolean {
   ) {
     return typeof value !== "number" || Number.isFinite(value);
   }
-  if (Array.isArray(value)) {
+  if (isPlainArray(value)) {
     return (
       value.length <= 64 &&
       value.every((entry) => validateJsonValue(entry, depth + 1))
@@ -111,7 +129,7 @@ function validateControlPatch(value: unknown): value is ModelControlPatch {
   }
   if (value.omit !== undefined) {
     if (
-      !Array.isArray(value.omit) ||
+      !isPlainArray(value.omit) ||
       value.omit.length > 16 ||
       !value.omit.every((entry) => {
         if (typeof entry !== "string" || entry.length > 64) return false;
@@ -148,7 +166,7 @@ export function validateReasoning(
   ) {
     return false;
   }
-  if (!Array.isArray(value.options) || value.options.length > 32) return false;
+  if (!isPlainArray(value.options) || value.options.length > 32) return false;
   if (
     value.defaultOptionId !== undefined &&
     (typeof value.defaultOptionId !== "string" ||
@@ -301,7 +319,7 @@ export function validateRegistry(
   if (value.schemaVersion !== 1) return null;
   if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0)
     return null;
-  if (!Array.isArray(value.models) || value.models.length > 4096) return null;
+  if (!isPlainArray(value.models) || value.models.length > 4096) return null;
   if (!value.models.every(validateEntry)) return null;
   return cloneRegistry(value as ModelCapabilityRegistry);
 }
@@ -358,15 +376,23 @@ export function cloneValue<T>(value: T): T {
 
 function stripForbiddenKeys(value: unknown): unknown {
   if (Array.isArray(value)) {
+    if (typeof (value as { toJSON?: unknown }).toJSON === "function") {
+      return stripForbiddenKeys(cloneValue(value));
+    }
     return value.map((entry) => stripForbiddenKeys(entry));
   }
-  if (isPlainObject(value)) {
-    const clean: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (FORBIDDEN_KEYS.has(key)) continue;
-      clean[key] = stripForbiddenKeys(entry);
+  if (isRecord(value)) {
+    if (typeof value.toJSON === "function") {
+      return stripForbiddenKeys(cloneValue(value));
     }
-    return clean;
+    if (isPlainObject(value)) {
+      const clean: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)) {
+        if (FORBIDDEN_KEYS.has(key)) continue;
+        clean[key] = stripForbiddenKeys(entry);
+      }
+      return clean;
+    }
   }
   return value;
 }
